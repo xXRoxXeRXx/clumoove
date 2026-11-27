@@ -476,7 +476,7 @@ func setRestoreDirectoryTargetPathContext(ctx context.Context, database *sql.DB,
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
 		return errors.New("restore directory changed while renaming")
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE restore_items SET target_path = $4 || substring(snapshot_relative_path FROM char_length($3) + 1), resolved_target_path = $4 || substring(snapshot_relative_path FROM char_length($3) + 1) WHERE restore_run_id = $1 AND snapshot_relative_path LIKE $3 || '/%'`, runID, snapshotPath, targetPath)
+	_, err = tx.ExecContext(ctx, `UPDATE restore_items SET target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1), resolved_target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1) WHERE restore_run_id = $1 AND snapshot_relative_path LIKE $2 || '/%'`, runID, snapshotPath, targetPath)
 	if err != nil {
 		return err
 	}
