@@ -34,6 +34,9 @@ func setupLeaseTestDB(t *testing.T) *sql.DB {
 		`CREATE TEMP TABLE restore_jobs (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), threads INT NOT NULL DEFAULT 8)`,
 		`CREATE TEMP TABLE restore_runs (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL, status TEXT NOT NULL DEFAULT 'RUNNING', processed_files INT NOT NULL DEFAULT 0, processed_bytes BIGINT NOT NULL DEFAULT 0)`,
 		`CREATE TEMP TABLE restore_items (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_run_id UUID NOT NULL, parent_item_id UUID, snapshot_relative_path TEXT NOT NULL, is_dir BOOLEAN NOT NULL DEFAULT FALSE, size_bytes BIGINT NOT NULL DEFAULT 0, file_sha256 BYTEA, source_mtime TIMESTAMPTZ, source_metadata JSONB, target_path TEXT NOT NULL DEFAULT '/target', resolved_target_path TEXT, status TEXT NOT NULL DEFAULT 'PENDING', verification_kind TEXT, outcome_code TEXT, attempts INT NOT NULL DEFAULT 0, next_retry_at TIMESTAMPTZ, claim_epoch BIGINT NOT NULL DEFAULT 0, worker_hash TEXT, claim_deadline TIMESTAMPTZ, error_code TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		`CREATE TEMP TABLE migrations (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), status TEXT NOT NULL DEFAULT 'RUNNING', processed_files INT NOT NULL DEFAULT 0, processed_bytes BIGINT NOT NULL DEFAULT 0, live_bytes BIGINT NOT NULL DEFAULT 0, verified_files INT NOT NULL DEFAULT 0, skipped_files INT NOT NULL DEFAULT 0, failed_files INT NOT NULL DEFAULT 0, notification_generation INT NOT NULL DEFAULT 0, error_message TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		`CREATE TEMP TABLE sync_jobs (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), status TEXT NOT NULL DEFAULT 'RUNNING', run_generation INT NOT NULL DEFAULT 1, processed_files INT NOT NULL DEFAULT 0, processed_bytes BIGINT NOT NULL DEFAULT 0, verified_files INT NOT NULL DEFAULT 0, changed_files INT NOT NULL DEFAULT 0, deleted_files INT NOT NULL DEFAULT 0, failed_files INT NOT NULL DEFAULT 0, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
+		`CREATE TEMP TABLE tasks (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), migration_id UUID, sync_job_id UUID, status TEXT NOT NULL DEFAULT 'RUNNING', attempts INT NOT NULL DEFAULT 0, error_message TEXT, next_retry_at TIMESTAMPTZ, worker_hash TEXT, source_hash TEXT, target_hash TEXT, checksum_verified BOOLEAN NOT NULL DEFAULT FALSE, resolved_target_path TEXT, metadata JSONB, claim_epoch BIGINT NOT NULL DEFAULT 0, pass_generation INT NOT NULL DEFAULT 1, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
 	} {
 		if _, err := database.Exec(statement); err != nil {
 			database.Close()
@@ -352,6 +355,97 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 		}
 		if err := database.QueryRow(`SELECT target_path FROM restore_items WHERE id = $1`, childID).Scan(&childTarget); err != nil || childTarget != "/restored/dir/child.txt" {
 			t.Fatalf("child target_path after current directory rename = (%s, %v)", childTarget, err)
+		}
+	})
+}
+
+func TestTaskRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
+	t.Run("migration task", func(t *testing.T) {
+		database := setupLeaseTestDB(t)
+		taskStore := NewTaskStore(database)
+		migStore := NewMigrationStore(database)
+		ctx := context.Background()
+
+		var migID, taskID string
+		if err := database.QueryRow(`INSERT INTO migrations DEFAULT VALUES RETURNING id`).Scan(&migID); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.QueryRow(`INSERT INTO tasks (migration_id, status, claim_epoch) VALUES ($1, 'RUNNING', 2) RETURNING id`, migID).Scan(&taskID); err != nil {
+			t.Fatal(err)
+		}
+
+		stale := &Task{ID: taskID, MigrationID: migID, ClaimEpoch: 1, Status: "COMPLETED"}
+		current := &Task{ID: taskID, MigrationID: migID, ClaimEpoch: 2, Status: "COMPLETED"}
+
+		if err := taskStore.UpdateClaimedTaskStatus(ctx, stale); err != sql.ErrNoRows {
+			t.Fatalf("stale UpdateClaimedTaskStatus = %v, want sql.ErrNoRows", err)
+		}
+		if err := taskStore.TransitionClaimedTask(ctx, stale.Lease(), "PENDING"); err != sql.ErrNoRows {
+			t.Fatalf("stale TransitionClaimedTask = %v, want sql.ErrNoRows", err)
+		}
+		if err := taskStore.UpdateClaimedTaskResolvedTargetPath(ctx, stale.Lease(), "/stale"); err != sql.ErrNoRows {
+			t.Fatalf("stale UpdateClaimedTaskResolvedTargetPath = %v, want sql.ErrNoRows", err)
+		}
+		if err := taskStore.UpdateClaimedTaskMetadata(ctx, stale.Lease(), []byte(`{"stale":true}`)); err != sql.ErrNoRows {
+			t.Fatalf("stale UpdateClaimedTaskMetadata = %v, want sql.ErrNoRows", err)
+		}
+		if owned, err := taskStore.HeartbeatTaskClaim(ctx, stale.Lease()); err != nil || owned {
+			t.Fatalf("stale HeartbeatTaskClaim = (%v, %v), want (false, nil)", owned, err)
+		}
+		if err := migStore.UpdateMigrationTaskAndProgress(ctx, stale, 1, 10, 0, 0, 0); err != sql.ErrNoRows {
+			t.Fatalf("stale UpdateMigrationTaskAndProgress = %v, want sql.ErrNoRows", err)
+		}
+
+		var status string
+		if err := database.QueryRow(`SELECT status FROM tasks WHERE id = $1`, taskID).Scan(&status); err != nil || status != "RUNNING" {
+			t.Fatalf("task status after stale writes = (%s, %v), want RUNNING", status, err)
+		}
+
+		if err := migStore.UpdateMigrationTaskAndProgress(ctx, current, 1, 10, 0, 0, 0); err != nil {
+			t.Fatalf("current UpdateMigrationTaskAndProgress: %v", err)
+		}
+		if err := database.QueryRow(`SELECT status FROM tasks WHERE id = $1`, taskID).Scan(&status); err != nil || status != "COMPLETED" {
+			t.Fatalf("task status after current write = (%s, %v), want COMPLETED", status, err)
+		}
+	})
+
+	t.Run("sync task", func(t *testing.T) {
+		database := setupLeaseTestDB(t)
+		taskStore := NewTaskStore(database)
+		syncStore := NewSyncStore(database)
+		ctx := context.Background()
+
+		var jobID, taskID string
+		if err := database.QueryRow(`INSERT INTO sync_jobs DEFAULT VALUES RETURNING id`).Scan(&jobID); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.QueryRow(`INSERT INTO tasks (sync_job_id, status, claim_epoch, pass_generation) VALUES ($1, 'RUNNING', 2, 1) RETURNING id`, jobID).Scan(&taskID); err != nil {
+			t.Fatal(err)
+		}
+
+		stale := &Task{ID: taskID, SyncJobID: jobID, ClaimEpoch: 1, PassGeneration: 1, Status: "COMPLETED"}
+		current := &Task{ID: taskID, SyncJobID: jobID, ClaimEpoch: 2, PassGeneration: 1, Status: "COMPLETED"}
+
+		if owned, err := taskStore.HeartbeatSyncTaskClaim(ctx, stale.Lease(), 1); err != nil || owned {
+			t.Fatalf("stale HeartbeatSyncTaskClaim = (%v, %v), want (false, nil)", owned, err)
+		}
+		if err := syncStore.UpdateClaimedSyncTaskStatus(ctx, stale); err != sql.ErrNoRows {
+			t.Fatalf("stale UpdateClaimedSyncTaskStatus = %v, want sql.ErrNoRows", err)
+		}
+		if err := syncStore.UpdateSyncTaskStatusAndIncrementProgress(ctx, stale, 1, 1, 0, 0, 10); err != sql.ErrNoRows {
+			t.Fatalf("stale UpdateSyncTaskStatusAndIncrementProgress = %v, want sql.ErrNoRows", err)
+		}
+
+		var status string
+		if err := database.QueryRow(`SELECT status FROM tasks WHERE id = $1`, taskID).Scan(&status); err != nil || status != "RUNNING" {
+			t.Fatalf("sync task status after stale writes = (%s, %v), want RUNNING", status, err)
+		}
+
+		if err := syncStore.UpdateSyncTaskStatusAndIncrementProgress(ctx, current, 1, 1, 0, 0, 10); err != nil {
+			t.Fatalf("current UpdateSyncTaskStatusAndIncrementProgress: %v", err)
+		}
+		if err := database.QueryRow(`SELECT status FROM tasks WHERE id = $1`, taskID).Scan(&status); err != nil || status != "COMPLETED" {
+			t.Fatalf("sync task status after current write = (%s, %v), want COMPLETED", status, err)
 		}
 	})
 }

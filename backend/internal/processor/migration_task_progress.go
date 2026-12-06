@@ -12,7 +12,7 @@ import (
 // and claim heartbeat active for one transfer. Completion bytes are persisted
 // separately by the terminal-outcome stage, preventing retries from counting
 // the same file twice.
-func (p *Processor) startMigrationProgressReporter(ctx context.Context, cancel context.CancelFunc, migrationID string, taskID string, claimEpoch int64) (chan<- int64, func()) {
+func (p *Processor) startMigrationProgressReporter(ctx context.Context, cancel context.CancelFunc, migrationID string, lease db.Lease) (chan<- int64, func()) {
 	progressChan := make(chan int64, 10)
 	progressDone := make(chan struct{})
 	lastByteNano := time.Now().UnixNano()
@@ -57,14 +57,14 @@ func (p *Processor) startMigrationProgressReporter(ctx context.Context, cancel c
 				if stale {
 					continue
 				}
-				owned, err := p.tasks.HeartbeatTaskClaim(ctx, db.Lease{ID: taskID, Epoch: claimEpoch})
+				owned, err := p.tasks.HeartbeatTaskClaim(ctx, lease)
 				if err == nil && !owned {
 					cancel()
 					return
 				}
 				if err != nil {
 					consecutiveFailures++
-					processorLogf("[Worker %s] heartbeat error for task %s (failure %d/5): %v", p.workerID, taskID, consecutiveFailures, err)
+					processorLogf("[Worker %s] heartbeat error for task %s (failure %d/5): %v", p.workerID, lease.ID, consecutiveFailures, err)
 					if consecutiveFailures >= 5 {
 						cancel()
 						return

@@ -237,7 +237,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 	// Providers without atomic-rename support (e.g. S3, Immich) write the
 	// file to its final name during upload (via withStagedOverwrite), so the
 	// ".tmp" suffix is never applied or leaked into logs/task bookkeeping.
-	progressChan, stopProgress := p.startMigrationProgressReporter(ctx, cancel, mig.ID, task.ID, task.ClaimEpoch)
+	progressChan, stopProgress := p.startMigrationProgressReporter(ctx, cancel, mig.ID, task.Lease())
 	defer stopProgress()
 
 	var transferMeta storage.FileMetadata

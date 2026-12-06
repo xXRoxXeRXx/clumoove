@@ -534,6 +534,53 @@ func TestRestoreItemExposesItsClaimAsALease(t *testing.T) {
 	}
 }
 
+func taskFencedWrites(lease Lease) map[string]func(*sql.DB) error {
+	ctx := context.Background()
+	task := &Task{
+		ID:             lease.ID,
+		MigrationID:    "mig-1",
+		SyncJobID:      "sync-1",
+		ClaimEpoch:     lease.Epoch,
+		PassGeneration: 1,
+		Status:         "COMPLETED",
+	}
+	return map[string]func(*sql.DB) error{
+		"task/update claimed status": func(d *sql.DB) error {
+			return NewTaskStore(d).UpdateClaimedTaskStatus(ctx, task)
+		},
+		"task/transition claimed": func(d *sql.DB) error {
+			return NewTaskStore(d).TransitionClaimedTask(ctx, lease, "PENDING")
+		},
+		"task/update resolved target path": func(d *sql.DB) error {
+			return NewTaskStore(d).UpdateClaimedTaskResolvedTargetPath(ctx, lease, "/target")
+		},
+		"task/update metadata": func(d *sql.DB) error {
+			return NewTaskStore(d).UpdateClaimedTaskMetadata(ctx, lease, []byte(`{}`))
+		},
+		"task/heartbeat": func(d *sql.DB) error {
+			_, err := NewTaskStore(d).HeartbeatTaskClaim(ctx, lease)
+			return err
+		},
+		"task/sync heartbeat": func(d *sql.DB) error {
+			_, err := NewTaskStore(d).HeartbeatSyncTaskClaim(ctx, lease, 1)
+			return err
+		},
+		"migration/update task and progress": func(d *sql.DB) error {
+			return NewMigrationStore(d).UpdateMigrationTaskAndProgress(ctx, task, 1, 10, 0, 0, 0)
+		},
+		"migration/fail for auth": func(d *sql.DB) error {
+			_, err := NewMigrationStore(d).FailMigrationForAuthentication(ctx, task, "auth failed")
+			return err
+		},
+		"sync/update task and progress": func(d *sql.DB) error {
+			return NewSyncStore(d).UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 1, 0, 0, 10)
+		},
+		"sync/update claimed status": func(d *sql.DB) error {
+			return NewSyncStore(d).UpdateClaimedSyncTaskStatus(ctx, task)
+		},
+	}
+}
+
 func TestFencedWritesRejectAZeroLeaseWithoutTouchingTheDatabase(t *testing.T) {
 	for _, lease := range []Lease{{}, {ID: "item-1"}} {
 		for name, write := range backupFencedWrites(lease) {
@@ -551,6 +598,17 @@ func TestFencedWritesRejectAZeroLeaseWithoutTouchingTheDatabase(t *testing.T) {
 			t.Run("restore/"+name, func(t *testing.T) {
 				database, rec := openRecordingDB(t)
 				if err := write(NewRestoreStore(database)); !errors.Is(err, ErrInvalidLease) {
+					t.Errorf("error = %v, want ErrInvalidLease", err)
+				}
+				if len(rec.statements) != 0 {
+					t.Errorf("recorded statements for a zero lease: %+v", rec.statements)
+				}
+			})
+		}
+		for name, write := range taskFencedWrites(lease) {
+			t.Run(name, func(t *testing.T) {
+				database, rec := openRecordingDB(t)
+				if err := write(database); !errors.Is(err, ErrInvalidLease) {
 					t.Errorf("error = %v, want ErrInvalidLease", err)
 				}
 				if len(rec.statements) != 0 {

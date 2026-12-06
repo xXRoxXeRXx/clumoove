@@ -139,7 +139,7 @@ func TestMigrationProgressReporterStopsWithoutTransfer(t *testing.T) {
 	p := &Processor{workerID: "test-worker"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, stop := p.startMigrationProgressReporter(ctx, cancel, "migration-1", "task-1", 1)
+	_, stop := p.startMigrationProgressReporter(ctx, cancel, "migration-1", db.Lease{ID: "task-1", Epoch: 1})
 
 	done := make(chan struct{})
 	go func() {

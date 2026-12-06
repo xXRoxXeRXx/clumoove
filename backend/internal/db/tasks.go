@@ -45,7 +45,12 @@ type Task struct {
 // IsDirectory reports whether the task represents a directory entry rather than
 // a file transfer.
 // Lease returns the worker claim this Task was dequeued under.
-func (t *Task) Lease() Lease { return Lease{ID: t.ID, Epoch: t.ClaimEpoch} }
+func (t *Task) Lease() Lease {
+	if t == nil {
+		return Lease{}
+	}
+	return Lease{ID: t.ID, Epoch: t.ClaimEpoch}
+}
 
 func (t *Task) IsDirectory() bool {
 	if t == nil {
@@ -157,6 +162,9 @@ func updateTaskStatus(db *sql.DB, t *Task) error {
 // still owns it. sql.ErrNoRows means the task was recovered or reclaimed and
 // the caller must stop work rather than committing stale results.
 func updateClaimedTaskStatus(db *sql.DB, ctx context.Context, t *Task) error {
+	if err := t.Lease().validate(); err != nil {
+		return err
+	}
 	res, err := db.ExecContext(ctx, `
 		UPDATE tasks
 		SET status = $1, attempts = $2, error_message = $3, next_retry_at = $4, worker_hash = $5,
@@ -365,6 +373,9 @@ func updateClaimedTaskMetadata(db *sql.DB, ctx context.Context, lease Lease, met
 // updateMigrationTaskAndProgress commits a fenced terminal task transition and
 // its migration counters together, so a crash cannot leave them divergent.
 func updateMigrationTaskAndProgress(db *sql.DB, ctx context.Context, t *Task, filesDelta int, bytesDelta int64, skippedDelta, failedDelta int, liveBytesDelta int64) error {
+	if err := t.Lease().validate(); err != nil {
+		return err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -501,6 +512,9 @@ func cancelRemainingPendingTasks(dbsql *sql.DB, migrationID string) (int, error)
 // failMigrationForAuthentication finalizes the claimed task, all outstanding
 // tasks, migration counters, terminal state, and outbox event in one commit.
 func failMigrationForAuthentication(db *sql.DB, ctx context.Context, t *Task, errMsg string) (bool, error) {
+	if err := t.Lease().validate(); err != nil {
+		return false, err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err

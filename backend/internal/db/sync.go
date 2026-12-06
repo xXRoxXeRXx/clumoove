@@ -930,6 +930,9 @@ func incrementSyncJobProgressForGeneration(db *sql.DB, ctx context.Context, id s
 // status and its job counters as one logical transition.  A task must never be
 // left RUNNING while its job reports that it has been processed.
 func updateSyncTaskStatusAndIncrementProgress(db *sql.DB, ctx context.Context, t *Task, filesDelta, changedDelta, deletedDelta, failedDelta int, bytesDelta int64) error {
+	if err := t.Lease().validate(); err != nil {
+		return err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -991,6 +994,9 @@ func updateSyncTaskStatusAndIncrementProgress(db *sql.DB, ctx context.Context, t
 // updateClaimedSyncTaskStatus records a worker acknowledgement only for the
 // coordinator pass that created the task.
 func updateClaimedSyncTaskStatus(db *sql.DB, ctx context.Context, t *Task) error {
+	if err := t.Lease().validate(); err != nil {
+		return err
+	}
 	res, err := db.ExecContext(ctx, `
 		UPDATE tasks SET status = $1, attempts = $2, error_message = $3, next_retry_at = $4,
 			worker_hash = $5, source_hash = $6, target_hash = $7, checksum_verified = $8, updated_at = CURRENT_TIMESTAMP
