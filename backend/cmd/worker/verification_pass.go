@@ -13,6 +13,7 @@ import (
 
 	"backend/internal/db"
 	"backend/internal/processor"
+	"backend/internal/providerconn"
 	"backend/internal/sanitize"
 	"backend/internal/storage"
 )
@@ -27,7 +28,7 @@ type verificationPassConfig struct {
 	TargetURL         string
 	TargetUsername    string
 	TargetPassword    string
-	MegaSession       storage.MegaSession
+	TargetSpec        *providerconn.Spec
 	TargetDir         string
 	Threads           int
 	TargetClient      verificationTarget
@@ -233,14 +234,23 @@ func (v *checksumVerifier) runPass(ctx context.Context, cfg verificationPassConf
 }
 
 func (v *checksumVerifier) connectTarget(passCtx context.Context, cfg verificationPassConfig) (connectableVerificationTarget, bool) {
-	newTargetProvider := cfg.NewTargetProvider
-	if newTargetProvider == nil {
-		newTargetProvider = func(ctx context.Context, providerType, urlStr, username, password string) (connectableVerificationTarget, error) {
-			return storage.NewProvider(ctx, providerType, urlStr, username, password, storage.WithProviderMegaSession(cfg.MegaSession))
+	spec := providerconn.Spec{
+		Provider:          cfg.TargetProvider,
+		URL:               cfg.TargetURL,
+		Username:          cfg.TargetUsername,
+		PlaintextPassword: cfg.TargetPassword,
+	}
+	if cfg.TargetSpec != nil {
+		spec = *cfg.TargetSpec
+	}
+	var factory providerconn.TypedProviderFactory[connectableVerificationTarget]
+	if cfg.NewTargetProvider != nil {
+		factory = func(ctx context.Context, providerType, urlStr, username, password string, _ ...storage.ProviderOption) (connectableVerificationTarget, error) {
+			return cfg.NewTargetProvider(ctx, providerType, urlStr, username, password)
 		}
 	}
-	createdTarget, err := newTargetProvider(passCtx, cfg.TargetProvider, cfg.TargetURL, cfg.TargetUsername, cfg.TargetPassword)
-	clear(cfg.MegaSession.MasterKey)
+	conn := providerconn.New(v.secretKey, nil)
+	createdTarget, err := providerconn.OpenWith[connectableVerificationTarget](passCtx, conn, spec, factory)
 	if err != nil {
 		workerLogf("verifier", "[VERIFIER] Failed to create target provider for verification on %s %s: %v\n", cfg.EntityType, cfg.EntityID, err)
 		return nil, false

@@ -22,8 +22,8 @@ import (
 	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
-	"backend/internal/megasecret"
 	"backend/internal/oauth"
+	"backend/internal/providerconn"
 	"backend/internal/sanitize"
 	"backend/internal/storage"
 	"backend/internal/throttle"
@@ -1154,37 +1154,24 @@ func openWithDecryptedCredentials[T any](
 	mega encryptedMegaSession,
 	factory func(ctx context.Context, provider, endpoint, username, password string, opts ...storage.ProviderOption) (T, error),
 ) (T, error) {
-	password, err := crypto.DecryptWithDomain(encryptedPassword, c.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(provider)))
+	conn := providerconn.New(c.encryptionKey, nil)
+	result, err := providerconn.OpenWith[T](ctx, conn, providerconn.Spec{
+		Provider:               provider,
+		URL:                    endpoint,
+		Username:               username,
+		PasswordEncrypted:      encryptedPassword,
+		MegaSessionIDEncrypted: mega.id,
+		MegaMasterKeyEncrypted: mega.masterKey,
+	}, factory)
 	if err != nil {
 		var zero T
-		return zero, err
-	}
-	defer crypto.ZeroString(&password)
-	// Decrypt the password before decoding MEGA session material so failed
-	// password decryption never creates or retains a decrypted master-key buffer.
-	session, err := megasecret.DecodeProviderMegaSession(provider, mega.id, mega.masterKey, c.encryptionKey)
-	if err != nil {
-		var zero T
-		if mega.errLabel != "" {
+		if errors.Is(err, providerconn.ErrDecodeMegaSession) && mega.errLabel != "" {
 			return zero, fmt.Errorf("%s: %w", mega.errLabel, err)
 		}
+		if errors.Is(err, providerconn.ErrUnsupportedProvider) {
+			return zero, fmt.Errorf("provider %q does not support the requested restore operations", provider)
+		}
 		return zero, err
-	}
-	defer clear(session.MasterKey)
-	option := storage.WithProviderMegaSession(session)
-	if factory != nil {
-		return factory(ctx, provider, endpoint, username, password, option)
-	}
-	client, err := storage.NewProvider(ctx, provider, endpoint, username, password, option)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	result, ok := any(client).(T)
-	if !ok {
-		_ = client.Close()
-		var zero T
-		return zero, fmt.Errorf("provider %q does not support the requested restore operations", provider)
 	}
 	return result, nil
 }

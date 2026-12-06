@@ -14,6 +14,7 @@ import (
 	"backend/internal/db"
 	"backend/internal/megasecret"
 	"backend/internal/oauth"
+	"backend/internal/providerconn"
 	"backend/internal/storage"
 )
 
@@ -252,12 +253,11 @@ func (a *ownedProfileAccess) openOwnedWithPolicy(ctx context.Context, userID, pr
 	if err != nil {
 		return nil, err
 	}
-	creds.MegaSession.MasterKey = append([]byte(nil), creds.MegaSession.MasterKey...)
 	providerCtx := storage.WithLocalUserScope(ctx, userID)
-	provider, err := a.newProvider(providerCtx, creds.Provider, creds.URL, creds.Username, creds.Password, megaProfileProviderOptions(creds)...)
+	provider, err := a.openProvider(providerCtx, creds.toSpec())
 	if err != nil {
 		creds.clear()
-		return nil, wrapProfileProviderError(err)
+		return nil, err
 	}
 	return &ownedProfileConnection{access: a, profile: profile, provider: provider, ctx: providerCtx, creds: creds}, nil
 }
@@ -386,10 +386,10 @@ func openRequestProviderFor[T any](access *ownedProfileAccess, ctx context.Conte
 	if userID != "" {
 		providerCtx = storage.WithLocalUserScope(ctx, userID)
 	}
-	client, err := access.newProvider(providerCtx, creds.Provider, creds.URL, creds.Username, creds.Password, megaProfileProviderOptions(creds)...)
+	client, err := access.openProvider(providerCtx, creds.toSpec())
 	if err != nil {
 		creds.clear()
-		return nil, wrapProfileProviderError(err)
+		return nil, err
 	}
 	typed, err := narrowProvider[T](client)
 	if err != nil {
@@ -445,19 +445,21 @@ func (a *ownedProfileAccess) SnapshotRequest(ctx context.Context, userID string,
 }
 
 func (a *ownedProfileAccess) openDirectProvider(ctx context.Context, userID, provider, url, username, password string, megaSession storage.MegaSession) (profileProvider, error) {
+	return a.openScopedProvider(ctx, userID, providerconn.Spec{
+		Provider:          provider,
+		URL:               url,
+		Username:          username,
+		PlaintextPassword: password,
+		MegaSession:       megaSession,
+	})
+}
+
+func (a *ownedProfileAccess) openScopedProvider(ctx context.Context, userID string, spec providerconn.Spec) (profileProvider, error) {
 	providerCtx := ctx
 	if userID != "" {
 		providerCtx = storage.WithLocalUserScope(ctx, userID)
 	}
-	var opts []storage.ProviderOption
-	if provider == "mega" {
-		opts = []storage.ProviderOption{storage.WithProviderMegaSession(megaSession)}
-	}
-	client, err := a.newProvider(providerCtx, provider, url, username, password, opts...)
-	if err != nil {
-		return nil, wrapProfileProviderError(err)
-	}
-	return client, nil
+	return a.openProvider(providerCtx, spec)
 }
 
 // profileCreds is task-scoped plaintext connection material. Callers that keep
@@ -476,6 +478,16 @@ func (c *profileCreds) clear() {
 	crypto.ZeroString(&c.Password)
 	crypto.ZeroString(&c.RefreshToken)
 	clear(c.MegaSession.MasterKey)
+}
+
+func (c profileCreds) toSpec() providerconn.Spec {
+	return providerconn.Spec{
+		Provider:          c.Provider,
+		URL:               c.URL,
+		Username:          c.Username,
+		PlaintextPassword: c.Password,
+		MegaSession:       c.MegaSession,
+	}
 }
 
 // profileProvider is the minimal provider lifecycle contract owned by
@@ -519,14 +531,28 @@ func (a *ownedProfileAccess) refresher() *oauth.Refresher {
 	return oauth.NewRefresher(oauth.RefresherConfig{DB: a.db, Cache: a.oauthRotations, Locker: a.oauthLocker, EncryptionKey: a.encryptionKey, Now: a.currentTime})
 }
 
-func (a *ownedProfileAccess) newProvider(ctx context.Context, provider, url, username, password string, opts ...storage.ProviderOption) (profileProvider, error) {
-	if !storage.IsValidProvider(provider) {
+func (a *ownedProfileAccess) openProvider(ctx context.Context, spec providerconn.Spec) (profileProvider, error) {
+	if !storage.IsValidProvider(spec.Provider) {
 		return nil, errProfileInvalidProvider
 	}
-	if a != nil && a.providerFactory != nil {
-		return a.providerFactory(ctx, provider, url, username, password, opts...)
+	var (
+		factory       providerconn.TypedProviderFactory[profileProvider]
+		encryptionKey string
+	)
+	if a != nil {
+		encryptionKey = a.encryptionKey
+		if a.providerFactory != nil {
+			factory = providerconn.TypedProviderFactory[profileProvider](a.providerFactory)
+		}
 	}
-	return storage.NewProvider(ctx, provider, url, username, password, opts...)
+	client, err := providerconn.OpenWith[profileProvider](ctx, providerconn.New(encryptionKey, nil), spec, factory)
+	if err != nil {
+		if errors.Is(err, providerconn.ErrDecryptCredential) || errors.Is(err, providerconn.ErrDecodeMegaSession) {
+			return nil, fmt.Errorf("%w: %w", errProfileSecret, err)
+		}
+		return nil, wrapProfileProviderError(err)
+	}
+	return client, nil
 }
 
 func (a *ownedProfileAccess) persistMegaSession(ctx context.Context, profile *db.ConnectionProfile, provider profileProvider) error {
@@ -801,10 +827,3 @@ func (a *ownedProfileAccess) reloadProfileOAuthState(
 }
 
 type profileProviderFactory func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error)
-
-func megaProfileProviderOptions(creds profileCreds) []storage.ProviderOption {
-	if creds.Provider == "mega" {
-		return []storage.ProviderOption{storage.WithProviderMegaSession(creds.MegaSession)}
-	}
-	return nil
-}

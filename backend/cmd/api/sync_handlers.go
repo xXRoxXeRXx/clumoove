@@ -16,6 +16,7 @@ import (
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
+	"backend/internal/providerconn"
 	"backend/internal/queue"
 	"backend/internal/storage"
 )
@@ -177,15 +178,14 @@ func openSyncJobEndpoint[T any](api *syncAPI, ctx context.Context, id, userID, r
 		}
 	}
 
-	if creds.password == "" && passwordEncrypted != "" {
-		password, err := crypto.DecryptWithDomain(passwordEncrypted, api.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(creds.provider)))
-		if err != nil {
-			creds.clear()
-			return nil, err
-		}
-		creds.password = password
-	}
-	rawClient, err := api.profiles.openDirectProvider(ctx, userID, creds.provider, creds.url, creds.username, creds.password, creds.megaSession)
+	rawClient, err := api.profiles.openScopedProvider(ctx, userID, providerconn.Spec{
+		Provider:          creds.provider,
+		URL:               creds.url,
+		Username:          creds.username,
+		PlaintextPassword: creds.password,
+		PasswordEncrypted: passwordEncrypted,
+		MegaSession:       creds.megaSession,
+	})
 	creds.clear()
 	if err != nil {
 		return nil, err

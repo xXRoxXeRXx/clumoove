@@ -67,9 +67,10 @@ func TestVerificationPassConnectsConstructedTargetProvider(t *testing.T) {
 	}, connected: true}
 	verified := 0
 	(&checksumVerifier{}).runPass(context.Background(), verificationPassConfig{
-		EntityType: "Migration",
-		EntityID:   "connect-target",
-		Threads:    1,
+		EntityType:     "Migration",
+		EntityID:       "connect-target",
+		TargetProvider: "nextcloud",
+		Threads:        1,
 		NewTargetProvider: func(context.Context, string, string, string, string) (connectableVerificationTarget, error) {
 			return provider, nil
 		},

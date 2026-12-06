@@ -12,10 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"backend/internal/crypto"
 	"backend/internal/db"
-	"backend/internal/megasecret"
-	"backend/internal/oauth"
+	"backend/internal/providerconn"
 	"backend/internal/queue"
 	"backend/internal/sanitize"
 	"backend/internal/storage"
@@ -173,48 +171,59 @@ func (e *Engine) providers(ctx context.Context, job *db.SyncJob) (PassClient, Pa
 }
 
 func (e *Engine) defaultProviders(ctx context.Context, job *db.SyncJob) (PassClient, PassClient, error) {
-	sourcePass, err := crypto.DecryptWithDomain(job.SourcePasswordEncrypted, e.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(job.SourceProvider)))
+	conn := providerconn.New(e.encryptionKey, nil)
+	sourceClient, err := e.openSyncProvider(ctx, conn, job, "source")
 	if err != nil {
-		return nil, nil, fmt.Errorf("Failed to decrypt source password: %w", err)
+		return nil, nil, err
 	}
-	targetPass, err := crypto.DecryptWithDomain(job.TargetPasswordEncrypted, e.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(job.TargetProvider)))
-	if err != nil {
-		return nil, nil, fmt.Errorf("Failed to decrypt target password: %w", err)
-	}
-	if job.SourceRefreshTokenEncrypted.Valid && job.SourceRefreshTokenEncrypted.String != "" {
-		sourcePass, err = e.ensureFreshToken(ctx, job.ID, job, "source", sourcePass)
-		if err != nil {
-			return nil, nil, fmt.Errorf("Failed to refresh source OAuth token: %w", err)
-		}
-	}
-	if job.TargetRefreshTokenEncrypted.Valid && job.TargetRefreshTokenEncrypted.String != "" {
-		targetPass, err = e.ensureFreshToken(ctx, job.ID, job, "target", targetPass)
-		if err != nil {
-			return nil, nil, fmt.Errorf("Failed to refresh target OAuth token: %w", err)
-		}
-	}
-	sourceMegaSession, err := megasecret.DecodeProviderMegaSession(job.SourceProvider, job.SourceMegaSessionIDEncrypted, job.SourceMegaMasterKeyEncrypted, e.encryptionKey)
-	if err != nil {
-		return nil, nil, errors.New("Failed to decrypt source connection session.")
-	}
-	defer clear(sourceMegaSession.MasterKey)
-	targetMegaSession, err := megasecret.DecodeProviderMegaSession(job.TargetProvider, job.TargetMegaSessionIDEncrypted, job.TargetMegaMasterKeyEncrypted, e.encryptionKey)
-	if err != nil {
-		return nil, nil, errors.New("Failed to decrypt target connection session.")
-	}
-	defer clear(targetMegaSession.MasterKey)
-	sourceClient, err := storage.NewProvider(ctx, job.SourceProvider, job.SourceURL, job.SourceUsername, sourcePass, storage.WithProviderMegaSession(sourceMegaSession))
-	clear(sourceMegaSession.MasterKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("Failed to connect to source: %w", err)
-	}
-	targetClient, err := storage.NewProvider(ctx, job.TargetProvider, job.TargetURL, job.TargetUsername, targetPass, storage.WithProviderMegaSession(targetMegaSession))
-	clear(targetMegaSession.MasterKey)
+	targetClient, err := e.openSyncProvider(ctx, conn, job, "target")
 	if err != nil {
 		_ = sourceClient.Close()
-		return nil, nil, fmt.Errorf("Failed to connect to target: %w", err)
+		return nil, nil, err
 	}
 	return sourceClient, targetClient, nil
+}
+
+func (e *Engine) openSyncProvider(ctx context.Context, conn *providerconn.Connector, job *db.SyncJob, role string) (PassClient, error) {
+	spec := providerconn.Spec{
+		Provider:               job.SourceProvider,
+		URL:                    job.SourceURL,
+		Username:               job.SourceUsername,
+		PasswordEncrypted:      job.SourcePasswordEncrypted,
+		MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted,
+		MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted,
+	}
+	hasRefresh := job.SourceRefreshTokenEncrypted.Valid && job.SourceRefreshTokenEncrypted.String != ""
+	if role == "target" {
+		spec = providerconn.Spec{
+			Provider:               job.TargetProvider,
+			URL:                    job.TargetURL,
+			Username:               job.TargetUsername,
+			PasswordEncrypted:      job.TargetPasswordEncrypted,
+			MegaSessionIDEncrypted: job.TargetMegaSessionIDEncrypted,
+			MegaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted,
+		}
+		hasRefresh = job.TargetRefreshTokenEncrypted.Valid && job.TargetRefreshTokenEncrypted.String != ""
+	}
+	if hasRefresh {
+		spec.RefreshOAuth = func(refreshCtx context.Context, currentAccess string) (string, error) {
+			return e.ensureFreshToken(refreshCtx, job.ID, job, role, currentAccess)
+		}
+	}
+	client, err := conn.Open(ctx, spec)
+	if err != nil {
+		switch {
+		case errors.Is(err, providerconn.ErrDecryptCredential):
+			return nil, fmt.Errorf("Failed to decrypt %s password: %w", role, err)
+		case errors.Is(err, providerconn.ErrRefreshOAuth):
+			return nil, fmt.Errorf("Failed to refresh %s OAuth token: %w", role, err)
+		case errors.Is(err, providerconn.ErrDecodeMegaSession):
+			return nil, fmt.Errorf("Failed to decrypt %s connection session.", role)
+		default:
+			return nil, fmt.Errorf("Failed to connect to %s: %w", role, err)
+		}
+	}
+	return client, nil
 }
 
 // CancelPass cancels any in-progress sync pass for the given sync job.

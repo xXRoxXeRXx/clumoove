@@ -24,9 +24,9 @@ import (
 	"backend/internal/crypto"
 	"backend/internal/coordcfg"
 	"backend/internal/db"
-	"backend/internal/megasecret"
 	"backend/internal/oauth"
 	"backend/internal/observability"
+	"backend/internal/providerconn"
 	"backend/internal/restore"
 	"backend/internal/storage"
 )
@@ -1126,33 +1126,26 @@ func (c *Coordinator) defaultProviders(ctx context.Context, job *db.BackupJob) (
 	if err := c.ensureFreshOAuthToken(ctx, job, "target"); err != nil {
 		return nil, nil, err
 	}
-	sourceBytes, err := crypto.DecryptBytesWithDomain(job.SourcePasswordEncrypted, c.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(job.SourceProvider)))
+	conn := providerconn.New(c.encryptionKey, nil)
+	source, err := conn.Open(ctx, providerconn.Spec{
+		Provider:               job.SourceProvider,
+		URL:                    job.SourceURL,
+		Username:               job.SourceUsername,
+		PasswordEncrypted:      job.SourcePasswordEncrypted,
+		MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted.String,
+		MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted.String,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	defer clear(sourceBytes)
-	targetBytes, err := crypto.DecryptBytesWithDomain(job.TargetPasswordEncrypted, c.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(job.TargetProvider)))
-	if err != nil {
-		return nil, nil, err
-	}
-	defer clear(targetBytes)
-	sourceMegaSession, err := megasecret.DecodeProviderMegaSession(job.SourceProvider, job.SourceMegaSessionIDEncrypted.String, job.SourceMegaMasterKeyEncrypted.String, c.encryptionKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer clear(sourceMegaSession.MasterKey)
-	targetMegaSession, err := megasecret.DecodeProviderMegaSession(job.TargetProvider, job.TargetMegaSessionIDEncrypted.String, job.TargetMegaMasterKeyEncrypted.String, c.encryptionKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer clear(targetMegaSession.MasterKey)
-	source, err := storage.NewProvider(ctx, job.SourceProvider, job.SourceURL, job.SourceUsername, string(sourceBytes), storage.WithProviderMegaSession(sourceMegaSession))
-	clear(sourceMegaSession.MasterKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	target, err := storage.NewProvider(ctx, job.TargetProvider, job.TargetURL, job.TargetUsername, string(targetBytes), storage.WithProviderMegaSession(targetMegaSession))
-	clear(targetMegaSession.MasterKey)
+	target, err := conn.Open(ctx, providerconn.Spec{
+		Provider:               job.TargetProvider,
+		URL:                    job.TargetURL,
+		Username:               job.TargetUsername,
+		PasswordEncrypted:      job.TargetPasswordEncrypted,
+		MegaSessionIDEncrypted: job.TargetMegaSessionIDEncrypted.String,
+		MegaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted.String,
+	})
 	if err != nil {
 		source.Close()
 		return nil, nil, err

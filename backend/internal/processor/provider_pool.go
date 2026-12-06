@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 
+	"backend/internal/providerconn"
 	"backend/internal/storage"
 )
 
@@ -34,12 +35,13 @@ type providerPoolSpec struct {
 	providerType           string
 	url                    string
 	username               string
-	password               string // Plaintext for construction only; never fingerprinted or stored by the pool.
+	password               string // Plaintext for unit tests only; never fingerprinted or stored by the pool.
 	passwordEncrypted      string
-	megaSession            storage.MegaSession // Plaintext for construction only; never fingerprinted or stored by the pool.
+	megaSession            storage.MegaSession // Plaintext for unit tests only; never fingerprinted or stored by the pool.
 	megaSessionIDEncrypted string
 	megaMasterKeyEncrypted string
 	threads                int
+	connector              *providerconn.Connector
 }
 
 func (s providerPoolSpec) fingerprint() string {
@@ -84,9 +86,6 @@ func newProviderPool() *providerPool {
 		entries:       make(map[providerPoolKey]map[string]providerPoolEntry),
 		entityEpochs:  make(map[providerPoolKey]uint64),
 		syncJobEpochs: make(map[string]uint64),
-		factory: func(ctx context.Context, providerType, urlStr, username, password string, opts ...storage.ProviderOption) (PooledProvider, error) {
-			return storage.NewProvider(ctx, providerType, urlStr, username, password, opts...)
-		},
 	}
 }
 
@@ -112,10 +111,20 @@ func (p *providerPool) get(ctx context.Context, key providerPoolKey, role string
 	}
 	p.mu.Unlock()
 
-	client, err := p.factory(ctx, spec.providerType, spec.url, spec.username, spec.password,
-		storage.WithProviderMegaSession(spec.megaSession),
-		storage.WithProviderThreads(spec.threads),
-	)
+	connSpec := providerconn.Spec{
+		Provider:          spec.providerType,
+		URL:               spec.url,
+		Username:          spec.username,
+		PlaintextPassword: spec.password,
+		MegaSession:       spec.megaSession,
+		Options:           []storage.ProviderOption{storage.WithProviderThreads(spec.threads)},
+	}
+	if spec.connector != nil {
+		connSpec.PasswordEncrypted = spec.passwordEncrypted
+		connSpec.MegaSessionIDEncrypted = spec.megaSessionIDEncrypted
+		connSpec.MegaMasterKeyEncrypted = spec.megaMasterKeyEncrypted
+	}
+	client, err := providerconn.OpenWith[PooledProvider](ctx, spec.connector, connSpec, providerconn.TypedProviderFactory[PooledProvider](p.factory))
 	if err != nil {
 		return nil, err
 	}

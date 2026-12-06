@@ -2,12 +2,11 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
-	"backend/internal/crypto"
-	"backend/internal/megasecret"
-	"backend/internal/oauth"
+	"backend/internal/providerconn"
 	"backend/internal/queue"
 )
 
@@ -42,54 +41,27 @@ func (p *Processor) processTask(ctx context.Context, payload *queue.Payload, thr
 	processorLogf("[Worker %s] Thread %d -> Request: [%s] %s (%d bytes) [%s -> %s]\n",
 		p.workerID, threadID, strings.ToUpper(task.ResourceType), logPath, task.FileSize, mig.SourceProvider, mig.TargetProvider)
 
-	// Decrypt credentials
-	sourcePass, err := crypto.DecryptWithDomain(mig.SourcePasswordEncrypted, p.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(mig.SourceProvider)))
-	if err != nil {
-		return fmt.Errorf("failed to decrypt source password: %w", err)
-	}
-
-	targetPass, err := crypto.DecryptWithDomain(mig.TargetPasswordEncrypted, p.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(mig.TargetProvider)))
-	if err != nil {
-		return fmt.Errorf("failed to decrypt target password: %w", err)
-	}
-
 	// For OAuth providers: if the token is expired or within 2 minutes of expiry,
-	// refresh it now so this task does not hit a 401. The daemon already handles
-	// proactive rotation every 5 min, but tasks could be dequeued right as a token
-	// expires, so we have this last-resort inline refresh.
-	sourceProviderPass, err := p.tokenRefresher().EnsureFreshMigrationToken(ctx, mig, "source", sourcePass)
-	if err != nil {
+	// refresh it now so this task does not hit a 401 and the pool fingerprint
+	// reflects the rotated encrypted token.
+	if _, err := p.tokenRefresher().EnsureFreshMigrationToken(ctx, mig, "source", ""); err != nil {
 		return fmt.Errorf("failed to refresh source OAuth token: %w", err)
 	}
-
-	targetProviderPass, err := p.tokenRefresher().EnsureFreshMigrationToken(ctx, mig, "target", targetPass)
-	if err != nil {
+	if _, err := p.tokenRefresher().EnsureFreshMigrationToken(ctx, mig, "target", ""); err != nil {
 		return fmt.Errorf("failed to refresh target OAuth token: %w", err)
 	}
 
-	// Context carries request/local-user scope while decrypted MEGA session state
-	// is passed explicitly in providerPoolSpec for construction only.
-	sourceMegaSession, err := megasecret.DecodeProviderMegaSession(mig.SourceProvider, mig.SourceMegaSessionIDEncrypted, mig.SourceMegaMasterKeyEncrypted, p.secretKey)
-	if err != nil {
-		return fmt.Errorf("failed to decrypt source MEGA session: %w", err)
-	}
-	defer clear(sourceMegaSession.MasterKey)
-	targetMegaSession, err := megasecret.DecodeProviderMegaSession(mig.TargetProvider, mig.TargetMegaSessionIDEncrypted, mig.TargetMegaMasterKeyEncrypted, p.secretKey)
-	if err != nil {
-		return fmt.Errorf("failed to decrypt target MEGA session: %w", err)
-	}
-	defer clear(targetMegaSession.MasterKey)
+	conn := providerconn.New(p.secretKey, nil)
 	poolKey := migrationProviderPoolKey(mig.ID)
 	sourceClient, err := acquirePoolRole[inspectingTransferSource](pool, ctx, poolKey, "source", providerPoolSpec{
 		providerType: mig.SourceProvider, url: mig.SourceURL, username: mig.SourceUsername,
-		password: sourceProviderPass, passwordEncrypted: mig.SourcePasswordEncrypted,
-		megaSession:            sourceMegaSession,
+		passwordEncrypted:      mig.SourcePasswordEncrypted,
 		megaSessionIDEncrypted: mig.SourceMegaSessionIDEncrypted, megaMasterKeyEncrypted: mig.SourceMegaMasterKeyEncrypted,
-		threads: mig.Threads,
+		threads:   mig.Threads,
+		connector: conn,
 	})
-	clear(sourceMegaSession.MasterKey)
 	if err != nil {
-		return fmt.Errorf("failed to connect to source provider: %w", err)
+		return formatPoolConnectError("source", err)
 	}
 	// MEGA's remote tree permits duplicate same-name folders. Serialize the
 	// complete target operation before acquiring its client, so each client sees
@@ -98,15 +70,25 @@ func (p *Processor) processTask(ctx context.Context, payload *queue.Payload, thr
 	defer unlockMegaTarget()
 	targetClient, err := acquirePoolRole[migrationTarget](pool, ctx, poolKey, "target", providerPoolSpec{
 		providerType: mig.TargetProvider, url: mig.TargetURL, username: mig.TargetUsername,
-		password: targetProviderPass, passwordEncrypted: mig.TargetPasswordEncrypted,
-		megaSession:            targetMegaSession,
+		passwordEncrypted:      mig.TargetPasswordEncrypted,
 		megaSessionIDEncrypted: mig.TargetMegaSessionIDEncrypted, megaMasterKeyEncrypted: mig.TargetMegaMasterKeyEncrypted,
-		threads: mig.Threads,
+		threads:   mig.Threads,
+		connector: conn,
 	})
-	clear(targetMegaSession.MasterKey)
 	if err != nil {
-		return fmt.Errorf("failed to connect to target provider: %w", err)
+		return formatPoolConnectError("target", err)
 	}
 
 	return p.executeMigrationTransfer(ctx, cancel, mig, task, sourceClient, targetClient, migrationThrottler)
+}
+
+func formatPoolConnectError(role string, err error) error {
+	switch {
+	case errors.Is(err, providerconn.ErrDecryptCredential):
+		return fmt.Errorf("failed to decrypt %s password: %w", role, err)
+	case errors.Is(err, providerconn.ErrDecodeMegaSession):
+		return fmt.Errorf("failed to decrypt %s MEGA session: %w", role, err)
+	default:
+		return fmt.Errorf("failed to connect to %s provider: %w", role, err)
+	}
 }

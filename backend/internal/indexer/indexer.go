@@ -14,9 +14,9 @@ import (
 
 	"backend/internal/crypto"
 	"backend/internal/db"
-	"backend/internal/megasecret"
 	"backend/internal/oauth"
 	"backend/internal/observability"
+	"backend/internal/providerconn"
 	"backend/internal/queue"
 	"backend/internal/sanitize"
 	"backend/internal/storage"
@@ -189,46 +189,43 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	}()
 	ctx = storage.WithLocalUserScope(ctx, mig.UserID.String)
 
-	// Decrypt source credentials at the last moment. The temporary GCM plaintext
-	// buffer is cleared before DecryptWithDomain returns. Release this caller's
-	// string reference immediately after provider construction; providers retain
-	// only what they require for their own authenticated session.
-	sourcePass, err := crypto.DecryptWithDomain(mig.SourcePasswordEncrypted, idx.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(mig.SourceProvider)))
-	if err != nil {
-		logger.Error("indexing_source_credential_decrypt_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-		idx.failMigration(ctx, migID, discoveryGeneration, "Unable to decrypt source credentials.")
-		return
+	spec := providerconn.Spec{
+		Provider:               mig.SourceProvider,
+		URL:                    mig.SourceURL,
+		Username:               mig.SourceUsername,
+		PasswordEncrypted:      mig.SourcePasswordEncrypted,
+		MegaSessionIDEncrypted: mig.SourceMegaSessionIDEncrypted,
+		MegaMasterKeyEncrypted: mig.SourceMegaMasterKeyEncrypted,
 	}
-	defer crypto.ZeroString(&sourcePass)
-
 	// For OAuth providers (e.g. googlephotos) the access token may have expired
 	// by the time indexing runs (especially for scheduled migrations). Refresh it
 	// now so the provider can authenticate at index time. The refreshed token is
 	// persisted so the worker does not need to refresh again.
 	if mig.SourceRefreshTokenEncrypted.Valid && mig.SourceRefreshTokenEncrypted.String != "" {
-		sourcePass, err = idx.ensureFreshSourceToken(ctx, migID, mig, sourcePass)
-		if err != nil {
-			logger.Error("indexing_source_token_refresh_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-			idx.failMigration(ctx, migID, discoveryGeneration, "Unable to refresh source credentials.")
-			return
+		spec.RefreshOAuth = func(refreshCtx context.Context, currentAccess string) (string, error) {
+			return idx.ensureFreshSourceToken(refreshCtx, migID, mig, currentAccess)
 		}
 	}
-
-	sourceMegaSession, err := megasecret.DecodeProviderMegaSession(mig.SourceProvider, mig.SourceMegaSessionIDEncrypted, mig.SourceMegaMasterKeyEncrypted, idx.encryptionKey)
+	conn := providerconn.New(idx.encryptionKey, nil)
+	sourceClient, err := providerconn.OpenWith[IndexSource](ctx, conn, spec, providerconn.TypedProviderFactory[IndexSource](idx.sourceFactory))
 	if err != nil {
-		logger.Error("indexing_source_session_decrypt_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-		idx.failMigration(ctx, migID, discoveryGeneration, "Failed to decrypt source connection session.")
-		return
-	}
-	sourceClient, err := idx.newSource(ctx, mig.SourceProvider, mig.SourceURL, mig.SourceUsername, sourcePass, storage.WithProviderMegaSession(sourceMegaSession))
-	clear(sourceMegaSession.MasterKey)
-	crypto.ZeroString(&sourcePass)
-	if err != nil {
-		// Log the detailed (sanitized) error server-side for diagnostics, but do
-		// not persist/leak the raw Go error string to the client (Security ->
-		// Error messages). Surface a neutral, user-safe message instead.
-		logger.Error("indexing_source_provider_create_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-		idx.failMigration(ctx, migID, discoveryGeneration, "Failed to connect to the source. Please verify the source connection settings.")
+		switch {
+		case errors.Is(err, providerconn.ErrDecryptCredential):
+			logger.Error("indexing_source_credential_decrypt_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+			idx.failMigration(ctx, migID, discoveryGeneration, "Unable to decrypt source credentials.")
+		case errors.Is(err, providerconn.ErrRefreshOAuth):
+			logger.Error("indexing_source_token_refresh_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+			idx.failMigration(ctx, migID, discoveryGeneration, "Unable to refresh source credentials.")
+		case errors.Is(err, providerconn.ErrDecodeMegaSession):
+			logger.Error("indexing_source_session_decrypt_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+			idx.failMigration(ctx, migID, discoveryGeneration, "Failed to decrypt source connection session.")
+		default:
+			// Log the detailed (sanitized) error server-side for diagnostics, but do
+			// not persist/leak the raw Go error string to the client (Security ->
+			// Error messages). Surface a neutral, user-safe message instead.
+			logger.Error("indexing_source_provider_create_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+			idx.failMigration(ctx, migID, discoveryGeneration, "Failed to connect to the source. Please verify the source connection settings.")
+		}
 		return
 	}
 	defer sourceClient.Close()
@@ -612,10 +609,14 @@ func (idx *Indexer) refresher() *oauth.Refresher {
 }
 
 func (idx *Indexer) newSource(ctx context.Context, providerType, urlStr, username, password string, opts ...storage.ProviderOption) (IndexSource, error) {
-	if idx.sourceFactory != nil {
-		return idx.sourceFactory(ctx, providerType, urlStr, username, password, opts...)
-	}
-	return storage.NewProvider(ctx, providerType, urlStr, username, password, opts...)
+	conn := providerconn.New(idx.encryptionKey, nil)
+	return providerconn.OpenWith[IndexSource](ctx, conn, providerconn.Spec{
+		Provider:          providerType,
+		URL:               urlStr,
+		Username:          username,
+		PlaintextPassword: password,
+		Options:           opts,
+	}, providerconn.TypedProviderFactory[IndexSource](idx.sourceFactory))
 }
 
 const indexFolderListingWorkers = 4

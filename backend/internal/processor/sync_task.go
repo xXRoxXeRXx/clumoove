@@ -11,9 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"backend/internal/crypto"
-	"backend/internal/megasecret"
-	"backend/internal/oauth"
+	"backend/internal/providerconn"
 	"backend/internal/queue"
 	"backend/internal/sanitize"
 	"backend/internal/storage"
@@ -89,51 +87,28 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 	processorLogf("[Worker %s] Thread %d -> Request: [%s] %s (%d bytes) [%s -> %s]\n",
 		p.workerID, threadID, strings.ToUpper(action), task.FilePath, task.FileSize, job.SourceProvider, job.TargetProvider)
 
-	// Decrypt credentials
-	sourcePass, err := crypto.DecryptWithDomain(job.SourcePasswordEncrypted, p.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(job.SourceProvider)))
-	if err != nil {
-		return fmt.Errorf("failed to decrypt source password: %w", err)
-	}
-
-	targetPass, err := crypto.DecryptWithDomain(job.TargetPasswordEncrypted, p.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(job.TargetProvider)))
-	if err != nil {
-		return fmt.Errorf("failed to decrypt target password: %w", err)
-	}
-
-	sourceProviderPass, err := p.tokenRefresher().EnsureFreshSyncToken(ctx, job, "source", sourcePass)
-	if err != nil {
+	if _, err := p.tokenRefresher().EnsureFreshSyncToken(ctx, job, "source", ""); err != nil {
 		return fmt.Errorf("failed to refresh source OAuth token: %w", err)
 	}
-
-	targetProviderPass, err := p.tokenRefresher().EnsureFreshSyncToken(ctx, job, "target", targetPass)
-	if err != nil {
+	if _, err := p.tokenRefresher().EnsureFreshSyncToken(ctx, job, "target", ""); err != nil {
 		return fmt.Errorf("failed to refresh target OAuth token: %w", err)
 	}
 
-	sourceMegaSession, err := megasecret.DecodeProviderMegaSession(job.SourceProvider, job.SourceMegaSessionIDEncrypted, job.SourceMegaMasterKeyEncrypted, p.secretKey)
-	if err != nil {
-		return fmt.Errorf("failed to decrypt source MEGA session: %w", err)
-	}
-	defer clear(sourceMegaSession.MasterKey)
-	targetMegaSession, err := megasecret.DecodeProviderMegaSession(job.TargetProvider, job.TargetMegaSessionIDEncrypted, job.TargetMegaMasterKeyEncrypted, p.secretKey)
-	if err != nil {
-		return fmt.Errorf("failed to decrypt target MEGA session: %w", err)
-	}
-	defer clear(targetMegaSession.MasterKey)
+	conn := providerconn.New(p.secretKey, nil)
 	poolKey := syncProviderPoolKey(job.ID, task.PassGeneration)
 	sourceSpec := providerPoolSpec{
 		providerType: job.SourceProvider, url: job.SourceURL, username: job.SourceUsername,
-		password: sourceProviderPass, passwordEncrypted: job.SourcePasswordEncrypted,
-		megaSession:            sourceMegaSession,
+		passwordEncrypted:      job.SourcePasswordEncrypted,
 		megaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted, megaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted,
-		threads: job.Threads,
+		threads:   job.Threads,
+		connector: conn,
 	}
 	targetSpec := providerPoolSpec{
 		providerType: job.TargetProvider, url: job.TargetURL, username: job.TargetUsername,
-		password: targetProviderPass, passwordEncrypted: job.TargetPasswordEncrypted,
-		megaSession:            targetMegaSession,
+		passwordEncrypted:      job.TargetPasswordEncrypted,
 		megaSessionIDEncrypted: job.TargetMegaSessionIDEncrypted, megaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted,
-		threads: job.Threads,
+		threads:   job.Threads,
+		connector: conn,
 	}
 
 	// Handle directory creation tasks (action == "mkdir").
@@ -299,8 +274,6 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			return fmt.Errorf("failed to connect to target provider: %w", err)
 		}
 	}
-	clear(sourceMegaSession.MasterKey)
-	clear(targetMegaSession.MasterKey)
 	// Create directories if needed
 	if err := tgtClient.CreateParentDirectories(ctx, task.ResourceType, tgtPath); err != nil {
 		return fmt.Errorf("failed to create target directories: %w", err)

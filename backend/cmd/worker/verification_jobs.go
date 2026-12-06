@@ -4,10 +4,8 @@ import (
 	"context"
 	"sync/atomic"
 
-	"backend/internal/crypto"
 	"backend/internal/db"
-	"backend/internal/megasecret"
-	"backend/internal/oauth"
+	"backend/internal/providerconn"
 )
 
 func (v *checksumVerifier) verifyMigrationChecksums(ctx context.Context, migrationID string, guardAlreadyHeld bool) {
@@ -27,26 +25,18 @@ func (v *checksumVerifier) verifyMigrationChecksums(ctx context.Context, migrati
 	var leaseOwned atomic.Bool
 	leaseOwned.Store(true)
 
-	targetPass := ""
-	if mig.TargetPasswordEncrypted != "" {
-		dec, err := crypto.DecryptWithDomain(mig.TargetPasswordEncrypted, v.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(mig.TargetProvider)))
-		if err == nil {
-			targetPass = dec
-		}
+	targetSpec := &providerconn.Spec{
+		Provider:           mig.TargetProvider,
+		URL:                mig.TargetURL,
+		Username:           mig.TargetUsername,
+		PasswordEncrypted:  mig.TargetPasswordEncrypted,
+		IgnoreDecryptError: true,
+		RefreshOAuth: func(refreshCtx context.Context, currentAccess string) (string, error) {
+			return v.tokenRefresher().EnsureFreshMigrationToken(refreshCtx, mig, "target", currentAccess)
+		},
+		MegaSessionIDEncrypted: mig.TargetMegaSessionIDEncrypted,
+		MegaMasterKeyEncrypted: mig.TargetMegaMasterKeyEncrypted,
 	}
-	targetPass, err = v.tokenRefresher().EnsureFreshMigrationToken(ctx, mig, "target", targetPass)
-	if err != nil {
-		workerLogf("verifier", "[VERIFIER] Failed to refresh target OAuth token for migration %s: %v\n", migrationID, err)
-		_ = v.migrations.ReleaseMigrationVerificationLease(context.Background(), migrationID, generation)
-		return
-	}
-	targetMegaSession, err := megasecret.DecodeProviderMegaSession(mig.TargetProvider, mig.TargetMegaSessionIDEncrypted, mig.TargetMegaMasterKeyEncrypted, v.secretKey)
-	if err != nil {
-		workerLogf("verifier", "[VERIFIER] Failed to decode target MEGA session for migration %s: %v\n", migrationID, err)
-		_ = v.migrations.ReleaseMigrationVerificationLease(context.Background(), migrationID, generation)
-		return
-	}
-	defer clear(targetMegaSession.MasterKey)
 
 	cfg := verificationPassConfig{
 		GuardAlreadyHeld: guardAlreadyHeld,
@@ -57,8 +47,7 @@ func (v *checksumVerifier) verifyMigrationChecksums(ctx context.Context, migrati
 		TargetProvider:   mig.TargetProvider,
 		TargetURL:        mig.TargetURL,
 		TargetUsername:   mig.TargetUsername,
-		TargetPassword:   targetPass,
-		MegaSession:      targetMegaSession,
+		TargetSpec:       targetSpec,
 		TargetDir:        mig.TargetDir,
 		Threads:          mig.Threads,
 		GetTasks: func(ctx context.Context) ([]*db.Task, error) {
@@ -109,30 +98,18 @@ func (v *checksumVerifier) verifySyncJobChecksums(ctx context.Context, syncJobID
 	var leaseOwned atomic.Bool
 	leaseOwned.Store(true)
 
-	targetPass := ""
-	if job.TargetPasswordEncrypted != "" {
-		dec, err := crypto.DecryptWithDomain(job.TargetPasswordEncrypted, v.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(job.TargetProvider)))
-		if err == nil {
-			targetPass = dec
-		}
+	targetSpec := &providerconn.Spec{
+		Provider:           job.TargetProvider,
+		URL:                job.TargetURL,
+		Username:           job.TargetUsername,
+		PasswordEncrypted:  job.TargetPasswordEncrypted,
+		IgnoreDecryptError: true,
+		RefreshOAuth: func(refreshCtx context.Context, currentAccess string) (string, error) {
+			return v.tokenRefresher().EnsureFreshSyncToken(refreshCtx, job, "target", currentAccess)
+		},
+		MegaSessionIDEncrypted: job.TargetMegaSessionIDEncrypted,
+		MegaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted,
 	}
-	targetPass, err = v.tokenRefresher().EnsureFreshSyncToken(ctx, job, "target", targetPass)
-	if err != nil {
-		workerLogf("verifier", "[VERIFIER] Failed to refresh target OAuth token for sync job %s: %v\n", syncJobID, err)
-		if releaseErr := v.syncs.ReleaseSyncJobVerificationLease(context.Background(), syncJobID, verificationGeneration); releaseErr != nil {
-			workerLogf("verifier", "[VERIFIER] Cannot release verification lease for sync job %s: %v", syncJobID, releaseErr)
-		}
-		return
-	}
-	targetMegaSession, err := megasecret.DecodeProviderMegaSession(job.TargetProvider, job.TargetMegaSessionIDEncrypted, job.TargetMegaMasterKeyEncrypted, v.secretKey)
-	if err != nil {
-		workerLogf("verifier", "[VERIFIER] Failed to decode target MEGA session for sync job %s: %v\n", syncJobID, err)
-		if releaseErr := v.syncs.ReleaseSyncJobVerificationLease(context.Background(), syncJobID, verificationGeneration); releaseErr != nil {
-			workerLogf("verifier", "[VERIFIER] Cannot release verification lease for sync job %s: %v", syncJobID, releaseErr)
-		}
-		return
-	}
-	defer clear(targetMegaSession.MasterKey)
 
 	cfg := verificationPassConfig{
 		GuardAlreadyHeld: guardAlreadyHeld,
@@ -143,8 +120,7 @@ func (v *checksumVerifier) verifySyncJobChecksums(ctx context.Context, syncJobID
 		TargetProvider:   job.TargetProvider,
 		TargetURL:        job.TargetURL,
 		TargetUsername:   job.TargetUsername,
-		TargetPassword:   targetPass,
-		MegaSession:      targetMegaSession,
+		TargetSpec:       targetSpec,
 		TargetDir:        job.TargetDir,
 		GetTasks: func(ctx context.Context) ([]*db.Task, error) {
 			return v.syncs.GetUnverifiedCompletedSyncTasks(ctx, syncJobID, job.RunGeneration)

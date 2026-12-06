@@ -4,9 +4,8 @@ import (
 	"context"
 	"time"
 
-	"backend/internal/crypto"
 	"backend/internal/db"
-	"backend/internal/oauth"
+	"backend/internal/providerconn"
 	"backend/internal/storage"
 )
 
@@ -117,21 +116,23 @@ func examineRecoveryCandidate(lastExamined *string, probes, budget int, id strin
 }
 
 func (m *workerMaintenance) probeCandidateConnections(ctx context.Context, c db.ConnectionRecoveryCandidate) bool {
-	sPass, err := crypto.DecryptWithDomain(c.SourcePassword, m.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(c.SourceProvider)))
-	if err != nil {
-		return false
-	}
-	tPass, err := crypto.DecryptWithDomain(c.TargetPassword, m.secretKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(c.TargetProvider)))
-	if err != nil {
-		return false
-	}
-
 	userCtx := storage.WithLocalUserScope(ctx, c.UserID)
-	sClient, err := storage.NewProvider(userCtx, c.SourceProvider, c.SourceURL, c.SourceUsername, sPass)
+	conn := providerconn.New(m.secretKey, nil)
+	sClient, err := conn.Open(userCtx, providerconn.Spec{
+		Provider:          c.SourceProvider,
+		URL:               c.SourceURL,
+		Username:          c.SourceUsername,
+		PasswordEncrypted: c.SourcePassword,
+	})
 	if err != nil {
 		return false
 	}
-	tClient, err := storage.NewProvider(userCtx, c.TargetProvider, c.TargetURL, c.TargetUsername, tPass)
+	tClient, err := conn.Open(userCtx, providerconn.Spec{
+		Provider:          c.TargetProvider,
+		URL:               c.TargetURL,
+		Username:          c.TargetUsername,
+		PasswordEncrypted: c.TargetPassword,
+	})
 	if err != nil {
 		sClient.Close()
 		return false
