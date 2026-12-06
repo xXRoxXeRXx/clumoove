@@ -687,14 +687,9 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
 	if sanitized := sanitize.SanitizeFilename(path.Base(item.TargetPath), runTarget.TargetProvider); sanitized.Changed {
 		resolvedPath := path.Join(path.Dir(item.TargetPath), sanitized.SanitizedName)
-		if item.IsDir {
-			if err := c.store.SetRestoreDirectoryTargetPathContext(ctx, item.Lease(), item.RestoreRunID, item.SnapshotRelativePath, resolvedPath); err != nil {
-				return err
-			}
-		} else if err := c.store.SetRestoreItemTargetPathContext(ctx, item.Lease(), item.RestoreRunID, resolvedPath); err != nil {
+		if err := c.setItemTargetPath(ctx, item, resolvedPath); err != nil {
 			return err
 		}
-		item.TargetPath = resolvedPath
 	}
 	if err := c.reserveRestoreTargetPath(ctx, item, item.IsDir); err != nil {
 		return err
@@ -733,7 +728,7 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 					return err
 				}
 				if !exists {
-					reserved, reserveErr := c.moveRestoreTargetReservation(ctx, item, candidate, false)
+					reserved, reserveErr := c.moveRestoreTargetReservation(ctx, item, candidate)
 					if reserveErr != nil {
 						return reserveErr
 					}
@@ -926,15 +921,9 @@ func (c *Coordinator) reserveRestoreTargetPath(ctx context.Context, item *db.Res
 		}
 		if reserved {
 			if candidate != item.TargetPath {
-				if isDir {
-					err = c.store.SetRestoreDirectoryTargetPathContext(ctx, item.Lease(), item.RestoreRunID, item.SnapshotRelativePath, candidate)
-				} else {
-					err = c.store.SetRestoreItemTargetPathContext(ctx, item.Lease(), item.RestoreRunID, candidate)
-				}
-				if err != nil {
+				if err := c.setItemTargetPath(ctx, item, candidate); err != nil {
 					return err
 				}
-				item.TargetPath = candidate
 			}
 			return nil
 		}
@@ -947,21 +936,29 @@ func (c *Coordinator) reserveRestoreTargetPath(ctx context.Context, item *db.Res
 	return errors.New("restore target path reservations exhausted")
 }
 
-func (c *Coordinator) moveRestoreTargetReservation(ctx context.Context, item *db.RestoreItem, candidate string, isDir bool) (bool, error) {
+func (c *Coordinator) moveRestoreTargetReservation(ctx context.Context, item *db.RestoreItem, candidate string) (bool, error) {
 	reserved, err := c.store.MoveRestoreTargetReservationContext(ctx, item.RestoreRunID, item.ID, candidate)
 	if err != nil || !reserved {
 		return reserved, err
 	}
-	if isDir {
-		err = c.store.SetRestoreDirectoryTargetPathContext(ctx, item.Lease(), item.RestoreRunID, item.SnapshotRelativePath, candidate)
-	} else {
-		err = c.store.SetRestoreItemTargetPathContext(ctx, item.Lease(), item.RestoreRunID, candidate)
-	}
-	if err != nil {
+	if err := c.setItemTargetPath(ctx, item, candidate); err != nil {
 		return false, err
 	}
-	item.TargetPath = candidate
 	return true, nil
+}
+
+func (c *Coordinator) setItemTargetPath(ctx context.Context, item *db.RestoreItem, targetPath string) error {
+	var err error
+	if item.IsDir {
+		err = c.store.SetRestoreDirectoryTargetPathContext(ctx, item.Lease(), item.RestoreRunID, item.SnapshotRelativePath, targetPath)
+	} else {
+		err = c.store.SetRestoreItemTargetPathContext(ctx, item.Lease(), item.RestoreRunID, targetPath)
+	}
+	if err != nil {
+		return err
+	}
+	item.TargetPath = targetPath
+	return nil
 }
 
 // promoteRestoreUpload never deletes an existing target until the staged file
@@ -1026,7 +1023,7 @@ func (c *Coordinator) restoreDirectory(ctx context.Context, target directoryRest
 					return err
 				}
 				if !candidateExists {
-					reserved, reserveErr := c.moveRestoreTargetReservation(ctx, item, candidate, true)
+					reserved, reserveErr := c.moveRestoreTargetReservation(ctx, item, candidate)
 					if reserveErr != nil {
 						return reserveErr
 					}
