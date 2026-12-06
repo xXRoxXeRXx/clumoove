@@ -33,88 +33,24 @@ func (s *syncFakeSource) InspectResource(context.Context, string, string) (stora
 	return storage.CloudResource{LastModified: s.modified}, nil
 }
 
-// syncFakeTarget is an in-memory provider that records the order of uploads,
-// promotions and metadata calls so the sync transfer sequence can be asserted.
-type syncFakeTarget struct {
-	atomicRename bool
-	verifyMode   storage.VerificationMode
-	files        map[string][]byte
-	uploads      []string
-	renames      []string
-	storeShort   bool
-	uploadOpts   []storage.UploadOptions
-	metadata     metadataRecorder
-}
-
-func newSyncFakeTarget(atomic bool) *syncFakeTarget {
-	return &syncFakeTarget{
-		atomicRename: atomic,
-		verifyMode:   storage.VerificationSizeOnly,
-		files:        make(map[string][]byte),
+func newSyncFakeTarget(atomic bool) *typedMemoryTransferProvider {
+	return &typedMemoryTransferProvider{
+		memoryTransferProvider: memoryTransferProvider{
+			fakeProvider: fakeProvider{atomicRename: atomic},
+			verifyMode:   storage.VerificationSizeOnly,
+			files:        make(map[string][]byte),
+		},
 	}
 }
 
-func (t *syncFakeTarget) CreateParentDirectories(context.Context, string, string) error { return nil }
-func (t *syncFakeTarget) SupportsAtomicRename() bool                                    { return t.atomicRename }
-func (t *syncFakeTarget) VerificationMode() storage.VerificationMode                    { return t.verifyMode }
-func (t *syncFakeTarget) GetFileHash(context.Context, string, string) (string, error) {
-	return "", storage.ErrChecksumNotAvailable
+// syncMetaTarget adds the optional MetadataApplier capability to the shared fake.
+type syncMetaTarget struct {
+	*typedMemoryTransferProvider
+	metadataRecorder
 }
 
-func (t *syncFakeTarget) StreamUpload(_ context.Context, _, filePath string, stream io.Reader, _ int64) error {
-	data, err := io.ReadAll(stream)
-	if err != nil {
-		return err
-	}
-	if t.storeShort && len(data) > 0 {
-		data = data[:len(data)-1]
-	}
-	t.uploads = append(t.uploads, filePath)
-	t.files[filePath] = data
-	return nil
-}
-
-func (t *syncFakeTarget) StreamUploadChunked(ctx context.Context, kind, filePath string, stream io.Reader, size int64, _ chan<- int64) error {
-	return t.StreamUpload(ctx, kind, filePath, stream, size)
-}
-
-// StreamUploadWithOptions makes the fake a storage.TransferUploader, which is
-// how real providers receive the source checksum and modification time.
-func (t *syncFakeTarget) StreamUploadWithOptions(ctx context.Context, kind, filePath string, stream io.Reader, size int64, opts storage.UploadOptions) (storage.UploadResult, error) {
-	t.uploadOpts = append(t.uploadOpts, opts)
-	return storage.UploadResult{}, t.StreamUpload(ctx, kind, filePath, stream, size)
-}
-
-func (t *syncFakeTarget) StreamUploadChunkedWithOptions(ctx context.Context, kind, filePath string, stream io.Reader, size int64, _ chan<- int64, opts storage.UploadOptions) (storage.UploadResult, error) {
-	return t.StreamUploadWithOptions(ctx, kind, filePath, stream, size, opts)
-}
-
-func (t *syncFakeTarget) FileExists(_ context.Context, _, filePath string) (bool, int64, error) {
-	data, ok := t.files[filePath]
-	return ok, int64(len(data)), nil
-}
-
-func (t *syncFakeTarget) DeleteFile(_ context.Context, _, filePath string) error {
-	delete(t.files, filePath)
-	return nil
-}
-
-func (t *syncFakeTarget) RenameFile(_ context.Context, _, oldPath, newPath string) error {
-	data, ok := t.files[oldPath]
-	if !ok {
-		return fmt.Errorf("rename source %q missing", oldPath)
-	}
-	t.renames = append(t.renames, oldPath+"->"+newPath)
-	delete(t.files, oldPath)
-	t.files[newPath] = data
-	return nil
-}
-
-// syncMetaTarget adds the optional MetadataApplier capability.
-type syncMetaTarget struct{ *syncFakeTarget }
-
-func (t syncMetaTarget) ApplyMetadata(ctx context.Context, _, filePath string, meta storage.FileMetadata) error {
-	return t.metadata.record(ctx, t.files, filePath, meta)
+func (t *syncMetaTarget) ApplyMetadata(ctx context.Context, _, filePath string, meta storage.FileMetadata) error {
+	return t.record(ctx, t.files, filePath, meta)
 }
 
 func newSyncTestTask(size int) *db.Task {
@@ -328,15 +264,14 @@ func TestExecuteSyncTransferAppliesSourceModifiedTimeToFinalPath(t *testing.T) {
 	data := []byte("mtime")
 	modified := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
 	task := newSyncTestTask(len(data))
-	base := newSyncFakeTarget(true)
-	target := syncMetaTarget{base}
+	target := &syncMetaTarget{typedMemoryTransferProvider: newSyncFakeTarget(true)}
 	if err := runSyncTestTransfer(t, task, &syncFakeSource{data: data, modified: modified}, target, "nextcloud", "nextcloud"); err != nil {
 		t.Fatalf("executeSyncTransfer() error = %v", err)
 	}
-	if len(base.metadata.calls) != 1 {
-		t.Fatalf("ApplyMetadata calls = %d, want 1", len(base.metadata.calls))
+	if len(target.calls) != 1 {
+		t.Fatalf("ApplyMetadata calls = %d, want 1", len(target.calls))
 	}
-	call := base.metadata.calls[0]
+	call := target.calls[0]
 	if call.path != "/dst/docs/a.txt" || !call.finalPresent || !call.meta.ModifiedTime.Equal(modified) {
 		t.Fatalf("ApplyMetadata call = %+v, want the final promoted path with the source mtime", call)
 	}
@@ -345,12 +280,12 @@ func TestExecuteSyncTransferAppliesSourceModifiedTimeToFinalPath(t *testing.T) {
 func TestExecuteSyncTransferSkipsMetadataWithoutSourceModifiedTime(t *testing.T) {
 	data := []byte("no mtime")
 	task := newSyncTestTask(len(data))
-	base := newSyncFakeTarget(true)
-	if err := runSyncTestTransfer(t, task, &syncFakeSource{data: data}, syncMetaTarget{base}, "nextcloud", "nextcloud"); err != nil {
+	target := &syncMetaTarget{typedMemoryTransferProvider: newSyncFakeTarget(true)}
+	if err := runSyncTestTransfer(t, task, &syncFakeSource{data: data}, target, "nextcloud", "nextcloud"); err != nil {
 		t.Fatalf("executeSyncTransfer() error = %v", err)
 	}
-	if len(base.metadata.calls) != 0 {
-		t.Fatalf("ApplyMetadata calls = %d, want 0", len(base.metadata.calls))
+	if len(target.calls) != 0 {
+		t.Fatalf("ApplyMetadata calls = %d, want 0", len(target.calls))
 	}
 }
 
@@ -369,9 +304,11 @@ func TestExecuteSyncTransferMetadataFailurePolicy(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			task := newSyncTestTask(len(data))
-			base := newSyncFakeTarget(true)
-			base.metadata.err = c.metaErr
-			err := runSyncTestTransfer(t, task, &syncFakeSource{data: data, modified: modified}, syncMetaTarget{base}, "nextcloud", "nextcloud")
+			target := &syncMetaTarget{
+				typedMemoryTransferProvider: newSyncFakeTarget(true),
+				metadataRecorder:            metadataRecorder{err: c.metaErr},
+			}
+			err := runSyncTestTransfer(t, task, &syncFakeSource{data: data, modified: modified}, target, "nextcloud", "nextcloud")
 			if c.wantErr {
 				if !errors.Is(err, storage.ErrAuth) {
 					t.Fatalf("error = %v, want ErrAuth", err)

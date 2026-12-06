@@ -18,8 +18,27 @@ import (
 
 type memoryTransferProvider struct {
 	fakeProvider
-	download []byte
-	files    map[string][]byte
+	download   []byte
+	files      map[string][]byte
+	uploads    []string
+	renames    []string
+	storeShort bool
+	verifyMode storage.VerificationMode
+}
+
+func (p *memoryTransferProvider) CreateParentDirectories(context.Context, string, string) error {
+	return nil
+}
+
+func (p *memoryTransferProvider) VerificationMode() storage.VerificationMode {
+	if p.verifyMode == "" {
+		return storage.VerificationSizeOnly
+	}
+	return p.verifyMode
+}
+
+func (p *memoryTransferProvider) GetFileHash(context.Context, string, string) (string, error) {
+	return "", storage.ErrChecksumNotAvailable
 }
 
 func (p *memoryTransferProvider) StreamDownload(_ context.Context, _, _ string) (io.ReadCloser, error) {
@@ -28,10 +47,15 @@ func (p *memoryTransferProvider) StreamDownload(_ context.Context, _, _ string) 
 
 func (p *memoryTransferProvider) StreamUpload(_ context.Context, _, filePath string, stream io.Reader, _ int64) error {
 	data, err := io.ReadAll(stream)
-	if err == nil {
-		p.files[filePath] = data
+	if err != nil {
+		return err
 	}
-	return err
+	if p.storeShort && len(data) > 0 {
+		data = data[:len(data)-1]
+	}
+	p.uploads = append(p.uploads, filePath)
+	p.files[filePath] = data
+	return nil
 }
 
 func (p *memoryTransferProvider) StreamUploadChunked(ctx context.Context, kind, filePath string, stream io.Reader, size int64, _ chan<- int64) error {
@@ -41,6 +65,38 @@ func (p *memoryTransferProvider) StreamUploadChunked(ctx context.Context, kind, 
 func (p *memoryTransferProvider) FileExists(_ context.Context, _, filePath string) (bool, int64, error) {
 	data, ok := p.files[filePath]
 	return ok, int64(len(data)), nil
+}
+
+func (p *memoryTransferProvider) DeleteFile(_ context.Context, _, filePath string) error {
+	delete(p.files, filePath)
+	return nil
+}
+
+func (p *memoryTransferProvider) RenameFile(_ context.Context, _, oldPath, newPath string) error {
+	data, ok := p.files[oldPath]
+	if !ok {
+		return fmt.Errorf("rename source %q missing", oldPath)
+	}
+	p.renames = append(p.renames, oldPath+"->"+newPath)
+	delete(p.files, oldPath)
+	p.files[newPath] = data
+	return nil
+}
+
+// typedMemoryTransferProvider adds storage.TransferUploader on top of
+// memoryTransferProvider, recording UploadOptions for typed upload assertions.
+type typedMemoryTransferProvider struct {
+	memoryTransferProvider
+	uploadOpts []storage.UploadOptions
+}
+
+func (p *typedMemoryTransferProvider) StreamUploadWithOptions(ctx context.Context, kind, filePath string, stream io.Reader, size int64, opts storage.UploadOptions) (storage.UploadResult, error) {
+	p.uploadOpts = append(p.uploadOpts, opts)
+	return storage.UploadResult{}, p.StreamUpload(ctx, kind, filePath, stream, size)
+}
+
+func (p *typedMemoryTransferProvider) StreamUploadChunkedWithOptions(ctx context.Context, kind, filePath string, stream io.Reader, size int64, _ chan<- int64, opts storage.UploadOptions) (storage.UploadResult, error) {
+	return p.StreamUploadWithOptions(ctx, kind, filePath, stream, size, opts)
 }
 
 func TestRunTransferCoreStreamsHashesAndVerifiesPromotedPath(t *testing.T) {
