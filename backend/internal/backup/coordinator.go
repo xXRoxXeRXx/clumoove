@@ -186,6 +186,8 @@ type Coordinator struct {
 	providerFactory   ProviderFactoryFunc
 	preferMaintenance bool
 	oauthLocker       oauth.TokenLocker
+	oauthCredentials  *oauth.CredentialSource
+	oauthRefresher    *oauth.Refresher
 }
 
 // backupRunLogger supplies the stable correlation fields used by every
@@ -259,8 +261,15 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		packWriterSlots: make(chan struct{}, cfg.MaxPackWriters),
 		packReaderSlots: cfg.PackReaders,
 		workerID:        workerID,
-		providerFactory: cfg.ProviderFactory,
-		oauthLocker:     cfg.OAuthLocker,
+		providerFactory:  cfg.ProviderFactory,
+		oauthLocker:      cfg.OAuthLocker,
+		oauthCredentials: cfg.OAuthCredentials,
+		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
+			Credentials:   cfg.OAuthCredentials,
+			Rotations:     cfg.Rotations,
+			Locker:        cfg.OAuthLocker,
+			EncryptionKey: cfg.EncryptionKey,
+		}),
 	}, nil
 }
 
@@ -1178,49 +1187,43 @@ func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJ
 	defer crypto.ZeroString(&refresh)
 
 	res, err := c.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:       job.UserID,
-		Provider:     provider,
-		RefreshToken: refresh,
-		Label:        "backup job " + job.ID + " " + role,
-		Refresh: func(refreshCtx context.Context, prov, tok string) (*oauth.TokenResponse, error) {
-			token, rerr := oauth.RefreshToken(refreshCtx, prov, tok)
-			if rerr != nil {
-				return nil, fmt.Errorf("refresh backup OAuth token: %w", rerr)
-			}
-			return token, nil
-		},
-		OnLocked: func(lockCtx context.Context, target string) (string, bool, string, error) {
+		UserID:          job.UserID,
+		Provider:        provider,
+		RefreshToken:    refresh,
+		Label:           "backup job " + job.ID + " " + role,
+		Sink:            c.store.BackupJobTokenSink(job.ID, role),
+		ExpectedRefresh: expectedRefreshEnc,
+		OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
 			latestJob, lerr := c.store.GetBackupJobForOwnerContext(lockCtx, job.ID, job.UserID)
 			if lerr != nil || latestJob == nil {
-				return "", false, "", nil
+				return oauth.LockedState{}, nil
 			}
 			*job = *latestJob
 			if expiresAt.Valid && time.Now().Before(expiresAt.Time.Add(-2*time.Minute)) {
-				return *accessEncrypted, true, "", nil
+				return oauth.LockedState{Adopt: true, AdoptedAccess: *accessEncrypted}, nil
 			}
 			if refreshEncrypted.Valid && refreshEncrypted.String != "" && refreshEncrypted.String != expectedRefreshEnc {
 				expectedRefreshEnc = refreshEncrypted.String
 				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, c.encryptionKey, crypto.DomainOAuthRefreshToken)
 				if decErr != nil {
-					return "", false, "", fmt.Errorf("decrypt backup OAuth refresh token: %w", decErr)
+					return oauth.LockedState{}, fmt.Errorf("decrypt backup OAuth refresh token: %w", decErr)
 				}
 				if updatedPlain != "" && updatedPlain != target {
 					refresh = updatedPlain
-					return "", false, updatedPlain, nil
+					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
 				}
+				return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
 			}
-			return "", false, "", nil
-		},
-		Sink:            c.store.BackupJobTokenSink(job.ID, role),
-		ExpectedRefresh: func() string { return expectedRefreshEnc },
-		OnPersisted: func(tokens db.EncryptedOAuthTokens) {
-			*accessEncrypted = tokens.Access
-			*refreshEncrypted = tokens.NullRefresh()
-			*expiresAt = tokens.NullExpiresAt()
+			return oauth.LockedState{}, nil
 		},
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("refresh backup OAuth token: %w", err)
+	}
+	if res.Persisted != nil {
+		*accessEncrypted = res.Persisted.Access
+		*refreshEncrypted = res.Persisted.NullRefresh()
+		*expiresAt = res.Persisted.NullExpiresAt()
 	}
 	if res.Adopted {
 		*accessEncrypted = res.AdoptedAccess
@@ -1228,9 +1231,17 @@ func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJ
 	return nil
 }
 
-// refresher binds the coordinator's shared rotation infrastructure.
+// refresher returns the coordinator's shared OAuth refresher.
 func (c *Coordinator) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{Rotations: c.rotations, Locker: c.oauthLocker, EncryptionKey: c.encryptionKey})
+	if c.oauthRefresher != nil {
+		return c.oauthRefresher
+	}
+	return oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   c.oauthCredentials,
+		Rotations:     c.rotations,
+		Locker:        c.oauthLocker,
+		EncryptionKey: c.encryptionKey,
+	})
 }
 
 func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, source fileBackupSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, bool, error) {

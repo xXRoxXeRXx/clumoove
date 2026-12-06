@@ -59,8 +59,9 @@ type APIServer struct {
 	providerFactory profileProviderFactory
 	// authStateLookup is nil in production, where AuthMiddleware queries PostgreSQL.
 	// Tests may inject an in-memory lookup to exercise route access contracts.
-	authStateLookup auth.AuthStateLookup
-	oauthRotations  sharedRotationCache
+	authStateLookup  auth.AuthStateLookup
+	oauthCredentials *oauth.CredentialSource
+	oauthRotations   sharedRotationCache
 }
 
 // Rate-limit and quota configuration for the public / sensitive endpoints.
@@ -152,10 +153,10 @@ func main() {
 	defer database.Close()
 	slog.Info("database_connected", slog.String("component", "database"))
 
-	// 1b. Install the administrator-managed OAuth credential loader. Credentials
+	// 1b. Construct the administrator-managed OAuth credential source. Credentials
 	// live in instance_oauth_providers and are decrypted only when a token is
 	// requested; the cache holds ciphertext only.
-	oauth.Configure(oauth.NewDBLoader(database), encryptionKey)
+	oauthCreds := oauth.NewCredentialSource(oauth.NewDBLoader(database), encryptionKey)
 
 	// 2. Initialize Redis Queue
 	q, err := queue.NewQueue(redisURL, redisPassword)
@@ -184,13 +185,14 @@ func main() {
 	rotationsStore := db.NewOAuthRotationStore(database)
 
 	idx, err := indexer.NewIndexer(indexer.Config{
-		Migrations:    migrationsStore,
-		TaskNotifier:  tasksStore,
-		AuditLog:      auditStore,
-		Rotations:     rotationsStore,
-		Queue:         q,
-		EncryptionKey: encryptionKey,
-		Timeout:       indexingTimeout,
+		Migrations:       migrationsStore,
+		TaskNotifier:     tasksStore,
+		AuditLog:         auditStore,
+		Rotations:        rotationsStore,
+		Queue:            q,
+		EncryptionKey:    encryptionKey,
+		OAuthCredentials: oauthCreds,
+		Timeout:          indexingTimeout,
 	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "indexer"), observability.Error(err), slog.String("error_kind", "configuration"))
@@ -198,13 +200,14 @@ func main() {
 	}
 
 	syncEng := appSync.NewEngine(appSync.Config{
-		Syncs:         syncsStore,
-		Tasks:         tasksStore,
-		AuditLog:      auditStore,
-		Rotations:     rotationsStore,
-		PassLocker:    appSync.NewSQLPassLocker(database),
-		Queue:         q,
-		EncryptionKey: encryptionKey,
+		Syncs:            syncsStore,
+		Tasks:            tasksStore,
+		AuditLog:         auditStore,
+		Rotations:        rotationsStore,
+		PassLocker:       appSync.NewSQLPassLocker(database),
+		Queue:            q,
+		EncryptionKey:    encryptionKey,
+		OAuthCredentials: oauthCreds,
 	})
 	go syncEng.SubscribeToCancelEvents(ctx)
 	server, err := newAPIGateway(gatewayConfig{
@@ -218,6 +221,7 @@ func main() {
 		RateLimiter:       &distributedRateLimiter{client: q.RedisClient()},
 		DummyPasswordHash: dummyPasswordHash,
 		TrustedProxy:      trustedProxy,
+		OAuthCredentials:  oauthCreds,
 	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "api"), slog.String("error_kind", "configuration"), slog.String("reason", err.Error()))

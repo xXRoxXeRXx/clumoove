@@ -19,7 +19,7 @@ import (
 
 const testEncryptionKey = "0123456789abcdef0123456789abcdef"
 
-func configureOAuthTestCredentials(t *testing.T, providers ...string) {
+func newTestCredentialSource(t *testing.T, httpClient *http.Client, configs map[string]ProviderConfig, providers ...string) *CredentialSource {
 	t.Helper()
 	enc, err := crypto.EncryptWithDomain("client-secret", testEncryptionKey, crypto.DomainOAuthClientSecret)
 	if err != nil {
@@ -29,13 +29,15 @@ func configureOAuthTestCredentials(t *testing.T, providers ...string) {
 	for _, provider := range providers {
 		credentials[provider] = Credentials{ClientID: "client-id", ClientSecretEnc: enc}
 	}
-	Configure(func() (map[string]Credentials, error) { return credentials, nil }, testEncryptionKey)
-	t.Cleanup(Invalidate)
+	loader := func() (map[string]Credentials, error) { return credentials, nil }
+	if httpClient == nil && configs == nil {
+		return NewCredentialSource(loader, testEncryptionKey)
+	}
+	return newCredentialSourceWithClient(loader, testEncryptionKey, httpClient, configs)
 }
 
 func TestOneDriveOAuthFlow(t *testing.T) {
-	configureOAuthTestCredentials(t, "onedrive")
-
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/me" {
 			if r.Header.Get("Authorization") != "Bearer access-token" {
@@ -55,16 +57,16 @@ func TestOneDriveOAuthFlow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := newOAuthClient(server.Client(), map[string]ProviderConfig{
+	client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{
 		"onedrive": {
 			AuthURL:     server.URL + "/authorize",
 			TokenURL:    server.URL + "/token",
 			UserInfoURL: server.URL + "/me",
 			Scopes:      []string{"openid", "profile", "offline_access", "User.Read", "Files.ReadWrite.All"},
 		},
-	})
+	}, "onedrive")
 
-	authURL, err := client.getAuthURL("onedrive", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	authURL, err := client.GetAuthURL("onedrive", "https://clumoove.example/api/oauth/callback", "csrf-state")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,37 +79,37 @@ func TestOneDriveOAuthFlow(t *testing.T) {
 		t.Fatalf("unexpected OneDrive authorization URL: %s", authURL)
 	}
 
-	token, err := client.exchangeCode(context.Background(), "onedrive", "code", "https://clumoove.example/api/oauth/callback")
+	token, err := client.ExchangeCode(context.Background(), "onedrive", "code", "https://clumoove.example/api/oauth/callback")
 	if err != nil || token.RefreshToken != "refresh-token" {
-		t.Fatalf("exchangeCode = %#v, %v", token, err)
+		t.Fatalf("ExchangeCode = %#v, %v", token, err)
 	}
-	refreshed, err := client.refreshToken(context.Background(), "onedrive", "refresh-token")
+	refreshed, err := client.RefreshToken(context.Background(), "onedrive", "refresh-token")
 	if err != nil || refreshed.RefreshToken != "rotated-refresh" {
-		t.Fatalf("refreshToken = %#v, %v", refreshed, err)
+		t.Fatalf("RefreshToken = %#v, %v", refreshed, err)
 	}
-	user, err := client.getUserInfo(context.Background(), "onedrive", "access-token")
+	user, err := client.GetUserInfo(context.Background(), "onedrive", "access-token")
 	if err != nil || user != "Ada Example" {
-		t.Fatalf("getUserInfo = %q, %v", user, err)
+		t.Fatalf("GetUserInfo = %q, %v", user, err)
 	}
 }
 
 func TestExchangeCodeDoesNotExposeProviderDescription(t *testing.T) {
-	configureOAuthTestCredentials(t, "google")
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"client_secret=leak-me"}`)
 	}))
 	defer server.Close()
 
-	client := newOAuthClient(server.Client(), map[string]ProviderConfig{"google": {TokenURL: server.URL}})
-	_, err := client.exchangeCode(context.Background(), "google", "code", "https://clumoove.example/callback")
+	client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{"google": {TokenURL: server.URL}}, "google")
+	_, err := client.ExchangeCode(context.Background(), "google", "code", "https://clumoove.example/callback")
 	if err == nil || err.Error() != "token exchange failed with status: 400" {
-		t.Fatalf("exchangeCode error = %v, want redacted status error", err)
+		t.Fatalf("ExchangeCode error = %v, want redacted status error", err)
 	}
 }
 
 func TestRefreshTokenClassifiesAndPreserves(t *testing.T) {
-	configureOAuthTestCredentials(t, "google")
+	t.Parallel()
 	tests := []struct {
 		name      string
 		status    int
@@ -124,22 +126,23 @@ func TestRefreshTokenClassifiesAndPreserves(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.response)
 			}))
 			defer server.Close()
-			client := newOAuthClient(server.Client(), map[string]ProviderConfig{"google": {TokenURL: server.URL}})
+			client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{"google": {TokenURL: server.URL}}, "google")
 
-			token, err := client.refreshToken(context.Background(), "google", "original-refresh")
+			token, err := client.RefreshToken(context.Background(), "google", "original-refresh")
 			if tc.status == http.StatusOK {
 				if err != nil || token.RefreshToken != tc.wantToken {
-					t.Fatalf("refreshToken = %#v, %v", token, err)
+					t.Fatalf("RefreshToken = %#v, %v", token, err)
 				}
 				return
 			}
 			if err == nil || errors.Is(err, ErrRefreshTokenInvalid) != tc.invalid {
-				t.Fatalf("refreshToken error = %v, invalid = %v, want %v", err, errors.Is(err, ErrRefreshTokenInvalid), tc.invalid)
+				t.Fatalf("RefreshToken error = %v, invalid = %v, want %v", err, errors.Is(err, ErrRefreshTokenInvalid), tc.invalid)
 			}
 			if strings.Contains(err.Error(), "leak-me") {
 				t.Fatalf("refresh error leaked provider description: %v", err)
@@ -152,6 +155,7 @@ func TestRefreshTokenClassifiesAndPreserves(t *testing.T) {
 }
 
 func TestGetUserInfoProviders(t *testing.T) {
+	t.Parallel()
 	var requestIssues []error
 	var requestIssuesMu sync.Mutex
 	recordIssue := func(format string, args ...any) {
@@ -186,7 +190,7 @@ func TestGetUserInfoProviders(t *testing.T) {
 		}
 	}))
 
-	client := newOAuthClient(server.Client(), map[string]ProviderConfig{
+	client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{
 		"dropbox":  {UserInfoURL: server.URL + "/dropbox"},
 		"google":   {UserInfoURL: server.URL + "/google"},
 		"hidrive":  {UserInfoURL: server.URL + "/hidrive"},
@@ -200,9 +204,9 @@ func TestGetUserInfoProviders(t *testing.T) {
 		"onedrive": "Ada OneDrive",
 		"box":      "Ada Box",
 	} {
-		got, err := client.getUserInfo(context.Background(), provider, "access-token")
+		got, err := client.GetUserInfo(context.Background(), provider, "access-token")
 		if err != nil || got != want {
-			t.Errorf("getUserInfo(%q) = %q, %v; want %q", provider, got, err, want)
+			t.Errorf("GetUserInfo(%q) = %q, %v; want %q", provider, got, err, want)
 		}
 	}
 	server.Close()
@@ -214,6 +218,7 @@ func TestGetUserInfoProviders(t *testing.T) {
 }
 
 func TestDecodeOAuthResponseLimit(t *testing.T) {
+	t.Parallel()
 	var response TokenResponse
 	err := decodeOAuthResponse(strings.NewReader(`{"access_token":"`+strings.Repeat("x", int(maxOAuthResponseBodyBytes))+`"}`), &response)
 	if err == nil {
@@ -222,6 +227,7 @@ func TestDecodeOAuthResponseLimit(t *testing.T) {
 }
 
 func TestIsProvider(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []string{"dropbox", "google", "onedrive", "hidrive", "box"} {
 		if !IsProvider(provider) {
 			t.Errorf("IsProvider(%q) = false, want true", provider)
@@ -233,8 +239,7 @@ func TestIsProvider(t *testing.T) {
 }
 
 func TestBoxOAuthFlow(t *testing.T) {
-	configureOAuthTestCredentials(t, "box")
-
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/2.0/users/me" {
 			if r.Header.Get("Authorization") != "Bearer box-access" {
@@ -260,7 +265,8 @@ func TestBoxOAuthFlow(t *testing.T) {
 	defer server.Close()
 
 	// Verify production Box providerConfig endpoints and omitted scopes.
-	prodAuthURL, err := GetAuthURL("box", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	prodClient := newTestCredentialSource(t, nil, nil, "box")
+	prodAuthURL, err := prodClient.GetAuthURL("box", "https://clumoove.example/api/oauth/callback", "csrf-state")
 	if err != nil {
 		t.Fatalf("GetAuthURL(box): %v", err)
 	}
@@ -275,29 +281,30 @@ func TestBoxOAuthFlow(t *testing.T) {
 		t.Fatalf("Box auth URL unexpectedly sent scope %q", pu.Query().Get("scope"))
 	}
 
-	client := newOAuthClient(server.Client(), map[string]ProviderConfig{
+	client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{
 		"box": {
 			AuthURL:     server.URL + "/api/oauth2/authorize",
 			TokenURL:    server.URL + "/oauth2/token",
 			UserInfoURL: server.URL + "/2.0/users/me",
 		},
-	})
+	}, "box")
 
-	token, err := client.exchangeCode(context.Background(), "box", "auth-code", "https://clumoove.example/api/oauth/callback")
+	token, err := client.ExchangeCode(context.Background(), "box", "auth-code", "https://clumoove.example/api/oauth/callback")
 	if err != nil || token.AccessToken != "box-access" || token.RefreshToken != "box-refresh-1" {
-		t.Fatalf("exchangeCode(box) = %#v, %v", token, err)
+		t.Fatalf("ExchangeCode(box) = %#v, %v", token, err)
 	}
-	refreshed, err := client.refreshToken(context.Background(), "box", "box-refresh-1")
+	refreshed, err := client.RefreshToken(context.Background(), "box", "box-refresh-1")
 	if err != nil || refreshed.AccessToken != "box-access-2" || refreshed.RefreshToken != "box-refresh-2" {
-		t.Fatalf("refreshToken(box) = %#v, %v", refreshed, err)
+		t.Fatalf("RefreshToken(box) = %#v, %v", refreshed, err)
 	}
-	user, err := client.getUserInfo(context.Background(), "box", "box-access")
+	user, err := client.GetUserInfo(context.Background(), "box", "box-access")
 	if err != nil || user != "ada@box.example" {
-		t.Fatalf("getUserInfo(box) fallback = %q, %v; want ada@box.example", user, err)
+		t.Fatalf("GetUserInfo(box) fallback = %q, %v; want ada@box.example", user, err)
 	}
 }
 
 func TestOAuthUserAgent(t *testing.T) {
+	t.Parallel()
 	var capturedUA string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedUA = r.Header.Get("User-Agent")
@@ -306,7 +313,7 @@ func TestOAuthUserAgent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := newOAuthClient(server.Client(), map[string]ProviderConfig{
+	client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{
 		"test": {TokenURL: server.URL},
 	})
 
@@ -327,9 +334,10 @@ func TestOAuthUserAgent(t *testing.T) {
 }
 
 func TestDropboxAuthURLOfflineAccess(t *testing.T) {
-	configureOAuthTestCredentials(t, "dropbox", "google")
+	t.Parallel()
+	creds := newTestCredentialSource(t, nil, nil, "dropbox", "google")
 
-	dropboxURL, err := GetAuthURL("dropbox", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	dropboxURL, err := creds.GetAuthURL("dropbox", "https://clumoove.example/api/oauth/callback", "csrf-state")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +362,7 @@ func TestDropboxAuthURLOfflineAccess(t *testing.T) {
 		t.Errorf("Dropbox redirect_uri = %q, want %q", got, "https://clumoove.example/api/oauth/callback")
 	}
 
-	googleURL, err := GetAuthURL("google", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	googleURL, err := creds.GetAuthURL("google", "https://clumoove.example/api/oauth/callback", "csrf-state")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,4 +378,3 @@ func TestDropboxAuthURLOfflineAccess(t *testing.T) {
 		t.Errorf("Google access_type = %q, want %q", got, "offline")
 	}
 }
-

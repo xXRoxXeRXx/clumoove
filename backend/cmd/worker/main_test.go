@@ -115,7 +115,7 @@ func TestWorkerConfigProcessorConfigCarriesExplicitSettings(t *testing.T) {
 		t.Fatalf("loadWorkerConfig() error = %v", err)
 	}
 	slots := make(chan struct{}, config.maxThreads)
-	refresher := &oauth.JobTokenRefresher{}
+	refresher := &oauth.Refresher{}
 	got := config.processorConfig("worker-1", slots, refresher)
 	if got.WorkerID != "worker-1" || got.SecretKey != "encryption-secret" || got.MaxThreads != 7 ||
 		got.NotifyDSN != "postgres://db.example/clumoove?sslmode=require" ||

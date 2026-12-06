@@ -17,6 +17,9 @@ type Common struct {
 	WorkerID string
 	// OAuthLocker is the distributed OAuth refresh lock backend. It is required.
 	OAuthLocker oauth.TokenLocker
+	// OAuthCredentials supplies OAuth client IDs, secrets, and token refresh
+	// HTTP calls for OAuth-backed storage providers.
+	OAuthCredentials *oauth.CredentialSource
 }
 
 // Resolve validates the settings and returns the effective worker ID: the

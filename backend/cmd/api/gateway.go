@@ -11,6 +11,7 @@ import (
 	"backend/internal/config"
 	"backend/internal/db"
 	"backend/internal/indexer"
+	"backend/internal/oauth"
 	"backend/internal/queue"
 	appSync "backend/internal/sync"
 )
@@ -42,6 +43,7 @@ type gatewayConfig struct {
 	DummyPasswordHash string
 	TrustedProxy      bool
 	AuthStateLookup   auth.AuthStateLookup
+	OAuthCredentials  *oauth.CredentialSource
 }
 
 func validateGatewayConfig(cfg gatewayConfig) error {
@@ -77,17 +79,23 @@ func newAPIGateway(cfg gatewayConfig) (*APIServer, error) {
 		rl = &distributedRateLimiter{client: cfg.Queue.RedisClient()}
 	}
 
+	oauthCreds := cfg.OAuthCredentials
+	if oauthCreds == nil && cfg.DB != nil {
+		oauthCreds = oauth.NewCredentialSource(oauth.NewDBLoader(cfg.DB), cfg.EncryptionKey)
+	}
+
 	idx := cfg.Indexer
 	if idx == nil && cfg.DB != nil {
 		var err error
 		if idx, err = indexer.NewIndexer(indexer.Config{
-			Migrations:    db.NewMigrationStore(cfg.DB),
-			TaskNotifier:  db.NewTaskStore(cfg.DB),
-			AuditLog:      db.NewAuditStore(cfg.DB),
-			Rotations:     db.NewOAuthRotationStore(cfg.DB),
-			Queue:         cfg.Queue,
-			EncryptionKey: cfg.EncryptionKey,
-			Timeout:       config.DefaultIndexingTimeout,
+			Migrations:       db.NewMigrationStore(cfg.DB),
+			TaskNotifier:     db.NewTaskStore(cfg.DB),
+			AuditLog:         db.NewAuditStore(cfg.DB),
+			Rotations:        db.NewOAuthRotationStore(cfg.DB),
+			Queue:            cfg.Queue,
+			EncryptionKey:    cfg.EncryptionKey,
+			OAuthCredentials: oauthCreds,
+			Timeout:          config.DefaultIndexingTimeout,
 		}); err != nil {
 			return nil, err
 		}
@@ -107,6 +115,7 @@ func newAPIGateway(cfg gatewayConfig) (*APIServer, error) {
 		streams:           newDefaultUserStreamPool(),
 		trustedProxy:      cfg.TrustedProxy,
 		authStateLookup:   cfg.AuthStateLookup,
+		oauthCredentials:  oauthCreds,
 	}, nil
 }
 
@@ -294,13 +303,14 @@ func wrapRouteAccess(
 func (server *APIServer) backgroundDaemons() []backgroundDaemon {
 	return []backgroundDaemon{
 		&oauthRotationDaemon{
-			db:            server.db,
-			migrations:    migrationStoreFor(server.db),
-			syncs:         syncStoreFor(server.db),
-			restores:      restoreStoreFor(server.db),
-			queue:         server.queue,
-			encryptionKey: server.encryptionKey,
-			cache:         server.oauthRotations.get(),
+			db:               server.db,
+			migrations:       migrationStoreFor(server.db),
+			syncs:            syncStoreFor(server.db),
+			restores:         restoreStoreFor(server.db),
+			queue:            server.queue,
+			encryptionKey:    server.encryptionKey,
+			cache:            server.oauthRotations.get(),
+			oauthCredentials: server.oauthCredentials,
 		},
 		&migrationGarbageCollector{
 			store:        migrationStoreFor(server.db),

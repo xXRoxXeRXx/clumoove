@@ -45,8 +45,9 @@ type ownedProfileAccess struct {
 	providerFactory profileProviderFactory
 	refreshOAuth    func(context.Context, string, string) (*oauth.TokenResponse, error)
 	now             func() time.Time
-	oauthRotations  *oauth.RotationCache
-	oauthLocker     oauth.TokenLocker
+	oauthRotations   *oauth.RotationCache
+	oauthLocker      oauth.TokenLocker
+	oauthCredentials *oauth.CredentialSource
 }
 
 // sharedRotationCache lazily creates the single OAuth rotation cache that
@@ -118,7 +119,9 @@ func (s *APIServer) profiles() *ownedProfileAccess {
 	if s.queue != nil {
 		locker = s.queue
 	}
-	return newOwnedProfileAccess(s.db, s.encryptionKey, s.providerFactory, locker, s.oauthRotations.get())
+	access := newOwnedProfileAccess(s.db, s.encryptionKey, s.providerFactory, locker, s.oauthRotations.get())
+	access.oauthCredentials = s.oauthCredentials
+	return access
 }
 
 func (a *ownedProfileAccess) currentTime() time.Time {
@@ -132,7 +135,7 @@ func (a *ownedProfileAccess) refreshToken(ctx context.Context, provider, refresh
 	if a != nil && a.refreshOAuth != nil {
 		return a.refreshOAuth(ctx, provider, refreshToken)
 	}
-	return oauth.RefreshToken(ctx, provider, refreshToken)
+	return a.oauthCredentials.RefreshToken(ctx, provider, refreshToken)
 }
 
 func (a *ownedProfileAccess) VerifyOwned(ctx context.Context, userID, profileID string) error {
@@ -528,7 +531,15 @@ func (a *ownedProfileAccess) encryptCreds(creds profileCreds) (persistedProfileC
 
 // refresher binds the profile access's shared rotation infrastructure.
 func (a *ownedProfileAccess) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{DB: a.db, Cache: a.oauthRotations, Locker: a.oauthLocker, EncryptionKey: a.encryptionKey, Now: a.currentTime})
+	return oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   a.oauthCredentials,
+		DB:            a.db,
+		Cache:         a.oauthRotations,
+		Locker:        a.oauthLocker,
+		EncryptionKey: a.encryptionKey,
+		Now:           a.currentTime,
+		Refresh:       a.refreshOAuth,
+	})
 }
 
 func (a *ownedProfileAccess) openProvider(ctx context.Context, spec providerconn.Spec) (profileProvider, error) {
@@ -709,50 +720,52 @@ func (a *ownedProfileAccess) resolveAndRefreshOAuth(
 
 	var isProfileToken bool
 	result, err := a.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:       userID,
-		Provider:     creds.Provider,
-		RefreshToken: creds.RefreshToken,
-		Label:        "connection profile " + profile.ID,
-		Refresh:      a.refreshToken,
-		ExtraAliases: func() []string {
-			aliases := []string{initialRefresh, suppliedRefresh}
-			if isProfileToken {
-				aliases = append(aliases, storedRefresh)
-			}
-			return aliases
-		},
-		OnLocked: func(ctx context.Context, target string) (string, bool, string, error) {
+		UserID:          userID,
+		Provider:        creds.Provider,
+		RefreshToken:    creds.RefreshToken,
+		Label:           "connection profile " + profile.ID,
+		Sink:            a.profileStore().TokenSink(profile.ID),
+		ExpectedRefresh: profile.RefreshTokenEncrypted,
+		ExtraAliases:    []string{initialRefresh, suppliedRefresh},
+		OnLocked: func(ctx context.Context, target string) (oauth.LockedState, error) {
 			creds.RefreshToken = target
 			rowChanged, reloadErr := a.reloadProfileOAuthState(ctx, profile, suppliedRefresh, rowRefreshEnc, &creds, &storedRefresh, secretFailurePolicy)
 			if reloadErr != nil {
-				return "", false, "", reloadErr
+				return oauth.LockedState{}, reloadErr
 			}
 			if rowChanged {
 				rowRefreshEnc = profile.RefreshTokenEncrypted
 				if suppliedRefresh == "" && storedRefresh != "" && storedRefresh != target {
 					// Another writer updated the profile's stored refresh token while we waited.
 					// Release target's lock and re-acquire on the newer token before inspecting/refreshing.
-					return "", false, storedRefresh, nil
+					return oauth.LockedState{
+						UpdatedRefreshToken: storedRefresh,
+						ExpectedRefresh:     profile.RefreshTokenEncrypted,
+					}, nil
 				}
 			}
 			now := a.currentTime()
 			if refreshPolicy != refreshOAuthAlways && !profileOAuthAccessNeedsRefresh(profile, creds.Password, now) {
-				return "", true, "", nil
+				return oauth.LockedState{Adopt: true}, nil
 			}
 			isProfileToken = suppliedRefresh == "" || (storedRefresh != "" && (subtle.ConstantTimeCompare([]byte(suppliedRefresh), []byte(storedRefresh)) == 1 || subtle.ConstantTimeCompare([]byte(target), []byte(storedRefresh)) == 1))
-			return "", false, "", nil
-		},
-		Sink:            a.profileStore().TokenSink(profile.ID),
-		ExpectedRefresh: func() string { return profile.RefreshTokenEncrypted },
-		SkipPersist:     func() bool { return !isProfileToken },
-		OnPersisted: func(tokens db.EncryptedOAuthTokens) {
-			profile.PasswordEncrypted = tokens.Access
-			profile.RefreshTokenEncrypted = tokens.Refresh
-			profile.TokenExpiresAt = tokens.NullExpiresAt()
+			state := oauth.LockedState{
+				ExpectedRefresh: profile.RefreshTokenEncrypted,
+				SkipPersist:     !isProfileToken,
+			}
+			if isProfileToken {
+				state.ExtraAliases = []string{storedRefresh}
+			}
+			return state, nil
 		},
 	})
 	if err != nil {
 		return creds, err
+	}
+	if result.Persisted != nil {
+		profile.PasswordEncrypted = result.Persisted.Access
+		profile.RefreshTokenEncrypted = result.Persisted.Refresh
+		profile.TokenExpiresAt = result.Persisted.NullExpiresAt()
 	}
 	if result.Adopted {
 		return creds, nil

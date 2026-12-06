@@ -971,7 +971,7 @@ func TestProcessorSharesConfiguredTokenRefresherAndReusesDefaultInstance(t *test
 		t.Fatal("expected NewProcessor() to require non-nil ProviderSlots with positive capacity")
 	}
 
-	shared := oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{SecretKey: "secret"})
+	shared := oauth.NewRefresher(oauth.RefresherConfig{EncryptionKey: "secret"})
 	proc, err := NewProcessor(Config{
 		WorkerID:       "worker-1",
 		SecretKey:      "secret",

@@ -120,7 +120,7 @@ func (api *adminAPI) handleAdminPutOAuth(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	oauth.Invalidate()
+	api.oauthCredentials.Invalidate()
 	api.writeAudit(r, db.AuditSettingUpdated, "instance-oauth-"+provider, actor, map[string]interface{}{})
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
@@ -142,7 +142,7 @@ func (api *adminAPI) handleAdminDeleteOAuth(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	oauth.Invalidate()
+	api.oauthCredentials.Invalidate()
 	api.writeAudit(r, db.AuditSettingUpdated, "instance-oauth-"+provider, actor, map[string]interface{}{"action": "delete"})
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }

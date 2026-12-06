@@ -30,8 +30,9 @@ type oauthRotationDaemon struct {
 	syncs         db.SyncStore
 	restores      db.RestoreStore
 	queue         *queue.Queue
-	encryptionKey string
-	cache         *oauth.RotationCache
+	encryptionKey    string
+	cache            *oauth.RotationCache
+	oauthCredentials *oauth.CredentialSource
 }
 
 func (d *oauthRotationDaemon) Name() string { return "oauth_rotation" }
@@ -236,7 +237,13 @@ type expiringOAuthJobSpec struct {
 // refresher binds the daemon's shared rotation infrastructure. The queue is the
 // distributed token locker when present.
 func (d *oauthRotationDaemon) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{DB: d.db, Cache: d.cache, Locker: d.queue, EncryptionKey: d.encryptionKey})
+	return oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   d.oauthCredentials,
+		DB:            d.db,
+		Cache:         d.cache,
+		Locker:        d.queue,
+		EncryptionKey: d.encryptionKey,
+	})
 }
 
 func (d *oauthRotationDaemon) rotateExpiringOAuthJob(ctx context.Context, logger *slog.Logger, spec expiringOAuthJobSpec) {
@@ -264,36 +271,35 @@ func (d *oauthRotationDaemon) rotateExpiringOAuthJob(ctx context.Context, logger
 	}
 	defer crypto.ZeroString(&refreshToken)
 
-	var rotatedExpiresAt time.Time
 	res, err := d.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:       userID,
-		Provider:     spec.provider,
-		RefreshToken: refreshToken,
-		Label:        spec.jobType + " " + spec.role,
-		OnLocked: func(lockCtx context.Context, target string) (string, bool, string, error) {
+		UserID:          userID,
+		Provider:        spec.provider,
+		RefreshToken:    refreshToken,
+		Label:           spec.jobType + " " + spec.role,
+		Sink:            spec.sink,
+		ExpectedRefresh: currentRefreshEnc,
+		OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
 			_, latestRefreshEnc, latestExpiresAt, latestActive, _, lerr := spec.loadSnapshot(lockCtx)
 			if lerr != nil {
-				return "", false, "", nil
+				return oauth.LockedState{}, nil
 			}
 			if !latestActive || latestRefreshEnc == "" || shouldSkipOAuthTokenRotation(latestExpiresAt, time.Now()) {
-				return "", true, "", nil
+				return oauth.LockedState{Adopt: true}, nil
 			}
 			if latestRefreshEnc != currentRefreshEnc {
 				currentRefreshEnc = latestRefreshEnc
 				updatedPlain, decErr := crypto.DecryptWithDomain(currentRefreshEnc, d.encryptionKey, crypto.DomainOAuthRefreshToken)
 				if decErr != nil {
-					return "", false, "", decErr
+					return oauth.LockedState{}, decErr
 				}
 				if updatedPlain != "" && updatedPlain != target {
 					refreshToken = updatedPlain
-					return "", false, updatedPlain, nil
+					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: currentRefreshEnc}, nil
 				}
+				return oauth.LockedState{ExpectedRefresh: currentRefreshEnc}, nil
 			}
-			return "", false, "", nil
+			return oauth.LockedState{}, nil
 		},
-		Sink:            spec.sink,
-		ExpectedRefresh: func() string { return currentRefreshEnc },
-		OnPersisted:     func(tokens db.EncryptedOAuthTokens) { rotatedExpiresAt = tokens.ExpiresAt },
 		AdoptSuperseded: func(persistCtx context.Context) (string, bool) {
 			logger.InfoContext(persistCtx, "oauth_rotation_update_conflict", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role))
 			return "", true
@@ -320,6 +326,10 @@ func (d *oauthRotationDaemon) rotateExpiringOAuthJob(ctx context.Context, logger
 	}
 	if res.Adopted {
 		return
+	}
+	var rotatedExpiresAt time.Time
+	if res.Persisted != nil {
+		rotatedExpiresAt = res.Persisted.ExpiresAt
 	}
 	logger.InfoContext(ctx, "oauth_rotation_completed", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role), slog.String("provider", spec.provider), slog.Time("expires_at", rotatedExpiresAt))
 }

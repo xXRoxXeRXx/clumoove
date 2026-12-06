@@ -40,11 +40,6 @@ type openedSyncEndpoint[T any] struct {
 	closeFn  func()
 }
 
-type syncOAuthProviderRefreshError struct{ err error }
-
-func (e syncOAuthProviderRefreshError) Error() string { return e.err.Error() }
-func (e syncOAuthProviderRefreshError) Unwrap() error { return e.err }
-
 func (e *openedSyncEndpoint[T]) Close() {
 	if e != nil && e.closeFn != nil {
 		e.closeFn()
@@ -53,7 +48,13 @@ func (e *openedSyncEndpoint[T]) Close() {
 
 // refresher binds the API's shared rotation infrastructure.
 func (api *syncAPI) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{DB: api.db, Cache: api.oauthRotations, Locker: api.oauthLocker, EncryptionKey: api.encryptionKey})
+	return oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   api.oauthCredentials,
+		DB:            api.db,
+		Cache:         api.oauthRotations,
+		Locker:        api.oauthLocker,
+		EncryptionKey: api.encryptionKey,
+	})
 }
 
 func openSyncJobEndpoint[T any](api *syncAPI, ctx context.Context, id, userID, role string, job *db.SyncJob) (*openedSyncEndpoint[T], error) {
@@ -107,21 +108,16 @@ func openSyncJobEndpoint[T any](api *syncAPI, ctx context.Context, id, userID, r
 		if refreshToken != "" {
 			refresher := api.refresher()
 			res, rerr := refresher.Refresh(ctx, oauth.OwnerRefresh{
-				UserID:       userID,
-				Provider:     creds.provider,
-				RefreshToken: refreshToken,
-				Label:        "sync job " + id + " " + role,
-				Refresh: func(refreshCtx context.Context, prov, tok string) (*oauth.TokenResponse, error) {
-					token, rerr := oauth.RefreshToken(refreshCtx, prov, tok)
-					if rerr != nil {
-						return nil, syncOAuthProviderRefreshError{err: rerr}
-					}
-					return token, nil
-				},
-				OnLocked: func(lockCtx context.Context, target string) (string, bool, string, error) {
+				UserID:          userID,
+				Provider:        creds.provider,
+				RefreshToken:    refreshToken,
+				Label:           "sync job " + id + " " + role,
+				Sink:            api.syncs.SyncJobTokenSink(id, role),
+				ExpectedRefresh: expectedRefreshEnc,
+				OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
 					latestJob, lerr := api.syncs.GetSyncJobContext(lockCtx, id)
 					if lerr != nil {
-						return "", false, "", nil
+						return oauth.LockedState{}, nil
 					}
 					latestPassEnc := latestJob.SourcePasswordEncrypted
 					latestRefreshEnc := latestJob.SourceRefreshTokenEncrypted.String
@@ -133,24 +129,23 @@ func openSyncJobEndpoint[T any](api *syncAPI, ctx context.Context, id, userID, r
 					}
 					if latestExpiresAt.Valid && time.Now().Before(latestExpiresAt.Time.Add(-2*time.Minute)) && latestPassEnc != "" {
 						if plain, derr := crypto.DecryptWithDomain(latestPassEnc, api.encryptionKey, crypto.DomainOAuthAccessToken); derr == nil {
-							return plain, true, "", nil
+							return oauth.LockedState{Adopt: true, AdoptedAccess: plain}, nil
 						}
 					}
 					if latestRefreshEnc != "" && latestRefreshEnc != expectedRefreshEnc {
 						expectedRefreshEnc = latestRefreshEnc
 						updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, api.encryptionKey, crypto.DomainOAuthRefreshToken)
 						if decErr != nil {
-							return "", false, "", decErr
+							return oauth.LockedState{}, decErr
 						}
 						if updatedPlain != "" && updatedPlain != target {
 							refreshToken = updatedPlain
-							return "", false, updatedPlain, nil
+							return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
 						}
+						return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
 					}
-					return "", false, "", nil
+					return oauth.LockedState{}, nil
 				},
-				Sink:            api.syncs.SyncJobTokenSink(id, role),
-				ExpectedRefresh: func() string { return expectedRefreshEnc },
 				AdoptSuperseded: refresher.AdoptDecryptedWinner(func(persistCtx context.Context) (string, error) {
 					latestJob, lerr := api.syncs.GetSyncJobContext(persistCtx, id)
 					if lerr != nil {
@@ -168,12 +163,9 @@ func openSyncJobEndpoint[T any](api *syncAPI, ctx context.Context, id, userID, r
 				} else if res.Token != nil {
 					creds.password = res.Token.AccessToken
 				}
-			} else {
-				var providerErr syncOAuthProviderRefreshError
-				if !errors.As(rerr, &providerErr) {
-					creds.clear()
-					return nil, rerr
-				}
+			} else if !errors.Is(rerr, oauth.ErrProviderRefresh) {
+				creds.clear()
+				return nil, rerr
 			}
 		}
 	}

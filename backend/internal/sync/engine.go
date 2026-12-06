@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"backend/internal/db"
+	"backend/internal/oauth"
 	"backend/internal/providerconn"
 	"backend/internal/queue"
 	"backend/internal/sanitize"
@@ -106,28 +107,31 @@ func (l sqlPassLocker) LockPass(ctx context.Context, syncJobID string) (func(), 
 
 // Config is the explicit dependency configuration of a sync Engine.
 type Config struct {
-	Syncs           SyncStore
-	Tasks           TaskStore
-	AuditLog        AuditStore
-	Rotations       db.OAuthRotationStore
-	PassLocker      PassLocker
-	Queue           *queue.Queue
-	EncryptionKey   string
-	ProviderFactory ProviderFactoryFunc
+	Syncs            SyncStore
+	Tasks            TaskStore
+	AuditLog         AuditStore
+	Rotations        db.OAuthRotationStore
+	PassLocker       PassLocker
+	Queue            *queue.Queue
+	EncryptionKey    string
+	OAuthCredentials *oauth.CredentialSource
+	ProviderFactory  ProviderFactoryFunc
 }
 
 type Engine struct {
-	syncs           SyncStore
-	tasks           TaskStore
-	auditLog        AuditStore
-	rotations       db.OAuthRotationStore
-	passLocker      PassLocker
-	queue           *queue.Queue
-	encryptionKey   string
-	passStore       passStore
-	passRunner      passRunner
-	passSignals     passSignals
-	providerFactory ProviderFactoryFunc
+	syncs            SyncStore
+	tasks            TaskStore
+	auditLog         AuditStore
+	rotations        db.OAuthRotationStore
+	passLocker       PassLocker
+	queue            *queue.Queue
+	encryptionKey    string
+	oauthCredentials *oauth.CredentialSource
+	oauthRefresher   *oauth.Refresher
+	passStore        passStore
+	passRunner       passRunner
+	passSignals      passSignals
+	providerFactory  ProviderFactoryFunc
 
 	// cancelMu guards the activePassCancels map which tracks in-progress
 	// sync-pass goroutines. Entries are added just before the goroutine body
@@ -148,8 +152,15 @@ func NewEngine(cfg Config) *Engine {
 		auditLog:          cfg.AuditLog,
 		rotations:         cfg.Rotations,
 		passLocker:        cfg.PassLocker,
-		queue:             cfg.Queue,
-		encryptionKey:     cfg.EncryptionKey,
+		queue:            cfg.Queue,
+		encryptionKey:    cfg.EncryptionKey,
+		oauthCredentials: cfg.OAuthCredentials,
+		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
+			Credentials:   cfg.OAuthCredentials,
+			Rotations:     cfg.Rotations,
+			Locker:        cfg.Queue,
+			EncryptionKey: cfg.EncryptionKey,
+		}),
 		providerFactory:   cfg.ProviderFactory,
 		activePassCancels: make(map[string]activePassCancel),
 	}

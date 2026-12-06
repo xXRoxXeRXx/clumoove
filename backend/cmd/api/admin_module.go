@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"backend/internal/db"
+	"backend/internal/oauth"
 )
 
 // adminDependencies contains only the infrastructure required by the
@@ -19,9 +20,10 @@ type adminDependencies struct {
 	syncs          db.SyncStore
 	users          db.UserStore
 	settings       db.SettingsStore
-	audit          db.AuditStore
-	oauthProviders db.OAuthProviderStore
-	encryptionKey  string
+	audit            db.AuditStore
+	oauthProviders   db.OAuthProviderStore
+	oauthCredentials *oauth.CredentialSource
+	encryptionKey    string
 	cancelSyncJob  func(context.Context, string) error
 	getRedirectURI func(*http.Request) string
 	requestEnv
@@ -70,9 +72,10 @@ func (s *APIServer) administration() *adminAPI {
 		syncs:          syncStoreFor(s.db),
 		users:          userStoreFor(s.db),
 		settings:       settingsStoreFor(s.db),
-		audit:          s.audit,
-		oauthProviders: oauthProviderStoreFor(s.db),
-		encryptionKey:  s.encryptionKey,
+		audit:            s.audit,
+		oauthProviders:   oauthProviderStoreFor(s.db),
+		oauthCredentials: s.oauthCredentials,
+		encryptionKey:    s.encryptionKey,
 		cancelSyncJob: func(ctx context.Context, syncJobID string) error {
 			return s.syncPass.Cancel(ctx, syncJobID)
 		},

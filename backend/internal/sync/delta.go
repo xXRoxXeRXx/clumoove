@@ -1076,10 +1076,17 @@ func shouldRefreshToken(expiry sql.NullTime) bool {
 	return expiry.Valid && !time.Now().Before(expiry.Time.Add(-2*time.Minute))
 }
 
-// refresher binds the engine's shared rotation infrastructure. The queue is the
-// distributed token locker when present.
+// refresher returns the engine's shared OAuth refresher.
 func (e *Engine) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{Rotations: e.rotations, Locker: e.queue, EncryptionKey: e.encryptionKey})
+	if e.oauthRefresher != nil {
+		return e.oauthRefresher
+	}
+	return oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   e.oauthCredentials,
+		Rotations:     e.rotations,
+		Locker:        e.queue,
+		EncryptionKey: e.encryptionKey,
+	})
 }
 
 // ensureFreshToken refreshes OAuth credentials for a sync job if they are expired or near expiry.
@@ -1107,17 +1114,12 @@ func (e *Engine) ensureFreshToken(ctx context.Context, syncJobID string, job *db
 	var emptyRefresh bool
 	refresher := e.refresher()
 	res, err := refresher.Refresh(ctx, oauth.OwnerRefresh{
-		UserID:       job.UserID,
-		Provider:     provider,
-		RefreshToken: refreshToken,
-		Label:        "sync job " + syncJobID + " " + role,
-		Refresh: func(refreshCtx context.Context, prov, tok string) (*oauth.TokenResponse, error) {
-			tokenResp, rerr := oauth.RefreshToken(refreshCtx, prov, tok)
-			if rerr != nil {
-				return nil, fmt.Errorf("oauth refresh failed for %s (%s): %w", role, prov, rerr)
-			}
-			return tokenResp, nil
-		},
+		UserID:          job.UserID,
+		Provider:        provider,
+		RefreshToken:    refreshToken,
+		Label:           "sync job " + syncJobID + " " + role,
+		Sink:            e.syncs.SyncJobTokenSink(syncJobID, role),
+		ExpectedRefresh: expectedRefreshEnc,
 		OnWait: func(context.Context) (string, bool) {
 			if latestJob, lerr := e.syncs.GetSyncJob(syncJobID); lerr == nil {
 				latestExpiry, _, _, latestAccessEnc := tokenSet(latestJob)
@@ -1129,37 +1131,36 @@ func (e *Engine) ensureFreshToken(ctx context.Context, syncJobID string, job *db
 			}
 			return "", false
 		},
-		OnLocked: func(_ context.Context, target string) (string, bool, string, error) {
+		OnLocked: func(_ context.Context, target string) (oauth.LockedState, error) {
 			latestJob, lerr := e.syncs.GetSyncJob(syncJobID)
 			if lerr != nil {
-				return "", false, "", nil
+				return oauth.LockedState{}, nil
 			}
 			latestExpiry, _, latestRefreshEnc, latestAccessEnc := tokenSet(latestJob)
 			if latestAccess, derr := crypto.DecryptWithDomain(latestAccessEnc, e.encryptionKey, crypto.DomainOAuthAccessToken); derr == nil {
 				currentToken = latestAccess
 			}
 			if !shouldRefreshToken(latestExpiry) {
-				return currentToken, true, "", nil
+				return oauth.LockedState{Adopt: true, AdoptedAccess: currentToken}, nil
 			}
 			if latestRefreshEnc == "" {
 				emptyRefresh = true
-				return currentToken, true, "", nil
+				return oauth.LockedState{Adopt: true, AdoptedAccess: currentToken}, nil
 			}
 			if latestRefreshEnc != expectedRefreshEnc {
 				expectedRefreshEnc = latestRefreshEnc
 				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, e.encryptionKey, crypto.DomainOAuthRefreshToken)
 				if decErr != nil {
-					return "", false, "", fmt.Errorf("failed to decrypt refresh token: %w", decErr)
+					return oauth.LockedState{}, fmt.Errorf("failed to decrypt refresh token: %w", decErr)
 				}
 				if updatedPlain != "" && updatedPlain != target {
 					refreshToken = updatedPlain
-					return "", false, updatedPlain, nil
+					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
 				}
+				return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
 			}
-			return "", false, "", nil
+			return oauth.LockedState{}, nil
 		},
-		Sink:            e.syncs.SyncJobTokenSink(syncJobID, role),
-		ExpectedRefresh: func() string { return expectedRefreshEnc },
 		AdoptSuperseded: refresher.AdoptDecryptedWinner(func(persistCtx context.Context) (string, error) {
 			slog.Info("sync OAuth token update conflicted; adopting stored winner", "sync_job_id", syncJobID, "role", role)
 			latestJob, lerr := e.syncs.GetSyncJobContext(persistCtx, syncJobID)
@@ -1171,7 +1172,7 @@ func (e *Engine) ensureFreshToken(ctx context.Context, syncJobID string, job *db
 		}),
 	})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("oauth refresh failed for %s (%s): %w", role, provider, err)
 	}
 	if emptyRefresh {
 		return currentToken, nil

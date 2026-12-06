@@ -9,7 +9,6 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/db"
-	"backend/internal/oauth"
 )
 
 func (api *adminAPI) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +32,7 @@ func (api *adminAPI) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"registrations_enabled": val,
 		"needs_setup":           needsSetup,
 		"local_storage_enabled": os.Getenv("LOCAL_STORAGE_ROOT") != "",
-		"oauth_providers":       oauth.ConfiguredProviders(),
+		"oauth_providers":       api.oauthCredentials.ConfiguredProviders(),
 	})
 }
 

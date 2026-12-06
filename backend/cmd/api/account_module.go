@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"backend/internal/db"
+	"backend/internal/oauth"
 )
 
 // accountDependencies contains only the infrastructure required by the
@@ -16,6 +17,7 @@ type accountDependencies struct {
 	users             db.UserStore
 	tokens            db.AuthTokenStore
 	settings          db.SettingsStore
+	oauthCredentials  *oauth.CredentialSource
 	encryptionKey     string
 	jwtSecret         string
 	rateLimiter       rateLimiter
@@ -133,6 +135,7 @@ func (s *APIServer) accounts() *accountAPI {
 		users:             userStoreFor(s.db),
 		tokens:            authTokenStoreFor(s.db),
 		settings:          settingsStoreFor(s.db),
+		oauthCredentials:  s.oauthCredentials,
 		encryptionKey:     s.encryptionKey,
 		jwtSecret:         s.jwtSecret,
 		rateLimiter:       s.rateLimiter,

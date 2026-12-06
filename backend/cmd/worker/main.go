@@ -92,7 +92,7 @@ func intSetting(getenv func(string) string, name string, def, min, max int) (int
 
 // processorConfig is the explicit execution configuration handed to the
 // processor; the database DSN doubles as the pg_notify LISTEN connection.
-func (c workerConfig) processorConfig(workerID string, providerSlots chan struct{}, tokenRefresher *oauth.JobTokenRefresher) processor.Config {
+func (c workerConfig) processorConfig(workerID string, providerSlots chan struct{}, tokenRefresher *oauth.Refresher) processor.Config {
 	return processor.Config{
 		WorkerID:       workerID,
 		SecretKey:      c.encryptionKey,
@@ -160,11 +160,11 @@ func main() {
 	defer database.Close()
 	slog.Info("database_connected", slog.String("component", "database"))
 
-	// 1b. Install the administrator-managed OAuth credential loader so any inline
-	// token refresh (Finding 9) has a populated credential cache instead of
-	// failing silently. The cache holds ciphertext only and is decrypted at the
-	// moment a token request is made.
-	oauth.Configure(oauth.NewDBLoader(database), config.encryptionKey)
+	// 1b. Construct the administrator-managed OAuth credential source so any
+	// inline token refresh has an explicit, injected credential cache instead of
+	// relying on process-global state. The cache holds ciphertext only and is
+	// decrypted at the moment a token request is made.
+	oauthCreds := oauth.NewCredentialSource(oauth.NewDBLoader(database), config.encryptionKey)
 
 	// 2. Initialize Redis Queue
 	q, err := queue.NewQueue(config.redisURL, config.redisPassword)
@@ -192,12 +192,13 @@ func main() {
 	rotationsStore := db.NewOAuthRotationStore(database)
 
 	providerSlots := make(chan struct{}, config.maxThreads)
-	tokenRefresher := oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{
-		Migrations: migrationsStore,
-		Syncs:      syncsStore,
-		Rotations:  rotationsStore,
-		SecretKey:  config.encryptionKey,
-		Locker:     q,
+	tokenRefresher := oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   oauthCreds,
+		Migrations:    migrationsStore,
+		Syncs:         syncsStore,
+		Rotations:     rotationsStore,
+		EncryptionKey: config.encryptionKey,
+		Locker:        q,
 	})
 	procCfg := config.processorConfig(workerID, providerSlots, tokenRefresher)
 	procCfg.Migrations = migrationsStore
@@ -205,19 +206,21 @@ func main() {
 	procCfg.Syncs = syncsStore
 	procCfg.AuditLog = auditStore
 	procCfg.Queue = q
+	procCfg.OAuthCredentials = oauthCreds
 	proc, err := processor.NewProcessor(procCfg)
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "processor"), observability.Error(err), slog.String("error_kind", "configuration"))
 		os.Exit(1)
 	}
 	idx, err := indexer.NewIndexer(indexer.Config{
-		Migrations:    migrationsStore,
-		TaskNotifier:  tasksStore,
-		AuditLog:      auditStore,
-		Rotations:     rotationsStore,
-		Queue:         q,
-		EncryptionKey: config.encryptionKey,
-		Timeout:       config.indexingTimeout,
+		Migrations:       migrationsStore,
+		TaskNotifier:     tasksStore,
+		AuditLog:         auditStore,
+		Rotations:        rotationsStore,
+		Queue:            q,
+		EncryptionKey:    config.encryptionKey,
+		OAuthCredentials: oauthCreds,
+		Timeout:          config.indexingTimeout,
 	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "indexer"), observability.Error(err), slog.String("error_kind", "configuration"))
@@ -232,7 +235,7 @@ func main() {
 		os.Exit(1)
 	}
 	backupCoordinator, err := backup.NewCoordinator(backup.Config{
-		Common:         coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q},
+		Common:         coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q, OAuthCredentials: oauthCreds},
 		Store:          backupsStore,
 		AuditLog:       auditStore,
 		Rotations:      rotationsStore,
@@ -245,7 +248,7 @@ func main() {
 		os.Exit(1)
 	}
 	restoreCoordinator, err := restore.NewCoordinator(restore.Config{
-		Common:      coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q},
+		Common:      coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q, OAuthCredentials: oauthCreds},
 		Store:       restoresStore,
 		AuditLog:    auditStore,
 		Rotations:   rotationsStore,

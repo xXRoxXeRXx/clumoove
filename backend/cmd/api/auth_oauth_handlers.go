@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"backend/internal/oauth"
 	"backend/internal/observability"
 )
 
@@ -78,7 +77,7 @@ func (api *accountAPI) handleOAuthAuth(w http.ResponseWriter, r *http.Request) {
 	stateParam := fmt.Sprintf("%s:%s:%s:%s", stateToken, provider, purpose, origin)
 
 	redirectURI := api.getRedirectURI(r)
-	authURL, err := oauth.GetAuthURL(provider, redirectURI, stateParam)
+	authURL, err := api.oauthCredentials.GetAuthURL(provider, redirectURI, stateParam)
 	if err != nil {
 		logger.ErrorContext(r.Context(), "oauth_authorization_failed", slog.String("operation", "authorize"), slog.String("provider", provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		writeError(w, http.StatusInternalServerError, ErrOauthGenerationFailed)
@@ -146,14 +145,14 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	tokenResp, err := oauth.ExchangeCode(ctx, provider, code, redirectURI)
+	tokenResp, err := api.oauthCredentials.ExchangeCode(ctx, provider, code, redirectURI)
 	if err != nil {
 		logger.ErrorContext(r.Context(), "oauth_exchange_failed", slog.String("operation", "exchange_code"), slog.String("provider", provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, ErrOauthExchangeFailed)
 		return
 	}
 
-	username, err := oauth.GetUserInfo(ctx, provider, tokenResp.AccessToken)
+	username, err := api.oauthCredentials.GetUserInfo(ctx, provider, tokenResp.AccessToken)
 	if err != nil {
 		logger.WarnContext(r.Context(), "oauth_user_info_unavailable", slog.String("operation", "get_user_info"), slog.String("provider", provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		username = "OAuth User"

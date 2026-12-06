@@ -24,8 +24,8 @@ type ProviderConfig struct {
 }
 
 // providerConfigs holds the static endpoints and scopes for each provider. Client
-// identity (ID/secret) is no longer embedded here; it is loaded at runtime from
-// the instance_oauth_providers table via the process cache.
+// identity (ID/secret) is loaded at runtime from instance_oauth_providers via a
+// CredentialSource instance.
 var providerConfigs = map[string]ProviderConfig{
 	"dropbox": {
 		AuthURL:     "https://www.dropbox.com/oauth2/authorize",
@@ -80,15 +80,7 @@ func (t *userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return t.base.RoundTrip(req)
 }
 
-// oauthClient keeps transport and endpoint dependencies together so tests can
-// use isolated clients without mutating package state. The default client and
-// providerConfigs are immutable after package initialization.
-type oauthClient struct {
-	httpClient *http.Client
-	configs    map[string]ProviderConfig
-}
-
-func newOAuthClient(httpClient *http.Client, configs map[string]ProviderConfig) *oauthClient {
+func wrapOAuthHTTPClient(httpClient *http.Client) *http.Client {
 	if httpClient == nil {
 		httpClient = &http.Client{
 			Timeout: 15 * time.Second,
@@ -97,22 +89,17 @@ func newOAuthClient(httpClient *http.Client, configs map[string]ProviderConfig) 
 				MaxIdleConns:    10,
 			},
 		}
+	} else {
+		copied := *httpClient
+		httpClient = &copied
 	}
 	tr := httpClient.Transport
 	if tr == nil {
 		tr = http.DefaultTransport
 	}
 	httpClient.Transport = &userAgentTransport{base: tr}
-	return &oauthClient{httpClient: httpClient, configs: configs}
+	return httpClient
 }
-
-var defaultOAuthClient = newOAuthClient(&http.Client{
-	Timeout: 15 * time.Second,
-	Transport: &http.Transport{
-		IdleConnTimeout: 30 * time.Second,
-		MaxIdleConns:    10,
-	},
-}, providerConfigs)
 
 var providerNames = map[string]struct{}{
 	"dropbox":  {},
@@ -128,16 +115,29 @@ func IsProvider(provider string) bool {
 	return ok
 }
 
-func GetAuthURL(provider, redirectURI, state string) (string, error) {
-	return defaultOAuthClient.getAuthURL(provider, redirectURI, state)
+func (s *CredentialSource) providerConfig(provider string) (ProviderConfig, bool) {
+	if s != nil && s.configs != nil {
+		cfg, ok := s.configs[provider]
+		return cfg, ok
+	}
+	cfg, ok := providerConfigs[provider]
+	return cfg, ok
 }
 
-func (c *oauthClient) getAuthURL(provider, redirectURI, state string) (string, error) {
-	config, ok := c.configs[provider]
+func (s *CredentialSource) client() *http.Client {
+	if s != nil && s.httpClient != nil {
+		return s.httpClient
+	}
+	return wrapOAuthHTTPClient(nil)
+}
+
+// GetAuthURL builds the OAuth authorization redirect URL for provider.
+func (s *CredentialSource) GetAuthURL(provider, redirectURI, state string) (string, error) {
+	config, ok := s.providerConfig(provider)
 	if !ok {
 		return "", fmt.Errorf("unknown provider: %s", provider)
 	}
-	clientID, err := clientID(provider)
+	clientID, err := s.clientID(provider)
 	if err != nil {
 		return "", fmt.Errorf("client ID for %s is not configured", provider)
 	}
@@ -176,20 +176,17 @@ type TokenResponse struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-func ExchangeCode(ctx context.Context, provider, code, redirectURI string) (*TokenResponse, error) {
-	return defaultOAuthClient.exchangeCode(ctx, provider, code, redirectURI)
-}
-
-func (c *oauthClient) exchangeCode(ctx context.Context, provider, code, redirectURI string) (*TokenResponse, error) {
-	config, ok := c.configs[provider]
+// ExchangeCode exchanges an authorization code for access and refresh tokens.
+func (s *CredentialSource) ExchangeCode(ctx context.Context, provider, code, redirectURI string) (*TokenResponse, error) {
+	config, ok := s.providerConfig(provider)
 	if !ok {
 		return nil, fmt.Errorf("unknown provider: %s", provider)
 	}
-	clientID, err := clientID(provider)
+	clientID, err := s.clientID(provider)
 	if err != nil {
 		return nil, fmt.Errorf("client ID for %s is not configured", provider)
 	}
-	clientSecret, err := clientSecret(provider)
+	clientSecret, err := s.clientSecret(provider)
 	if err != nil {
 		return nil, fmt.Errorf("client secret for %s is not configured", provider)
 	}
@@ -207,7 +204,7 @@ func (c *oauthClient) exchangeCode(ctx context.Context, provider, code, redirect
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := s.client().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -225,15 +222,13 @@ func (c *oauthClient) exchangeCode(ctx context.Context, provider, code, redirect
 	return &tr, nil
 }
 
-func GetUserInfo(ctx context.Context, provider, token string) (string, error) {
-	return defaultOAuthClient.getUserInfo(ctx, provider, token)
-}
-
-func (c *oauthClient) getUserInfo(ctx context.Context, provider, token string) (string, error) {
-	config, ok := c.configs[provider]
+// GetUserInfo fetches the display name or account identifier for an access token.
+func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token string) (string, error) {
+	config, ok := s.providerConfig(provider)
 	if !ok {
 		return "OAuth User", nil
 	}
+	httpClient := s.client()
 
 	switch provider {
 	case "dropbox":
@@ -244,7 +239,7 @@ func (c *oauthClient) getUserInfo(ctx context.Context, provider, token string) (
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 
-		resp, err := c.httpClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			return "", err
 		}
@@ -275,7 +270,7 @@ func (c *oauthClient) getUserInfo(ctx context.Context, provider, token string) (
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 
-		resp, err := c.httpClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			return "", err
 		}
@@ -304,7 +299,7 @@ func (c *oauthClient) getUserInfo(ctx context.Context, provider, token string) (
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 
-		resp, err := c.httpClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			return "", err
 		}
@@ -335,7 +330,7 @@ func (c *oauthClient) getUserInfo(ctx context.Context, provider, token string) (
 			return "", err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := c.httpClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			return "", err
 		}
@@ -365,7 +360,7 @@ func (c *oauthClient) getUserInfo(ctx context.Context, provider, token string) (
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 
-		resp, err := c.httpClient.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			return "", err
 		}
@@ -393,13 +388,6 @@ func (c *oauthClient) getUserInfo(ctx context.Context, provider, token string) (
 	default:
 		return "OAuth User", nil
 	}
-}
-
-// RefreshToken exchanges a refresh token for a new access (and possibly refresh) token.
-// If the provider does not return a new refresh token (e.g. Google), the original
-// refresh token is preserved in the returned TokenResponse.
-func RefreshToken(ctx context.Context, provider, refreshToken string) (*TokenResponse, error) {
-	return defaultOAuthClient.refreshToken(ctx, provider, refreshToken)
 }
 
 // ErrRefreshTokenInvalid indicates that the OAuth provider rejected credentials
@@ -446,16 +434,19 @@ func isInvalidRefreshCode(code string) bool {
 	}
 }
 
-func (c *oauthClient) refreshToken(ctx context.Context, provider, refreshToken string) (*TokenResponse, error) {
-	config, ok := c.configs[provider]
+// RefreshToken exchanges a refresh token for a new access (and possibly refresh) token.
+// If the provider does not return a new refresh token (e.g. Google), the original
+// refresh token is preserved in the returned TokenResponse.
+func (s *CredentialSource) RefreshToken(ctx context.Context, provider, refreshToken string) (*TokenResponse, error) {
+	config, ok := s.providerConfig(provider)
 	if !ok {
 		return nil, fmt.Errorf("unknown provider: %s", provider)
 	}
-	clientID, err := clientID(provider)
+	clientID, err := s.clientID(provider)
 	if err != nil {
 		return nil, fmt.Errorf("client ID for %s is not configured", provider)
 	}
-	clientSecret, err := clientSecret(provider)
+	clientSecret, err := s.clientSecret(provider)
 	if err != nil {
 		return nil, fmt.Errorf("client secret for %s is not configured", provider)
 	}
@@ -472,7 +463,7 @@ func (c *oauthClient) refreshToken(ctx context.Context, provider, refreshToken s
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := s.client().Do(req)
 	if err != nil {
 		return nil, err
 	}

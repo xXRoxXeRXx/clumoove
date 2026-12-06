@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -28,16 +31,18 @@ func (s *recordingSink) Persist(_ context.Context, rotated db.EncryptedOAuthToke
 	return s.err
 }
 
-func newTestRefresher(t *testing.T, locker TokenLocker, now time.Time) *Refresher {
+func newTestRefresher(t *testing.T, locker TokenLocker, now time.Time, refresh func(context.Context, string, string) (*TokenResponse, error)) *Refresher {
 	t.Helper()
 	sqlDB := sql.OpenDB(&stubRotationDB{})
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	return NewRefresher(RefresherConfig{
 		DB:            sqlDB,
 		Cache:         NewRotationCache(),
+		LocalLocks:    &KeyLockSet{},
 		Locker:        locker,
 		EncryptionKey: refresherTestKey,
 		Now:           func() time.Time { return now },
+		Refresh:       refresh,
 	})
 }
 
@@ -48,20 +53,21 @@ func providerReturning(access, refresh string, expiresIn int) func(context.Conte
 }
 
 func TestRefresherSharesInfrastructureAcrossRefreshes(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
 	locker := &trackingTokenLocker{}
-	refresher := newTestRefresher(t, locker, now)
 	hash := db.OAuthTokenRotationHash("u1", "google", "T1")
 
 	var heldDuringRefresh bool
+	refresher := newTestRefresher(t, locker, now, func(context.Context, string, string) (*TokenResponse, error) {
+		heldDuringRefresh = locker.isHeld("oauth-token", hash, "refresh")
+		return &TokenResponse{AccessToken: "at-2", RefreshToken: "T2", ExpiresIn: 3600}, nil
+	})
+
 	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID:       "u1",
 		Provider:     "google",
 		RefreshToken: "T1",
-		Refresh: func(context.Context, string, string) (*TokenResponse, error) {
-			heldDuringRefresh = locker.isHeld("oauth-token", hash, "refresh")
-			return &TokenResponse{AccessToken: "at-2", RefreshToken: "T2", ExpiresIn: 3600}, nil
-		},
 	})
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
@@ -74,21 +80,71 @@ func TestRefresherSharesInfrastructureAcrossRefreshes(t *testing.T) {
 	}
 }
 
+func TestRefresherUsesInjectedCredentialSource(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		if r.PostForm.Get("client_id") != "client-id" || r.PostForm.Get("client_secret") != "client-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"access_token":"via-creds","refresh_token":"T2","expires_in":900}`)
+	}))
+	defer server.Close()
+
+	creds := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{
+		"google": {TokenURL: server.URL},
+	}, "google")
+	refresher := NewRefresher(RefresherConfig{
+		Credentials:   creds,
+		Cache:         NewRotationCache(),
+		LocalLocks:    &KeyLockSet{},
+		EncryptionKey: refresherTestKey,
+	})
+
+	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
+		UserID:       "u1",
+		Provider:     "google",
+		RefreshToken: "T1",
+	})
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if res.Token == nil || res.Token.AccessToken != "via-creds" || res.Token.RefreshToken != "T2" {
+		t.Fatalf("Refresh() token = %+v, want via-creds / T2", res.Token)
+	}
+}
+
+func TestRefresherWrapsProviderErrorWithSentinel(t *testing.T) {
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), func(context.Context, string, string) (*TokenResponse, error) {
+		return nil, ErrRefreshTokenInvalid
+	})
+
+	_, err := refresher.Refresh(context.Background(), OwnerRefresh{
+		UserID:       "u1",
+		Provider:     "google",
+		RefreshToken: "T1",
+	})
+	if !errors.Is(err, ErrProviderRefresh) || !errors.Is(err, ErrRefreshTokenInvalid) {
+		t.Fatalf("Refresh() error = %v, want ErrProviderRefresh wrapping ErrRefreshTokenInvalid", err)
+	}
+}
+
 func TestRefresherPersistsEncryptedRotationThroughSink(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
-	refresher := newTestRefresher(t, nil, now)
+	refresher := newTestRefresher(t, nil, now, providerReturning("plain-access", "plain-refresh", 1800))
 	sink := &recordingSink{}
-	expected := "enc-old-refresh"
-	var persisted db.EncryptedOAuthTokens
 
 	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID:          "u1",
 		Provider:        "google",
 		RefreshToken:    "T1",
-		Refresh:         providerReturning("plain-access", "plain-refresh", 1800),
 		Sink:            sink,
-		ExpectedRefresh: func() string { return expected },
-		OnPersisted:     func(tokens db.EncryptedOAuthTokens) { persisted = tokens },
+		ExpectedRefresh: "enc-old-refresh",
 	})
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
@@ -102,8 +158,8 @@ func TestRefresherPersistsEncryptedRotationThroughSink(t *testing.T) {
 	if wantExpiry := now.Add(1800 * time.Second); !sink.rotated.ExpiresAt.Equal(wantExpiry) {
 		t.Fatalf("sink expiry = %v, want %v", sink.rotated.ExpiresAt, wantExpiry)
 	}
-	if persisted != sink.rotated {
-		t.Fatalf("OnPersisted() got %+v, want what the sink stored %+v", persisted, sink.rotated)
+	if res.Persisted == nil || *res.Persisted != sink.rotated {
+		t.Fatalf("res.Persisted = %+v, want what the sink stored %+v", res.Persisted, sink.rotated)
 	}
 
 	// The sink only ever sees ciphertext, encrypted under the credential key with
@@ -124,15 +180,15 @@ func TestRefresherPersistsEncryptedRotationThroughSink(t *testing.T) {
 }
 
 func TestRefresherDefaultsMissingExpiryToOneHour(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC)
-	refresher := newTestRefresher(t, nil, now)
+	refresher := newTestRefresher(t, nil, now, providerReturning("a", "r", 0))
 	sink := &recordingSink{}
 
 	_, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh:         providerReturning("a", "r", 0),
 		Sink:            sink,
-		ExpectedRefresh: func() string { return "enc" },
+		ExpectedRefresh: "enc",
 	})
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
@@ -143,14 +199,14 @@ func TestRefresherDefaultsMissingExpiryToOneHour(t *testing.T) {
 }
 
 func TestRefresherAdoptsTheWinnerWhenSuperseded(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
 	sink := &recordingSink{err: db.ErrOAuthTokenConflict}
 
 	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh:         providerReturning("a", "r", 3600),
 		Sink:            sink,
-		ExpectedRefresh: func() string { return "enc" },
+		ExpectedRefresh: "enc",
 		AdoptSuperseded: func(context.Context) (string, bool) { return "winner-access", true },
 	})
 	if err != nil {
@@ -162,17 +218,18 @@ func TestRefresherAdoptsTheWinnerWhenSuperseded(t *testing.T) {
 }
 
 func TestRefresherReportsSupersededWhenNothingToAdopt(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
 	for name, adopt := range map[string]func(context.Context) (string, bool){
 		"no adopter":       nil,
 		"adopter declines": func(context.Context) (string, bool) { return "", false },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			_, err := refresher.Refresh(context.Background(), OwnerRefresh{
 				UserID: "u1", Provider: "google", RefreshToken: "T1",
-				Refresh:         providerReturning("a", "r", 3600),
 				Sink:            &recordingSink{err: db.ErrOAuthTokenConflict},
-				ExpectedRefresh: func() string { return "enc" },
+				ExpectedRefresh: "enc",
 				AdoptSuperseded: adopt,
 			})
 			if !errors.Is(err, db.ErrOAuthTokenConflict) {
@@ -183,14 +240,14 @@ func TestRefresherReportsSupersededWhenNothingToAdopt(t *testing.T) {
 }
 
 func TestRefresherPropagatesSinkFailures(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
 	boom := errors.New("connection reset")
 	adopted := false
 	_, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh:         providerReturning("a", "r", 3600),
 		Sink:            &recordingSink{err: boom},
-		ExpectedRefresh: func() string { return "enc" },
+		ExpectedRefresh: "enc",
 		AdoptSuperseded: func(context.Context) (string, bool) { adopted = true; return "x", true },
 	})
 	if !errors.Is(err, boom) {
@@ -201,24 +258,24 @@ func TestRefresherPropagatesSinkFailures(t *testing.T) {
 	}
 }
 
-func TestRefresherSkipPersistLeavesTheSinkUntouched(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+func TestRefresherSkipPersistViaLockedStateLeavesTheSinkUntouched(t *testing.T) {
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
 	sink := &recordingSink{}
-	persisted := false
 
 	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh:         providerReturning("a", "r", 3600),
 		Sink:            sink,
-		ExpectedRefresh: func() string { return "enc" },
-		SkipPersist:     func() bool { return true },
-		OnPersisted:     func(db.EncryptedOAuthTokens) { persisted = true },
+		ExpectedRefresh: "enc",
+		OnLocked: func(context.Context, string) (LockedState, error) {
+			return LockedState{SkipPersist: true}, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
 	}
-	if sink.calls != 0 || persisted {
-		t.Fatalf("sink calls = %d, OnPersisted = %v; want neither when persistence is skipped", sink.calls, persisted)
+	if sink.calls != 0 || res.Persisted != nil {
+		t.Fatalf("sink calls = %d, Persisted = %+v; want neither when persistence is skipped", sink.calls, res.Persisted)
 	}
 	if res.Token == nil || res.Token.AccessToken != "a" {
 		t.Fatalf("Refresh() token = %+v, want the refreshed access token", res.Token)
@@ -226,10 +283,10 @@ func TestRefresherSkipPersistLeavesTheSinkUntouched(t *testing.T) {
 }
 
 func TestRefresherWithoutSinkOnlyRecordsRotationHistory(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
 	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh: providerReturning("a", "r", 3600),
 	})
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
@@ -251,12 +308,12 @@ func (*typedNilLocker) ReleaseOAuthLock(context.Context, string, string, string,
 // An optional dependency such as an unconfigured *queue.Queue is a nil pointer
 // inside a non-nil interface; the refresher must treat it as "no locker".
 func TestNewRefresherTreatsTypedNilLockerAsAbsent(t *testing.T) {
+	t.Parallel()
 	var unconfigured *typedNilLocker
-	refresher := newTestRefresher(t, unconfigured, time.Now())
+	refresher := newTestRefresher(t, unconfigured, time.Now(), providerReturning("a", "r", 3600))
 
 	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh: providerReturning("a", "r", 3600),
 	})
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)
@@ -267,13 +324,13 @@ func TestNewRefresherTreatsTypedNilLockerAsAbsent(t *testing.T) {
 }
 
 func TestRefresherNamesThePersistStageAndOwner(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
 
 	_, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1", Label: "sync job j1 source",
-		Refresh:         providerReturning("a", "r", 3600),
 		Sink:            &recordingSink{err: errors.New("connection reset")},
-		ExpectedRefresh: func() string { return "enc" },
+		ExpectedRefresh: "enc",
 	})
 	if !errors.Is(err, ErrRotatedTokenPersist) || errors.Is(err, ErrRotatedTokenEncrypt) {
 		t.Fatalf("Refresh() error = %v, want the persist stage only", err)
@@ -284,7 +341,8 @@ func TestRefresherNamesThePersistStageAndOwner(t *testing.T) {
 }
 
 func TestAdoptDecryptedWinner(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), nil)
 	winner, err := crypto.EncryptWithDomain("winner-access", refresherTestKey, crypto.DomainOAuthAccessToken)
 	if err != nil {
 		t.Fatal(err)
@@ -300,6 +358,7 @@ func TestAdoptDecryptedWinner(t *testing.T) {
 		"undecryptable declines": {load: func(context.Context) (string, error) { return "not-ciphertext", nil }},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			access, ok := refresher.AdoptDecryptedWinner(tc.load)(context.Background())
 			if access != tc.wantAccess || ok != tc.wantOK {
 				t.Fatalf("adopt = %q, %v; want %q, %v", access, ok, tc.wantAccess, tc.wantOK)
@@ -309,14 +368,14 @@ func TestAdoptDecryptedWinner(t *testing.T) {
 }
 
 func TestRefresherAdoptsDecryptedWinnerThroughTheHook(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
+	t.Parallel()
+	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
 	winner, _ := crypto.EncryptWithDomain("winner-access", refresherTestKey, crypto.DomainOAuthAccessToken)
 
 	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh:         providerReturning("a", "r", 3600),
 		Sink:            &recordingSink{err: db.ErrOAuthTokenConflict},
-		ExpectedRefresh: func() string { return "enc" },
+		ExpectedRefresh: "enc",
 		AdoptSuperseded: refresher.AdoptDecryptedWinner(func(context.Context) (string, error) { return winner, nil }),
 	})
 	if err != nil {
@@ -330,16 +389,16 @@ func TestRefresherAdoptsDecryptedWinnerThroughTheHook(t *testing.T) {
 // Call sites no longer wrap the provider call in their own timeout, so the
 // refresher must hand the callback a context that is already bounded.
 func TestRefresherBoundsTheProviderCall(t *testing.T) {
-	refresher := newTestRefresher(t, nil, time.Now())
-
+	t.Parallel()
 	var deadline time.Time
 	var hasDeadline bool
+	refresher := newTestRefresher(t, nil, time.Now(), func(ctx context.Context, _, _ string) (*TokenResponse, error) {
+		deadline, hasDeadline = ctx.Deadline()
+		return &TokenResponse{AccessToken: "a", RefreshToken: "r", ExpiresIn: 3600}, nil
+	})
+
 	_, err := refresher.Refresh(context.Background(), OwnerRefresh{
 		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Refresh: func(ctx context.Context, _, _ string) (*TokenResponse, error) {
-			deadline, hasDeadline = ctx.Deadline()
-			return &TokenResponse{AccessToken: "a", RefreshToken: "r", ExpiresIn: 3600}, nil
-		},
 	})
 	if err != nil {
 		t.Fatalf("Refresh() error = %v", err)

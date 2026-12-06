@@ -951,6 +951,9 @@ type RotationRefreshResult struct {
 	UsedRefresh   string
 	AdoptedAccess string
 	Adopted       bool
+	// Persisted holds the encrypted token pair stored in the owner's Sink when
+	// persistence succeeded.
+	Persisted *db.EncryptedOAuthTokens
 }
 
 // RefreshWithRotationLock serializes OAuth refresh across API requests and background
@@ -970,7 +973,7 @@ func RefreshWithRotationLock(ctx context.Context, req RotationRefreshRequest) (R
 	}
 	refreshFn := req.Refresh
 	if refreshFn == nil {
-		refreshFn = RefreshToken
+		return RotationRefreshResult{}, errors.New("oauth token refresh function is not configured")
 	}
 
 	backupStore := req.BackupStore

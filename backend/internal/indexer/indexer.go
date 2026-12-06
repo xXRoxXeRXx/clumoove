@@ -64,28 +64,31 @@ type AuditStore interface {
 
 // Config is the explicit dependency and execution configuration of an Indexer.
 type Config struct {
-	Migrations    MigrationStore
-	TaskNotifier  queue.TaskNotifier
-	AuditLog      AuditStore
-	Rotations     db.OAuthRotationStore
-	Queue         *queue.Queue
-	EncryptionKey string
-	Timeout       time.Duration
-	SourceFactory SourceFactoryFunc
+	Migrations       MigrationStore
+	TaskNotifier     queue.TaskNotifier
+	AuditLog         AuditStore
+	Rotations        db.OAuthRotationStore
+	Queue            *queue.Queue
+	EncryptionKey    string
+	OAuthCredentials *oauth.CredentialSource
+	Timeout          time.Duration
+	SourceFactory    SourceFactoryFunc
 }
 
 // Indexer performs the indexing phase of a migration: it connects to the source,
 // walks the selected paths/calendars/contacts, and creates PENDING tasks in the DB.
 // It is safe to call from both the API (immediate start) and the scheduler (deferred start).
 type Indexer struct {
-	migrations    MigrationStore
-	tasks         queue.TaskNotifier
-	auditLog      AuditStore
-	rotations     db.OAuthRotationStore
-	encryptionKey string
-	queue         *queue.Queue
-	sourceFactory SourceFactoryFunc
-	timeout       time.Duration
+	migrations       MigrationStore
+	tasks            queue.TaskNotifier
+	auditLog         AuditStore
+	rotations        db.OAuthRotationStore
+	encryptionKey    string
+	queue            *queue.Queue
+	oauthCredentials *oauth.CredentialSource
+	oauthRefresher   *oauth.Refresher
+	sourceFactory    SourceFactoryFunc
+	timeout          time.Duration
 }
 
 // NewIndexer creates a new Indexer instance. cfg.Timeout bounds one indexing run;
@@ -97,12 +100,19 @@ func NewIndexer(cfg Config) (*Indexer, error) {
 		return nil, errors.New("indexer timeout must be positive")
 	}
 	return &Indexer{
-		migrations:    cfg.Migrations,
-		tasks:         cfg.TaskNotifier,
-		auditLog:      cfg.AuditLog,
-		rotations:     cfg.Rotations,
-		encryptionKey: cfg.EncryptionKey,
-		queue:         cfg.Queue,
+		migrations:       cfg.Migrations,
+		tasks:            cfg.TaskNotifier,
+		auditLog:         cfg.AuditLog,
+		rotations:        cfg.Rotations,
+		encryptionKey:    cfg.EncryptionKey,
+		queue:            cfg.Queue,
+		oauthCredentials: cfg.OAuthCredentials,
+		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
+			Credentials:   cfg.OAuthCredentials,
+			Rotations:     cfg.Rotations,
+			Locker:        cfg.Queue,
+			EncryptionKey: cfg.EncryptionKey,
+		}),
 		sourceFactory: cfg.SourceFactory,
 		timeout:       cfg.Timeout,
 	}, nil
@@ -530,17 +540,12 @@ func (idx *Indexer) ensureFreshSourceToken(parentCtx context.Context, migID stri
 	var emptyRefresh bool
 	refresher := idx.refresher()
 	res, err := refresher.Refresh(ctx, oauth.OwnerRefresh{
-		UserID:       mig.UserID.String,
-		Provider:     mig.SourceProvider,
-		RefreshToken: refreshToken,
-		Label:        "migration " + migID + " source",
-		Refresh: func(refreshCtx context.Context, provider, tok string) (*oauth.TokenResponse, error) {
-			tokenResp, rerr := oauth.RefreshToken(refreshCtx, provider, tok)
-			if rerr != nil {
-				return nil, fmt.Errorf("oauth refresh failed for source (%s): %w", provider, rerr)
-			}
-			return tokenResp, nil
-		},
+		UserID:          mig.UserID.String,
+		Provider:        mig.SourceProvider,
+		RefreshToken:    refreshToken,
+		Label:           "migration " + migID + " source",
+		Sink:            idx.migrations.TokenSink(migID, "source"),
+		ExpectedRefresh: expectedRefreshEnc,
 		OnWait: func(context.Context) (string, bool) {
 			if latestMig, lerr := idx.migrations.GetMigration(migID); lerr == nil {
 				if latestMig.SourceTokenExpiresAt.Valid && time.Now().Before(latestMig.SourceTokenExpiresAt.Time.Add(-2*time.Minute)) {
@@ -551,36 +556,35 @@ func (idx *Indexer) ensureFreshSourceToken(parentCtx context.Context, migID stri
 			}
 			return "", false
 		},
-		OnLocked: func(_ context.Context, target string) (string, bool, string, error) {
+		OnLocked: func(_ context.Context, target string) (oauth.LockedState, error) {
 			latestMig, lerr := idx.migrations.GetMigration(migID)
 			if lerr != nil {
-				return "", false, "", nil
+				return oauth.LockedState{}, nil
 			}
 			mig = latestMig
 			if latestMig.SourceTokenExpiresAt.Valid && time.Now().Before(latestMig.SourceTokenExpiresAt.Time.Add(-2*time.Minute)) {
 				if latestAccess, derr := crypto.DecryptWithDomain(latestMig.SourcePasswordEncrypted, idx.encryptionKey, crypto.DomainOAuthAccessToken); derr == nil {
-					return latestAccess, true, "", nil
+					return oauth.LockedState{Adopt: true, AdoptedAccess: latestAccess}, nil
 				}
 			}
 			if !latestMig.SourceRefreshTokenEncrypted.Valid || latestMig.SourceRefreshTokenEncrypted.String == "" {
 				emptyRefresh = true
-				return accessToken, true, "", nil
+				return oauth.LockedState{Adopt: true, AdoptedAccess: accessToken}, nil
 			}
 			if latestMig.SourceRefreshTokenEncrypted.String != expectedRefreshEnc {
 				expectedRefreshEnc = latestMig.SourceRefreshTokenEncrypted.String
 				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, idx.encryptionKey, crypto.DomainOAuthRefreshToken)
 				if decErr != nil {
-					return "", false, "", fmt.Errorf("failed to decrypt source refresh token: %w", decErr)
+					return oauth.LockedState{}, fmt.Errorf("failed to decrypt source refresh token: %w", decErr)
 				}
 				if updatedPlain != "" && updatedPlain != target {
 					refreshToken = updatedPlain
-					return "", false, updatedPlain, nil
+					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
 				}
+				return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
 			}
-			return "", false, "", nil
+			return oauth.LockedState{}, nil
 		},
-		Sink:            idx.migrations.TokenSink(migID, "source"),
-		ExpectedRefresh: func() string { return expectedRefreshEnc },
 		AdoptSuperseded: refresher.AdoptDecryptedWinner(func(persistCtx context.Context) (string, error) {
 			logger.Info("indexing_source_token_update_conflict")
 			latestMig, lerr := idx.migrations.GetMigrationContext(persistCtx, migID)
@@ -591,7 +595,7 @@ func (idx *Indexer) ensureFreshSourceToken(parentCtx context.Context, migID stri
 		}),
 	})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("oauth refresh failed for source (%s): %w", mig.SourceProvider, err)
 	}
 	if emptyRefresh {
 		return accessToken, nil
@@ -602,10 +606,17 @@ func (idx *Indexer) ensureFreshSourceToken(parentCtx context.Context, migID stri
 	return res.Token.AccessToken, nil
 }
 
-// refresher binds the indexer's shared rotation infrastructure. The queue is the
-// distributed token locker when present.
+// refresher returns the indexer's shared OAuth refresher.
 func (idx *Indexer) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{Rotations: idx.rotations, Locker: idx.queue, EncryptionKey: idx.encryptionKey})
+	if idx.oauthRefresher != nil {
+		return idx.oauthRefresher
+	}
+	return oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   idx.oauthCredentials,
+		Rotations:     idx.rotations,
+		Locker:        idx.queue,
+		EncryptionKey: idx.encryptionKey,
+	})
 }
 
 func (idx *Indexer) newSource(ctx context.Context, providerType, urlStr, username, password string, opts ...storage.ProviderOption) (IndexSource, error) {

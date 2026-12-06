@@ -25,7 +25,7 @@ type checksumVerifier struct {
 	tasks               db.TaskStore
 	syncs               db.SyncStore
 	secretKey           string
-	oauthRefresher      *oauth.JobTokenRefresher
+	oauthRefresher      *oauth.Refresher
 	providerSlots       chan struct{}
 	verificationWorkers int
 	migrationQueue      chan verificationWork
@@ -41,7 +41,7 @@ func verificationWorkerCount(maxThreads int) int {
 	return min(4, maxThreads)
 }
 
-func newChecksumVerifier(database *sql.DB, secretKey string, maxThreads int, providerSlots chan struct{}, refresher *oauth.JobTokenRefresher) *checksumVerifier {
+func newChecksumVerifier(database *sql.DB, secretKey string, maxThreads int, providerSlots chan struct{}, refresher *oauth.Refresher) *checksumVerifier {
 	if maxThreads < 1 {
 		maxThreads = 1
 	}
@@ -56,11 +56,12 @@ func newChecksumVerifier(database *sql.DB, secretKey string, maxThreads int, pro
 		rotations = db.NewOAuthRotationStore(database)
 	}
 	if refresher == nil && database != nil {
-		refresher = oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{
-			Migrations: migrations,
-			Syncs:      syncs,
-			Rotations:  rotations,
-			SecretKey:  secretKey,
+		refresher = oauth.NewRefresher(oauth.RefresherConfig{
+			Credentials:   oauth.NewCredentialSource(oauth.NewDBLoader(database), secretKey),
+			Migrations:    migrations,
+			Syncs:         syncs,
+			Rotations:     rotations,
+			EncryptionKey: secretKey,
 		})
 	}
 	return &checksumVerifier{
@@ -77,19 +78,22 @@ func newChecksumVerifier(database *sql.DB, secretKey string, maxThreads int, pro
 	}
 }
 
-func (v *checksumVerifier) tokenRefresher() *oauth.JobTokenRefresher {
+func (v *checksumVerifier) tokenRefresher() *oauth.Refresher {
 	if v.oauthRefresher != nil {
 		return v.oauthRefresher
 	}
 	var rotations db.OAuthRotationStore
+	var creds *oauth.CredentialSource
 	if v.db != nil {
 		rotations = db.NewOAuthRotationStore(v.db)
+		creds = oauth.NewCredentialSource(oauth.NewDBLoader(v.db), v.secretKey)
 	}
-	return oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{
-		Migrations: v.migrations,
-		Syncs:      v.syncs,
-		Rotations:  rotations,
-		SecretKey:  v.secretKey,
+	return oauth.NewRefresher(oauth.RefresherConfig{
+		Credentials:   creds,
+		Migrations:    v.migrations,
+		Syncs:         v.syncs,
+		Rotations:     rotations,
+		EncryptionKey: v.secretKey,
 	})
 }
 

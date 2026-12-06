@@ -86,7 +86,8 @@ type Processor struct {
 	auditLog           AuditStore
 	rotations          db.OAuthRotationStore
 	queue              *queue.Queue
-	oauthRefresher     *oauth.JobTokenRefresher
+	oauthCredentials   *oauth.CredentialSource
+	oauthRefresher     *oauth.Refresher
 	oauthRefresherOnce sync.Once
 	workerID           string
 	secretKey          string
@@ -376,10 +377,13 @@ type Config struct {
 	// ProviderSlots supplies the shared concurrency semaphore across transfer
 	// workers and runtime verification dispatchers. Its capacity must be at least 1.
 	ProviderSlots chan struct{}
-	// TokenRefresher optionally supplies a shared OAuth job token refresher so
+	// TokenRefresher optionally supplies a shared OAuth refresher so
 	// concurrent transfer and verification refreshes for the same job and role
 	// serialize on the same in-process lock set. When nil, NewProcessor builds one.
-	TokenRefresher *oauth.JobTokenRefresher
+	TokenRefresher *oauth.Refresher
+	// OAuthCredentials supplies OAuth client credentials when NewProcessor builds
+	// its default TokenRefresher.
+	OAuthCredentials *oauth.CredentialSource
 	// ProviderFactory optionally overrides provider construction for tests or
 	// focused source-only/target-only transfer adapters.
 	ProviderFactory ProviderFactoryFunc
@@ -392,11 +396,12 @@ func queueTokenLocker(q *queue.Queue) oauth.TokenLocker {
 	return q
 }
 
-func buildDefaultJobTokenRefresher(migrations MigrationStore, syncs SyncStore, rotations db.OAuthRotationStore, secretKey string, q *queue.Queue) *oauth.JobTokenRefresher {
-	cfg := oauth.JobTokenRefresherConfig{
-		Rotations: rotations,
-		SecretKey: secretKey,
-		Locker:    queueTokenLocker(q),
+func buildDefaultJobTokenRefresher(creds *oauth.CredentialSource, migrations MigrationStore, syncs SyncStore, rotations db.OAuthRotationStore, secretKey string, q *queue.Queue) *oauth.Refresher {
+	cfg := oauth.RefresherConfig{
+		Credentials:   creds,
+		Rotations:     rotations,
+		EncryptionKey: secretKey,
+		Locker:        queueTokenLocker(q),
 	}
 	if m, ok := migrations.(oauth.JobMigrationStore); ok {
 		cfg.Migrations = m
@@ -404,7 +409,7 @@ func buildDefaultJobTokenRefresher(migrations MigrationStore, syncs SyncStore, r
 	if s, ok := syncs.(oauth.JobSyncStore); ok {
 		cfg.Syncs = s
 	}
-	return oauth.NewJobTokenRefresher(cfg)
+	return oauth.NewRefresher(cfg)
 }
 
 // NewProcessor builds a Processor from validated configuration.
@@ -418,31 +423,32 @@ func NewProcessor(cfg Config) (*Processor, error) {
 	slots := cfg.ProviderSlots
 	refresher := cfg.TokenRefresher
 	if refresher == nil {
-		refresher = buildDefaultJobTokenRefresher(cfg.Migrations, cfg.Syncs, cfg.Rotations, cfg.SecretKey, cfg.Queue)
+		refresher = buildDefaultJobTokenRefresher(cfg.OAuthCredentials, cfg.Migrations, cfg.Syncs, cfg.Rotations, cfg.SecretKey, cfg.Queue)
 	}
 	return &Processor{
-		migrations:      cfg.Migrations,
-		tasks:           cfg.Tasks,
-		syncs:           cfg.Syncs,
-		auditLog:        cfg.AuditLog,
-		rotations:       cfg.Rotations,
-		queue:           cfg.Queue,
-		oauthRefresher:  refresher,
-		workerID:        cfg.WorkerID,
-		secretKey:       cfg.SecretKey,
-		maxThreads:      cfg.MaxThreads,
-		transferWorkers: cfg.MaxThreads,
-		providerSlots:   slots,
-		notifyDSN:       cfg.NotifyDSN,
-		listenForTasks:  queue.ListenForTasks,
-		providerFactory: cfg.ProviderFactory,
+		migrations:       cfg.Migrations,
+		tasks:            cfg.Tasks,
+		syncs:            cfg.Syncs,
+		auditLog:         cfg.AuditLog,
+		rotations:        cfg.Rotations,
+		queue:            cfg.Queue,
+		oauthCredentials: cfg.OAuthCredentials,
+		oauthRefresher:   refresher,
+		workerID:         cfg.WorkerID,
+		secretKey:        cfg.SecretKey,
+		maxThreads:       cfg.MaxThreads,
+		transferWorkers:  cfg.MaxThreads,
+		providerSlots:    slots,
+		notifyDSN:        cfg.NotifyDSN,
+		listenForTasks:   queue.ListenForTasks,
+		providerFactory:  cfg.ProviderFactory,
 	}, nil
 }
 
-func (p *Processor) tokenRefresher() *oauth.JobTokenRefresher {
+func (p *Processor) tokenRefresher() *oauth.Refresher {
 	p.oauthRefresherOnce.Do(func() {
 		if p.oauthRefresher == nil {
-			p.oauthRefresher = buildDefaultJobTokenRefresher(p.migrations, p.syncs, p.rotations, p.secretKey, p.queue)
+			p.oauthRefresher = buildDefaultJobTokenRefresher(p.oauthCredentials, p.migrations, p.syncs, p.rotations, p.secretKey, p.queue)
 		}
 	})
 	return p.oauthRefresher

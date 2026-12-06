@@ -29,6 +29,7 @@ type syncDependencies struct {
 	publishBandwidthChange func(context.Context, queue.BandwidthEvent) error
 	oauthLocker            oauth.TokenLocker
 	oauthRotations         *oauth.RotationCache
+	oauthCredentials       *oauth.CredentialSource
 	streamPollInterval     time.Duration
 	requestEnv
 }
@@ -51,6 +52,9 @@ func newSyncAPI(deps syncDependencies) *syncAPI {
 	}
 	if deps.oauthLocker == nil && deps.profiles != nil {
 		deps.oauthLocker = deps.profiles.oauthLocker
+	}
+	if deps.oauthCredentials == nil && deps.profiles != nil {
+		deps.oauthCredentials = deps.profiles.oauthCredentials
 	}
 	if deps.syncs == nil {
 		deps.syncs = syncStoreFor(deps.db)
@@ -109,6 +113,7 @@ func (s *APIServer) syncs() *syncAPI {
 		publishBandwidthChange: publishBandwidth,
 		oauthLocker:            oauthLocker,
 		oauthRotations:         s.oauthRotations.get(),
+		oauthCredentials:       s.oauthCredentials,
 	})
 }
 
