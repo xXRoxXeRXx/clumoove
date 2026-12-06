@@ -31,7 +31,7 @@ type Task struct {
 	ErrorMessage       sql.NullString `json:"error_message,omitempty"`
 	NextRetryAt        sql.NullTime   `json:"next_retry_at,omitempty"`
 	WorkerHash         sql.NullString `json:"worker_hash,omitempty"`
-	// ClaimEpoch is assigned by DequeueSQL and fences a particular worker claim.
+	// ClaimEpoch is assigned by DequeueTask and fences a particular worker claim.
 	ClaimEpoch       int64           `json:"claim_epoch"`
 	PassGeneration   int             `json:"pass_generation"`
 	SourceHash       sql.NullString  `json:"source_hash,omitempty"`

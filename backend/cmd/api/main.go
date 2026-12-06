@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -108,27 +107,13 @@ func main() {
 	}
 	slog.Info("service_starting", slog.String("component", "api"))
 
-	dbURL, databaseURLDefaulted := config.DatabaseURL(os.Getenv("DATABASE_URL"))
-	if databaseURLDefaulted {
-		slog.Warn("database_url_defaulted", slog.String("component", "api"))
-	}
-
-	redisURL, _ := config.RedisURL(os.Getenv("REDIS_URL"))
-	redisPassword := os.Getenv("REDIS_PASSWORD")
-	indexingTimeout, err := config.IndexingTimeout(os.Getenv("INDEXING_TIMEOUT_MINUTES"))
+	apiCfg, err := config.LoadAPI(os.Getenv)
 	if err != nil {
-		slog.Error("startup_failed", slog.String("component", "api"), slog.String("error_kind", "configuration"), observability.Error(err))
-		os.Exit(1)
-	}
-
-	encryptionKey := os.Getenv("ENCRYPTION_SECRET_KEY")
-	jwtSecret := os.Getenv("JWT_SECRET_KEY")
-	if err := validateGatewayConfig(gatewayConfig{
-		EncryptionKey: encryptionKey,
-		JWTSecret:     jwtSecret,
-	}); err != nil {
 		slog.Error("startup_failed", slog.String("component", "api"), slog.String("error_kind", "configuration"), slog.String("reason", err.Error()))
 		os.Exit(1)
+	}
+	if apiCfg.DatabaseURLDefaulted {
+		slog.Warn("database_url_defaulted", slog.String("component", "api"))
 	}
 
 	// Unknown accounts are checked against this bcrypt hash so their login path
@@ -139,13 +124,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "8000"
-	}
-
 	// 1. Initialize PostgreSQL
-	database, err := db.InitDB(dbURL, db.DefaultMaxConns)
+	database, err := db.InitDB(apiCfg.DatabaseURL, db.DefaultMaxConns)
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "database"), slog.String("reason", "init_failed"), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		os.Exit(1)
@@ -156,10 +136,10 @@ func main() {
 	// 1b. Construct the administrator-managed OAuth credential source. Credentials
 	// live in instance_oauth_providers and are decrypted only when a token is
 	// requested; the cache holds ciphertext only.
-	oauthCreds := oauth.NewCredentialSource(oauth.NewDBLoader(database), encryptionKey)
+	oauthCreds := oauth.NewCredentialSource(oauth.NewDBLoader(database), apiCfg.EncryptionKey)
 
 	// 2. Initialize Redis Queue
-	q, err := queue.NewQueue(redisURL, redisPassword)
+	q, err := queue.NewQueue(apiCfg.RedisURL, apiCfg.RedisPassword)
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "queue"), slog.String("reason", "init_failed"), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		os.Exit(1)
@@ -169,10 +149,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	trustedProxy := os.Getenv("TRUSTED_PROXY") == "1" ||
-		strings.EqualFold(os.Getenv("TRUSTED_PROXY"), "true")
-
-	if !trustedProxy {
+	if !apiCfg.TrustedProxy {
 		slog.Warn("trusted_proxy_not_configured", slog.String("component", "api"))
 	}
 
@@ -190,9 +167,9 @@ func main() {
 		AuditLog:         auditStore,
 		Rotations:        rotationsStore,
 		Queue:            q,
-		EncryptionKey:    encryptionKey,
+		EncryptionKey:    apiCfg.EncryptionKey,
 		OAuthCredentials: oauthCreds,
-		Timeout:          indexingTimeout,
+		Timeout:          apiCfg.IndexingTimeout,
 	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "indexer"), observability.Error(err), slog.String("error_kind", "configuration"))
@@ -206,7 +183,7 @@ func main() {
 		Rotations:        rotationsStore,
 		PassLocker:       appSync.NewSQLPassLocker(database),
 		Queue:            q,
-		EncryptionKey:    encryptionKey,
+		EncryptionKey:    apiCfg.EncryptionKey,
 		OAuthCredentials: oauthCreds,
 	})
 	go syncEng.SubscribeToCancelEvents(ctx)
@@ -215,12 +192,12 @@ func main() {
 		Queue:             q,
 		Indexer:           idx,
 		SyncPass:          syncEng.Pass(),
-		EncryptionKey:     encryptionKey,
-		JWTSecret:         jwtSecret,
+		EncryptionKey:     apiCfg.EncryptionKey,
+		JWTSecret:         apiCfg.JWTSecret,
 		BackgroundCtx:     ctx,
 		RateLimiter:       &distributedRateLimiter{client: q.RedisClient()},
 		DummyPasswordHash: dummyPasswordHash,
-		TrustedProxy:      trustedProxy,
+		TrustedProxy:      apiCfg.TrustedProxy,
 		OAuthCredentials:  oauthCreds,
 	})
 	if err != nil {
@@ -230,7 +207,7 @@ func main() {
 	handler := server.Handler()
 
 	srv := &http.Server{
-		Addr:         ":" + port,
+		Addr:         ":" + apiCfg.Port,
 		Handler:      handler,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 60 * time.Second,

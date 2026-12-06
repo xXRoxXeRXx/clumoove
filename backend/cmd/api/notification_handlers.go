@@ -38,13 +38,13 @@ type notificationAPI struct {
 func newNotificationAPI(deps notificationDependencies) *notificationAPI {
 	deps.requestEnv = deps.requestEnv.withDefaults("notification")
 	if deps.users == nil {
-		deps.users = userStoreFor(deps.db)
+		deps.users = storeFor(deps.db, db.NewUserStore)
 	}
 	if deps.settings == nil {
-		deps.settings = settingsStoreFor(deps.db)
+		deps.settings = storeFor(deps.db, db.NewSettingsStore)
 	}
 	if deps.notifications == nil {
-		deps.notifications = notificationStoreFor(deps.db)
+		deps.notifications = storeFor(deps.db, db.NewNotificationStore)
 	}
 	return &notificationAPI{notificationDependencies: deps}
 }
@@ -62,9 +62,9 @@ func (s *APIServer) notifications() *notificationAPI {
 	return newNotificationAPI(notificationDependencies{
 		requestEnv:    s.requestEnv(),
 		db:            s.db,
-		users:         userStoreFor(s.db),
-		settings:      settingsStoreFor(s.db),
-		notifications: notificationStoreFor(s.db),
+		users:         storeFor(s.db, db.NewUserStore),
+		settings:      storeFor(s.db, db.NewSettingsStore),
+		notifications: storeFor(s.db, db.NewNotificationStore),
 		encryptionKey: s.encryptionKey,
 		rateLimiter:   s.rateLimiter,
 	})

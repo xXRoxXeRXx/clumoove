@@ -23,25 +23,16 @@ type scheduleAPI struct {
 func newScheduleAPI(deps scheduleDependencies) *scheduleAPI {
 	deps.requestEnv = deps.requestEnv.withDefaults("schedule")
 	if deps.store == nil {
-		deps.store = scheduleStoreFor(deps.db)
+		deps.store = storeFor(deps.db, db.NewScheduleStore)
 	}
 	return &scheduleAPI{scheduleDependencies: deps}
-}
-
-// scheduleStoreFor returns the PostgreSQL schedule store, or nil when a module is
-// built without a database handle (route-only tests).
-func scheduleStoreFor(database *sql.DB) db.ScheduleStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewScheduleStore(database)
 }
 
 func (s *APIServer) schedules() *scheduleAPI {
 	return newScheduleAPI(scheduleDependencies{
 		requestEnv: s.requestEnv(),
 		db:         s.db,
-		store:      scheduleStoreFor(s.db),
+		store:      storeFor(s.db, db.NewScheduleStore),
 	})
 }
 

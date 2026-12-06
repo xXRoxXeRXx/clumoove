@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
-	"errors"
 	"net/http"
 
 	"backend/internal/auth"
@@ -46,26 +44,21 @@ type gatewayConfig struct {
 	OAuthCredentials  *oauth.CredentialSource
 }
 
-func validateGatewayConfig(cfg gatewayConfig) error {
-	if cfg.EncryptionKey == "" {
-		return errors.New("encryption_key_missing")
+// storeFor returns a PostgreSQL store built from database, or the zero value
+// (a nil interface) when a module is built without a database handle (e.g.
+// route-only tests).
+func storeFor[T any](database *sql.DB, build func(*sql.DB) T) T {
+	if database == nil {
+		var zero T
+		return zero
 	}
-	if cfg.JWTSecret == "" {
-		return errors.New("jwt_key_missing")
-	}
-	if subtle.ConstantTimeCompare([]byte(cfg.EncryptionKey), []byte(cfg.JWTSecret)) == 1 {
-		return errors.New("keys_equal")
-	}
-	if len(cfg.JWTSecret) < 32 {
-		return errors.New("jwt_key_too_short")
-	}
-	return nil
+	return build(database)
 }
 
 // newAPIGateway validates gateway configuration and composes the HTTP server
 // without starting background daemons or network listeners.
 func newAPIGateway(cfg gatewayConfig) (*APIServer, error) {
-	if err := validateGatewayConfig(cfg); err != nil {
+	if err := config.ValidateAPIKeys(cfg.EncryptionKey, cfg.JWTSecret); err != nil {
 		return nil, err
 	}
 
@@ -103,7 +96,7 @@ func newAPIGateway(cfg gatewayConfig) (*APIServer, error) {
 
 	return &APIServer{
 		db:                cfg.DB,
-		audit:             auditStoreFor(cfg.DB),
+		audit:             storeFor(cfg.DB, db.NewAuditStore),
 		queue:             cfg.Queue,
 		indexer:           idx,
 		syncPass:          cfg.SyncPass,
@@ -304,16 +297,16 @@ func (server *APIServer) backgroundDaemons() []backgroundDaemon {
 	return []backgroundDaemon{
 		&oauthRotationDaemon{
 			db:               server.db,
-			migrations:       migrationStoreFor(server.db),
-			syncs:            syncStoreFor(server.db),
-			restores:         restoreStoreFor(server.db),
+			migrations:       storeFor(server.db, db.NewMigrationStore),
+			syncs:            storeFor(server.db, db.NewSyncStore),
+			restores:         storeFor(server.db, db.NewRestoreStore),
 			queue:            server.queue,
 			encryptionKey:    server.encryptionKey,
 			cache:            server.oauthRotations.get(),
 			oauthCredentials: server.oauthCredentials,
 		},
 		&migrationGarbageCollector{
-			store:        migrationStoreFor(server.db),
+			store:        storeFor(server.db, db.NewMigrationStore),
 			loglnContext: server.loglnContext,
 			logfContext:  server.logfContext,
 		},

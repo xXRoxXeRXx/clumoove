@@ -165,8 +165,8 @@ func mustNewTestCoordinator(t *testing.T, cfg Config) *Coordinator {
 	if cfg.Locker == nil {
 		cfg.Locker = noopAdvisoryLocker{}
 	}
-	if cfg.Common.EncryptionKey == "" {
-		cfg.Common.EncryptionKey = "test-key"
+	if cfg.EncryptionKey == "" {
+		cfg.EncryptionKey = "test-key"
 	}
 	c, err := NewCoordinator(cfg)
 	if err != nil {

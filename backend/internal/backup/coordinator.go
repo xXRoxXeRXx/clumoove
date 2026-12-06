@@ -22,7 +22,6 @@ import (
 
 	"backend/internal/backuprepo"
 	"backend/internal/crypto"
-	"backend/internal/coordcfg"
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/observability"
@@ -221,9 +220,15 @@ func backupFailureAttrs(code string, cause error) []slog.Attr {
 
 // Config is the explicit worker-side configuration of a Coordinator.
 type Config struct {
-	// Common carries the encryption key, worker ID (blank selects
-	// "backup-worker") and required OAuth locker.
-	coordcfg.Common
+	EncryptionKey string
+	// WorkerID binds claims and heartbeats to the process liveness identity. A
+	// blank value selects "backup-worker" for narrow unit tests.
+	WorkerID string
+	// OAuthLocker is the distributed OAuth refresh lock backend. It is required.
+	OAuthLocker oauth.TokenLocker
+	// OAuthCredentials supplies OAuth client IDs, secrets, and token refresh
+	// HTTP calls for OAuth-backed storage providers.
+	OAuthCredentials *oauth.CredentialSource
 	// Store is the required backup persistence seam.
 	Store Store
 	// AuditLog optionally records backup lifecycle audit events.
@@ -248,9 +253,12 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 	if cfg.MaxPackWriters < 1 || cfg.MaxPackWriters > 4 {
 		return nil, fmt.Errorf("MAX_BACKUP_PACK_WRITERS must be between 1 and 4")
 	}
-	workerID, err := cfg.Resolve("backup-worker")
-	if err != nil {
-		return nil, fmt.Errorf("backup coordinator: %w", err)
+	if cfg.OAuthLocker == nil {
+		return nil, errors.New("backup coordinator: OAuth locker is required")
+	}
+	workerID := cfg.WorkerID
+	if strings.TrimSpace(workerID) == "" {
+		workerID = "backup-worker"
 	}
 	return &Coordinator{
 		store:           cfg.Store,

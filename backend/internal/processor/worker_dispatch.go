@@ -33,7 +33,7 @@ func (p *Processor) runTransferWorkers(ctx context.Context, notifyTasksCh <-chan
 				case <-ctx.Done():
 					return
 				default:
-					payload, err := p.queue.DequeueSQL(ctx, p.tasks, p.workerID)
+					claim, err := p.tasks.DequeueTask(ctx, p.workerID)
 					if err != nil {
 						if ctx.Err() != nil {
 							return
@@ -42,7 +42,7 @@ func (p *Processor) runTransferWorkers(ctx context.Context, notifyTasksCh <-chan
 						time.Sleep(2 * time.Second)
 						continue
 					}
-					if payload == nil {
+					if claim == nil {
 						p.pruneProviderPool(ctx, pool)
 						select {
 						case <-ctx.Done():
@@ -51,6 +51,13 @@ func (p *Processor) runTransferWorkers(ctx context.Context, notifyTasksCh <-chan
 						case <-time.After(fallbackInterval):
 						}
 						continue
+					}
+					payload := &queue.Payload{
+						MigrationID:    claim.MigrationID,
+						SyncJobID:      claim.SyncJobID,
+						TaskID:         claim.TaskID,
+						ClaimEpoch:     claim.ClaimEpoch,
+						PassGeneration: claim.PassGeneration,
 					}
 					if !p.acquireProviderSlot(ctx) {
 						return

@@ -50,10 +50,27 @@ func newWorkerMaintenance(database *sql.DB, q *queue.Queue, idx *indexer.Indexer
 	}
 }
 
+func (m *workerMaintenance) notifyTaskAvailable(ctx context.Context) {
+	if m.tasks == nil {
+		return
+	}
+	if err := m.tasks.NotifyTaskAvailable(ctx); err != nil {
+		workerLogf("maintenance", "[Queue] pg_notify task_available failed (non-fatal): %v\n", err)
+	}
+}
+
 // RecoverStartupTasks requeues tasks this worker left behind before a restart.
 func (m *workerMaintenance) RecoverStartupTasks(ctx context.Context) {
-	if err := m.queue.RecoverAbandonedTasks(ctx, m.tasks, m.workerID); err != nil {
+	if m.tasks == nil {
+		return
+	}
+	rowsAffected, err := m.tasks.RecoverAbandonedTasks(ctx, m.workerID)
+	if err != nil {
 		workerLogf("maintenance", "[Worker %s] Error recovering abandoned tasks: %v\n", m.workerID, err)
+		return
+	}
+	if rowsAffected > 0 {
+		workerLogf("maintenance", "[Worker %s] Recovered %d abandoned tasks\n", m.workerID, rowsAffected)
 	}
 }
 
@@ -131,10 +148,13 @@ func (m *workerMaintenance) cleanupAbandonedWorkers(ctx context.Context) {
 		if err != nil || !claimed {
 			continue
 		}
-		if err := m.queue.RecoverAbandonedTasks(ctx, m.tasks, deadWorkerID); err != nil {
+		if rowsAffected, err := m.tasks.RecoverAbandonedTasks(ctx, deadWorkerID); err != nil {
 			workerLogf("maintenance", "[Liveness] Error recovering tasks for worker %s: %v\n", deadWorkerID, err)
 		} else {
-			m.queue.NotifyTaskAvailable(ctx, m.tasks)
+			if rowsAffected > 0 {
+				workerLogf("maintenance", "[Liveness] Recovered %d abandoned tasks for worker %s\n", rowsAffected, deadWorkerID)
+			}
+			m.notifyTaskAvailable(ctx)
 		}
 	}
 }
@@ -161,7 +181,7 @@ func (m *workerMaintenance) requeueFailedTasks(ctx context.Context) {
 	}
 	if requeued > 0 {
 		workerLogf("maintenance", "[RetryScheduler] Re-enqueued %d task(s)\n", requeued)
-		m.queue.NotifyTaskAvailable(ctx, m.tasks)
+		m.notifyTaskAvailable(ctx)
 	}
 }
 
@@ -204,7 +224,7 @@ func (m *workerMaintenance) reconcileActiveMigrations(ctx context.Context) {
 			workerLogf("maintenance", "[ProgressReconciler] error checking failed tasks retry for migration %s: %v\n", id, err)
 		}
 		if requeued {
-			m.queue.NotifyTaskAvailable(ctx, m.tasks)
+			m.notifyTaskAvailable(ctx)
 		}
 		if err := m.migrations.ReconcileMigrationProgress(id); err != nil {
 			workerLogf("maintenance", "[ProgressReconciler] error reconciling migration %s: %v\n", id, err)
@@ -252,6 +272,6 @@ func (m *workerMaintenance) requeueOrphanedRunningTasks(ctx context.Context) {
 	}
 	if count > 0 {
 		workerLogf("maintenance", "[OrphanedTaskRecovery] Re-enqueued %d orphaned RUNNING tasks\n", count)
-		m.queue.NotifyTaskAvailable(ctx, m.tasks)
+		m.notifyTaskAvailable(ctx)
 	}
 }

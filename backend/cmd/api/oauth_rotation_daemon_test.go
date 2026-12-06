@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"backend/internal/db"
 )
 
 // A user can cancel a migration while the daemon is still refreshing its
@@ -23,7 +25,7 @@ func TestRotationDaemonFailMigrationDoesNotOverwriteTerminalOrCancelled(t *testi
 			database, state := newMigrationModuleTestDB(t, nil)
 			now := time.Now().UTC()
 			state.setMigration(&migrationModuleRecord{id: "m-1", userID: "user-1", status: tc.from, createdAt: now, updatedAt: now})
-			d := &oauthRotationDaemon{db: database, migrations: migrationStoreFor(database), syncs: syncStoreFor(database)}
+			d := &oauthRotationDaemon{db: database, migrations: storeFor(database, db.NewMigrationStore), syncs: storeFor(database, db.NewSyncStore)}
 
 			d.failMigrationAfterRefreshFailure(context.Background(), "m-1", "dropbox")
 

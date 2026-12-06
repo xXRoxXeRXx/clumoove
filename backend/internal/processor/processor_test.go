@@ -65,32 +65,6 @@ func TestEffectiveTargetPathFallsBackToSourceResolution(t *testing.T) {
 	}
 }
 
-func TestExpectedSizeReader(t *testing.T) {
-	cases := []struct {
-		name     string
-		input    string
-		expected int64
-		wantErr  bool
-	}{
-		{name: "exact size", input: "data", expected: 4},
-		{name: "clean early eof", input: "dat", expected: 4, wantErr: true},
-		{name: "source grew", input: "data!", expected: 4, wantErr: true},
-		{name: "empty exact size", input: "", expected: 0},
-		{name: "non-empty source indexed as zero", input: "data", expected: 0, wantErr: true},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			reader := newExpectedSizeReader(bytes.NewBufferString(tc.input), tc.expected)
-			_, readErr := io.ReadAll(reader)
-			verifyErr := reader.VerifyComplete()
-			if (readErr != nil || verifyErr != nil) != tc.wantErr {
-				t.Fatalf("ReadAll error = %v, VerifyComplete error = %v, want error=%v", readErr, verifyErr, tc.wantErr)
-			}
-		})
-	}
-}
-
 func TestOAuthAuthFailureRole(t *testing.T) {
 	tests := []struct {
 		name string
@@ -115,21 +89,6 @@ func TestOAuthAuthFailureRole(t *testing.T) {
 func TestOAuthSyncAuthFailureRole(t *testing.T) {
 	if got := oauthAuthFailureRoleForProviders("nextcloud", "onedrive", "failed to upload to target: authentication failed"); got != "target" {
 		t.Fatalf("oauthAuthFailureRoleForProviders() = %q, want target", got)
-	}
-}
-
-func TestExpectedSizeReaderVerifyCompleteWithoutRead(t *testing.T) {
-	nonEmpty := newExpectedSizeReader(bytes.NewBufferString("data"), 0)
-	if err := nonEmpty.VerifyComplete(); err == nil {
-		t.Fatal("VerifyComplete() without Read accepted a non-empty source indexed as zero")
-	}
-
-	empty := newExpectedSizeReader(bytes.NewBuffer(nil), 0)
-	if err := empty.VerifyComplete(); err != nil {
-		t.Fatalf("VerifyComplete() without Read for an empty source: %v", err)
-	}
-	if err := empty.VerifyComplete(); err != nil {
-		t.Fatalf("successful VerifyComplete() is not idempotent: %v", err)
 	}
 }
 

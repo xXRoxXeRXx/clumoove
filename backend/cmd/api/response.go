@@ -350,7 +350,7 @@ func (s *APIServer) writeAudit(r *http.Request, action db.AuditAction, target st
 	}
 	store := s.audit
 	if store == nil {
-		store = auditStoreFor(s.db)
+		store = storeFor(s.db, db.NewAuditStore)
 	}
 	if store == nil {
 		return

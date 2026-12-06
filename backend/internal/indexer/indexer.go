@@ -62,10 +62,16 @@ type AuditStore interface {
 	WriteAuditLog(e db.AuditEntry)
 }
 
+// TaskNotifier is the narrow persistence seam required to publish PostgreSQL
+// task_available notifications after indexing finishes.
+type TaskNotifier interface {
+	NotifyTaskAvailable(ctx context.Context) error
+}
+
 // Config is the explicit dependency and execution configuration of an Indexer.
 type Config struct {
 	Migrations       MigrationStore
-	TaskNotifier     queue.TaskNotifier
+	TaskNotifier     TaskNotifier
 	AuditLog         AuditStore
 	Rotations        db.OAuthRotationStore
 	Queue            *queue.Queue
@@ -80,7 +86,7 @@ type Config struct {
 // It is safe to call from both the API (immediate start) and the scheduler (deferred start).
 type Indexer struct {
 	migrations       MigrationStore
-	tasks            queue.TaskNotifier
+	tasks            TaskNotifier
 	auditLog         AuditStore
 	rotations        db.OAuthRotationStore
 	encryptionKey    string
@@ -500,8 +506,10 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 
 	// Wake idle worker threads immediately so they start picking up the freshly
 	// created PENDING tasks without waiting for the fallback poll cycle.
-	if idx.queue != nil {
-		idx.queue.NotifyTaskAvailable(ctx, idx.tasks)
+	if idx.tasks != nil {
+		if err := idx.tasks.NotifyTaskAvailable(ctx); err != nil {
+			logger.Warn("task_available_notify_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		}
 	}
 
 	logger.Info("indexing_completed", slog.Int("total_files", totalFiles), slog.Int("total_directories", totalDirs), slog.Int64("total_bytes", totalBytes))

@@ -19,7 +19,6 @@ import (
 	"strings"
 	"time"
 
-	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
@@ -146,9 +145,15 @@ var ErrRestoreTypeConflict = errors.New("restore target type conflict")
 
 // Config is the explicit worker-side configuration of a Coordinator.
 type Config struct {
-	// Common carries the encryption key, worker ID (blank selects
-	// "restore-worker") and required OAuth locker.
-	coordcfg.Common
+	EncryptionKey string
+	// WorkerID binds claims and heartbeats to the process liveness identity. A
+	// blank value selects "restore-worker" for narrow unit tests.
+	WorkerID string
+	// OAuthLocker is the distributed OAuth refresh lock backend. It is required.
+	OAuthLocker oauth.TokenLocker
+	// OAuthCredentials supplies OAuth client IDs, secrets, and token refresh
+	// HTTP calls for OAuth-backed storage providers.
+	OAuthCredentials *oauth.CredentialSource
 	// Store is the required restore persistence seam.
 	Store Store
 	// AuditLog optionally records restore lifecycle audit events.
@@ -172,9 +177,12 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 	if cfg.EncryptionKey == "" {
 		return nil, errors.New("restore encryption key is required")
 	}
-	workerID, err := cfg.Resolve("restore-worker")
-	if err != nil {
-		return nil, fmt.Errorf("restore coordinator: %w", err)
+	if cfg.OAuthLocker == nil {
+		return nil, errors.New("restore coordinator: OAuth locker is required")
+	}
+	workerID := cfg.WorkerID
+	if strings.TrimSpace(workerID) == "" {
+		workerID = "restore-worker"
 	}
 	return &Coordinator{
 		store:                   cfg.Store,

@@ -33,13 +33,13 @@ type accountAPI struct {
 func newAccountAPI(deps accountDependencies) *accountAPI {
 	deps.requestEnv = deps.requestEnv.withDefaults("account")
 	if deps.users == nil {
-		deps.users = userStoreFor(deps.db)
+		deps.users = storeFor(deps.db, db.NewUserStore)
 	}
 	if deps.tokens == nil {
-		deps.tokens = authTokenStoreFor(deps.db)
+		deps.tokens = storeFor(deps.db, db.NewAuthTokenStore)
 	}
 	if deps.settings == nil {
-		deps.settings = settingsStoreFor(deps.db)
+		deps.settings = storeFor(deps.db, db.NewSettingsStore)
 	}
 	if deps.getRedirectURI == nil {
 		deps.getRedirectURI = defaultRedirectURI
@@ -47,94 +47,13 @@ func newAccountAPI(deps accountDependencies) *accountAPI {
 	return &accountAPI{accountDependencies: deps}
 }
 
-// authTokenStoreFor returns the PostgreSQL auth-token store, or nil when a module
-// is built without a database handle (route-only tests).
-func authTokenStoreFor(database *sql.DB) db.AuthTokenStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewAuthTokenStore(database)
-}
-
-// settingsStoreFor returns the PostgreSQL settings store, or nil when a module is
-// built without a database handle (route-only tests).
-func settingsStoreFor(database *sql.DB) db.SettingsStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewSettingsStore(database)
-}
-
-// auditStoreFor returns the PostgreSQL audit store, or nil when a module is
-// built without a database handle (route-only tests).
-func auditStoreFor(database *sql.DB) db.AuditStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewAuditStore(database)
-}
-
-// backupAPIStoreFor returns the PostgreSQL backup API store, or nil when a module
-// is built without a database handle (route-only tests).
-func backupAPIStoreFor(database *sql.DB) db.BackupAPIStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewBackupAPIStore(database)
-}
-
-// restoreAPIStoreFor returns the PostgreSQL restore API store, or nil when a
-// module is built without a database handle (route-only tests).
-func restoreAPIStoreFor(database *sql.DB) db.RestoreAPIStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewRestoreAPIStore(database)
-}
-
-// restoreStoreFor returns the PostgreSQL restore orchestration store, or nil when
-// built without a database handle (route-only tests).
-func restoreStoreFor(database *sql.DB) db.RestoreStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewRestoreStore(database)
-}
-
-// oauthProviderStoreFor returns the PostgreSQL OAuth provider store, or nil when
-// a module is built without a database handle (route-only tests).
-func oauthProviderStoreFor(database *sql.DB) db.OAuthProviderStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewOAuthProviderStore(database)
-}
-
-// notificationStoreFor returns the PostgreSQL notification store, or nil when a
-// module is built without a database handle (route-only tests).
-func notificationStoreFor(database *sql.DB) db.NotificationStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewNotificationStore(database)
-}
-
-// userStoreFor returns the PostgreSQL user store, or nil when a module is built
-// without a database handle (route-only tests).
-func userStoreFor(database *sql.DB) db.UserStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewUserStore(database)
-}
-
 func (s *APIServer) accounts() *accountAPI {
 	return newAccountAPI(accountDependencies{
 		requestEnv:        s.requestEnv(),
 		db:                s.db,
-		users:             userStoreFor(s.db),
-		tokens:            authTokenStoreFor(s.db),
-		settings:          settingsStoreFor(s.db),
+		users:             storeFor(s.db, db.NewUserStore),
+		tokens:            storeFor(s.db, db.NewAuthTokenStore),
+		settings:          storeFor(s.db, db.NewSettingsStore),
 		oauthCredentials:  s.oauthCredentials,
 		encryptionKey:     s.encryptionKey,
 		jwtSecret:         s.jwtSecret,

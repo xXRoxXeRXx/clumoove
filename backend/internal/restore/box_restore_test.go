@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"backend/internal/backuprepo"
-	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/storage"
@@ -622,7 +621,8 @@ func newBoxRestoreTestSetupWithTargetFactory(t *testing.T, repoSrv, targetSrv *b
 		}
 	}
 	coord := mustNewTestCoordinator(t, Config{
-		Common:      coordcfg.Common{EncryptionKey: encKey, WorkerID: "restore-box-test"},
+		EncryptionKey: encKey,
+		WorkerID:      "restore-box-test",
 		Store:       store,
 		PackReaders: packReaders,
 		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {

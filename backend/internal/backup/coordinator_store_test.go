@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"testing"
 
-	"backend/internal/coordcfg"
 	"backend/internal/db"
 )
 
@@ -40,7 +39,7 @@ func (f *fakeBackupStore) ClaimNextBackupMaintenanceForWorkerContext(_ context.C
 func TestPollOnceIdleClaimsRunThenMaintenanceForThisWorker(t *testing.T) {
 	store := &fakeBackupStore{}
 	c := mustNewTestCoordinator(t, Config{
-		Common: coordcfg.Common{WorkerID: "backup-worker-7"},
+		WorkerID: "backup-worker-7",
 		Store:  store,
 	})
 
@@ -64,7 +63,7 @@ func TestPollOnceIdleClaimsRunThenMaintenanceForThisWorker(t *testing.T) {
 func TestPollOncePrefersMaintenanceAfterARunPoll(t *testing.T) {
 	store := &fakeBackupStore{}
 	c := mustNewTestCoordinator(t, Config{
-		Common: coordcfg.Common{WorkerID: "w"},
+		WorkerID: "w",
 		Store:  store,
 	})
 	c.preferMaintenance = true
@@ -83,7 +82,7 @@ func TestPollOnceStopsWhenStaleRunRecoveryFails(t *testing.T) {
 	boom := errors.New("recovery unavailable")
 	store := &fakeBackupStore{recoverErr: boom}
 	c := mustNewTestCoordinator(t, Config{
-		Common: coordcfg.Common{WorkerID: "w"},
+		WorkerID: "w",
 		Store:  store,
 	})
 
@@ -104,7 +103,7 @@ func TestPollOncePropagatesClaimErrors(t *testing.T) {
 		"maintenance": {claimMaintErr: boom},
 	} {
 		c := mustNewTestCoordinator(t, Config{
-			Common: coordcfg.Common{WorkerID: "w"},
+			WorkerID: "w",
 			Store:  store,
 		})
 

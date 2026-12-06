@@ -26,7 +26,7 @@ type profileAPI struct {
 func newProfileAPI(deps profileDependencies) *profileAPI {
 	deps.requestEnv = deps.requestEnv.withDefaults("profile")
 	if deps.store == nil {
-		deps.store = profileStoreFor(deps.db)
+		deps.store = storeFor(deps.db, db.NewProfileStore)
 	}
 	if deps.profiles == nil {
 		deps.profiles = newOwnedProfileAccess(deps.db, deps.encryptionKey, nil, nil, nil)
@@ -39,7 +39,7 @@ func (s *APIServer) connectionProfiles() *profileAPI {
 	return newProfileAPI(profileDependencies{
 		requestEnv:    s.requestEnv(),
 		db:            s.db,
-		store:         profileStoreFor(s.db),
+		store:         storeFor(s.db, db.NewProfileStore),
 		encryptionKey: s.encryptionKey,
 		profiles:      s.profiles(),
 		rateLimiter:   s.rateLimiter,

@@ -2,18 +2,15 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
 	"backend/internal/backup"
 	"backend/internal/config"
-	"backend/internal/coordcfg"
 	"backend/internal/db"
 	"backend/internal/indexer"
 	"backend/internal/oauth"
@@ -36,58 +33,23 @@ type workerConfig struct {
 	maxRestorePackReaders int
 }
 
-// maxThreadsCeiling bounds MAX_THREADS so a typo cannot size huge channels.
-const maxThreadsCeiling = 256
-
-// defaultMaxThreads matches the maximum selectable threads per migration in
-// the UI slider; per-migration concurrency is still limited by its own setting.
-const defaultMaxThreads = 16
-
 func loadWorkerConfig(getenv func(string) string) (workerConfig, error) {
-	databaseURL, databaseURLDefaulted := config.DatabaseURL(getenv("DATABASE_URL"))
-	redisURL, _ := config.RedisURL(getenv("REDIS_URL"))
-	workerCfg := workerConfig{
-		databaseURL:           databaseURL,
-		databaseURLDefaulted:  databaseURLDefaulted,
-		redisURL:              redisURL,
-		redisPassword:         getenv("REDIS_PASSWORD"),
-		encryptionKey:         getenv("ENCRYPTION_SECRET_KEY"),
-		maxThreads:            defaultMaxThreads,
-		maxBackupPackWriters:  1,
-		maxRestorePackReaders: 1,
-	}
-	if workerCfg.encryptionKey == "" {
-		return workerConfig{}, errors.New("ENCRYPTION_SECRET_KEY is required")
-	}
-	var err error
-	if workerCfg.maxThreads, err = intSetting(getenv, "MAX_THREADS", defaultMaxThreads, 1, maxThreadsCeiling); err != nil {
+	cfg, err := config.LoadWorker(getenv)
+	if err != nil {
 		return workerConfig{}, err
 	}
-	if workerCfg.indexingTimeout, err = config.IndexingTimeout(getenv("INDEXING_TIMEOUT_MINUTES")); err != nil {
-		return workerConfig{}, err
-	}
-	workerCfg.dbMaxConns = db.MaxConnsForThreads(workerCfg.maxThreads)
-	if workerCfg.maxBackupPackWriters, err = intSetting(getenv, "MAX_BACKUP_PACK_WRITERS", 1, 1, 4); err != nil {
-		return workerConfig{}, err
-	}
-	if workerCfg.maxRestorePackReaders, err = intSetting(getenv, "MAX_RESTORE_PACK_READERS", 1, 1, 4); err != nil {
-		return workerConfig{}, err
-	}
-	return workerCfg, nil
-}
-
-// intSetting reads an optional integer setting, returning def when unset and
-// an error naming the setting when it is not an integer within [min, max].
-func intSetting(getenv func(string) string, name string, def, min, max int) (int, error) {
-	value := getenv(name)
-	if value == "" {
-		return def, nil
-	}
-	parsed, err := strconv.Atoi(value)
-	if err != nil || parsed < min || parsed > max {
-		return 0, fmt.Errorf("%s must be an integer between %d and %d", name, min, max)
-	}
-	return parsed, nil
+	return workerConfig{
+		databaseURL:           cfg.DatabaseURL,
+		databaseURLDefaulted:  cfg.DatabaseURLDefaulted,
+		redisURL:              cfg.RedisURL,
+		redisPassword:         cfg.RedisPassword,
+		encryptionKey:         cfg.EncryptionKey,
+		maxThreads:            cfg.MaxThreads,
+		indexingTimeout:       cfg.IndexingTimeout,
+		dbMaxConns:            db.MaxConnsForThreads(cfg.MaxThreads),
+		maxBackupPackWriters:  cfg.MaxBackupPackWriters,
+		maxRestorePackReaders: cfg.MaxRestorePackReaders,
+	}, nil
 }
 
 // processorConfig is the explicit execution configuration handed to the
@@ -235,24 +197,30 @@ func main() {
 		os.Exit(1)
 	}
 	backupCoordinator, err := backup.NewCoordinator(backup.Config{
-		Common:         coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q, OAuthCredentials: oauthCreds},
-		Store:          backupsStore,
-		AuditLog:       auditStore,
-		Rotations:      rotationsStore,
-		Locker:         backup.NewSQLAdvisoryLocker(database),
-		MaxPackWriters: config.maxBackupPackWriters,
-		PackReaders:    packReaders,
+		EncryptionKey:    config.encryptionKey,
+		WorkerID:         workerID,
+		OAuthLocker:      q,
+		OAuthCredentials: oauthCreds,
+		Store:            backupsStore,
+		AuditLog:         auditStore,
+		Rotations:        rotationsStore,
+		Locker:           backup.NewSQLAdvisoryLocker(database),
+		MaxPackWriters:   config.maxBackupPackWriters,
+		PackReaders:      packReaders,
 	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "backup"), slog.String("reason", "invalid_pack_writer_limit"), observability.Error(err), slog.String("error_kind", "configuration"))
 		os.Exit(1)
 	}
 	restoreCoordinator, err := restore.NewCoordinator(restore.Config{
-		Common:      coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q, OAuthCredentials: oauthCreds},
-		Store:       restoresStore,
-		AuditLog:    auditStore,
-		Rotations:   rotationsStore,
-		PackReaders: packReaders,
+		EncryptionKey:    config.encryptionKey,
+		WorkerID:         workerID,
+		OAuthLocker:      q,
+		OAuthCredentials: oauthCreds,
+		Store:            restoresStore,
+		AuditLog:         auditStore,
+		Rotations:        rotationsStore,
+		PackReaders:      packReaders,
 	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "restore"), observability.Error(err), slog.String("error_kind", "configuration"))

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -225,42 +226,55 @@ func sortManagerItems(items []ManagerItem) {
 }
 
 // ExactSizeReader forwards a stream without buffering while enforcing its
-// declared length. Call Verify after the consumer returns to detect a short
-// body or trailing bytes when the consumer stopped exactly at its boundary.
+// declared length. Early EOF fails Read immediately with an error matching both
+// ErrUploadSizeMismatch and io.ErrUnexpectedEOF so streaming consumers cannot
+// accept a truncated source as complete. Call Verify after the consumer returns
+// to detect a short body or trailing bytes when the consumer stopped at the
+// declared boundary without probing for EOF.
 type ExactSizeReader struct {
-	reader    io.Reader
-	remaining int64
-	checked   bool
-	trailing  error
+	reader   io.Reader
+	expected int64
+	read     int64
+	checked  bool
+	trailing error
 }
 
 func NewExactSizeReader(reader io.Reader, size int64) *ExactSizeReader {
-	return &ExactSizeReader{reader: reader, remaining: size}
+	return &ExactSizeReader{reader: reader, expected: size}
 }
 
 func (r *ExactSizeReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if r.remaining == 0 {
+	if r.expected < 0 {
+		return 0, fmt.Errorf("%w: negative expected size %d", ErrUploadSizeMismatch, r.expected)
+	}
+	if r.read >= r.expected {
 		if err := r.checkTrailing(); err != nil {
 			return 0, err
 		}
 		return 0, io.EOF
 	}
-	if int64(len(p)) > r.remaining {
-		p = p[:r.remaining]
+	remaining := r.expected - r.read
+	if int64(len(p)) > remaining {
+		p = p[:remaining]
 	}
 	n, err := r.reader.Read(p)
 	if n > 0 {
-		r.remaining -= int64(n)
+		r.read += int64(n)
+	}
+	if r.read < r.expected && errors.Is(err, io.EOF) {
+		return n, fmt.Errorf("%w: %w", ErrUploadSizeMismatch, io.ErrUnexpectedEOF)
 	}
 	return n, err
 }
 
+// Verify confirms that exactly the declared number of bytes were consumed and
+// that the underlying source ends there. It is idempotent after the first check.
 func (r *ExactSizeReader) Verify() error {
-	if r.remaining != 0 {
-		return ErrUploadSizeMismatch
+	if r.expected < 0 || r.read != r.expected {
+		return fmt.Errorf("%w: read %d bytes, expected %d", ErrUploadSizeMismatch, r.read, r.expected)
 	}
 	return r.checkTrailing()
 }
@@ -273,13 +287,17 @@ func (r *ExactSizeReader) checkTrailing() error {
 	var extra [1]byte
 	n, err := r.reader.Read(extra[:])
 	if n > 0 {
-		r.trailing = ErrUploadSizeMismatch
+		r.trailing = fmt.Errorf("%w: read more than expected %d bytes", ErrUploadSizeMismatch, r.expected)
 		return r.trailing
 	}
-	if err == nil || errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) {
 		return nil
 	}
-	r.trailing = err
+	if err != nil {
+		r.trailing = fmt.Errorf("failed to confirm stream length: %w", err)
+		return r.trailing
+	}
+	r.trailing = fmt.Errorf("failed to confirm stream length: reader returned no data")
 	return r.trailing
 }
 

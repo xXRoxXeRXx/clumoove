@@ -71,22 +71,13 @@ func (c *sharedRotationCache) get() *oauth.RotationCache {
 func newOwnedProfileAccess(database *sql.DB, encryptionKey string, factory profileProviderFactory, locker oauth.TokenLocker, rotations *oauth.RotationCache) *ownedProfileAccess {
 	return &ownedProfileAccess{
 		db:              database,
-		store:           profileStoreFor(database),
-		syncs:           syncStoreFor(database),
+		store:           storeFor(database, db.NewProfileStore),
+		syncs:           storeFor(database, db.NewSyncStore),
 		encryptionKey:   encryptionKey,
 		providerFactory: factory,
 		oauthRotations:  rotations,
 		oauthLocker:     locker,
 	}
-}
-
-// profileStoreFor returns the PostgreSQL profile store, or nil when the module is
-// built without a database handle (route-only tests).
-func profileStoreFor(database *sql.DB) db.ProfileStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewProfileStore(database)
 }
 
 // syncStore returns the injected sync store, falling back to one built on the
@@ -98,7 +89,7 @@ func (a *ownedProfileAccess) syncStore() db.SyncStore {
 	if a.syncs != nil {
 		return a.syncs
 	}
-	return syncStoreFor(a.db)
+	return storeFor(a.db, db.NewSyncStore)
 }
 
 // profileStore returns the injected store, falling back to one built on the
@@ -110,7 +101,7 @@ func (a *ownedProfileAccess) profileStore() db.ProfileStore {
 	if a.store != nil {
 		return a.store
 	}
-	return profileStoreFor(a.db)
+	return storeFor(a.db, db.NewProfileStore)
 }
 
 // profiles composes the shared profile access component from gateway state.

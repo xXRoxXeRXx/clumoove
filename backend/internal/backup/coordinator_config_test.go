@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"backend/internal/coordcfg"
 )
 
 type stubLocker struct{}
@@ -17,7 +15,9 @@ func (stubLocker) ReleaseOAuthLock(context.Context, string, string, string, stri
 
 func validBackupConfig() Config {
 	return Config{
-		Common:         coordcfg.Common{EncryptionKey: "key", WorkerID: "worker-1", OAuthLocker: stubLocker{}},
+		EncryptionKey:  "key",
+		WorkerID:       "worker-1",
+		OAuthLocker:    stubLocker{},
 		Store:          &stubStore{},
 		Locker:         noopAdvisoryLocker{},
 		MaxPackWriters: 1,

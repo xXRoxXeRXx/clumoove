@@ -105,7 +105,7 @@ func newFileAPI(deps fileDependencies) *fileAPI {
 		deps.backgroundCtx = context.Background()
 	}
 	if deps.migrations == nil {
-		deps.migrations = migrationStoreFor(deps.db)
+		deps.migrations = storeFor(deps.db, db.NewMigrationStore)
 	}
 	if deps.profiles == nil {
 		deps.profiles = newOwnedProfileAccess(deps.db, deps.encryptionKey, nil, nil, nil)
@@ -127,7 +127,7 @@ func (s *APIServer) files() *fileAPI {
 	return newFileAPI(fileDependencies{
 		requestEnv:           s.requestEnv(),
 		db:                   s.db,
-		migrations:           migrationStoreFor(s.db),
+		migrations:           storeFor(s.db, db.NewMigrationStore),
 		encryptionKey:        s.encryptionKey,
 		backgroundCtx:        s.backgroundCtx,
 		rateLimiter:          s.rateLimiter,

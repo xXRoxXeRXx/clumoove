@@ -704,7 +704,11 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 	// transfers.
 	// Wake idle worker threads only after the queue predicate permits them to
 	// claim this pass's tasks, avoiding a fallback-poll delay after indexing.
-	e.queue.NotifyTaskAvailable(ctx, e.tasks)
+	if e.tasks != nil {
+		if err := e.tasks.NotifyTaskAvailable(ctx); err != nil {
+			slog.Warn("pg_notify task_available failed (non-fatal)", "sync_job_id", syncJobID, "error", err)
+		}
+	}
 
 	// 8. Poll database until all tasks finish (or context is cancelled)
 	// Poll every 1s: tight enough to react quickly when the last task finishes

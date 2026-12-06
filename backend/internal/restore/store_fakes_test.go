@@ -126,8 +126,8 @@ func mustNewTestCoordinator(t *testing.T, cfg Config) *Coordinator {
 	if cfg.OAuthLocker == nil {
 		cfg.OAuthLocker = stubLocker{}
 	}
-	if cfg.Common.EncryptionKey == "" {
-		cfg.Common.EncryptionKey = "test-key"
+	if cfg.EncryptionKey == "" {
+		cfg.EncryptionKey = "test-key"
 	}
 	c, err := NewCoordinator(cfg)
 	if err != nil {

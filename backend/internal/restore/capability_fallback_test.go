@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/storage"
@@ -92,7 +91,7 @@ func TestPreviewCountsMetadataWarningsOnlyForTargetsWithoutMetadataSupport(t *te
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			coord := mustNewTestCoordinator(t, Config{
-				Common: coordcfg.Common{EncryptionKey: encKey},
+				EncryptionKey: encKey,
 				PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
 					return c.target, nil
 				},

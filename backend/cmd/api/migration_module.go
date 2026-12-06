@@ -30,15 +30,6 @@ type migrationDependencies struct {
 	requestEnv
 }
 
-// migrationStoreFor returns the PostgreSQL migration store, or nil when a module
-// is built without a database handle (route-only tests).
-func migrationStoreFor(database *sql.DB) db.MigrationStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewMigrationStore(database)
-}
-
 type migrationAPI struct {
 	migrationDependencies
 }
@@ -49,10 +40,10 @@ func newMigrationAPI(deps migrationDependencies) *migrationAPI {
 		deps.backgroundCtx = context.Background()
 	}
 	if deps.store == nil {
-		deps.store = migrationStoreFor(deps.db)
+		deps.store = storeFor(deps.db, db.NewMigrationStore)
 	}
 	if deps.schedules == nil {
-		deps.schedules = scheduleStoreFor(deps.db)
+		deps.schedules = storeFor(deps.db, db.NewScheduleStore)
 	}
 	if deps.profiles == nil {
 		deps.profiles = newOwnedProfileAccess(deps.db, deps.encryptionKey, nil, nil, nil)
@@ -80,8 +71,8 @@ func (s *APIServer) migrations() *migrationAPI {
 	return newMigrationAPI(migrationDependencies{
 		requestEnv:             s.requestEnv(),
 		db:                     s.db,
-		store:                  migrationStoreFor(s.db),
-		schedules:              scheduleStoreFor(s.db),
+		store:                  storeFor(s.db, db.NewMigrationStore),
+		schedules:              storeFor(s.db, db.NewScheduleStore),
 		encryptionKey:          s.encryptionKey,
 		backgroundCtx:          s.backgroundCtx,
 		rateLimiter:            s.rateLimiter,

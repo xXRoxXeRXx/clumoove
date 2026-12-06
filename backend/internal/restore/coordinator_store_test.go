@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"backend/internal/coordcfg"
 	"backend/internal/db"
 )
 
@@ -114,7 +113,9 @@ func (f *fakeRestoreStore) RetryRestoreItemContext(_ context.Context, lease db.L
 
 func newFakeStoreCoordinator(store *fakeRestoreStore) *Coordinator {
 	c, err := NewCoordinator(Config{
-		Common: coordcfg.Common{EncryptionKey: "test-key", WorkerID: "restore-worker-3", OAuthLocker: stubLocker{}},
+		EncryptionKey: "test-key",
+		WorkerID:      "restore-worker-3",
+		OAuthLocker:   stubLocker{},
 		Store:  store,
 	})
 	if err != nil {

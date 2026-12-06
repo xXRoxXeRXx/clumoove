@@ -111,44 +111,6 @@ func NewQueue(redisAddr, redisPassword string) (*Queue, error) {
 	return nil, fmt.Errorf("failed to ping redis after 10 attempts: %w", pingErr)
 }
 
-// TaskDequeuer is the narrow persistence seam required to dequeue tasks.
-type TaskDequeuer interface {
-	DequeueTask(ctx context.Context, workerID string) (*db.DequeuedTask, error)
-}
-
-// DequeueSQL pops a task from the database queue natively respecting migration/sync thread limits.
-func (q *Queue) DequeueSQL(ctx context.Context, tasks TaskDequeuer, workerID string) (*Payload, error) {
-	if tasks == nil {
-		return nil, errors.New("task store is required")
-	}
-	claim, err := tasks.DequeueTask(ctx, workerID)
-	if err != nil || claim == nil {
-		return nil, err
-	}
-	return &Payload{
-		MigrationID:    claim.MigrationID,
-		SyncJobID:      claim.SyncJobID,
-		TaskID:         claim.TaskID,
-		ClaimEpoch:     claim.ClaimEpoch,
-		PassGeneration: claim.PassGeneration,
-	}, nil
-}
-
-// RecoverAbandonedTasks resets tasks for a dead worker back to PENDING.
-func (q *Queue) RecoverAbandonedTasks(ctx context.Context, tasks db.TaskStore, workerID string) error {
-	if tasks == nil {
-		return errors.New("task store is required")
-	}
-	rowsAffected, err := tasks.RecoverAbandonedTasks(ctx, workerID)
-	if err != nil {
-		return err
-	}
-	if rowsAffected > 0 {
-		log.Printf("[Queue] Recovered %d abandoned tasks for worker %s\n", rowsAffected, workerID)
-	}
-	return nil
-}
-
 // TryClaimWorkerRecoveryLock atomically claims a recovery lock for a dead worker using SET NX.
 // Returns true if this caller has acquired the lock and is responsible for recovery.
 // The lock expires after ttl, preventing a stale lock from blocking recovery forever.
@@ -598,24 +560,6 @@ func (q *Queue) SubscribeToBandwidthChanges(ctx context.Context, callback func(e
 		if backoff < 30*time.Second {
 			backoff *= 2
 		}
-	}
-}
-
-// TaskNotifier is the narrow persistence seam required to publish PostgreSQL
-// task_available notifications.
-type TaskNotifier interface {
-	NotifyTaskAvailable(ctx context.Context) error
-}
-
-// NotifyTaskAvailable sends a PostgreSQL NOTIFY on the 'task_available' channel.
-// Call this after inserting PENDING tasks so that idle worker threads wake up
-// immediately instead of waiting for their next 2-second poll cycle.
-func (q *Queue) NotifyTaskAvailable(ctx context.Context, tasks TaskNotifier) {
-	if tasks == nil {
-		return
-	}
-	if err := tasks.NotifyTaskAvailable(ctx); err != nil {
-		log.Printf("[Queue] pg_notify task_available failed (non-fatal): %v\n", err)
 	}
 }
 

@@ -41,22 +41,22 @@ func newAdminAPI(deps adminDependencies) *adminAPI {
 		}
 	}
 	if deps.migrations == nil {
-		deps.migrations = migrationStoreFor(deps.db)
+		deps.migrations = storeFor(deps.db, db.NewMigrationStore)
 	}
 	if deps.syncs == nil {
-		deps.syncs = syncStoreFor(deps.db)
+		deps.syncs = storeFor(deps.db, db.NewSyncStore)
 	}
 	if deps.users == nil {
-		deps.users = userStoreFor(deps.db)
+		deps.users = storeFor(deps.db, db.NewUserStore)
 	}
 	if deps.settings == nil {
-		deps.settings = settingsStoreFor(deps.db)
+		deps.settings = storeFor(deps.db, db.NewSettingsStore)
 	}
 	if deps.audit == nil {
-		deps.audit = auditStoreFor(deps.db)
+		deps.audit = storeFor(deps.db, db.NewAuditStore)
 	}
 	if deps.oauthProviders == nil {
-		deps.oauthProviders = oauthProviderStoreFor(deps.db)
+		deps.oauthProviders = storeFor(deps.db, db.NewOAuthProviderStore)
 	}
 	if deps.getRedirectURI == nil {
 		deps.getRedirectURI = defaultRedirectURI
@@ -68,12 +68,12 @@ func (s *APIServer) administration() *adminAPI {
 	return newAdminAPI(adminDependencies{
 		requestEnv:     s.requestEnv(),
 		db:             s.db,
-		migrations:     migrationStoreFor(s.db),
-		syncs:          syncStoreFor(s.db),
-		users:          userStoreFor(s.db),
-		settings:       settingsStoreFor(s.db),
+		migrations:     storeFor(s.db, db.NewMigrationStore),
+		syncs:          storeFor(s.db, db.NewSyncStore),
+		users:          storeFor(s.db, db.NewUserStore),
+		settings:       storeFor(s.db, db.NewSettingsStore),
 		audit:            s.audit,
-		oauthProviders:   oauthProviderStoreFor(s.db),
+		oauthProviders:   storeFor(s.db, db.NewOAuthProviderStore),
 		oauthCredentials: s.oauthCredentials,
 		encryptionKey:    s.encryptionKey,
 		cancelSyncJob: func(ctx context.Context, syncJobID string) error {

@@ -199,7 +199,7 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 	if req.Throttler != nil {
 		downloadReader = throttle.NewThrottledReader(downloadCtx, downloadReader, req.Throttler)
 	}
-	reader := newExpectedSizeReader(downloadReader, req.FileSize)
+	reader := storage.NewExactSizeReader(downloadReader, req.FileSize)
 	hashingReader := io.TeeReader(reader, hashWriter)
 	uploadCtx, cancelUpload := context.WithTimeout(req.Context, deadline)
 	defer cancelUpload()
@@ -221,7 +221,7 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 		}
 		return transferResult{}, fmt.Errorf("upload to target failed: %w", err)
 	}
-	if err := reader.VerifyComplete(); err != nil {
+	if err := reader.Verify(); err != nil {
 		if req.AbortUpload != nil {
 			req.AbortUpload(req.Context)
 		}

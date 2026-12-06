@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"backend/internal/backuprepo"
-	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/storage"
@@ -500,7 +499,7 @@ func TestRestoreDefaultFactoryRejectsUnsupportedInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	type unsupported interface{ UnsupportedRestoreOperation() }
-	_, err = openWithDecryptedCredentials[unsupported](mustNewTestCoordinator(t, Config{Common: coordcfg.Common{EncryptionKey: key}}), context.Background(), "nextcloud", "https://1.1.1.1", "user", secret, encryptedMegaSession{}, nil)
+	_, err = openWithDecryptedCredentials[unsupported](mustNewTestCoordinator(t, Config{EncryptionKey: key}), context.Background(), "nextcloud", "https://1.1.1.1", "user", secret, encryptedMegaSession{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not support the requested restore operations") {
 		t.Fatalf("error = %v, want unsupported restore operations", err)
 	}
@@ -531,7 +530,7 @@ func TestRestoreCoordinatorFactoriesAcceptMinimalAdapters(t *testing.T) {
 	}
 	var gotPreviewPassword, gotRepoPassword, gotTargetPassword string
 	c := mustNewTestCoordinator(t, Config{
-		Common: coordcfg.Common{EncryptionKey: encKey},
+		EncryptionKey: encKey,
 		PreviewTargetFactory: func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (PreviewTargetClient, error) {
 			gotPreviewPassword = password
 			return previewClient, nil
@@ -586,7 +585,7 @@ func TestRestoreCoordinatorFactoriesAcceptMinimalAdapters(t *testing.T) {
 func TestNewRestoreTargetOrdersPasswordBeforeMegaSessionDecode(t *testing.T) {
 	factoryCalled := false
 	c := mustNewTestCoordinator(t, Config{
-		Common: coordcfg.Common{EncryptionKey: "01234567890123456789012345678901"},
+		EncryptionKey: "01234567890123456789012345678901",
 		RestoreTargetFactory: func(_ context.Context, _, _, _, _ string, _ ...storage.ProviderOption) (RestoreTarget, error) {
 			factoryCalled = true
 			return nil, nil

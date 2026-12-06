@@ -36,10 +36,10 @@ func newBackupAPI(deps backupDependencies) *backupAPI {
 		deps.streamPool = newDefaultUserStreamPool()
 	}
 	if deps.backups == nil {
-		deps.backups = backupAPIStoreFor(deps.db)
+		deps.backups = storeFor(deps.db, db.NewBackupAPIStore)
 	}
 	if deps.restores == nil {
-		deps.restores = restoreAPIStoreFor(deps.db)
+		deps.restores = storeFor(deps.db, db.NewRestoreAPIStore)
 	}
 	return &backupAPI{backupDependencies: deps}
 }
@@ -48,8 +48,8 @@ func (s *APIServer) backups() *backupAPI {
 	return newBackupAPI(backupDependencies{
 		requestEnv:    s.requestEnv(),
 		db:            s.db,
-		backups:       backupAPIStoreFor(s.db),
-		restores:      restoreAPIStoreFor(s.db),
+		backups:       storeFor(s.db, db.NewBackupAPIStore),
+		restores:      storeFor(s.db, db.NewRestoreAPIStore),
 		encryptionKey: s.encryptionKey,
 		rateLimiter:   s.rateLimiter,
 		profiles:      s.profiles(),

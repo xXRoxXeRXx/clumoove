@@ -57,10 +57,10 @@ func newSyncAPI(deps syncDependencies) *syncAPI {
 		deps.oauthCredentials = deps.profiles.oauthCredentials
 	}
 	if deps.syncs == nil {
-		deps.syncs = syncStoreFor(deps.db)
+		deps.syncs = storeFor(deps.db, db.NewSyncStore)
 	}
 	if deps.tasks == nil {
-		deps.tasks = taskStoreFor(deps.db)
+		deps.tasks = storeFor(deps.db, db.NewTaskStore)
 	}
 	if deps.profiles == nil {
 		deps.profiles = newOwnedProfileAccess(deps.db, deps.encryptionKey, nil, deps.oauthLocker, deps.oauthRotations)
@@ -74,24 +74,6 @@ func newSyncAPI(deps syncDependencies) *syncAPI {
 	return &syncAPI{syncDependencies: deps}
 }
 
-// syncStoreFor returns the PostgreSQL sync store, or nil when a module is built
-// without a database handle (route-only tests).
-func syncStoreFor(database *sql.DB) db.SyncStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewSyncStore(database)
-}
-
-// taskStoreFor returns the PostgreSQL task store, or nil when a module is built
-// without a database handle (route-only tests).
-func taskStoreFor(database *sql.DB) db.TaskStore {
-	if database == nil {
-		return nil
-	}
-	return db.NewTaskStore(database)
-}
-
 func (s *APIServer) syncs() *syncAPI {
 	var publishBandwidth func(context.Context, queue.BandwidthEvent) error
 	var oauthLocker oauth.TokenLocker
@@ -102,8 +84,8 @@ func (s *APIServer) syncs() *syncAPI {
 	return newSyncAPI(syncDependencies{
 		requestEnv:             s.requestEnv(),
 		db:                     s.db,
-		syncs:                  syncStoreFor(s.db),
-		tasks:                  taskStoreFor(s.db),
+		syncs:                  storeFor(s.db, db.NewSyncStore),
+		tasks:                  storeFor(s.db, db.NewTaskStore),
 		encryptionKey:          s.encryptionKey,
 		backgroundCtx:          s.backgroundCtx,
 		rateLimiter:            s.rateLimiter,

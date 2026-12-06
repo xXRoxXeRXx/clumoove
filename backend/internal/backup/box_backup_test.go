@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"backend/internal/coordcfg"
 	"backend/internal/db"
 	"backend/internal/storage"
 )
@@ -597,7 +596,7 @@ func TestBackupIntoBoxCompletesAndSnapshotCanBeListed(t *testing.T) {
 
 	store := newInMemoryBoxBackupStore(job, run)
 	coord := mustNewTestCoordinator(t, Config{
-		Common:         coordcfg.Common{WorkerID: "backup-box-test"},
+		WorkerID:       "backup-box-test",
 		Store:          store,
 		MaxPackWriters: 2,
 		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
@@ -672,7 +671,7 @@ func TestBackupFromBoxVerifiesSHA1AndSkipsNonTransferableItems(t *testing.T) {
 
 	store := newInMemoryBoxBackupStore(job, run)
 	coord := mustNewTestCoordinator(t, Config{
-		Common:         coordcfg.Common{WorkerID: "backup-from-box-test"},
+		WorkerID:       "backup-from-box-test",
 		Store:          store,
 		MaxPackWriters: 2,
 		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
@@ -710,7 +709,7 @@ func TestBackupFromBoxVerifiesSHA1AndSkipsNonTransferableItems(t *testing.T) {
 
 	badStore := newInMemoryBoxBackupStore(&badJob, badRun)
 	badCoord := mustNewTestCoordinator(t, Config{
-		Common:         coordcfg.Common{WorkerID: "backup-from-box-bad-test"},
+		WorkerID:       "backup-from-box-bad-test",
 		Store:          badStore,
 		MaxPackWriters: 2,
 		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
