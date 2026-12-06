@@ -13,6 +13,7 @@ func TestWorkerMaintenanceScansKeepTheirStatusGuards(t *testing.T) {
 
 	t.Run("failed task retry re-enqueues migration and sync tasks in one transaction", func(t *testing.T) {
 		database, rec := openRecordingDB(t)
+		rec.allowTx = true
 		now := time.Now()
 		requeued, err := NewTaskStore(database).RequeueDueFailedTasks(ctx, now)
 		if err != nil {

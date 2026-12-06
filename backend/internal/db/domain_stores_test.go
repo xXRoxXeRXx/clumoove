@@ -2,9 +2,10 @@ package db
 
 import (
 	"context"
-	"errors"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -22,6 +23,7 @@ type recordedStatement struct {
 
 type recordingDriver struct {
 	statements []recordedStatement
+	allowTx    bool
 	// queryColumns/queryRow override the default single-column row returned by queries.
 	queryColumns []string
 	queryRow     []driver.Value
@@ -47,8 +49,13 @@ func (d *recordingDriver) Open(string) (driver.Conn, error) { return &recordingC
 func (c *recordingConn) Prepare(query string) (driver.Stmt, error) {
 	return &recordingStmt{conn: c, query: query}, nil
 }
-func (c *recordingConn) Close() error              { return nil }
-func (c *recordingConn) Begin() (driver.Tx, error) { return recordingTx{}, nil }
+func (c *recordingConn) Close() error { return nil }
+func (c *recordingConn) Begin() (driver.Tx, error) {
+	if !c.owner.allowTx {
+		return nil, driver.ErrSkip
+	}
+	return recordingTx{}, nil
+}
 
 type recordingTx struct{}
 
@@ -240,33 +247,131 @@ func TestRestoreStoreLoadsRestoreRunTargetConnection(t *testing.T) {
 	}
 }
 
-// requireFencedByEpoch asserts that the first recorded statement compares the
-// stored claim_epoch against the lease epoch and has no escape hatch that
-// disables the comparison.
-func requireFencedByEpoch(t *testing.T, rec *recordingDriver, lease Lease) {
+// requireFencedByEpoch asserts that the first recorded statement structurally
+// fences the leased row by id and claim_epoch without escape hatches, and that
+// any follow-up statements in the same write match the explicitly allowed
+// fragments.
+func requireFencedByEpoch(t *testing.T, rec *recordingDriver, lease Lease, followUps ...string) {
 	t.Helper()
-	if len(rec.statements) == 0 {
-		t.Fatal("no statement recorded")
+	wantCount := 1 + len(followUps)
+	if len(rec.statements) != wantCount {
+		t.Fatalf("recorded %d statements, want %d: %+v", len(rec.statements), wantCount, rec.statements)
 	}
-	got := rec.statements[0]
-	if !strings.Contains(got.query, "claim_epoch = $") {
-		t.Errorf("query does not compare claim_epoch: %q", got.query)
+	if err := checkFencedStatement(rec.statements[0], lease); err != nil {
+		t.Errorf("statement 0: %v", err)
 	}
-	if strings.Contains(got.query, "= 0 OR") {
-		t.Errorf("query keeps an escape hatch that disables epoch fencing: %q", got.query)
+	for i, want := range followUps {
+		normalized := strings.Join(strings.Fields(rec.statements[1+i].query), " ")
+		if !strings.Contains(normalized, want) {
+			t.Errorf("follow-up statement %d = %q, want substring %q", i+1, normalized, want)
+		}
 	}
-	foundID, foundEpoch := false, false
-	for _, arg := range got.args {
-		if arg == driver.Value(lease.ID) {
-			foundID = true
+}
+
+func checkFencedStatement(stmt recordedStatement, lease Lease) error {
+	var idParam, epochParam int
+	epochArgCount := 0
+	for i, arg := range stmt.args {
+		if arg == driver.Value(lease.ID) && idParam == 0 {
+			idParam = i + 1
 		}
 		if arg == driver.Value(lease.Epoch) {
-			foundEpoch = true
+			epochArgCount++
+			if epochParam == 0 {
+				epochParam = i + 1
+			}
 		}
 	}
-	if !foundID || !foundEpoch {
-		t.Errorf("args = %v, want lease id %q and epoch %d", got.args, lease.ID, lease.Epoch)
+	if idParam == 0 || epochParam == 0 {
+		return fmt.Errorf("args = %v, want lease id %q and epoch %d", stmt.args, lease.ID, lease.Epoch)
 	}
+	if epochArgCount != 1 {
+		return fmt.Errorf("args = %v, want lease epoch %d exactly once (got %d)", stmt.args, lease.Epoch, epochArgCount)
+	}
+
+	normalized := strings.Join(strings.Fields(stmt.query), " ")
+	whereIdx := strings.Index(strings.ToUpper(normalized), " WHERE ")
+	if whereIdx < 0 {
+		return fmt.Errorf("query has no WHERE clause: %q", stmt.query)
+	}
+	whereClause := normalized[whereIdx+len(" WHERE "):]
+
+	wantID := fmt.Sprintf("id = $%d", idParam)
+	wantEpoch := fmt.Sprintf("claim_epoch = $%d", epochParam)
+	var hasID, hasEpoch bool
+	for _, conjunct := range splitTopLevelAND(whereClause) {
+		switch {
+		case strings.EqualFold(conjunct, wantID):
+			hasID = true
+		case strings.EqualFold(conjunct, wantEpoch):
+			hasEpoch = true
+		case strings.Contains(strings.ToLower(conjunct), "claim_epoch"):
+			return fmt.Errorf("unexpected claim_epoch predicate %q in %q", conjunct, stmt.query)
+		}
+	}
+	if !hasID {
+		return fmt.Errorf("WHERE clause missing top-level %q: %q", wantID, stmt.query)
+	}
+	if !hasEpoch {
+		return fmt.Errorf("WHERE clause missing top-level %q: %q", wantEpoch, stmt.query)
+	}
+
+	epochToken := fmt.Sprintf("$%d", epochParam)
+	if n := countParamToken(normalized, epochToken); n != 1 {
+		return fmt.Errorf("epoch parameter %s used %d times (want 1, only in %q): %q", epochToken, n, wantEpoch, stmt.query)
+	}
+	return nil
+}
+
+func splitTopLevelAND(where string) []string {
+	var parts []string
+	depth := 0
+	inQuote := false
+	start := 0
+	upper := strings.ToUpper(where)
+	for i := 0; i < len(where); i++ {
+		switch where[i] {
+		case '\'':
+			if inQuote && i+1 < len(where) && where[i+1] == '\'' {
+				i++
+				continue
+			}
+			inQuote = !inQuote
+		case '(':
+			if !inQuote {
+				depth++
+			}
+		case ')':
+			if !inQuote && depth > 0 {
+				depth--
+			}
+		default:
+			if !inQuote && depth == 0 && strings.HasPrefix(upper[i:], " AND ") {
+				parts = append(parts, strings.TrimSpace(where[start:i]))
+				start = i + len(" AND ")
+				i += len(" AND ") - 1
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(where[start:]))
+	return parts
+}
+
+func countParamToken(query, token string) int {
+	count := 0
+	for i := 0; i <= len(query)-len(token); {
+		idx := strings.Index(query[i:], token)
+		if idx < 0 {
+			break
+		}
+		pos := i + idx
+		after := pos + len(token)
+		if after == len(query) || query[after] < '0' || query[after] > '9' {
+			count++
+		}
+		i = after
+	}
+	return count
 }
 
 func backupFencedWrites(lease Lease) map[string]func(BackupStore) error {
@@ -342,18 +447,83 @@ func restoreFencedWrites(lease Lease) map[string]func(RestoreStore) error {
 	}
 }
 
+type fencedWriteExpectation struct {
+	allowTx   bool
+	followUps []string
+}
+
 func TestRestoreStoreFencesItemWritesByLease(t *testing.T) {
 	lease := Lease{ID: "item-1", Epoch: 6}
+	expectations := map[string]fencedWriteExpectation{
+		"complete item": {
+			allowTx:   true,
+			followUps: []string{"UPDATE restore_runs SET processed_files = processed_files + 1"},
+		},
+		"set directory target path": {
+			allowTx:   true,
+			followUps: []string{"UPDATE restore_items SET target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1), resolved_target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1) WHERE restore_run_id = $1 AND snapshot_relative_path LIKE $2 || '/%'"},
+		},
+	}
 	for name, write := range restoreFencedWrites(lease) {
 		t.Run(name, func(t *testing.T) {
 			database, rec := openRecordingDB(t)
+			exp := expectations[name]
+			rec.allowTx = exp.allowTx
 			if err := write(NewRestoreStore(database)); err != nil {
 				t.Fatalf("write error: %v", err)
 			}
-			// Item completion also bumps run counters in the same transaction;
-			// the fenced item update is always the first statement.
-			requireFencedByEpoch(t, rec, lease)
+			requireFencedByEpoch(t, rec, lease, exp.followUps...)
 		})
+	}
+}
+
+func TestCheckFencedStatementRejectsEscapeHatches(t *testing.T) {
+	lease := Lease{ID: "item-1", Epoch: 6}
+	validArgs := []driver.Value{lease.ID, lease.Epoch}
+
+	valid := recordedStatement{
+		query: "UPDATE restore_items SET status = 'FAILED' WHERE id = $1 AND status = 'RUNNING' AND claim_epoch = $2",
+		args:  validArgs,
+	}
+	if err := checkFencedStatement(valid, lease); err != nil {
+		t.Fatalf("expected valid fenced statement to pass, got: %v", err)
+	}
+
+	escapeHatches := map[string]recordedStatement{
+		"zero epoch OR before": {
+			query: "UPDATE restore_items SET status = 'FAILED' WHERE id = $1 AND ($2 = 0 OR claim_epoch = $2)",
+			args:  validArgs,
+		},
+		"zero epoch OR after": {
+			query: "UPDATE restore_items SET status = 'FAILED' WHERE id = $1 AND (claim_epoch = $2 OR $2 <= 0)",
+			args:  validArgs,
+		},
+		"unparenthesized OR": {
+			query: "UPDATE restore_items SET status = 'FAILED' WHERE id = $1 AND claim_epoch = $2 OR true",
+			args:  validArgs,
+		},
+		"epoch reused in SET": {
+			query: "UPDATE restore_items SET claim_epoch = $2 WHERE id = $1 AND claim_epoch = $2",
+			args:  validArgs,
+		},
+		"missing claim_epoch": {
+			query: "UPDATE restore_items SET status = 'FAILED' WHERE id = $1 AND status = 'RUNNING'",
+			args:  []driver.Value{lease.ID},
+		},
+	}
+	for name, stmt := range escapeHatches {
+		t.Run(name, func(t *testing.T) {
+			if err := checkFencedStatement(stmt, lease); err == nil {
+				t.Errorf("expected %s to be rejected: %q", name, stmt.query)
+			}
+		})
+	}
+}
+
+func TestRecordingDriverRejectsUnexpectedTransactions(t *testing.T) {
+	database, _ := openRecordingDB(t)
+	if _, err := database.BeginTx(context.Background(), nil); !errors.Is(err, driver.ErrSkip) {
+		t.Errorf("BeginTx() err = %v, want driver.ErrSkip when allowTx is false", err)
 	}
 }
 
