@@ -95,6 +95,36 @@ type transferRequest struct {
 	Metadata *MetadataPolicy
 }
 
+type stagedOverwriteTarget interface {
+	atomicRenameChecker
+	overwritePromoter
+}
+
+// withStagedOverwrite configures req to upload to a ".tmp" staging path and
+// atomically promote it to finalPath when replacingTarget is true and the
+// target supports atomic rename. Otherwise uploads target finalPath directly
+// with no staging or promotion hooks.
+func withStagedOverwrite(req transferRequest, target stagedOverwriteTarget, finalPath, taskID string, replacingTarget bool) transferRequest {
+	req.VerificationPath = finalPath
+	if !useTempThenRename(target, replacingTarget) {
+		req.TargetPath = finalPath
+		return req
+	}
+	uploadPath := finalPath + ".tmp"
+	req.TargetPath = uploadPath
+	req.AbortUpload = func(abortCtx context.Context) {
+		cleanupStagingUpload(abortCtx, target, req.ResourceType, uploadPath)
+	}
+	req.Finalize = func(finalizeCtx context.Context) error {
+		backupPath := overwriteBackupPath(finalPath, taskID)
+		if err := promoteOverwrite(finalizeCtx, target, req.ResourceType, finalPath, uploadPath, backupPath); err != nil {
+			return fmt.Errorf("failed to promote temporary upload to target path: %w", err)
+		}
+		return nil
+	}
+	return req
+}
+
 // transferResult retains hashers that are complete when runTransferCore
 // returns. Callers must read Sum before writing to either hasher again.
 type transferResult struct {

@@ -235,15 +235,8 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 	// 4. Download and Upload stream. The provider-facing pipeline is isolated in
 	// runTransferCore below; lifecycle, conflict handling, and persistence stay here.
 	// Providers without atomic-rename support (e.g. S3, Immich) write the
-	// file to its final name during upload, so the ".tmp" suffix must never be
-	// applied — otherwise the provider has to strip it itself and the rename
-	// step below is skipped anyway. Centralising this here avoids leaking the
-	// ".tmp" artefact into logs/task bookkeeping for those providers.
-	uploadPath := targetPath
-	if useTempThenRename(targetClient, deleteAfterUpload) {
-		uploadPath = targetPath + ".tmp"
-	}
-
+	// file to its final name during upload (via withStagedOverwrite), so the
+	// ".tmp" suffix is never applied or leaked into logs/task bookkeeping.
 	progressChan, stopProgress := p.startMigrationProgressReporter(ctx, cancel, mig.ID, task.ID, task.ClaimEpoch)
 	defer stopProgress()
 
@@ -260,29 +253,22 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 			transferMeta.ModifiedTime = srcInfo.LastModified
 		}
 	}
-	transfer, err := runTransferCore(transferRequest{
-		Context:          ctx,
-		Source:           sourceClient,
-		Target:           targetClient,
-		SourceProvider:   mig.SourceProvider,
-		TargetProvider:   mig.TargetProvider,
-		ResourceType:     task.ResourceType,
-		SourcePath:       task.FilePath,
-		TargetPath:       uploadPath,
-		VerificationPath: targetPath,
-		UploadOptions:    storage.UploadOptions{Metadata: transferMeta, Overwrite: mig.ConflictStrategy == "OVERWRITE"},
-		FileSize:         task.FileSize,
-		SourceHash:       task.SourceHash.String,
-		Throttler:        migrationThrottler,
-		Progress:         progressChan,
-		Metadata:         &migrationMetadataPolicy,
-		Finalize: func(finalizeCtx context.Context) error {
-			if !useTempThenRename(targetClient, deleteAfterUpload) {
-				return nil
-			}
-			return promoteOverwrite(finalizeCtx, targetClient, task.ResourceType, targetPath, uploadPath, overwriteBackupPath(targetPath, task.ID))
-		},
-	})
+	req := withStagedOverwrite(transferRequest{
+		Context:        ctx,
+		Source:         sourceClient,
+		Target:         targetClient,
+		SourceProvider: mig.SourceProvider,
+		TargetProvider: mig.TargetProvider,
+		ResourceType:   task.ResourceType,
+		SourcePath:     task.FilePath,
+		UploadOptions:  storage.UploadOptions{Metadata: transferMeta, Overwrite: mig.ConflictStrategy == "OVERWRITE"},
+		FileSize:       task.FileSize,
+		SourceHash:     task.SourceHash.String,
+		Throttler:      migrationThrottler,
+		Progress:       progressChan,
+		Metadata:       &migrationMetadataPolicy,
+	}, targetClient, targetPath, task.ID, deleteAfterUpload)
+	transfer, err := runTransferCore(req)
 	if err != nil {
 		if errors.Is(err, storage.ErrNativeDuplicate) {
 			return p.skipMigrationTask(ctx, task, "Asset already exists in Immich; duplicate handled natively (SKIP)")
