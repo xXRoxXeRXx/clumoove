@@ -9,6 +9,7 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/config"
+	"backend/internal/db"
 	"backend/internal/indexer"
 	"backend/internal/queue"
 	appSync "backend/internal/sync"
@@ -79,7 +80,15 @@ func newAPIGateway(cfg gatewayConfig) (*APIServer, error) {
 	idx := cfg.Indexer
 	if idx == nil && cfg.DB != nil {
 		var err error
-		if idx, err = indexer.NewIndexer(cfg.DB, cfg.EncryptionKey, cfg.Queue, config.DefaultIndexingTimeout); err != nil {
+		if idx, err = indexer.NewIndexer(indexer.Config{
+			Migrations:    db.NewMigrationStore(cfg.DB),
+			TaskNotifier:  db.NewTaskStore(cfg.DB),
+			AuditLog:      db.NewAuditStore(cfg.DB),
+			Rotations:     db.NewOAuthRotationStore(cfg.DB),
+			Queue:         cfg.Queue,
+			EncryptionKey: cfg.EncryptionKey,
+			Timeout:       config.DefaultIndexingTimeout,
+		}); err != nil {
 			return nil, err
 		}
 	}

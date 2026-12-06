@@ -10,9 +10,9 @@ import (
 )
 
 // fakeRecoveryMigrationStore records the stale-indexing recovery calls the
-// scheduler makes; any other call panics through the nil embedded interface.
+// scheduler makes.
 type fakeRecoveryMigrationStore struct {
-	db.MigrationStore
+	stubMigrationStore
 	recovered      []db.StaleIndexingMigration
 	recoveredErr   error
 	recoverMsg     string
@@ -52,7 +52,7 @@ func TestOrphanedMigrationIndexingRecoveryUsesTheMigrationStore(t *testing.T) {
 		store := &fakeRecoveryMigrationStore{
 			recovered: []db.StaleIndexingMigration{{ID: "mig-1"}, {ID: "mig-2"}},
 		}
-		s := &Scheduler{migrations: store}
+		s := NewScheduler(Config{Migrations: store})
 
 		s.recoverOrphanedMigrationIndexing(context.Background())
 
@@ -69,7 +69,7 @@ func TestOrphanedMigrationIndexingRecoveryUsesTheMigrationStore(t *testing.T) {
 			recovered:     []db.StaleIndexingMigration{{ID: "mig-1"}, {ID: "mig-2"}},
 			reactivateErr: map[string]error{"mig-1": errors.New("db down")},
 		}
-		s := &Scheduler{migrations: store}
+		s := NewScheduler(Config{Migrations: store})
 
 		s.recoverOrphanedMigrationIndexing(context.Background())
 
@@ -83,7 +83,7 @@ func TestOrphanedMigrationIndexingRecoveryUsesTheMigrationStore(t *testing.T) {
 			recovered:    []db.StaleIndexingMigration{{ID: "mig-1"}},
 			recoveredErr: errors.New("rows failed"),
 		}
-		s := &Scheduler{migrations: store}
+		s := NewScheduler(Config{Migrations: store})
 
 		s.recoverOrphanedMigrationIndexing(context.Background())
 
@@ -100,7 +100,7 @@ func TestOrphanedMigrationIndexingRecoveryUsesTheMigrationStore(t *testing.T) {
 			},
 			failResult: true,
 		}
-		s := &Scheduler{migrations: store}
+		s := NewScheduler(Config{Migrations: store})
 
 		s.recoverOrphanedMigrationIndexing(context.Background())
 
@@ -117,7 +117,7 @@ func TestOrphanedMigrationIndexingRecoveryUsesTheMigrationStore(t *testing.T) {
 			recoveredErr: errors.New("db down"),
 			unscheduled:  []db.StaleIndexingMigration{{ID: "mig-5"}},
 		}
-		s := &Scheduler{migrations: store}
+		s := NewScheduler(Config{Migrations: store})
 
 		s.recoverOrphanedMigrationIndexing(context.Background())
 

@@ -84,10 +84,53 @@ type RepositorySourceFactoryFunc func(ctx context.Context, provider, endpoint, u
 // RestoreTargetFactoryFunc constructs the target client for restore execution.
 type RestoreTargetFactoryFunc func(ctx context.Context, provider, endpoint, username, password string, opts ...storage.ProviderOption) (RestoreTarget, error)
 
+// Store is the narrow restore persistence seam required by Coordinator.
+type Store interface {
+	db.BackupRepositoryCredentials
+	ClaimNextQueuedRestoreRunForWorkerContext(ctx context.Context, workerID string) (*db.RestoreJob, *db.RestoreRun, error)
+	PlanRestoreRunContext(ctx context.Context, job *db.RestoreJob, run *db.RestoreRun) (bool, error)
+	FailRestoreRunPlanningContext(ctx context.Context, jobID, runID string, generation int, errorCode string) (bool, error)
+	RecoverStaleRestorePlanningContext(ctx context.Context) error
+	ClaimNextRestorePreviewForWorkerContext(ctx context.Context, workerID string) (*db.RestorePreview, error)
+	RenewRestorePreviewLeaseContext(ctx context.Context, previewID string, generation int, workerID string) (bool, error)
+	CompleteRestorePreviewWithStatsFencedContext(ctx context.Context, previewID string, generation int, workerID string, stats db.RestorePreviewStats) (bool, error)
+	FailRestorePreviewFencedContext(ctx context.Context, previewID string, generation int, workerID, errorCode string) error
+	ExpireRestorePreviewsContext(ctx context.Context) error
+	ListRestorePreviewItemsContext(ctx context.Context, preview *db.RestorePreview) ([]db.RestorePreviewItem, error)
+	FinalizeCompletedRestoreRunsContext(ctx context.Context) (int, error)
+	FinalizeCancellingRestoreRunsContext(ctx context.Context) (int, error)
+
+	ClaimNextRestoreItemForWorkerContext(ctx context.Context, workerID string) (*db.RestoreItem, error)
+	HeartbeatRestoreItemContext(ctx context.Context, lease db.Lease, runID, workerID string) error
+	RecoverStaleRestoreItemsContext(ctx context.Context) (int64, error)
+	SkipBlockedRestoreItemsContext(ctx context.Context) (int64, error)
+	ListRestoreItemBlocksContext(ctx context.Context, itemID, runID string) ([]db.RestoreItemBlock, error)
+	SetRestoreItemTargetPathContext(ctx context.Context, lease db.Lease, runID, targetPath string) error
+	SetRestoreDirectoryTargetPathContext(ctx context.Context, lease db.Lease, runID, snapshotPath, targetPath string) error
+	ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, targetPath string) (bool, error)
+	MoveRestoreTargetReservationContext(ctx context.Context, runID, itemID, targetPath string) (bool, error)
+	CompleteRestoreItemContext(ctx context.Context, lease db.Lease, runID string, sizeBytes int64, verificationKind string) (bool, error)
+	CompleteRestoreDirectoryContext(ctx context.Context, lease db.Lease, runID string) error
+	WarnRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
+	RetryRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) (bool, error)
+	FailRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
+	SkipRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
+
+	GetRestoreRunTargetConnectionContext(ctx context.Context, runID string) (*db.RestoreRunTargetConnection, error)
+	GetRestoreRunCredentialSnapshotContext(ctx context.Context, runID string) (accessEncrypted string, refreshEncrypted sql.NullString, expiresAt sql.NullTime, err error)
+	RestoreRunTokenSink(runID string) db.OAuthTokenSink
+	UpdateRestoreRunMegaSessionContext(ctx context.Context, runID, sessionIDEncrypted, masterKeyEncrypted string) error
+}
+
+// AuditStore is the narrow audit-log seam required by Coordinator.
+type AuditStore interface {
+	WriteAuditLog(e db.AuditEntry)
+}
+
 type Coordinator struct {
-	db                      *sql.DB
-	store                   db.RestoreStore
-	auditLog                db.AuditStore
+	store                   Store
+	auditLog                AuditStore
+	rotations               db.OAuthRotationStore
 	encryptionKey           string
 	packReaders             *PackReaderLimiter
 	workerID                string
@@ -97,21 +140,6 @@ type Coordinator struct {
 	oauthLocker             oauth.TokenLocker
 }
 
-// SetPreviewTargetFactory overrides preview target creation for tests or read-only adapters.
-func (c *Coordinator) SetPreviewTargetFactory(factory PreviewTargetFactoryFunc) {
-	c.previewTargetFactory = factory
-}
-
-// SetRepositorySourceFactory overrides backup repository reader creation for tests or read-only adapters.
-func (c *Coordinator) SetRepositorySourceFactory(factory RepositorySourceFactoryFunc) {
-	c.repositorySourceFactory = factory
-}
-
-// SetRestoreTargetFactory overrides restore destination creation for tests or target-only adapters.
-func (c *Coordinator) SetRestoreTargetFactory(factory RestoreTargetFactoryFunc) {
-	c.restoreTargetFactory = factory
-}
-
 var ErrRestoreTypeConflict = errors.New("restore target type conflict")
 
 // Config is the explicit worker-side configuration of a Coordinator.
@@ -119,19 +147,45 @@ type Config struct {
 	// Common carries the encryption key, worker ID (blank selects
 	// "restore-worker") and required OAuth locker.
 	coordcfg.Common
+	// Store is the required restore persistence seam.
+	Store Store
+	// AuditLog optionally records restore lifecycle audit events.
+	AuditLog AuditStore
+	// Rotations optionally supplies OAuth rotation history persistence.
+	Rotations db.OAuthRotationStore
 	// PackReaders optionally bounds concurrent full-pack memory buffers.
 	PackReaders *PackReaderLimiter
+	// PreviewTargetFactory optionally overrides preview target creation.
+	PreviewTargetFactory PreviewTargetFactoryFunc
+	// RepositorySourceFactory optionally overrides backup repository reader creation.
+	RepositorySourceFactory RepositorySourceFactoryFunc
+	// RestoreTargetFactory optionally overrides restore destination creation.
+	RestoreTargetFactory RestoreTargetFactoryFunc
 }
 
-func NewCoordinator(database *sql.DB, cfg Config) (*Coordinator, error) {
-	if database == nil || cfg.EncryptionKey == "" {
-		return nil, errors.New("restore database is required")
+func NewCoordinator(cfg Config) (*Coordinator, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("restore store is required")
+	}
+	if cfg.EncryptionKey == "" {
+		return nil, errors.New("restore encryption key is required")
 	}
 	workerID, err := cfg.Resolve("restore-worker")
 	if err != nil {
 		return nil, fmt.Errorf("restore coordinator: %w", err)
 	}
-	return &Coordinator{db: database, store: db.NewRestoreStore(database), auditLog: db.NewAuditStore(database), encryptionKey: cfg.EncryptionKey, packReaders: cfg.PackReaders, workerID: workerID, oauthLocker: cfg.OAuthLocker}, nil
+	return &Coordinator{
+		store:                   cfg.Store,
+		auditLog:                cfg.AuditLog,
+		rotations:               cfg.Rotations,
+		encryptionKey:           cfg.EncryptionKey,
+		packReaders:             cfg.PackReaders,
+		workerID:                workerID,
+		previewTargetFactory:    cfg.PreviewTargetFactory,
+		repositorySourceFactory: cfg.RepositorySourceFactory,
+		restoreTargetFactory:    cfg.RestoreTargetFactory,
+		oauthLocker:             cfg.OAuthLocker,
+	}, nil
 }
 
 // audit records a preview lifecycle event; it is a no-op for a coordinator
@@ -587,7 +641,7 @@ func latestPassword(latest *db.BackupRepositoryConnection, loadErr error) (strin
 
 // refresher binds the coordinator's shared rotation infrastructure.
 func (c *Coordinator) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{DB: c.db, Locker: c.oauthLocker, EncryptionKey: c.encryptionKey})
+	return oauth.NewRefresher(oauth.RefresherConfig{Rotations: c.rotations, Locker: c.oauthLocker, EncryptionKey: c.encryptionKey})
 }
 
 func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) error {

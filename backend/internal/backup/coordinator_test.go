@@ -26,11 +26,11 @@ import (
 
 func TestNewCoordinatorValidatesPackWriterLimit(t *testing.T) {
 	for _, limit := range []int{0, 5} {
-		if _, err := NewCoordinator(&sql.DB{}, validBackupConfigWithLimit(limit)); err == nil {
+		if _, err := NewCoordinator(validBackupConfigWithLimit(limit)); err == nil {
 			t.Errorf("NewCoordinator(limit=%d) succeeded", limit)
 		}
 	}
-	coordinator, err := NewCoordinator(&sql.DB{}, validBackupConfigWithLimit(2))
+	coordinator, err := NewCoordinator(validBackupConfigWithLimit(2))
 	if err != nil {
 		t.Fatalf("NewCoordinator() error = %v", err)
 	}
@@ -941,9 +941,10 @@ func TestCoordinatorAcceptsMinimalBackupSourceAndTarget(t *testing.T) {
 		dirs:  map[string][]storage.CloudResource{},
 	}
 
-	c := &Coordinator{}
-	c.SetProviderFactory(func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
-		return src, tgt, nil
+	c := mustNewTestCoordinator(t, Config{
+		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
+			return src, tgt, nil
+		},
 	})
 	gotSrc, gotTgt, err := c.providers(context.Background(), &db.BackupJob{})
 	if err != nil || gotSrc != src || gotTgt != tgt {

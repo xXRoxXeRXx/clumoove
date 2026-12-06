@@ -11,11 +11,12 @@ import (
 )
 
 type fakeMigrationStore struct {
-	db.MigrationStore
 	latest  *db.Migration
 	loadErr error
 	sinkFor [2]string
 }
+
+var _ JobMigrationStore = (*fakeMigrationStore)(nil)
 
 func (f *fakeMigrationStore) GetMigrationContext(context.Context, string) (*db.Migration, error) {
 	return f.latest, f.loadErr

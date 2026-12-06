@@ -659,12 +659,8 @@ func (s *minimalIndexSource) GetDirectoryListing(_ context.Context, _, dirPath s
 	return s.listing[dirPath], nil
 }
 
-func TestIndexerSetSourceFactoryAcceptsMinimalIndexSource(t *testing.T) {
+func TestIndexerConfigSourceFactoryAcceptsMinimalIndexSource(t *testing.T) {
 	database, _ := newBatchTestDB(t, false)
-	idx, err := NewIndexer(database, "", nil, time.Minute)
-	if err != nil {
-		t.Fatalf("NewIndexer() error = %v", err)
-	}
 	src := &minimalIndexSource{
 		resources: map[string]storage.CloudResource{
 			"/root": {Path: "/root", Name: "root", IsDir: true},
@@ -673,9 +669,18 @@ func TestIndexerSetSourceFactoryAcceptsMinimalIndexSource(t *testing.T) {
 			"/root": {{Path: "/root/doc.txt", Name: "doc.txt", Size: 11}},
 		},
 	}
-	idx.SetSourceFactory(func(context.Context, string, string, string, string, ...storage.ProviderOption) (IndexSource, error) {
-		return src, nil
+	idx, err := NewIndexer(Config{
+		Migrations:   db.NewMigrationStore(database),
+		TaskNotifier: db.NewTaskStore(database),
+		AuditLog:     db.NewAuditStore(database),
+		Timeout:      time.Minute,
+		SourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (IndexSource, error) {
+			return src, nil
+		},
 	})
+	if err != nil {
+		t.Fatalf("NewIndexer() error = %v", err)
+	}
 
 	client, err := idx.newSource(context.Background(), "nextcloud", "https://cloud.example.test", "user", "pass")
 	if err != nil {
@@ -956,13 +961,19 @@ func TestIndexerStartExplicitBoxSkippedItemRecordsIndexingError(t *testing.T) {
 				selectedPaths: []string{selectedPath},
 			}
 			database := newExplicitSkipTestDB(t, state)
-			idx, err := NewIndexer(database, secretKey, nil, time.Minute)
+			idx, err := NewIndexer(Config{
+				Migrations:    db.NewMigrationStore(database),
+				TaskNotifier:  db.NewTaskStore(database),
+				AuditLog:      db.NewAuditStore(database),
+				EncryptionKey: secretKey,
+				Timeout:       time.Minute,
+				SourceFactory: func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (IndexSource, error) {
+					return storage.NewBoxTestProvider(password, srv.URL+"/2.0", srv.URL+"/api/2.0", srv.Client())
+				},
+			})
 			if err != nil {
 				t.Fatalf("NewIndexer: %v", err)
 			}
-			idx.SetSourceFactory(func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (IndexSource, error) {
-				return storage.NewBoxTestProvider(password, srv.URL+"/2.0", srv.URL+"/api/2.0", srv.Client())
-			})
 
 			idx.Start(context.Background(), "mig-box-explicit")
 

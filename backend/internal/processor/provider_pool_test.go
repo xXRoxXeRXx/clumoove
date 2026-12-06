@@ -186,15 +186,16 @@ type pooledMinimalTarget struct {
 	writeOnlyMigrationTarget
 }
 
-func TestProcessorSetProviderFactoryAcceptsMinimalSourceAndTargetRoles(t *testing.T) {
-	p := &Processor{}
+func TestProcessorConfigProviderFactoryAcceptsMinimalSourceAndTargetRoles(t *testing.T) {
 	src := &pooledMinimalSource{}
 	tgt := &pooledMinimalTarget{}
-	p.SetProviderFactory(func(_ context.Context, _ string, urlStr, _, _ string, _ ...storage.ProviderOption) (PooledProvider, error) {
-		if urlStr == "https://source.test" {
-			return src, nil
-		}
-		return tgt, nil
+	p := mustNewTestProcessor(t, Config{
+		ProviderFactory: func(_ context.Context, _ string, urlStr, _, _ string, _ ...storage.ProviderOption) (PooledProvider, error) {
+			if urlStr == "https://source.test" {
+				return src, nil
+			}
+			return tgt, nil
+		},
 	})
 
 	pool := p.newWorkerPool()

@@ -10,14 +10,18 @@ import (
 	"backend/internal/db"
 )
 
-// fakeScheduleStore records the schedule writes processSchedule makes; any
-// other call panics through the nil embedded interface.
+// fakeScheduleStore implements the narrow ScheduleStore seam for scheduler tests.
 type fakeScheduleStore struct {
-	db.ScheduleStore
 	advanceApplied bool
 	advanced       []time.Time // expected next_run_at values passed to the compare-and-swap
 	advancedTo     []time.Time
 	deactivated    []string
+}
+
+var _ ScheduleStore = (*fakeScheduleStore)(nil)
+
+func (f *fakeScheduleStore) GetDueSchedulesContext(context.Context) ([]db.Schedule, error) {
+	panic("unexpected call to ScheduleStore.GetDueSchedulesContext")
 }
 
 func (f *fakeScheduleStore) UpdateNextRunAtIfUnchangedContext(_ context.Context, _ string, expected, next time.Time) (bool, error) {
@@ -49,10 +53,10 @@ func migrationSchedule(cron string) *db.Schedule {
 func TestProcessScheduleWritesThroughTheScheduleStore(t *testing.T) {
 	t.Run("an overlapping recurring run only advances next_run_at, guarded by the due time", func(t *testing.T) {
 		schedules := &fakeScheduleStore{advanceApplied: true}
-		s := &Scheduler{
-			schedules:  schedules,
-			migrations: &fakeMigrationStore{migration: &db.Migration{Status: "RUNNING"}},
-		}
+		s := NewScheduler(Config{
+			Schedules:  schedules,
+			Migrations: &fakeMigrationStore{migration: &db.Migration{Status: "RUNNING"}},
+		})
 
 		s.processSchedule(context.Background(), migrationSchedule("*/30 * * * *"))
 
@@ -69,10 +73,10 @@ func TestProcessScheduleWritesThroughTheScheduleStore(t *testing.T) {
 
 	t.Run("an overlapping one-shot run is deactivated", func(t *testing.T) {
 		schedules := &fakeScheduleStore{}
-		s := &Scheduler{
-			schedules:  schedules,
-			migrations: &fakeMigrationStore{migration: &db.Migration{Status: "INDEXING"}},
-		}
+		s := NewScheduler(Config{
+			Schedules:  schedules,
+			Migrations: &fakeMigrationStore{migration: &db.Migration{Status: "INDEXING"}},
+		})
 
 		s.processSchedule(context.Background(), migrationSchedule(""))
 
@@ -86,10 +90,10 @@ func TestProcessScheduleWritesThroughTheScheduleStore(t *testing.T) {
 
 	t.Run("a one-shot whose migration is no longer scheduled is retired", func(t *testing.T) {
 		schedules := &fakeScheduleStore{}
-		s := &Scheduler{
-			schedules:  schedules,
-			migrations: &fakeMigrationStore{migration: &db.Migration{Status: "SCHEDULED"}, claimed: false},
-		}
+		s := NewScheduler(Config{
+			Schedules:  schedules,
+			Migrations: &fakeMigrationStore{migration: &db.Migration{Status: "SCHEDULED"}, claimed: false},
+		})
 
 		s.processSchedule(context.Background(), migrationSchedule(""))
 
@@ -100,13 +104,13 @@ func TestProcessScheduleWritesThroughTheScheduleStore(t *testing.T) {
 
 	t.Run("a transient trigger failure leaves the schedule active and due", func(t *testing.T) {
 		schedules := &fakeScheduleStore{}
-		s := &Scheduler{
-			schedules: schedules,
-			migrations: &fakeMigrationStore{
+		s := NewScheduler(Config{
+			Schedules: schedules,
+			Migrations: &fakeMigrationStore{
 				migration: &db.Migration{Status: "SCHEDULED"},
 				claimErr:  errors.New("database unavailable"),
 			},
-		}
+		})
 
 		s.processSchedule(context.Background(), migrationSchedule("*/30 * * * *"))
 

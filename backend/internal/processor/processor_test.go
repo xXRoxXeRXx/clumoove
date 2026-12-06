@@ -967,12 +967,12 @@ func TestMigrationHelpersAcceptFocusedAdapters(t *testing.T) {
 }
 
 func TestProcessorSharesConfiguredTokenRefresherAndReusesDefaultInstance(t *testing.T) {
-	if _, err := NewProcessor(nil, nil, Config{WorkerID: "worker-1", SecretKey: "secret", MaxThreads: 1}); err == nil {
+	if _, err := NewProcessor(Config{WorkerID: "worker-1", SecretKey: "secret", MaxThreads: 1}); err == nil {
 		t.Fatal("expected NewProcessor() to require non-nil ProviderSlots with positive capacity")
 	}
 
-	shared := oauth.NewJobTokenRefresher(nil, "secret", nil)
-	proc, err := NewProcessor(nil, nil, Config{
+	shared := oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{SecretKey: "secret"})
+	proc, err := NewProcessor(Config{
 		WorkerID:       "worker-1",
 		SecretKey:      "secret",
 		MaxThreads:     1,

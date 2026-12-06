@@ -2,7 +2,6 @@ package restore
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
@@ -17,14 +16,17 @@ func (stubLocker) TryClaimOAuthLock(context.Context, string, string, string, tim
 func (stubLocker) ReleaseOAuthLock(context.Context, string, string, string, string) error { return nil }
 
 func validRestoreConfig() Config {
-	return Config{Common: coordcfg.Common{EncryptionKey: "key", WorkerID: "worker-1", OAuthLocker: stubLocker{}}}
+	return Config{
+		Common: coordcfg.Common{EncryptionKey: "key", WorkerID: "worker-1", OAuthLocker: stubLocker{}},
+		Store:  &stubStore{},
+	}
 }
 
 func TestNewCoordinatorCarriesWorkerIdentityAndLocker(t *testing.T) {
 	locker := stubLocker{}
 	cfg := validRestoreConfig()
 	cfg.OAuthLocker = locker
-	coordinator, err := NewCoordinator(&sql.DB{}, cfg)
+	coordinator, err := NewCoordinator(cfg)
 	if err != nil {
 		t.Fatalf("NewCoordinator() error = %v", err)
 	}
@@ -37,7 +39,7 @@ func TestNewCoordinatorDefaultsBlankWorkerID(t *testing.T) {
 	for _, blank := range []string{"", "   "} {
 		cfg := validRestoreConfig()
 		cfg.WorkerID = blank
-		coordinator, err := NewCoordinator(&sql.DB{}, cfg)
+		coordinator, err := NewCoordinator(cfg)
 		if err != nil {
 			t.Fatalf("NewCoordinator(%q) error = %v", blank, err)
 		}
@@ -48,17 +50,19 @@ func TestNewCoordinatorDefaultsBlankWorkerID(t *testing.T) {
 }
 
 func TestNewCoordinatorRejectsMissingDependencies(t *testing.T) {
-	if _, err := NewCoordinator(nil, validRestoreConfig()); err == nil {
-		t.Error("NewCoordinator(nil database) succeeded")
+	cfgNoStore := validRestoreConfig()
+	cfgNoStore.Store = nil
+	if _, err := NewCoordinator(cfgNoStore); err == nil {
+		t.Error("NewCoordinator(nil store) succeeded")
 	}
 	cfg := validRestoreConfig()
 	cfg.EncryptionKey = ""
-	if _, err := NewCoordinator(&sql.DB{}, cfg); err == nil {
+	if _, err := NewCoordinator(cfg); err == nil {
 		t.Error("NewCoordinator(empty encryption key) succeeded")
 	}
 	cfg = validRestoreConfig()
 	cfg.OAuthLocker = nil
-	if _, err := NewCoordinator(&sql.DB{}, cfg); err == nil {
+	if _, err := NewCoordinator(cfg); err == nil {
 		t.Error("NewCoordinator(nil OAuth locker) succeeded")
 	}
 }

@@ -28,12 +28,33 @@ type jobOAuthTokenState interface {
 	OAuthTokenSink(role string) db.OAuthTokenSink
 }
 
+// JobMigrationStore is the narrow migration persistence seam required by JobTokenRefresher.
+type JobMigrationStore interface {
+	GetMigrationContext(ctx context.Context, id string) (*db.Migration, error)
+	TokenSink(migrationID, role string) db.OAuthReauthSink
+}
+
+// JobSyncStore is the narrow sync-job persistence seam required by JobTokenRefresher.
+type JobSyncStore interface {
+	GetSyncJobContext(ctx context.Context, id string) (*db.SyncJob, error)
+	SyncJobTokenSink(syncJobID, role string) db.OAuthReauthSink
+}
+
+// JobTokenRefresherConfig supplies dependencies for JobTokenRefresher.
+type JobTokenRefresherConfig struct {
+	Migrations JobMigrationStore
+	Syncs      JobSyncStore
+	Rotations  db.OAuthRotationStore
+	SecretKey  string
+	Locker     TokenLocker
+	Refresh    func(context.Context, string, string) (*TokenResponse, error)
+}
+
 // JobTokenRefresher coordinates inline and forced OAuth access-token refreshes
 // for migration and sync jobs with per-job locking and rotation-lock adoption.
 type JobTokenRefresher struct {
-	db         *sql.DB
-	migrations db.MigrationStore
-	syncs      db.SyncStore
+	migrations JobMigrationStore
+	syncs      JobSyncStore
 	rotations  db.OAuthRotationStore
 	secretKey  string
 	locker     TokenLocker
@@ -41,24 +62,21 @@ type JobTokenRefresher struct {
 	locks      KeyLockSet
 }
 
-// NewJobTokenRefresher builds a JobTokenRefresher using the supplied database,
+// NewJobTokenRefresher builds a JobTokenRefresher from explicit store seams,
 // credential encryption key, and optional distributed TokenLocker.
-func NewJobTokenRefresher(database *sql.DB, secretKey string, locker TokenLocker) *JobTokenRefresher {
-	r := &JobTokenRefresher{
-		db:        database,
-		secretKey: secretKey,
-		locker:    locker,
+func NewJobTokenRefresher(cfg JobTokenRefresherConfig) *JobTokenRefresher {
+	return &JobTokenRefresher{
+		migrations: cfg.Migrations,
+		syncs:      cfg.Syncs,
+		rotations:  cfg.Rotations,
+		secretKey:  cfg.SecretKey,
+		locker:     cfg.Locker,
+		refresh:    cfg.Refresh,
 	}
-	if database != nil {
-		r.migrations = db.NewMigrationStore(database)
-		r.syncs = db.NewSyncStore(database)
-		r.rotations = db.NewOAuthRotationStore(database)
-	}
-	return r
 }
 
 func (r *JobTokenRefresher) refresher() *Refresher {
-	return NewRefresher(RefresherConfig{DB: r.db, Rotations: r.rotations, Locker: r.locker, EncryptionKey: r.secretKey})
+	return NewRefresher(RefresherConfig{Rotations: r.rotations, Locker: r.locker, EncryptionKey: r.secretKey})
 }
 
 func (r *JobTokenRefresher) refreshToken(ctx context.Context, provider, refresh string) (*TokenResponse, error) {
@@ -191,7 +209,7 @@ func (r *JobTokenRefresher) refreshLifecycle(ctx context.Context, state jobOAuth
 }
 
 type migrationJobTokenState struct {
-	store     db.MigrationStore
+	store     JobMigrationStore
 	migration *db.Migration
 }
 
@@ -231,7 +249,7 @@ func (s *migrationJobTokenState) OAuthTokenSink(role string) db.OAuthTokenSink {
 }
 
 type syncJobTokenState struct {
-	store db.SyncStore
+	store JobSyncStore
 	job   *db.SyncJob
 }
 

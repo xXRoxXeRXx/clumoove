@@ -522,7 +522,7 @@ func TestListFilesSkipsBoxNonTransferableItems(t *testing.T) {
 	boxClient := srv.newProvider(t)
 	defer boxClient.Close()
 
-	engine := NewEngine(nil, nil, "secret")
+	engine := NewEngine(Config{EncryptionKey: "secret"})
 	files, dirs, _, errs, err := engine.listFiles(context.Background(), boxClient, []string{"/"}, nil, nil)
 	if err != nil {
 		t.Fatalf("listFiles() error = %v", err)
@@ -599,7 +599,7 @@ func TestBoxBidirectionalSyncPassesWithSHA1(t *testing.T) {
 		t.Fatal("BoxProvider.SupportsAtomicRename() = true, want false")
 	}
 
-	engine := NewEngine(nil, nil, "secret")
+	engine := NewEngine(Config{EncryptionKey: "secret"})
 	var prevSource map[string]db.SyncState
 	var prevTarget map[string]db.SyncState
 	var prevSourceDirs, prevTargetDirs map[string]bool
@@ -912,7 +912,7 @@ func TestBoxSyncDeletionConflictCopyAndEmptyDirCleanup(t *testing.T) {
 	boxClient := srv.newProvider(t)
 	defer boxClient.Close()
 
-	engine := NewEngine(nil, nil, "secret")
+	engine := NewEngine(Config{EncryptionKey: "secret"})
 	sourceMap, sourceDirMap, sourceDirETags, srcErrs, err := engine.listFiles(ctx, peer, []string{"/"}, nil, nil)
 	if err != nil || len(srcErrs) != 0 {
 		t.Fatalf("initial peer scan failed: errs=%+v err=%v", srcErrs, err)

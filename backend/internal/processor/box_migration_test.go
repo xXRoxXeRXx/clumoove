@@ -774,17 +774,28 @@ func TestBoxMigrationSkipsNotesCanvasWebLinksAndMigratesNormalFile(t *testing.T)
 	}
 	database := newBoxMigTestDB(t, state)
 
-	idx, err := indexer.NewIndexer(database, secretKey, nil, time.Minute)
+	idx, err := indexer.NewIndexer(indexer.Config{
+		Migrations:    db.NewMigrationStore(database),
+		TaskNotifier:  db.NewTaskStore(database),
+		AuditLog:      db.NewAuditStore(database),
+		Rotations:     db.NewOAuthRotationStore(database),
+		EncryptionKey: secretKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewBoxTestProvider(password, apiServer.URL+"/2.0", apiServer.URL+"/api/2.0", apiServer.Client())
+		},
+	})
 	if err != nil {
 		t.Fatalf("NewIndexer: %v", err)
 	}
-	idx.SetSourceFactory(func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
-		return storage.NewBoxTestProvider(password, apiServer.URL+"/2.0", apiServer.URL+"/api/2.0", apiServer.Client())
-	})
 	idx.Start(context.Background(), state.migID)
 
 	target := newBoxSHA1TargetProvider()
-	proc, err := NewProcessor(database, nil, Config{
+	proc, err := NewProcessor(Config{
+		Migrations:    db.NewMigrationStore(database),
+		Tasks:         db.NewTaskStore(database),
+		Syncs:         db.NewSyncStore(database),
+		AuditLog:      db.NewAuditStore(database),
 		WorkerID:      "box-worker",
 		SecretKey:     secretKey,
 		MaxThreads:    2,
@@ -913,16 +924,27 @@ func TestBoxMigrationDownloadBlockedFileFailsOnceWithoutRetry(t *testing.T) {
 	}
 	database := newBoxMigTestDB(t, state)
 
-	idx, err := indexer.NewIndexer(database, secretKey, nil, time.Minute)
+	idx, err := indexer.NewIndexer(indexer.Config{
+		Migrations:    db.NewMigrationStore(database),
+		TaskNotifier:  db.NewTaskStore(database),
+		AuditLog:      db.NewAuditStore(database),
+		Rotations:     db.NewOAuthRotationStore(database),
+		EncryptionKey: secretKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewBoxTestProvider(password, apiServer.URL+"/2.0", apiServer.URL+"/api/2.0", apiServer.Client())
+		},
+	})
 	if err != nil {
 		t.Fatalf("NewIndexer: %v", err)
 	}
-	idx.SetSourceFactory(func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
-		return storage.NewBoxTestProvider(password, apiServer.URL+"/2.0", apiServer.URL+"/api/2.0", apiServer.Client())
-	})
 	idx.Start(context.Background(), state.migID)
 
-	proc, err := NewProcessor(database, nil, Config{
+	proc, err := NewProcessor(Config{
+		Migrations:    db.NewMigrationStore(database),
+		Tasks:         db.NewTaskStore(database),
+		Syncs:         db.NewSyncStore(database),
+		AuditLog:      db.NewAuditStore(database),
 		WorkerID:      "box-worker",
 		SecretKey:     secretKey,
 		MaxThreads:    1,
@@ -1693,7 +1715,11 @@ func TestMigrationIntoBoxConflictSkipAndRename(t *testing.T) {
 
 	fakeDB := sql.OpenDB(boxNoopSQLConnector{})
 	defer fakeDB.Close()
-	proc, err := NewProcessor(fakeDB, nil, Config{
+	proc, err := NewProcessor(Config{
+		Migrations:    db.NewMigrationStore(fakeDB),
+		Tasks:         db.NewTaskStore(fakeDB),
+		Syncs:         db.NewSyncStore(fakeDB),
+		AuditLog:      db.NewAuditStore(fakeDB),
 		WorkerID:      "w-box-test",
 		SecretKey:     "test-secret",
 		MaxThreads:    1,
@@ -1781,7 +1807,11 @@ func TestMigrationIntoBoxChunkedFailureAbortsAndQueueRetrySucceeds(t *testing.T)
 
 	fakeDB := sql.OpenDB(boxNoopSQLConnector{})
 	defer fakeDB.Close()
-	proc, err := NewProcessor(fakeDB, nil, Config{
+	proc, err := NewProcessor(Config{
+		Migrations:    db.NewMigrationStore(fakeDB),
+		Tasks:         db.NewTaskStore(fakeDB),
+		Syncs:         db.NewSyncStore(fakeDB),
+		AuditLog:      db.NewAuditStore(fakeDB),
 		WorkerID:      "w-box-chunked",
 		SecretKey:     "test-secret",
 		MaxThreads:    1,
@@ -1920,7 +1950,11 @@ func TestMigrationIntoBoxOverwriteSingleAndChunked(t *testing.T) {
 
 	fakeDB := sql.OpenDB(boxNoopSQLConnector{})
 	defer fakeDB.Close()
-	proc, err := NewProcessor(fakeDB, nil, Config{
+	proc, err := NewProcessor(Config{
+		Migrations:    db.NewMigrationStore(fakeDB),
+		Tasks:         db.NewTaskStore(fakeDB),
+		Syncs:         db.NewSyncStore(fakeDB),
+		AuditLog:      db.NewAuditStore(fakeDB),
 		WorkerID:      "w-box-overwrite",
 		SecretKey:     "test-secret",
 		MaxThreads:    1,
@@ -2297,7 +2331,11 @@ func TestHandleTaskFailureProgressCounting(t *testing.T) {
 		},
 	}
 	database := newBoxMigTestDB(t, state)
-	proc, err := NewProcessor(database, nil, Config{
+	proc, err := NewProcessor(Config{
+		Migrations:    db.NewMigrationStore(database),
+		Tasks:         db.NewTaskStore(database),
+		Syncs:         db.NewSyncStore(database),
+		AuditLog:      db.NewAuditStore(database),
 		WorkerID:      "failure-worker",
 		SecretKey:     "01234567890123456789012345678901",
 		MaxThreads:    1,

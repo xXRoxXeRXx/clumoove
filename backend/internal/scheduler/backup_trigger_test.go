@@ -10,11 +10,8 @@ import (
 	"backend/internal/db"
 )
 
-// fakeBackupStore overrides only the persistence the scheduler touches; calling
-// anything else panics through the nil embedded interface, which keeps these
-// tests honest about the scheduler's real dependencies.
+// fakeBackupStore implements the narrow BackupStore seam for scheduler tests.
 type fakeBackupStore struct {
-	db.BackupStore
 	info       db.BackupScheduleInfo
 	infoErr    error
 	claim      db.BackupPassClaim
@@ -24,6 +21,8 @@ type fakeBackupStore struct {
 	claimedKey *string
 	trigger    string
 }
+
+var _ BackupStore = (*fakeBackupStore)(nil)
 
 func (f *fakeBackupStore) GetBackupScheduleInfoContext(_ context.Context, _ string) (db.BackupScheduleInfo, error) {
 	return f.info, f.infoErr
@@ -35,8 +34,8 @@ func (f *fakeBackupStore) ClaimBackupJobPassContext(_ context.Context, jobID, tr
 	return f.claim, f.claimErr
 }
 
-func newBackupTriggerScheduler(store db.BackupStore) *Scheduler {
-	return &Scheduler{backups: store}
+func newBackupTriggerScheduler(store BackupStore) *Scheduler {
+	return NewScheduler(Config{Backups: store})
 }
 
 func backupSchedule(nextRun time.Time) *db.Schedule {

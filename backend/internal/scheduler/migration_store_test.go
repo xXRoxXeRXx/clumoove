@@ -9,10 +9,37 @@ import (
 	"backend/internal/db"
 )
 
-// fakeMigrationStore overrides only the migration calls the scheduler makes;
-// any other call panics through the nil embedded interface.
+type stubMigrationStore struct{}
+
+var _ MigrationStore = (*stubMigrationStore)(nil)
+
+func (stubMigrationStore) ClaimScheduledMigrationForIndexingContext(context.Context, string) (bool, error) {
+	panic("unexpected call to MigrationStore.ClaimScheduledMigrationForIndexingContext")
+}
+
+func (stubMigrationStore) FailStaleIndexingMigration(context.Context, string, *string) (bool, error) {
+	panic("unexpected call to MigrationStore.FailStaleIndexingMigration")
+}
+
+func (stubMigrationStore) GetMigrationContext(context.Context, string) (*db.Migration, error) {
+	panic("unexpected call to MigrationStore.GetMigrationContext")
+}
+
+func (stubMigrationStore) ListStaleUnscheduledIndexingMigrations(context.Context) ([]db.StaleIndexingMigration, error) {
+	panic("unexpected call to MigrationStore.ListStaleUnscheduledIndexingMigrations")
+}
+
+func (stubMigrationStore) ReactivateMigrationSchedules(context.Context, string) error {
+	panic("unexpected call to MigrationStore.ReactivateMigrationSchedules")
+}
+
+func (stubMigrationStore) RecoverStaleScheduledIndexingMigrations(context.Context, string) ([]db.StaleIndexingMigration, error) {
+	panic("unexpected call to MigrationStore.RecoverStaleScheduledIndexingMigrations")
+}
+
+// fakeMigrationStore overrides only the migration calls the scheduler makes.
 type fakeMigrationStore struct {
-	db.MigrationStore
+	stubMigrationStore
 	migration  *db.Migration
 	getErr     error
 	claimed    bool
@@ -43,7 +70,7 @@ func TestIsJobActiveForMigrationsUsesTheMigrationStore(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &Scheduler{migrations: tt.store}
+			s := NewScheduler(Config{Migrations: tt.store})
 			got, err := s.isJobActive(context.Background(), "migration", "mig-1")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("isJobActive() error = %v, wantErr %v", err, tt.wantErr)
@@ -58,7 +85,7 @@ func TestIsJobActiveForMigrationsUsesTheMigrationStore(t *testing.T) {
 func TestTriggerMigrationReportsAnUnclaimableMigration(t *testing.T) {
 	t.Run("a lost claim retires the schedule via sql.ErrNoRows", func(t *testing.T) {
 		store := &fakeMigrationStore{claimed: false}
-		s := &Scheduler{migrations: store}
+		s := NewScheduler(Config{Migrations: store})
 
 		err := s.triggerMigration(context.Background(), "mig-1")
 
@@ -72,7 +99,7 @@ func TestTriggerMigrationReportsAnUnclaimableMigration(t *testing.T) {
 
 	t.Run("a claim failure is wrapped, not mistaken for a lost claim", func(t *testing.T) {
 		claimErr := errors.New("db down")
-		s := &Scheduler{migrations: &fakeMigrationStore{claimErr: claimErr}}
+		s := NewScheduler(Config{Migrations: &fakeMigrationStore{claimErr: claimErr}})
 
 		err := s.triggerMigration(context.Background(), "mig-1")
 

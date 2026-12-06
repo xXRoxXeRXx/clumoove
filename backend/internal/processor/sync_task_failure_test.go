@@ -13,10 +13,9 @@ import (
 	"backend/internal/storage"
 )
 
-// failureFakeSyncs records the sync-side writes handleSyncTaskFailure makes;
-// any other call panics through the nil embedded interface.
+// failureFakeSyncs records the sync-side writes handleSyncTaskFailure makes.
 type failureFakeSyncs struct {
-	db.SyncStore
+	stubSyncStore
 	job       *db.SyncJob
 	jobErr    error
 	cancelled int
@@ -59,7 +58,7 @@ func (f *failureFakeSyncs) IncrementSyncJobProgressForGeneration(_ context.Conte
 }
 
 type failureFakeTasks struct {
-	db.TaskStore
+	stubTaskStore
 	task *db.Task
 }
 
@@ -69,7 +68,17 @@ func (f *failureFakeTasks) GetTask(string) (*db.Task, error) {
 }
 
 func syncFailureProcessor(syncs *failureFakeSyncs, task *db.Task) *Processor {
-	return &Processor{workerID: "w-test", syncs: syncs, tasks: &failureFakeTasks{task: task}}
+	p, err := NewProcessor(Config{
+		WorkerID:      "w-test",
+		Syncs:         syncs,
+		Tasks:         &failureFakeTasks{task: task},
+		MaxThreads:    1,
+		ProviderSlots: make(chan struct{}, 1),
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
 }
 
 func syncFailurePayload() *queue.Payload {

@@ -11,10 +11,9 @@ import (
 )
 
 // fakeSyncStore overrides only the persistence the engine and its pass store
-// touch in these tests; any other call panics through the nil embedded
-// interface, which pins the persistence each path is allowed to use.
+// touch in these tests.
 type fakeSyncStore struct {
-	db.SyncStore
+	stubSyncStore
 	calls []string
 
 	job        *db.SyncJob
@@ -92,7 +91,7 @@ func (f *fakeSyncStore) AdvanceRecoveredSyncSchedule(_ context.Context, syncJobI
 }
 
 type fakeEngineTaskStore struct {
-	db.TaskStore
+	stubTaskStore
 	hasRunning     bool
 	hasRunningErr  error
 	hasPassRunning bool
@@ -115,7 +114,7 @@ func (f *fakeEngineTaskStore) ListSyncPassTaskOutcomes(context.Context, string, 
 
 func TestStartSyncPassReportsAnUnclaimedJobWithoutStartingAPass(t *testing.T) {
 	store := &fakeSyncStore{claimed: false}
-	e := &Engine{syncs: store, activePassCancels: map[string]activePassCancel{}}
+	e := NewEngine(Config{Syncs: store})
 
 	started, err := e.startSyncPass(context.Background(), "sync-1")
 
@@ -129,7 +128,7 @@ func TestStartSyncPassReportsAnUnclaimedJobWithoutStartingAPass(t *testing.T) {
 
 func TestStartSyncPassPropagatesClaimErrors(t *testing.T) {
 	claimErr := errors.New("claim failed")
-	e := &Engine{syncs: &fakeSyncStore{claimErr: claimErr}}
+	e := NewEngine(Config{Syncs: &fakeSyncStore{claimErr: claimErr}})
 
 	started, err := e.startSyncPass(context.Background(), "sync-1")
 
@@ -253,7 +252,7 @@ func TestPostgresPassStoreRecoverAndAdvanceThroughSyncStore(t *testing.T) {
 
 func TestEngineDrainTasksThroughTaskStore(t *testing.T) {
 	tasks := &fakeEngineTaskStore{}
-	e := &Engine{tasks: tasks}
+	e := NewEngine(Config{Tasks: tasks})
 
 	if err := e.drainRemainingTasks(context.Background(), "sync-1"); err != nil {
 		t.Fatalf("drainRemainingTasks() error = %v", err)
@@ -276,7 +275,7 @@ func TestEngineReadFinalTaskOutcomesThroughTaskStore(t *testing.T) {
 			{FilePath: "/c.txt", Status: "FAILED", Metadata: []byte(`{}`)},
 		},
 	}
-	e := &Engine{tasks: tasks}
+	e := NewEngine(Config{Tasks: tasks})
 
 	stats, err := e.readFinalTaskOutcomes(context.Background(), "sync-1", 1)
 	if err != nil {

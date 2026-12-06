@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/coordcfg"
 	"backend/internal/db"
 )
 
@@ -20,7 +21,10 @@ func (failingConnector) Driver() driver.Driver { return nil }
 
 func TestRunRetriesTransientPollErrorsUntilCancelled(t *testing.T) {
 	failingDB := sql.OpenDB(failingConnector{})
-	coordinator := &Coordinator{db: failingDB, store: db.NewRestoreStore(failingDB), workerID: "restore-test"}
+	coordinator := mustNewTestCoordinator(t, Config{
+		Common: coordcfg.Common{WorkerID: "restore-test"},
+		Store:  db.NewRestoreStore(failingDB),
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)

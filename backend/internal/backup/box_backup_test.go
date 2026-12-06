@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/coordcfg"
 	"backend/internal/db"
 	"backend/internal/storage"
 )
@@ -389,7 +390,7 @@ func (noopBoxBackupSQLConn) ExecContext(context.Context, string, []driver.NamedV
 }
 
 type inMemoryBoxBackupStore struct {
-	db.BackupStore
+	stubStore
 	mu          sync.Mutex
 	job         *db.BackupJob
 	run         *db.BackupRun
@@ -594,17 +595,14 @@ func TestBackupIntoBoxCompletesAndSnapshotCanBeListed(t *testing.T) {
 		State:      "SCANNING",
 	}
 
-	noopDB := sql.OpenDB(noopBoxBackupSQLConnector{})
-	defer noopDB.Close()
 	store := newInMemoryBoxBackupStore(job, run)
-	coord := &Coordinator{
-		db:              noopDB,
-		store:           store,
-		packWriterSlots: make(chan struct{}, 2),
-		workerID:        "backup-box-test",
-	}
-	coord.SetProviderFactory(func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
-		return source, boxTarget, nil
+	coord := mustNewTestCoordinator(t, Config{
+		Common:         coordcfg.Common{WorkerID: "backup-box-test"},
+		Store:          store,
+		MaxPackWriters: 2,
+		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
+			return source, boxTarget, nil
+		},
 	})
 
 	worked, err := coord.PollOnce(context.Background())
@@ -672,17 +670,14 @@ func TestBackupFromBoxVerifiesSHA1AndSkipsNonTransferableItems(t *testing.T) {
 	}
 	run := &db.BackupRun{ID: "brun-src-1", Generation: 1, Trigger: "MANUAL", State: "SCANNING"}
 
-	noopDB := sql.OpenDB(noopBoxBackupSQLConnector{})
-	defer noopDB.Close()
 	store := newInMemoryBoxBackupStore(job, run)
-	coord := &Coordinator{
-		db:              noopDB,
-		store:           store,
-		packWriterSlots: make(chan struct{}, 2),
-		workerID:        "backup-from-box-test",
-	}
-	coord.SetProviderFactory(func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
-		return boxSrc, boxTgt, nil
+	coord := mustNewTestCoordinator(t, Config{
+		Common:         coordcfg.Common{WorkerID: "backup-from-box-test"},
+		Store:          store,
+		MaxPackWriters: 2,
+		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
+			return boxSrc, boxTgt, nil
+		},
 	})
 
 	if worked, err := coord.PollOnce(context.Background()); err != nil || !worked {
@@ -714,14 +709,13 @@ func TestBackupFromBoxVerifiesSHA1AndSkipsNonTransferableItems(t *testing.T) {
 	defer badBoxTgt.Close()
 
 	badStore := newInMemoryBoxBackupStore(&badJob, badRun)
-	badCoord := &Coordinator{
-		db:              noopDB,
-		store:           badStore,
-		packWriterSlots: make(chan struct{}, 2),
-		workerID:        "backup-from-box-bad-test",
-	}
-	badCoord.SetProviderFactory(func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
-		return badBoxSrc, badBoxTgt, nil
+	badCoord := mustNewTestCoordinator(t, Config{
+		Common:         coordcfg.Common{WorkerID: "backup-from-box-bad-test"},
+		Store:          badStore,
+		MaxPackWriters: 2,
+		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
+			return badBoxSrc, badBoxTgt, nil
+		},
 	})
 	if _, err := badCoord.PollOnce(context.Background()); err != nil {
 		t.Fatalf("PollOnce(corrupt Box source) err = %v", err)
@@ -748,7 +742,7 @@ func TestBackupIntoBoxRetentionDeletesExpiredPacks(t *testing.T) {
 	store := newInMemoryBoxBackupStore(job, &db.BackupRun{ID: "brun-ret"})
 	store.reclaimable = []db.BackupPack{{ID: "pack-expired", RemotePath: packPath}}
 
-	coord := &Coordinator{store: store}
+	coord := mustNewTestCoordinator(t, Config{Store: store})
 	if err := coord.applyRetention(context.Background(), job, boxTarget); err != nil {
 		t.Fatalf("applyRetention(Box): %v", err)
 	}

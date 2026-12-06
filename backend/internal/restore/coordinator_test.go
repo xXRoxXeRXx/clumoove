@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"backend/internal/backuprepo"
+	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/storage"
@@ -422,7 +423,7 @@ func TestRestoreHelpersAcceptFocusedAdapters(t *testing.T) {
 	defer testDB.Close()
 
 	dirRestorer := &minimalDirRestorer{existing: map[string]storage.CloudResource{}}
-	if err := (&Coordinator{db: testDB, store: db.NewRestoreStore(testDB)}).restoreDirectory(context.Background(), dirRestorer, &db.RestoreItem{ID: "item-1", ClaimEpoch: 1, TargetPath: "/restore/sub"}, "OVERWRITE"); err != nil {
+	if err := mustNewTestCoordinator(t, Config{Store: db.NewRestoreStore(testDB)}).restoreDirectory(context.Background(), dirRestorer, &db.RestoreItem{ID: "item-1", ClaimEpoch: 1, TargetPath: "/restore/sub"}, "OVERWRITE"); err != nil {
 		t.Fatalf("restoreDirectory() error = %v", err)
 	}
 	if len(dirRestorer.createdDirs) != 1 || dirRestorer.createdDirs[0] != "/restore/sub" {
@@ -434,7 +435,7 @@ func TestRestoreHelpersAcceptFocusedAdapters(t *testing.T) {
 		TargetPath:     "/restore/a.txt",
 		SourceMetadata: []byte(`{}`),
 	}
-	if err := (&Coordinator{}).applyItemMetadata(context.Background(), metaTarget, item); err != nil {
+	if err := mustNewTestCoordinator(t, Config{}).applyItemMetadata(context.Background(), metaTarget, item); err != nil {
 		t.Fatalf("applyItemMetadata() error = %v", err)
 	}
 	if metaTarget.appliedPath != "/restore/a.txt" {
@@ -499,7 +500,7 @@ func TestRestoreDefaultFactoryRejectsUnsupportedInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	type unsupported interface{ UnsupportedRestoreOperation() }
-	_, err = openWithDecryptedCredentials[unsupported](&Coordinator{encryptionKey: key}, context.Background(), "nextcloud", "https://1.1.1.1", "user", secret, encryptedMegaSession{}, nil)
+	_, err = openWithDecryptedCredentials[unsupported](mustNewTestCoordinator(t, Config{Common: coordcfg.Common{EncryptionKey: key}}), context.Background(), "nextcloud", "https://1.1.1.1", "user", secret, encryptedMegaSession{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not support the requested restore operations") {
 		t.Fatalf("error = %v, want unsupported restore operations", err)
 	}
@@ -520,7 +521,6 @@ func TestRestoreCoordinatorFactoriesAcceptMinimalAdapters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := &Coordinator{encryptionKey: encKey}
 	previewClient := &minimalWorkflowPreviewTarget{
 		minimalPreviewReader: minimalPreviewReader{
 			files: map[string]bool{"/restore": true},
@@ -530,17 +530,20 @@ func TestRestoreCoordinatorFactoriesAcceptMinimalAdapters(t *testing.T) {
 		},
 	}
 	var gotPreviewPassword, gotRepoPassword, gotTargetPassword string
-	c.SetPreviewTargetFactory(func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (PreviewTargetClient, error) {
-		gotPreviewPassword = password
-		return previewClient, nil
-	})
-	c.SetRepositorySourceFactory(func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (RepositorySource, error) {
-		gotRepoPassword = password
-		return &minimalRepositorySource{}, nil
-	})
-	c.SetRestoreTargetFactory(func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (RestoreTarget, error) {
-		gotTargetPassword = password
-		return &minimalWorkflowRestoreTarget{}, nil
+	c := mustNewTestCoordinator(t, Config{
+		Common: coordcfg.Common{EncryptionKey: encKey},
+		PreviewTargetFactory: func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (PreviewTargetClient, error) {
+			gotPreviewPassword = password
+			return previewClient, nil
+		},
+		RepositorySourceFactory: func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (RepositorySource, error) {
+			gotRepoPassword = password
+			return &minimalRepositorySource{}, nil
+		},
+		RestoreTargetFactory: func(_ context.Context, _, _, _, password string, _ ...storage.ProviderOption) (RestoreTarget, error) {
+			gotTargetPassword = password
+			return &minimalWorkflowRestoreTarget{}, nil
+		},
 	})
 
 	stats, err := c.previewTargetWithItems(context.Background(), &db.RestorePreview{
@@ -581,11 +584,13 @@ func TestRestoreCoordinatorFactoriesAcceptMinimalAdapters(t *testing.T) {
 }
 
 func TestNewRestoreTargetOrdersPasswordBeforeMegaSessionDecode(t *testing.T) {
-	c := &Coordinator{encryptionKey: "01234567890123456789012345678901"}
 	factoryCalled := false
-	c.SetRestoreTargetFactory(func(_ context.Context, _, _, _, _ string, _ ...storage.ProviderOption) (RestoreTarget, error) {
-		factoryCalled = true
-		return nil, nil
+	c := mustNewTestCoordinator(t, Config{
+		Common: coordcfg.Common{EncryptionKey: "01234567890123456789012345678901"},
+		RestoreTargetFactory: func(_ context.Context, _, _, _, _ string, _ ...storage.ProviderOption) (RestoreTarget, error) {
+			factoryCalled = true
+			return nil, nil
+		},
 	})
 	sessionIDEnc, err := crypto.EncryptWithDomain("mega-session-id", c.encryptionKey, crypto.DomainMegaSessionID)
 	if err != nil {

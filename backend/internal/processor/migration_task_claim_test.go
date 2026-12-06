@@ -11,9 +11,9 @@ import (
 )
 
 // claimFakeMigrations overrides only the migration lookup claimMigrationTask
-// performs; any other call panics through the nil embedded interface.
+// performs.
 type claimFakeMigrations struct {
-	db.MigrationStore
+	stubMigrationStore
 	migration *db.Migration
 	err       error
 }
@@ -22,7 +22,7 @@ func (f *claimFakeMigrations) GetMigration(string) (*db.Migration, error) { retu
 
 // claimFakeTasks records the fenced task transitions and serves one task row.
 type claimFakeTasks struct {
-	db.TaskStore
+	stubTaskStore
 	task        *db.Task
 	getErr      error
 	transitions []string
@@ -61,11 +61,11 @@ func TestClaimMigrationTaskAppliesTheMatchingFencedTransition(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.status, func(t *testing.T) {
 			tasks := &claimFakeTasks{task: &db.Task{ID: "task-1"}}
-			p := &Processor{
-				workerID:   "w-test",
-				migrations: &claimFakeMigrations{migration: &db.Migration{ID: "mig-1", Status: tt.status}},
-				tasks:      tasks,
-			}
+			p := mustNewTestProcessor(t, Config{
+				WorkerID:   "w-test",
+				Migrations: &claimFakeMigrations{migration: &db.Migration{ID: "mig-1", Status: tt.status}},
+				Tasks:      tasks,
+			})
 
 			_, claimed, handled, err := p.claimMigrationTask(context.Background(), claimPayload())
 
@@ -99,17 +99,20 @@ func TestClaimMigrationTaskAppliesTheMatchingFencedTransition(t *testing.T) {
 
 func TestClaimMigrationTaskReportsLookupFailures(t *testing.T) {
 	t.Run("missing migration", func(t *testing.T) {
-		p := &Processor{migrations: &claimFakeMigrations{err: sql.ErrNoRows}, tasks: &claimFakeTasks{}}
+		p := mustNewTestProcessor(t, Config{
+			Migrations: &claimFakeMigrations{err: sql.ErrNoRows},
+			Tasks:      &claimFakeTasks{},
+		})
 		if _, _, _, err := p.claimMigrationTask(context.Background(), claimPayload()); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("claimMigrationTask() error = %v, want it to wrap sql.ErrNoRows", err)
 		}
 	})
 	t.Run("missing task row", func(t *testing.T) {
 		taskErr := errors.New("task gone")
-		p := &Processor{
-			migrations: &claimFakeMigrations{migration: &db.Migration{ID: "mig-1", Status: "RUNNING"}},
-			tasks:      &claimFakeTasks{getErr: taskErr},
-		}
+		p := mustNewTestProcessor(t, Config{
+			Migrations: &claimFakeMigrations{migration: &db.Migration{ID: "mig-1", Status: "RUNNING"}},
+			Tasks:      &claimFakeTasks{getErr: taskErr},
+		})
 		if _, _, _, err := p.claimMigrationTask(context.Background(), claimPayload()); !errors.Is(err, taskErr) {
 			t.Fatalf("claimMigrationTask() error = %v, want it to wrap %v", err, taskErr)
 		}

@@ -49,7 +49,7 @@ func TestStartWaitsForTaskListenerToReleaseItsConnectionAfterCancellation(t *tes
 }
 
 func TestProcessorCancelMigrationCancelsOnlyMatchingTasks(t *testing.T) {
-	p := &Processor{workerID: "w-test"}
+	p := mustNewTestProcessor(t, Config{WorkerID: "w-test"})
 	ctxM1, cancelM1 := context.WithCancel(context.Background())
 	defer cancelM1()
 	ctxM2, cancelM2 := context.WithCancel(context.Background())
@@ -75,7 +75,7 @@ func TestProcessorCancelMigrationCancelsOnlyMatchingTasks(t *testing.T) {
 }
 
 func TestProcessorCancelSyncJobRespectsGenerationAndAllGenerations(t *testing.T) {
-	p := &Processor{workerID: "w-test"}
+	p := mustNewTestProcessor(t, Config{WorkerID: "w-test"})
 	ctxGen1, cancelGen1 := context.WithCancel(context.Background())
 	defer cancelGen1()
 	ctxGen2, cancelGen2 := context.WithCancel(context.Background())
@@ -108,7 +108,7 @@ func TestProcessorCancelSyncJobRespectsGenerationAndAllGenerations(t *testing.T)
 }
 
 func TestProcessorSetBandwidthLimitUpdatesActiveThrottler(t *testing.T) {
-	p := &Processor{workerID: "w-test"}
+	p := mustNewTestProcessor(t, Config{WorkerID: "w-test"})
 	th := throttle.NewMigrationThrottler(0)
 	p.throttlers.Store("mig-1", th)
 
@@ -131,7 +131,7 @@ func TestProcessorSetBandwidthLimitUpdatesActiveThrottler(t *testing.T) {
 
 func TestProcessorUsesSuppliedProviderSlots(t *testing.T) {
 	slots := make(chan struct{}, 2)
-	p, err := NewProcessor(nil, nil, Config{
+	p, err := NewProcessor(Config{
 		WorkerID:      "w-test",
 		MaxThreads:    4,
 		ProviderSlots: slots,

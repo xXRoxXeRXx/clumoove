@@ -8,12 +8,12 @@ import (
 	"backend/internal/db"
 )
 
-// fakeAuditStore records writes; any other AuditStore call panics through the
-// nil embedded interface.
+// fakeAuditStore records writes against the narrow AuditStore seam.
 type fakeAuditStore struct {
-	db.AuditStore
 	written []db.AuditEntry
 }
+
+var _ AuditStore = (*fakeAuditStore)(nil)
 
 func (f *fakeAuditStore) WriteAuditLog(e db.AuditEntry) { f.written = append(f.written, e) }
 
@@ -46,10 +46,10 @@ func TestPostgresPassStoreAuditsRecoveryWithoutAnAuditStoreAsANoOp(t *testing.T)
 
 func TestEngineAuditsThroughTheAuditStore(t *testing.T) {
 	audit := &fakeAuditStore{}
-	e := &Engine{auditLog: audit}
+	e := NewEngine(Config{AuditLog: audit})
 
 	e.audit(db.AuditEntry{Action: db.AuditSyncFailed, Target: "sync-2"})
-	(&Engine{}).audit(db.AuditEntry{Action: db.AuditSyncFailed, Target: "ignored"})
+	NewEngine(Config{}).audit(db.AuditEntry{Action: db.AuditSyncFailed, Target: "ignored"})
 
 	if len(audit.written) != 1 || audit.written[0].Target != "sync-2" {
 		t.Fatalf("written = %+v, want a single entry for sync-2", audit.written)

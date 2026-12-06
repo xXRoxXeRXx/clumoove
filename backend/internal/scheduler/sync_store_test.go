@@ -10,14 +10,14 @@ import (
 	"backend/internal/db"
 )
 
-// fakeSyncStore overrides only the sync lookup the scheduler uses; any other
-// call panics through the nil embedded interface.
+// fakeSyncStore implements the narrow SyncStore seam for scheduler tests.
 type fakeSyncStore struct {
-	db.SyncStore
 	job      *db.SyncJob
 	jobErr   error
 	loadedID string
 }
+
+var _ SyncStore = (*fakeSyncStore)(nil)
 
 func (f *fakeSyncStore) GetSyncJobContext(_ context.Context, id string) (*db.SyncJob, error) {
 	f.loadedID = id
@@ -26,7 +26,7 @@ func (f *fakeSyncStore) GetSyncJobContext(_ context.Context, id string) (*db.Syn
 
 func TestNextRunForSyncScheduleUsesTheJobInterval(t *testing.T) {
 	store := &fakeSyncStore{job: &db.SyncJob{IntervalMinutes: 90}}
-	s := &Scheduler{syncs: store}
+	s := NewScheduler(Config{Syncs: store})
 
 	before := time.Now()
 	next, err := s.nextRunForSchedule(context.Background(), &db.Schedule{TaskType: "sync", TaskID: "sync-1"})
@@ -44,7 +44,7 @@ func TestNextRunForSyncScheduleUsesTheJobInterval(t *testing.T) {
 
 func TestNextRunForSyncScheduleWrapsLoadErrors(t *testing.T) {
 	loadErr := errors.New("db down")
-	s := &Scheduler{syncs: &fakeSyncStore{jobErr: loadErr}}
+	s := NewScheduler(Config{Syncs: &fakeSyncStore{jobErr: loadErr}})
 
 	_, err := s.nextRunForSchedule(context.Background(), &db.Schedule{TaskType: "sync", TaskID: "sync-1"})
 
@@ -67,7 +67,7 @@ func TestIsJobActiveForSyncJobs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &Scheduler{syncs: tt.store}
+			s := NewScheduler(Config{Syncs: tt.store})
 
 			got, err := s.isJobActive(context.Background(), "sync", "sync-1")
 

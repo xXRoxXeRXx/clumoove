@@ -41,7 +41,7 @@ func (p directoryCleanupTestProvider) DeleteFile(_ context.Context, _ string, fi
 }
 
 func TestCancelPassForGenerationDoesNotCancelSuccessor(t *testing.T) {
-	engine := &Engine{activePassCancels: make(map[string]activePassCancel)}
+	engine := NewEngine(Config{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	engine.activePassCancels["sync-job"] = activePassCancel{generation: 2, cancel: cancel}
@@ -434,7 +434,7 @@ func TestListFilesReportsTraversalErrors(t *testing.T) {
 		},
 	}
 
-	engine := NewEngine(nil, nil, "secret")
+	engine := NewEngine(Config{EncryptionKey: "secret"})
 	files, dirMap, _, indexErrors, err := engine.listFiles(context.Background(), provider, []string{"/"}, nil, nil)
 	if err != nil {
 		t.Fatalf("listFiles returned fatal error: %v", err)
@@ -486,7 +486,7 @@ func TestListFilesTraversesTreeWiderThanLegacyQueue(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, dirs, _, _, err := NewEngine(nil, nil, "secret").listFiles(ctx, provider, []string{"/"}, nil, nil)
+	_, dirs, _, _, err := NewEngine(Config{EncryptionKey: "secret"}).listFiles(ctx, provider, []string{"/"}, nil, nil)
 	if err != nil {
 		t.Fatalf("listFiles returned error for broad tree: %v", err)
 	}
@@ -531,7 +531,7 @@ func TestListFilesSkipsUnchangedETagSubtree(t *testing.T) {
 	}
 	previousFiles := map[string]fileState{"/kept.txt": {Path: "/kept.txt", Size: 42}}
 	previousDirs := map[string]string{"/": "unchanged", "/nested": "nested-etag"}
-	files, dirs, etags, errs, err := NewEngine(nil, nil, "secret").listFiles(context.Background(), provider, []string{"/"}, previousDirs, previousFiles)
+	files, dirs, etags, errs, err := NewEngine(Config{EncryptionKey: "secret"}).listFiles(context.Background(), provider, []string{"/"}, previousDirs, previousFiles)
 	if err != nil || len(errs) != 0 {
 		t.Fatalf("listFiles returned err=%v errors=%v", err, errs)
 	}
@@ -579,7 +579,7 @@ func TestProtectedPathInvalidatesUnchangedDirectoryETag(t *testing.T) {
 			return []storage.CloudResource{{Path: "/retry/new.txt", Size: 1, ETag: "new-file"}}, nil
 		},
 	}
-	files, _, _, errs, err := NewEngine(nil, nil, "secret").listFiles(
+	files, _, _, errs, err := NewEngine(Config{EncryptionKey: "secret"}).listFiles(
 		context.Background(), provider, []string{"/"}, sourceDirETags, nil,
 	)
 	if err != nil || len(errs) != 0 {
@@ -897,7 +897,7 @@ func TestListFilesMissingStartPath(t *testing.T) {
 		},
 	}
 
-	engine := NewEngine(nil, nil, "secret")
+	engine := NewEngine(Config{EncryptionKey: "secret"})
 	files, dirMap, _, indexErrs, err := engine.listFiles(context.Background(), provider, []string{"/missing"}, nil, nil)
 	if err != nil {
 		t.Fatalf("listFiles failed: %v", err)
@@ -980,7 +980,7 @@ func TestListFilesETagSkipWithNonRootTargetDir(t *testing.T) {
 		prevFilesRaw[rawPath] = fs
 	}
 
-	files, _, _, errs, err := NewEngine(nil, nil, "secret").listFiles(
+	files, _, _, errs, err := NewEngine(Config{EncryptionKey: "secret"}).listFiles(
 		context.Background(), provider, []string{targetDir}, prevDirETagsRaw, prevFilesRaw,
 	)
 	if err != nil || len(errs) != 0 {
@@ -1108,8 +1108,7 @@ func (c *minimalSyncPassClient) DeleteFile(_ context.Context, _, filePath string
 	return nil
 }
 
-func TestEngineSetProviderFactoryAcceptsMinimalPassClients(t *testing.T) {
-	e := NewEngine(nil, nil, "secret")
+func TestEngineConfigProviderFactoryAcceptsMinimalPassClients(t *testing.T) {
 	src := &minimalSyncPassClient{
 		resources: map[string]storage.CloudResource{"/": {Path: "/", IsDir: true}},
 		listings: map[string][]storage.CloudResource{
@@ -1120,8 +1119,11 @@ func TestEngineSetProviderFactoryAcceptsMinimalPassClients(t *testing.T) {
 		resources: map[string]storage.CloudResource{"/target": {Path: "/target", IsDir: true}},
 		listings:  map[string][]storage.CloudResource{"/target": {}},
 	}
-	e.SetProviderFactory(func(context.Context, *db.SyncJob) (PassClient, PassClient, error) {
-		return src, tgt, nil
+	e := NewEngine(Config{
+		EncryptionKey: "secret",
+		ProviderFactory: func(context.Context, *db.SyncJob) (PassClient, PassClient, error) {
+			return src, tgt, nil
+		},
 	})
 
 	gotSrc, gotTgt, err := e.providers(context.Background(), &db.SyncJob{ID: "job-1"})

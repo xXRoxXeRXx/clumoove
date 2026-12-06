@@ -6,14 +6,14 @@ import (
 	"reflect"
 	"testing"
 
+	"backend/internal/coordcfg"
 	"backend/internal/db"
 )
 
 // fakeBackupStore implements only the persistence PollOnce touches when no work
-// is queued. Any other store call panics via the nil embedded interface, so the
-// tests also pin which persistence an idle poll is allowed to use.
+// is queued.
 type fakeBackupStore struct {
-	db.BackupStore
+	stubStore
 	calls          []string
 	recoverErr     error
 	claimRunErr    error
@@ -39,7 +39,10 @@ func (f *fakeBackupStore) ClaimNextBackupMaintenanceForWorkerContext(_ context.C
 
 func TestPollOnceIdleClaimsRunThenMaintenanceForThisWorker(t *testing.T) {
 	store := &fakeBackupStore{}
-	c := &Coordinator{store: store, workerID: "backup-worker-7"}
+	c := mustNewTestCoordinator(t, Config{
+		Common: coordcfg.Common{WorkerID: "backup-worker-7"},
+		Store:  store,
+	})
 
 	worked, err := c.PollOnce(context.Background())
 
@@ -60,7 +63,11 @@ func TestPollOnceIdleClaimsRunThenMaintenanceForThisWorker(t *testing.T) {
 
 func TestPollOncePrefersMaintenanceAfterARunPoll(t *testing.T) {
 	store := &fakeBackupStore{}
-	c := &Coordinator{store: store, workerID: "w", preferMaintenance: true}
+	c := mustNewTestCoordinator(t, Config{
+		Common: coordcfg.Common{WorkerID: "w"},
+		Store:  store,
+	})
+	c.preferMaintenance = true
 
 	if _, err := c.PollOnce(context.Background()); err != nil {
 		t.Fatalf("PollOnce() error: %v", err)
@@ -75,7 +82,10 @@ func TestPollOncePrefersMaintenanceAfterARunPoll(t *testing.T) {
 func TestPollOnceStopsWhenStaleRunRecoveryFails(t *testing.T) {
 	boom := errors.New("recovery unavailable")
 	store := &fakeBackupStore{recoverErr: boom}
-	c := &Coordinator{store: store, workerID: "w"}
+	c := mustNewTestCoordinator(t, Config{
+		Common: coordcfg.Common{WorkerID: "w"},
+		Store:  store,
+	})
 
 	worked, err := c.PollOnce(context.Background())
 
@@ -93,7 +103,10 @@ func TestPollOncePropagatesClaimErrors(t *testing.T) {
 		"run":         {claimRunErr: boom},
 		"maintenance": {claimMaintErr: boom},
 	} {
-		c := &Coordinator{store: store, workerID: "w"}
+		c := mustNewTestCoordinator(t, Config{
+			Common: coordcfg.Common{WorkerID: "w"},
+			Store:  store,
+		})
 
 		worked, err := c.PollOnce(context.Background())
 

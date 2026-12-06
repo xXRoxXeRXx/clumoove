@@ -183,14 +183,42 @@ func main() {
 
 	// The worker only processes queued tasks. Sync-pass coordinators are owned
 	// by API instances and started exclusively by the API scheduler.
+	migrationsStore := db.NewMigrationStore(database)
+	tasksStore := db.NewTaskStore(database)
+	syncsStore := db.NewSyncStore(database)
+	backupsStore := db.NewBackupStore(database)
+	restoresStore := db.NewRestoreStore(database)
+	auditStore := db.NewAuditStore(database)
+	rotationsStore := db.NewOAuthRotationStore(database)
+
 	providerSlots := make(chan struct{}, config.maxThreads)
-	tokenRefresher := oauth.NewJobTokenRefresher(database, config.encryptionKey, q)
-	proc, err := processor.NewProcessor(database, q, config.processorConfig(workerID, providerSlots, tokenRefresher))
+	tokenRefresher := oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{
+		Migrations: migrationsStore,
+		Syncs:      syncsStore,
+		Rotations:  rotationsStore,
+		SecretKey:  config.encryptionKey,
+		Locker:     q,
+	})
+	procCfg := config.processorConfig(workerID, providerSlots, tokenRefresher)
+	procCfg.Migrations = migrationsStore
+	procCfg.Tasks = tasksStore
+	procCfg.Syncs = syncsStore
+	procCfg.AuditLog = auditStore
+	procCfg.Queue = q
+	proc, err := processor.NewProcessor(procCfg)
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "processor"), observability.Error(err), slog.String("error_kind", "configuration"))
 		os.Exit(1)
 	}
-	idx, err := indexer.NewIndexer(database, config.encryptionKey, q, config.indexingTimeout)
+	idx, err := indexer.NewIndexer(indexer.Config{
+		Migrations:    migrationsStore,
+		TaskNotifier:  tasksStore,
+		AuditLog:      auditStore,
+		Rotations:     rotationsStore,
+		Queue:         q,
+		EncryptionKey: config.encryptionKey,
+		Timeout:       config.indexingTimeout,
+	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "indexer"), observability.Error(err), slog.String("error_kind", "configuration"))
 		os.Exit(1)
@@ -203,8 +231,12 @@ func main() {
 		slog.Error("startup_failed", slog.String("component", "restore"), observability.Error(err), slog.String("error_kind", "configuration"))
 		os.Exit(1)
 	}
-	backupCoordinator, err := backup.NewCoordinator(database, backup.Config{
+	backupCoordinator, err := backup.NewCoordinator(backup.Config{
 		Common:         coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q},
+		Store:          backupsStore,
+		AuditLog:       auditStore,
+		Rotations:      rotationsStore,
+		Locker:         backup.NewSQLAdvisoryLocker(database),
 		MaxPackWriters: config.maxBackupPackWriters,
 		PackReaders:    packReaders,
 	})
@@ -212,8 +244,11 @@ func main() {
 		slog.Error("startup_failed", slog.String("component", "backup"), slog.String("reason", "invalid_pack_writer_limit"), observability.Error(err), slog.String("error_kind", "configuration"))
 		os.Exit(1)
 	}
-	restoreCoordinator, err := restore.NewCoordinator(database, restore.Config{
+	restoreCoordinator, err := restore.NewCoordinator(restore.Config{
 		Common:      coordcfg.Common{EncryptionKey: config.encryptionKey, WorkerID: workerID, OAuthLocker: q},
+		Store:       restoresStore,
+		AuditLog:    auditStore,
+		Rotations:   rotationsStore,
 		PackReaders: packReaders,
 	})
 	if err != nil {

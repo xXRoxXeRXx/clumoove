@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
@@ -19,6 +18,8 @@ func (stubLocker) ReleaseOAuthLock(context.Context, string, string, string, stri
 func validBackupConfig() Config {
 	return Config{
 		Common:         coordcfg.Common{EncryptionKey: "key", WorkerID: "worker-1", OAuthLocker: stubLocker{}},
+		Store:          &stubStore{},
+		Locker:         noopAdvisoryLocker{},
 		MaxPackWriters: 1,
 	}
 }
@@ -27,7 +28,7 @@ func TestNewCoordinatorCarriesWorkerIdentityAndLocker(t *testing.T) {
 	locker := stubLocker{}
 	cfg := validBackupConfig()
 	cfg.OAuthLocker = locker
-	coordinator, err := NewCoordinator(&sql.DB{}, cfg)
+	coordinator, err := NewCoordinator(cfg)
 	if err != nil {
 		t.Fatalf("NewCoordinator() error = %v", err)
 	}
@@ -40,7 +41,7 @@ func TestNewCoordinatorDefaultsBlankWorkerID(t *testing.T) {
 	for _, blank := range []string{"", "   "} {
 		cfg := validBackupConfig()
 		cfg.WorkerID = blank
-		coordinator, err := NewCoordinator(&sql.DB{}, cfg)
+		coordinator, err := NewCoordinator(cfg)
 		if err != nil {
 			t.Fatalf("NewCoordinator(%q) error = %v", blank, err)
 		}
@@ -51,12 +52,14 @@ func TestNewCoordinatorDefaultsBlankWorkerID(t *testing.T) {
 }
 
 func TestNewCoordinatorRejectsMissingDependencies(t *testing.T) {
-	if _, err := NewCoordinator(nil, validBackupConfig()); err == nil {
-		t.Error("NewCoordinator(nil database) succeeded")
+	cfgNoStore := validBackupConfig()
+	cfgNoStore.Store = nil
+	if _, err := NewCoordinator(cfgNoStore); err == nil {
+		t.Error("NewCoordinator(nil store) succeeded")
 	}
 	cfg := validBackupConfig()
 	cfg.OAuthLocker = nil
-	if _, err := NewCoordinator(&sql.DB{}, cfg); err == nil {
+	if _, err := NewCoordinator(cfg); err == nil {
 		t.Error("NewCoordinator(nil OAuth locker) succeeded")
 	}
 }

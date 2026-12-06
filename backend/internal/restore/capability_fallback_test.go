@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/storage"
@@ -16,7 +17,7 @@ import (
 
 // warnRecorder captures the warning codes the coordinator persists for an item.
 type warnRecorder struct {
-	db.RestoreStore
+	stubStore
 	codes []string
 }
 
@@ -51,7 +52,7 @@ func TestApplyItemMetadataWarnsByCapabilityAndOutcome(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			store := &warnRecorder{}
-			if err := (&Coordinator{store: store}).applyItemMetadata(context.Background(), c.target, item); err != nil {
+			if err := mustNewTestCoordinator(t, Config{Store: store}).applyItemMetadata(context.Background(), c.target, item); err != nil {
 				t.Fatalf("applyItemMetadata() error = %v", err)
 			}
 			if len(store.codes) != len(c.wantCodes) || (len(c.wantCodes) == 1 && store.codes[0] != c.wantCodes[0]) {
@@ -90,9 +91,11 @@ func TestPreviewCountsMetadataWarningsOnlyForTargetsWithoutMetadataSupport(t *te
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			coord := &Coordinator{encryptionKey: encKey}
-			coord.SetPreviewTargetFactory(func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
-				return c.target, nil
+			coord := mustNewTestCoordinator(t, Config{
+				Common: coordcfg.Common{EncryptionKey: encKey},
+				PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
+					return c.target, nil
+				},
 			})
 			stats, err := coord.previewTargetWithItems(context.Background(), &db.RestorePreview{
 				TargetProvider:          "webdav",
@@ -137,9 +140,8 @@ func TestRestoreItemFallsBackToPlainUploadWithoutTypedUploader(t *testing.T) {
 	defer targetSrv.close()
 
 	payload := []byte("restored-through-the-plain-upload-fallback")
-	coord, store := newBoxRestoreTestSetup(t, repoSrv, targetSrv, payload, "/restored/fallback.txt", "RENAME")
 	target := &plainUploadTarget{RestoreTarget: targetSrv.newProvider(t)}
-	coord.SetRestoreTargetFactory(func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+	coord, store := newBoxRestoreTestSetupWithTargetFactory(t, repoSrv, targetSrv, payload, "/restored/fallback.txt", "RENAME", func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
 		return target, nil
 	})
 	if _, ok := any(target).(storage.TransferUploader); ok {

@@ -38,13 +38,17 @@ func TestJobTokenRefresherLifecycleMatrix(t *testing.T) {
 					state.conflict = true
 					state.winner = encryptedJobSnapshot(t, "winner-access", "winner-refresh", true)
 				}
-				refresher := NewJobTokenRefresher(nil, jobLifecycleTestKey, nil)
-				refresher.refresh = func(context.Context, string, string) (*TokenResponse, error) {
-					return &TokenResponse{AccessToken: "fresh-access", RefreshToken: "fresh-refresh", ExpiresIn: 60}, nil
-				}
+				var locker TokenLocker
 				if tc.lock {
-					refresher.locker = &testJobOAuthLocker{claims: []bool{false}}
+					locker = &testJobOAuthLocker{claims: []bool{false}}
 				}
+				refresher := NewJobTokenRefresher(JobTokenRefresherConfig{
+					SecretKey: jobLifecycleTestKey,
+					Locker:    locker,
+					Refresh: func(context.Context, string, string) (*TokenResponse, error) {
+						return &TokenResponse{AccessToken: "fresh-access", RefreshToken: "fresh-refresh", ExpiresIn: 60}, nil
+					},
+				})
 				got, err := refresher.refreshLifecycle(context.Background(), state, "source", "caller-access", tc.force)
 				if err != nil {
 					t.Fatalf("refreshLifecycle: %v", err)
@@ -58,7 +62,7 @@ func TestJobTokenRefresherLifecycleMatrix(t *testing.T) {
 }
 
 func TestJobTokenRefresherNoRefreshTokenTakesNoLock(t *testing.T) {
-	refresher := NewJobTokenRefresher(nil, jobLifecycleTestKey, nil)
+	refresher := NewJobTokenRefresher(JobTokenRefresherConfig{SecretKey: jobLifecycleTestKey})
 	mig := &db.Migration{ID: "m1", SourceRefreshTokenEncrypted: sql.NullString{}}
 	got, err := refresher.EnsureFreshMigrationToken(context.Background(), mig, "source", "tok")
 	if err != nil {

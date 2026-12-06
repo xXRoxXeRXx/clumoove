@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync/atomic"
 	"time"
 
 	"backend/internal/db"
@@ -16,19 +15,62 @@ import (
 	"backend/internal/sync"
 )
 
-// Scheduler is the core daemon that manages scheduled tasks
-type Scheduler struct {
-	backups    db.BackupStore
-	migrations db.MigrationStore
-	schedules  db.ScheduleStore
-	syncs      db.SyncStore
-	auditLog   db.AuditStore
-	queue      *queue.Queue
-	indexer    *indexer.Indexer
-	syncPass   atomic.Pointer[syncPassSlot]
+// BackupStore is the narrow backup persistence seam required by Scheduler.
+type BackupStore interface {
+	ClaimBackupJobPassContext(ctx context.Context, jobID, trigger string, scheduledLocalKey *string) (db.BackupPassClaim, error)
+	GetBackupScheduleInfoContext(ctx context.Context, jobID string) (db.BackupScheduleInfo, error)
 }
 
-type syncPassSlot struct{ pass sync.Pass }
+// MigrationStore is the narrow migration persistence seam required by Scheduler.
+type MigrationStore interface {
+	ClaimScheduledMigrationForIndexingContext(ctx context.Context, id string) (bool, error)
+	FailStaleIndexingMigration(ctx context.Context, id string, errMsg *string) (bool, error)
+	GetMigrationContext(ctx context.Context, id string) (*db.Migration, error)
+	ListStaleUnscheduledIndexingMigrations(ctx context.Context) ([]db.StaleIndexingMigration, error)
+	ReactivateMigrationSchedules(ctx context.Context, migrationID string) error
+	RecoverStaleScheduledIndexingMigrations(ctx context.Context, errMsg string) ([]db.StaleIndexingMigration, error)
+}
+
+// ScheduleStore is the narrow schedule persistence seam required by Scheduler.
+type ScheduleStore interface {
+	DeactivateScheduleContext(ctx context.Context, id string) error
+	GetDueSchedulesContext(ctx context.Context) ([]db.Schedule, error)
+	UpdateNextRunAtIfUnchangedContext(ctx context.Context, id string, expectedNextRunAt, nextRunAt time.Time) (bool, error)
+}
+
+// SyncStore is the narrow sync-job persistence seam required by Scheduler.
+type SyncStore interface {
+	GetSyncJobContext(ctx context.Context, id string) (*db.SyncJob, error)
+}
+
+// AuditStore is the narrow audit-log seam required by Scheduler.
+type AuditStore interface {
+	WriteAuditLogContext(ctx context.Context, e db.AuditEntry)
+}
+
+// Config is the explicit dependency configuration of a Scheduler.
+type Config struct {
+	Backups    BackupStore
+	Migrations MigrationStore
+	Schedules  ScheduleStore
+	Syncs      SyncStore
+	AuditLog   AuditStore
+	Queue      *queue.Queue
+	Indexer    *indexer.Indexer
+	SyncPass   sync.Pass
+}
+
+// Scheduler is the core daemon that manages scheduled tasks
+type Scheduler struct {
+	backups    BackupStore
+	migrations MigrationStore
+	schedules  ScheduleStore
+	syncs      SyncStore
+	auditLog   AuditStore
+	queue      *queue.Queue
+	indexer    *indexer.Indexer
+	syncPass   sync.Pass
+}
 
 // errScheduleTargetNotRunnable marks a trigger failure caused by a linked job
 // state that cannot be retried by the scheduler. Infrastructure failures must
@@ -36,25 +78,21 @@ type syncPassSlot struct{ pass sync.Pass }
 // once the dependency has recovered.
 var errScheduleTargetNotRunnable = errors.New("scheduled task target is not runnable")
 
-// SetSyncEngine registers the sync engine with the scheduler
-func (s *Scheduler) SetSyncEngine(se *sync.Engine) {
-	s.syncPass.Store(&syncPassSlot{pass: se.Pass()})
-}
-
 func schedulerLogger(ctx context.Context) *slog.Logger {
 	return observability.Logger(ctx).With(slog.String("component", "scheduler"))
 }
 
-// NewScheduler creates a new Scheduler instance
-func NewScheduler(database *sql.DB, q *queue.Queue, idx *indexer.Indexer) *Scheduler {
+// NewScheduler creates a new Scheduler instance from explicit dependencies.
+func NewScheduler(cfg Config) *Scheduler {
 	return &Scheduler{
-		backups:    db.NewBackupStore(database),
-		migrations: db.NewMigrationStore(database),
-		schedules:  db.NewScheduleStore(database),
-		syncs:      db.NewSyncStore(database),
-		auditLog:   db.NewAuditStore(database),
-		queue:      q,
-		indexer:    idx,
+		backups:    cfg.Backups,
+		migrations: cfg.Migrations,
+		schedules:  cfg.Schedules,
+		syncs:      cfg.Syncs,
+		auditLog:   cfg.AuditLog,
+		queue:      cfg.Queue,
+		indexer:    cfg.Indexer,
+		syncPass:   cfg.SyncPass,
 	}
 }
 
@@ -328,11 +366,10 @@ func (s *Scheduler) triggerMigration(ctx context.Context, migrationID string) er
 
 // triggerSync triggers a sync pass for a scheduled sync job.
 func (s *Scheduler) triggerSync(ctx context.Context, syncJobID string) error {
-	slot := s.syncPass.Load()
-	if slot == nil {
+	if s.syncPass == nil {
 		return fmt.Errorf("sync pass not initialized in scheduler")
 	}
-	result, err := slot.pass.Trigger(ctx, syncJobID)
+	result, err := s.syncPass.Trigger(ctx, syncJobID)
 	if err != nil {
 		return fmt.Errorf("trigger sync pass %s: %w", syncJobID, err)
 	}
@@ -424,12 +461,11 @@ func (s *Scheduler) RunOrphanedSyncJobRecovery(ctx context.Context) {
 //     expired. A live verifier renews the lease and updated_at every two minutes.
 //   - Multi-instance: Redis SET NX lock so only one API replica runs recovery.
 func (s *Scheduler) recoverOrphanedSyncJobs(ctx context.Context) {
-	slot := s.syncPass.Load()
-	if slot == nil {
+	if s.syncPass == nil {
 		schedulerLogger(ctx).WarnContext(ctx, "sync_pass_not_initialized_for_recovery")
 		return
 	}
-	recovered, err := slot.pass.Recover(ctx)
+	recovered, err := s.syncPass.Recover(ctx)
 	if err != nil {
 		schedulerLogger(ctx).ErrorContext(ctx, "orphaned_sync_recovery_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		return

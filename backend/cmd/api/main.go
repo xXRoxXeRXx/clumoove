@@ -175,13 +175,37 @@ func main() {
 		slog.Warn("trusted_proxy_not_configured", slog.String("component", "api"))
 	}
 
-	idx, err := indexer.NewIndexer(database, encryptionKey, q, indexingTimeout)
+	migrationsStore := db.NewMigrationStore(database)
+	tasksStore := db.NewTaskStore(database)
+	syncsStore := db.NewSyncStore(database)
+	backupsStore := db.NewBackupStore(database)
+	schedulesStore := db.NewScheduleStore(database)
+	auditStore := db.NewAuditStore(database)
+	rotationsStore := db.NewOAuthRotationStore(database)
+
+	idx, err := indexer.NewIndexer(indexer.Config{
+		Migrations:    migrationsStore,
+		TaskNotifier:  tasksStore,
+		AuditLog:      auditStore,
+		Rotations:     rotationsStore,
+		Queue:         q,
+		EncryptionKey: encryptionKey,
+		Timeout:       indexingTimeout,
+	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "indexer"), observability.Error(err), slog.String("error_kind", "configuration"))
 		os.Exit(1)
 	}
 
-	syncEng := appSync.NewEngine(database, q, encryptionKey)
+	syncEng := appSync.NewEngine(appSync.Config{
+		Syncs:         syncsStore,
+		Tasks:         tasksStore,
+		AuditLog:      auditStore,
+		Rotations:     rotationsStore,
+		PassLocker:    appSync.NewSQLPassLocker(database),
+		Queue:         q,
+		EncryptionKey: encryptionKey,
+	})
 	go syncEng.SubscribeToCancelEvents(ctx)
 	server, err := newAPIGateway(gatewayConfig{
 		DB:                database,
@@ -216,8 +240,16 @@ func main() {
 		go daemon.Run(ctx)
 	}
 
-	sched := scheduler.NewScheduler(database, q, server.indexer)
-	sched.SetSyncEngine(syncEng)
+	sched := scheduler.NewScheduler(scheduler.Config{
+		Backups:    backupsStore,
+		Migrations: migrationsStore,
+		Schedules:  schedulesStore,
+		Syncs:      syncsStore,
+		AuditLog:   auditStore,
+		Queue:      q,
+		Indexer:    server.indexer,
+		SyncPass:   syncEng.Pass(),
+	})
 	go sched.Run(ctx)
 	go sched.RunOrphanedSyncJobRecovery(ctx)
 	go sched.RunOrphanedMigrationIndexingRecovery(ctx)

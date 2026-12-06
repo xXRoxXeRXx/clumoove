@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"backend/internal/backuprepo"
+	"backend/internal/coordcfg"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/storage"
@@ -413,7 +414,7 @@ func (s *boxRestoreFakeServer) handleDownload(w http.ResponseWriter, r *http.Req
 }
 
 type inMemoryBoxRestoreStore struct {
-	db.RestoreStore
+	stubStore
 	mu              sync.Mutex
 	repoConn        *db.BackupRepositoryConnection
 	runTarget       *db.RestoreRunTargetConnection
@@ -532,6 +533,10 @@ func buildTestPackWithTwoBlocks(t *testing.T, otherData, targetData []byte) (pac
 }
 
 func newBoxRestoreTestSetup(t *testing.T, repoSrv, targetSrv *boxRestoreFakeServer, targetPayload []byte, targetPath, conflictStrategy string) (*Coordinator, *inMemoryBoxRestoreStore) {
+	return newBoxRestoreTestSetupWithTargetFactory(t, repoSrv, targetSrv, targetPayload, targetPath, conflictStrategy, nil)
+}
+
+func newBoxRestoreTestSetupWithTargetFactory(t *testing.T, repoSrv, targetSrv *boxRestoreFakeServer, targetPayload []byte, targetPath, conflictStrategy string, targetFactory RestoreTargetFactoryFunc) (*Coordinator, *inMemoryBoxRestoreStore) {
 	t.Helper()
 	const encKey = "01234567890123456789012345678901"
 
@@ -611,17 +616,19 @@ func newBoxRestoreTestSetup(t *testing.T, repoSrv, targetSrv *boxRestoreFakeServ
 	if err != nil {
 		t.Fatal(err)
 	}
-	coord := &Coordinator{
-		store:         store,
-		encryptionKey: encKey,
-		packReaders:   packReaders,
-		workerID:      "restore-box-test",
+	if targetFactory == nil {
+		targetFactory = func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+			return targetSrv.newProvider(t), nil
+		}
 	}
-	coord.SetRepositorySourceFactory(func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
-		return repoSrv.newProvider(t), nil
-	})
-	coord.SetRestoreTargetFactory(func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
-		return targetSrv.newProvider(t), nil
+	coord := mustNewTestCoordinator(t, Config{
+		Common:      coordcfg.Common{EncryptionKey: encKey, WorkerID: "restore-box-test"},
+		Store:       store,
+		PackReaders: packReaders,
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+			return repoSrv.newProvider(t), nil
+		},
+		RestoreTargetFactory: targetFactory,
 	})
 	return coord, store
 }
@@ -737,7 +744,7 @@ func TestRestoreIntoBoxDirectoryOverwriteDeletesBlockingFile(t *testing.T) {
 	defer boxTarget.Close()
 
 	store := &inMemoryBoxRestoreStore{}
-	coord := &Coordinator{store: store}
+	coord := mustNewTestCoordinator(t, Config{Store: store})
 	item := &db.RestoreItem{
 		ID:           "ritem-dir-1",
 		RestoreRunID: "rrun-dir-1",

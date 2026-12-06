@@ -87,12 +87,98 @@ type compactionTarget interface {
 // ProviderFactoryFunc constructs the source and target contracts for a backup job run.
 type ProviderFactoryFunc func(ctx context.Context, job *db.BackupJob) (SourceProvider, TargetProvider, error)
 
+// Store is the narrow backup persistence seam required by Coordinator.
+type Store interface {
+	ClaimNextQueuedBackupRunContext(ctx context.Context) (*db.BackupJob, *db.BackupRun, error)
+	RecoverStaleBackupRunsContext(ctx context.Context) (int, error)
+	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) error
+	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
+	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
+	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
+	FailBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, errorCode string) (bool, error)
+	GetBackupJobForOwnerContext(ctx context.Context, jobID, userID string) (*db.BackupJob, error)
+	BackupJobTokenSink(backupJobID, role string) db.OAuthTokenSink
+	BackupProfilesSameOAuthAccountContext(ctx context.Context, sourceProfileID, targetProfileID sql.NullString) (bool, error)
+	DeleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, jobID string) (bool, error)
+
+	CreateBackupSnapshotDraftContext(ctx context.Context, jobID, runID string, selectedRoots db.StringArray) (string, error)
+	DiscardBackupSnapshotDraftContext(ctx context.Context, snapshotID, jobID, runID string) error
+	GetLatestValidBackupSnapshotIDContext(ctx context.Context, jobID string) (string, error)
+	GetBackupSnapshotFileCatalogContext(ctx context.Context, snapshotID string) (map[string]db.BackupSnapshotCatalogItem, error)
+	FindBackupBlockContext(ctx context.Context, jobID string, hash []byte) (string, bool, error)
+	RecordBackupPackAndBlocksContext(ctx context.Context, jobID, remotePath string, packHash []byte, packSize int64, blocks []db.BackupPackBlock) (map[string]string, error)
+	BatchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, snapshotID string, items []db.BatchSnapshotItem) error
+	PublishBackupSnapshotAndFinalizeContext(ctx context.Context, jobID string, generation int, runID, snapshotID, snapshotState, runState string, totalFiles, totalDirs int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, unstableFiles, failedFiles int) (bool, error)
+	ExpireBackupSnapshotsContext(ctx context.Context, jobID string, keep int) error
+
+	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
+	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*db.BackupMaintenance, error)
+	IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error)
+	CompleteBackupMaintenanceContext(ctx context.Context, maintenanceID string) error
+	RetryBackupMaintenanceContext(ctx context.Context, maintenanceID, errorCode string) error
+	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]db.BackupPack, error)
+	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
+	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
+	ListBackupLiveBlocksContext(ctx context.Context, jobID, packID string) ([]db.BackupLiveBlock, error)
+	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*db.BackupPack, error)
+	ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []db.BackupPackBlock, blockIDs []string) (string, error)
+	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
+	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
+	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
+	SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error
+	ClaimNextBackupVerifyTargetContext(ctx context.Context, maintenanceID, workerID string) (*db.BackupVerifyTarget, error)
+	ReleaseBackupVerifyTargetClaimContext(ctx context.Context, lease db.Lease) error
+	CompleteBackupVerifyTargetContext(ctx context.Context, lease db.Lease, exists bool, expectedSize, actualSize int64) (string, error)
+	MarkBackupVerifyTargetReadContext(ctx context.Context, lease db.Lease, bytes int64) error
+	MarkBackupVerifyTargetDamagedContext(ctx context.Context, lease db.Lease) error
+	AdvanceBackupVerifyCursorContext(ctx context.Context, maintenanceID, targetID string) error
+	AddBackupVerifyProcessedBytesContext(ctx context.Context, maintenanceID string, bytes int64) error
+	CompleteBackupVerifyContext(ctx context.Context, maintenanceID string) error
+}
+
+// AuditStore is the narrow audit-log seam required by Coordinator.
+type AuditStore interface {
+	WriteAuditLog(e db.AuditEntry)
+}
+
+// AdvisoryLocker acquires a distributed advisory lock for a backup repository
+// and returns a release function. Production wires PostgreSQL advisory locks
+// via NewSQLAdvisoryLocker.
+type AdvisoryLocker interface {
+	Lock(ctx context.Context, lockID int64) (unlock func(), err error)
+}
+
+type sqlAdvisoryLocker struct {
+	db *sql.DB
+}
+
+// NewSQLAdvisoryLocker returns a PostgreSQL advisory-lock implementation backed by database.
+func NewSQLAdvisoryLocker(database *sql.DB) AdvisoryLocker {
+	return sqlAdvisoryLocker{db: database}
+}
+
+func (l sqlAdvisoryLocker) Lock(ctx context.Context, lockID int64) (func(), error) {
+	conn, err := l.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockID); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return func() {
+		_, _ = conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, lockID)
+		_ = conn.Close()
+	}, nil
+}
+
 // Coordinator owns only backup worker execution. Its pack semaphore is process
 // scoped, preventing independently claimed jobs from exhausting memory/network.
 type Coordinator struct {
-	db                *sql.DB
-	store             db.BackupStore
-	auditLog          db.AuditStore
+	store             Store
+	auditLog          AuditStore
+	rotations         db.OAuthRotationStore
+	locker            AdvisoryLocker
 	encryptionKey     string
 	packWriterSlots   chan struct{}
 	packReaderSlots   *restore.PackReaderLimiter
@@ -136,16 +222,26 @@ type Config struct {
 	// Common carries the encryption key, worker ID (blank selects
 	// "backup-worker") and required OAuth locker.
 	coordcfg.Common
+	// Store is the required backup persistence seam.
+	Store Store
+	// AuditLog optionally records backup lifecycle audit events.
+	AuditLog AuditStore
+	// Rotations optionally supplies OAuth rotation history persistence.
+	Rotations db.OAuthRotationStore
+	// Locker acquires per-repository advisory locks for runs and maintenance.
+	Locker AdvisoryLocker
 	// MaxPackWriters is the validated value of MAX_BACKUP_PACK_WRITERS (1-4).
 	MaxPackWriters int
 	// PackReaders optionally shares the restore pack reader limiter.
 	PackReaders *restore.PackReaderLimiter
+	// ProviderFactory optionally overrides source/target provider creation.
+	ProviderFactory ProviderFactoryFunc
 }
 
 // NewCoordinator configures a worker-side coordinator.
-func NewCoordinator(database *sql.DB, cfg Config) (*Coordinator, error) {
-	if database == nil {
-		return nil, errors.New("backup database is required")
+func NewCoordinator(cfg Config) (*Coordinator, error) {
+	if cfg.Store == nil {
+		return nil, errors.New("backup store is required")
 	}
 	if cfg.MaxPackWriters < 1 || cfg.MaxPackWriters > 4 {
 		return nil, fmt.Errorf("MAX_BACKUP_PACK_WRITERS must be between 1 and 4")
@@ -154,11 +250,25 @@ func NewCoordinator(database *sql.DB, cfg Config) (*Coordinator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backup coordinator: %w", err)
 	}
-	return &Coordinator{db: database, store: db.NewBackupStore(database), auditLog: db.NewAuditStore(database), encryptionKey: cfg.EncryptionKey, packWriterSlots: make(chan struct{}, cfg.MaxPackWriters), packReaderSlots: cfg.PackReaders, workerID: workerID, oauthLocker: cfg.OAuthLocker}, nil
+	return &Coordinator{
+		store:           cfg.Store,
+		auditLog:        cfg.AuditLog,
+		rotations:       cfg.Rotations,
+		locker:          cfg.Locker,
+		encryptionKey:   cfg.EncryptionKey,
+		packWriterSlots: make(chan struct{}, cfg.MaxPackWriters),
+		packReaderSlots: cfg.PackReaders,
+		workerID:        workerID,
+		providerFactory: cfg.ProviderFactory,
+		oauthLocker:     cfg.OAuthLocker,
+	}, nil
 }
 
-func (c *Coordinator) SetProviderFactory(factory ProviderFactoryFunc) {
-	c.providerFactory = factory
+func (c *Coordinator) lockRepository(ctx context.Context, lockID int64) (func(), error) {
+	if c.locker == nil {
+		return nil, errors.New("backup advisory locker is required")
+	}
+	return c.locker.Lock(ctx, lockID)
 }
 
 // PollOnce claims and executes at most one queued run. Callers can invoke it
@@ -184,17 +294,12 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	c.preferMaintenance = true
 	logger := backupRunLogger(ctx, job, run)
 	logger.Info("backup_run_claimed", slog.String("trigger", run.Trigger))
-	conn, err := c.db.Conn(ctx)
+	unlock, err := c.lockRepository(ctx, job.LockID)
 	if err != nil {
 		c.fail(ctx, job, run, "BACKUP_LOCK_UNAVAILABLE", err)
 		return true, nil
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, job.LockID); err != nil {
-		c.fail(ctx, job, run, "BACKUP_LOCK_UNAVAILABLE", err)
-		return true, nil
-	}
-	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, job.LockID)
+	defer unlock()
 	logger.Info("backup_run_lock_acquired")
 	c.execute(ctx, job, run)
 	return true, nil
@@ -207,7 +312,7 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 	}
 	logger := backupMaintenanceLogger(ctx, maintenance)
 	logger.Info("backup_maintenance_started")
-	conn, err := c.db.Conn(ctx)
+	unlock, err := c.lockRepository(ctx, maintenance.LockID)
 	if err != nil {
 		logger.LogAttrs(ctx, slog.LevelError, "backup_maintenance_lock_failed", backupFailureAttrs("BACKUP_LOCK_UNAVAILABLE", err)...)
 		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, "BACKUP_LOCK_UNAVAILABLE"); retryErr != nil {
@@ -215,15 +320,7 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, maintenance.LockID); err != nil {
-		logger.LogAttrs(ctx, slog.LevelError, "backup_maintenance_lock_failed", backupFailureAttrs("BACKUP_LOCK_UNAVAILABLE", err)...)
-		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, "BACKUP_LOCK_UNAVAILABLE"); retryErr != nil {
-			logger.Error("backup_maintenance_retry_persist_failed", observability.Error(retryErr), slog.String("error_kind", observability.ErrorKind(retryErr)))
-		}
-		return true, nil
-	}
-	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock($1)`, maintenance.LockID)
+	defer unlock()
 	if err := c.executeMaintenance(ctx, maintenance); err != nil {
 		if errors.Is(err, errVerifyMoreWork) {
 			if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, "BACKUP_VERIFY_CONTINUING"); retryErr != nil {
@@ -1140,7 +1237,7 @@ func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJ
 
 // refresher binds the coordinator's shared rotation infrastructure.
 func (c *Coordinator) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{DB: c.db, Locker: c.oauthLocker, EncryptionKey: c.encryptionKey})
+	return oauth.NewRefresher(oauth.RefresherConfig{Rotations: c.rotations, Locker: c.oauthLocker, EncryptionKey: c.encryptionKey})
 }
 
 func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, source fileBackupSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, bool, error) {

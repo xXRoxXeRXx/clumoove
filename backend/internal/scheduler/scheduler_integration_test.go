@@ -7,6 +7,8 @@ import (
 	"os"
 	"testing"
 
+	"backend/internal/db"
+
 	_ "github.com/lib/pq"
 )
 
@@ -39,7 +41,13 @@ func TestTriggerMigrationInvalidClaimIsNotFound(t *testing.T) {
 	if _, err := database.Exec(`SELECT 1 FROM migrations LIMIT 0`); err != nil {
 		t.Skip("production migrations table unavailable")
 	}
-	s := NewScheduler(database, nil, nil)
+	s := NewScheduler(Config{
+		Backups:    db.NewBackupStore(database),
+		Migrations: db.NewMigrationStore(database),
+		Schedules:  db.NewScheduleStore(database),
+		Syncs:      db.NewSyncStore(database),
+		AuditLog:   db.NewAuditStore(database),
+	})
 	err := s.triggerMigration(context.Background(), "00000000-0000-0000-0000-000000000099")
 	if err == nil {
 		t.Fatal("triggerMigration unexpectedly claimed a missing migration")

@@ -45,16 +45,23 @@ func newChecksumVerifier(database *sql.DB, secretKey string, maxThreads int, pro
 	if maxThreads < 1 {
 		maxThreads = 1
 	}
-	if refresher == nil && database != nil {
-		refresher = oauth.NewJobTokenRefresher(database, secretKey, nil)
-	}
 	var migrations db.MigrationStore
 	var tasks db.TaskStore
 	var syncs db.SyncStore
+	var rotations db.OAuthRotationStore
 	if database != nil {
 		migrations = db.NewMigrationStore(database)
 		tasks = db.NewTaskStore(database)
 		syncs = db.NewSyncStore(database)
+		rotations = db.NewOAuthRotationStore(database)
+	}
+	if refresher == nil && database != nil {
+		refresher = oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{
+			Migrations: migrations,
+			Syncs:      syncs,
+			Rotations:  rotations,
+			SecretKey:  secretKey,
+		})
 	}
 	return &checksumVerifier{
 		db:                  database,
@@ -74,7 +81,16 @@ func (v *checksumVerifier) tokenRefresher() *oauth.JobTokenRefresher {
 	if v.oauthRefresher != nil {
 		return v.oauthRefresher
 	}
-	return oauth.NewJobTokenRefresher(v.db, v.secretKey, nil)
+	var rotations db.OAuthRotationStore
+	if v.db != nil {
+		rotations = db.NewOAuthRotationStore(v.db)
+	}
+	return oauth.NewJobTokenRefresher(oauth.JobTokenRefresherConfig{
+		Migrations: v.migrations,
+		Syncs:      v.syncs,
+		Rotations:  rotations,
+		SecretKey:  v.secretKey,
+	})
 }
 
 func (v *checksumVerifier) acquireProviderSlot(ctx context.Context) bool {

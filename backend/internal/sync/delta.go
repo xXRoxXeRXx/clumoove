@@ -1079,7 +1079,7 @@ func shouldRefreshToken(expiry sql.NullTime) bool {
 // refresher binds the engine's shared rotation infrastructure. The queue is the
 // distributed token locker when present.
 func (e *Engine) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{DB: e.db, Locker: e.queue, EncryptionKey: e.encryptionKey})
+	return oauth.NewRefresher(oauth.RefresherConfig{Rotations: e.rotations, Locker: e.queue, EncryptionKey: e.encryptionKey})
 }
 
 // ensureFreshToken refreshes OAuth credentials for a sync job if they are expired or near expiry.

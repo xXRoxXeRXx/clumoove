@@ -33,11 +33,97 @@ type PassClient interface {
 // ProviderFactoryFunc constructs the source and target clients for a sync pass.
 type ProviderFactoryFunc func(ctx context.Context, job *db.SyncJob) (PassClient, PassClient, error)
 
+// SyncStore is the narrow sync-job persistence seam required by Engine.
+type SyncStore interface {
+	GetSyncJob(id string) (*db.SyncJob, error)
+	GetSyncJobContext(ctx context.Context, id string) (*db.SyncJob, error)
+	GetSyncJobOwnerID(syncJobID string) (string, error)
+	GetSyncJobStatusAndGeneration(ctx context.Context, syncJobID string) (string, int, error)
+	ClaimSyncJobPass(id string) (generation int, claimed bool, err error)
+	ReleaseUnstartedSyncPass(id string, generation int) (bool, error)
+	UpdateSyncJobTotals(id string, generation, totalFiles int, totalBytes int64) (bool, error)
+	TransitionSyncJobToRunning(id string, generation int) (bool, error)
+	TransitionSyncJobToVerifying(id string, generation int) (bool, error)
+	AbortSyncJobVerification(id string, generation int) (bool, error)
+	FailSyncJobPass(id string, generation int, errMsg string) (bool, error)
+	FinalizeSyncJobPassWithStates(id string, generation int, lastRunStatus string, errMsg *string, total, processed, changed, deleted, failed int, upserts []*db.SyncState, deletes []db.SyncStateDelete) (bool, error)
+	FinalizeEmptySyncJobPassWithStates(id string, generation int, lastRunStatus string, errMsg *string, total, processed, changed, deleted, failed int, upserts []*db.SyncState, deletes []db.SyncStateDelete) (bool, error)
+	PauseSyncJobAndDeactivateSchedules(ctx context.Context, id string, errMsg *string) (generation int, paused bool, err error)
+	ResumeSyncJobAndReactivateSchedules(ctx context.Context, id string, errMsg *string, nextRunAt time.Time) (bool, error)
+	DeleteSyncJobCascade(syncJobID string) error
+	ListSyncStateByJob(syncJobID string) ([]db.SyncState, error)
+	BulkCreateSyncTasks(ctx context.Context, tasks []*db.Task) error
+	SyncJobTokenSink(id, role string) db.OAuthReauthSink
+	RecoverStaleSyncPasses(ctx context.Context) ([]db.RecoveredSyncPass, error)
+	AdvanceRecoveredSyncSchedule(ctx context.Context, syncJobID string) error
+}
+
+// TaskStore is the narrow task persistence seam required by Engine.
+type TaskStore interface {
+	NotifyTaskAvailable(ctx context.Context) error
+	DeleteNonRunningSyncTasks(ctx context.Context, syncJobID string) error
+	CountOpenSyncTasks(ctx context.Context, syncJobID string, generation int) (int, error)
+	CountUnverifiedSyncTasks(ctx context.Context, syncJobID string, generation int) (int, error)
+	HasRunningSyncTasks(ctx context.Context, syncJobID string) (bool, error)
+	HasRunningSyncPassTasks(ctx context.Context, syncJobID string, generation int) (bool, error)
+	ListSyncPassTaskOutcomes(ctx context.Context, syncJobID string, generation int) ([]db.SyncTaskOutcome, error)
+}
+
+// AuditStore is the narrow audit-log seam required by Engine.
+type AuditStore interface {
+	WriteAuditLog(e db.AuditEntry)
+	WriteAuditLogContext(ctx context.Context, e db.AuditEntry)
+}
+
+// PassLocker acquires a distributed lock for a sync job pass and returns a
+// release function. Production wires a PostgreSQL advisory lock via
+// NewSQLPassLocker.
+type PassLocker interface {
+	LockPass(ctx context.Context, syncJobID string) (unlock func(), err error)
+}
+
+type sqlPassLocker struct {
+	db *sql.DB
+}
+
+// NewSQLPassLocker returns a PostgreSQL advisory-lock PassLocker backed by database.
+func NewSQLPassLocker(database *sql.DB) PassLocker {
+	return sqlPassLocker{db: database}
+}
+
+func (l sqlPassLocker) LockPass(ctx context.Context, syncJobID string) (func(), error) {
+	conn, err := l.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('sync-pass:' || $1))`, syncJobID); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return func() {
+		_, _ = conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(hashtext('sync-pass:' || $1))`, syncJobID)
+		_ = conn.Close()
+	}, nil
+}
+
+// Config is the explicit dependency configuration of a sync Engine.
+type Config struct {
+	Syncs           SyncStore
+	Tasks           TaskStore
+	AuditLog        AuditStore
+	Rotations       db.OAuthRotationStore
+	PassLocker      PassLocker
+	Queue           *queue.Queue
+	EncryptionKey   string
+	ProviderFactory ProviderFactoryFunc
+}
+
 type Engine struct {
-	db              *sql.DB
-	syncs           db.SyncStore
-	tasks           db.TaskStore
-	auditLog        db.AuditStore
+	syncs           SyncStore
+	tasks           TaskStore
+	auditLog        AuditStore
+	rotations       db.OAuthRotationStore
+	passLocker      PassLocker
 	queue           *queue.Queue
 	encryptionKey   string
 	passStore       passStore
@@ -57,34 +143,27 @@ type activePassCancel struct {
 	cancel     context.CancelFunc
 }
 
-func NewEngine(database *sql.DB, q *queue.Queue, encryptionKey string) *Engine {
+func NewEngine(cfg Config) *Engine {
 	engine := &Engine{
-		db:                database,
-		queue:             q,
-		encryptionKey:     encryptionKey,
+		syncs:             cfg.Syncs,
+		tasks:             cfg.Tasks,
+		auditLog:          cfg.AuditLog,
+		rotations:         cfg.Rotations,
+		passLocker:        cfg.PassLocker,
+		queue:             cfg.Queue,
+		encryptionKey:     cfg.EncryptionKey,
+		providerFactory:   cfg.ProviderFactory,
 		activePassCancels: make(map[string]activePassCancel),
-	}
-	// Tests build engines without a database; NewSyncStore rejects a nil handle.
-	if database != nil {
-		engine.syncs = db.NewSyncStore(database)
-		engine.tasks = db.NewTaskStore(database)
-		engine.auditLog = db.NewAuditStore(database)
 	}
 	engine.passStore = postgresPassStore{syncs: engine.syncs, audit: engine.auditLog}
 	engine.passRunner = engine
-	engine.passSignals = enginePassSignals{engine: engine, queue: q}
+	engine.passSignals = enginePassSignals{engine: engine, queue: cfg.Queue}
 	return engine
 }
 
 // Pass exposes the deep Sync Job lifecycle module. HTTP and scheduler callers
 // use this interface instead of coordinating pass ordering themselves.
 func (e *Engine) Pass() Pass { return e }
-
-// SetProviderFactory overrides source/target provider creation for tests or
-// focused sync-pass adapters.
-func (e *Engine) SetProviderFactory(factory ProviderFactoryFunc) {
-	e.providerFactory = factory
-}
 
 func (e *Engine) providers(ctx context.Context, job *db.SyncJob) (PassClient, PassClient, error) {
 	if e.providerFactory != nil {
@@ -196,31 +275,19 @@ func (e *Engine) startSyncPass(serverCtx context.Context, syncJobID string) (boo
 // API instance. A PostgreSQL advisory lock is used rather than a local mutex
 // because the predecessor may be running in another process.
 func (e *Engine) waitForPassDrain(ctx context.Context, syncJobID string) error {
-	conn, err := e.db.Conn(ctx)
+	unlock, err := e.lockPass(ctx, syncJobID)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('sync-pass:' || $1))`, syncJobID); err != nil {
-		return err
-	}
-	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(hashtext('sync-pass:' || $1))`, syncJobID)
+	unlock()
 	return nil
 }
 
 func (e *Engine) lockPass(ctx context.Context, syncJobID string) (func(), error) {
-	conn, err := e.db.Conn(ctx)
-	if err != nil {
-		return nil, err
+	if e.passLocker == nil {
+		return nil, errors.New("sync pass locker is required")
 	}
-	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(hashtext('sync-pass:' || $1))`, syncJobID); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return func() {
-		_, _ = conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(hashtext('sync-pass:' || $1))`, syncJobID)
-		_ = conn.Close()
-	}, nil
+	return e.passLocker.LockPass(ctx, syncJobID)
 }
 
 // runSyncPass performs a previously claimed sync pass: scans, computes delta,

@@ -219,8 +219,8 @@ func IsActivePassStatus(status string) bool {
 }
 
 type postgresPassStore struct {
-	syncs db.SyncStore
-	audit db.AuditStore
+	syncs SyncStore
+	audit AuditStore
 }
 
 func (s postgresPassStore) Status(ctx context.Context, id string) (string, error) {

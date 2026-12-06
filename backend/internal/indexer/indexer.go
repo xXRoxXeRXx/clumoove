@@ -37,49 +37,74 @@ type IndexSource interface {
 // SourceFactoryFunc constructs the source client used by an indexing pass.
 type SourceFactoryFunc func(ctx context.Context, providerType, urlStr, username, password string, opts ...storage.ProviderOption) (IndexSource, error)
 
+// MigrationStore is the narrow migration persistence seam required by Indexer.
+type MigrationStore interface {
+	GetMigration(id string) (*db.Migration, error)
+	GetMigrationContext(ctx context.Context, id string) (*db.Migration, error)
+	GetMigrationOwnerID(id string) (string, error)
+	RenewMigrationIndexingLease(ctx context.Context, id string, generation int64, duration time.Duration) (bool, error)
+	MigrationIndexedTaskKeys(id string) (map[string]bool, error)
+	CreateMigrationTaskWhileIndexingClaim(t *db.Task, generation int64) (string, error)
+	BulkCreateMigrationTasksWhileIndexing(ctx context.Context, id string, tasks []*db.Task) (bool, error)
+	BulkCreateMigrationTasksWhileIndexingClaim(ctx context.Context, id string, generation int64, tasks []*db.Task) (bool, error)
+	RecordIndexingErrors(ctx context.Context, migrationID string, errs []db.IndexingErrorInput) error
+	MigrationTaskTotals(id string) (int, int64, error)
+	UpdateMigrationTotalsWhileIndexingClaim(id string, generation int64, totalFiles int, totalBytes int64) error
+	TransitionMigrationIndexingToCompletedClaim(id string, generation int64) error
+	TransitionMigrationIndexingToRunningClaim(id string, generation int64) error
+	FailMigrationWhileIndexingClaim(id string, generation int64, errMsg *string) (bool, error)
+	ReconcileMigrationProgress(id string) error
+	TokenSink(id, role string) db.OAuthReauthSink
+}
+
+// AuditStore is the narrow audit-log seam required by Indexer.
+type AuditStore interface {
+	WriteAuditLog(e db.AuditEntry)
+}
+
+// Config is the explicit dependency and execution configuration of an Indexer.
+type Config struct {
+	Migrations    MigrationStore
+	TaskNotifier  queue.TaskNotifier
+	AuditLog      AuditStore
+	Rotations     db.OAuthRotationStore
+	Queue         *queue.Queue
+	EncryptionKey string
+	Timeout       time.Duration
+	SourceFactory SourceFactoryFunc
+}
+
 // Indexer performs the indexing phase of a migration: it connects to the source,
 // walks the selected paths/calendars/contacts, and creates PENDING tasks in the DB.
 // It is safe to call from both the API (immediate start) and the scheduler (deferred start).
 type Indexer struct {
-	db            *sql.DB
-	migrations    db.MigrationStore
-	tasks         db.TaskStore
-	auditLog      db.AuditStore
+	migrations    MigrationStore
+	tasks         queue.TaskNotifier
+	auditLog      AuditStore
+	rotations     db.OAuthRotationStore
 	encryptionKey string
 	queue         *queue.Queue
 	sourceFactory SourceFactoryFunc
 	timeout       time.Duration
 }
 
-// SetSourceFactory overrides source provider creation for tests or read-only source adapters.
-func (idx *Indexer) SetSourceFactory(factory SourceFactoryFunc) {
-	idx.sourceFactory = factory
-}
-
-// NewIndexer creates a new Indexer instance. timeout bounds one indexing run;
+// NewIndexer creates a new Indexer instance. cfg.Timeout bounds one indexing run;
 // callers pass the validated INDEXING_TIMEOUT_MINUTES value (see
 // config.IndexingTimeout). A non-positive timeout is a wiring mistake and is
 // rejected rather than silently defaulted.
-func NewIndexer(database *sql.DB, encryptionKey string, q *queue.Queue, timeout time.Duration) (*Indexer, error) {
-	if timeout <= 0 {
+func NewIndexer(cfg Config) (*Indexer, error) {
+	if cfg.Timeout <= 0 {
 		return nil, errors.New("indexer timeout must be positive")
 	}
-	var migrations db.MigrationStore
-	var tasks db.TaskStore
-	var auditLog db.AuditStore
-	if database != nil {
-		migrations = db.NewMigrationStore(database)
-		tasks = db.NewTaskStore(database)
-		auditLog = db.NewAuditStore(database)
-	}
 	return &Indexer{
-		db:            database,
-		migrations:    migrations,
-		tasks:         tasks,
-		auditLog:      auditLog,
-		encryptionKey: encryptionKey,
-		queue:         q,
-		timeout:       timeout,
+		migrations:    cfg.Migrations,
+		tasks:         cfg.TaskNotifier,
+		auditLog:      cfg.AuditLog,
+		rotations:     cfg.Rotations,
+		encryptionKey: cfg.EncryptionKey,
+		queue:         cfg.Queue,
+		sourceFactory: cfg.SourceFactory,
+		timeout:       cfg.Timeout,
 	}, nil
 }
 
@@ -583,7 +608,7 @@ func (idx *Indexer) ensureFreshSourceToken(parentCtx context.Context, migID stri
 // refresher binds the indexer's shared rotation infrastructure. The queue is the
 // distributed token locker when present.
 func (idx *Indexer) refresher() *oauth.Refresher {
-	return oauth.NewRefresher(oauth.RefresherConfig{DB: idx.db, Locker: idx.queue, EncryptionKey: idx.encryptionKey})
+	return oauth.NewRefresher(oauth.RefresherConfig{Rotations: idx.rotations, Locker: idx.queue, EncryptionKey: idx.encryptionKey})
 }
 
 func (idx *Indexer) newSource(ctx context.Context, providerType, urlStr, username, password string, opts ...storage.ProviderOption) (IndexSource, error) {
@@ -609,15 +634,15 @@ type folderListingResult struct {
 // totals for tasks that were never committed.
 // indexFolder is retained for unit tests of traversal mechanics. Production
 // indexing must use indexFolderClaim with its explicit discovery generation.
-func indexFolder(ctx context.Context, migrations db.MigrationStore, client folderLister, resourceType string, startPath string, migID, sourceProvider, targetProvider string, totalFiles *int, totalDirs *int, totalBytes *int64, indexedPaths map[string]bool, indexErrors *[]db.IndexingErrorInput) error {
+func indexFolder(ctx context.Context, migrations MigrationStore, client folderLister, resourceType string, startPath string, migID, sourceProvider, targetProvider string, totalFiles *int, totalDirs *int, totalBytes *int64, indexedPaths map[string]bool, indexErrors *[]db.IndexingErrorInput) error {
 	return indexFolderWithClaim(ctx, migrations, client, resourceType, startPath, migID, sourceProvider, targetProvider, totalFiles, totalDirs, totalBytes, indexedPaths, indexErrors, 0, false)
 }
 
-func indexFolderClaim(ctx context.Context, migrations db.MigrationStore, client folderLister, resourceType string, startPath string, migID, sourceProvider, targetProvider string, totalFiles *int, totalDirs *int, totalBytes *int64, indexedPaths map[string]bool, indexErrors *[]db.IndexingErrorInput, discoveryGeneration int64) error {
+func indexFolderClaim(ctx context.Context, migrations MigrationStore, client folderLister, resourceType string, startPath string, migID, sourceProvider, targetProvider string, totalFiles *int, totalDirs *int, totalBytes *int64, indexedPaths map[string]bool, indexErrors *[]db.IndexingErrorInput, discoveryGeneration int64) error {
 	return indexFolderWithClaim(ctx, migrations, client, resourceType, startPath, migID, sourceProvider, targetProvider, totalFiles, totalDirs, totalBytes, indexedPaths, indexErrors, discoveryGeneration, true)
 }
 
-func indexFolderWithClaim(ctx context.Context, migrations db.MigrationStore, client folderLister, resourceType string, startPath string, migID, sourceProvider, targetProvider string, totalFiles *int, totalDirs *int, totalBytes *int64, indexedPaths map[string]bool, indexErrors *[]db.IndexingErrorInput, discoveryGeneration int64, fenced bool) error {
+func indexFolderWithClaim(ctx context.Context, migrations MigrationStore, client folderLister, resourceType string, startPath string, migID, sourceProvider, targetProvider string, totalFiles *int, totalDirs *int, totalBytes *int64, indexedPaths map[string]bool, indexErrors *[]db.IndexingErrorInput, discoveryGeneration int64, fenced bool) error {
 	queue := []string{startPath}
 	head := 0
 	visited := make(map[string]bool)

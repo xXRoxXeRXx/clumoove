@@ -20,7 +20,7 @@ import (
 )
 
 type transferTestTaskStore struct {
-	db.TaskStore
+	stubTaskStore
 	mu                 sync.Mutex
 	statuses           []string
 	resolvedTargetPath string
@@ -69,7 +69,7 @@ type transferProgressUpdate struct {
 }
 
 type transferTestMigrationStore struct {
-	db.MigrationStore
+	stubMigrationStore
 	mu             sync.Mutex
 	updates        []transferProgressUpdate
 	liveBytesReset int
@@ -223,14 +223,20 @@ func newTransferHarness(payload []byte, srcProvider, tgtProvider string) *transf
 		TargetDir:        "/dest",
 		ConflictStrategy: "SKIP",
 	}
+	proc, err := NewProcessor(Config{
+		WorkerID:      "w-transfer-test",
+		Tasks:         tasks,
+		Migrations:    migrations,
+		MaxThreads:    1,
+		ProviderSlots: make(chan struct{}, 1),
+	})
+	if err != nil {
+		panic(err)
+	}
 	return &transferHarness{
 		tasks:      tasks,
 		migrations: migrations,
-		proc: &Processor{
-			workerID:   "w-transfer-test",
-			tasks:      tasks,
-			migrations: migrations,
-		},
+		proc:       proc,
 		src: &transferTestSource{data: payload},
 		tgt: &transferTestTarget{
 			files:            make(map[string][]byte),

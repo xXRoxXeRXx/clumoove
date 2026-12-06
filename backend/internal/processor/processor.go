@@ -39,12 +39,52 @@ type activeTaskInfo struct {
 	cancel         context.CancelFunc
 }
 
+// MigrationStore is the narrow migration persistence seam required by Processor.
+type MigrationStore interface {
+	GetMigration(id string) (*db.Migration, error)
+	GetMigrationOwnerID(id string) (string, error)
+	PauseMigrationForConnectionLoss(id string) (bool, error)
+	AddLiveBytes(ctx context.Context, id string, bytesDelta int64) error
+	ResetLiveBytes(ctx context.Context, id string) error
+	ReconcileMigrationProgress(id string) error
+	UpdateMigrationTaskAndProgress(ctx context.Context, t *db.Task, filesDelta int, bytesDelta int64, skippedDelta, failedDelta int, liveBytesDelta int64) error
+	FailMigrationForAuthentication(ctx context.Context, t *db.Task, errMsg string) (bool, error)
+}
+
+// TaskStore is the narrow task persistence seam required by Processor.
+type TaskStore interface {
+	GetTask(id string) (*db.Task, error)
+	UpdateClaimedTaskStatus(ctx context.Context, t *db.Task) error
+	TransitionClaimedTask(ctx context.Context, lease db.Lease, status string) error
+	UpdateClaimedTaskResolvedTargetPath(ctx context.Context, lease db.Lease, targetPath string) error
+	UpdateClaimedTaskMetadata(ctx context.Context, lease db.Lease, metadata json.RawMessage) error
+	HeartbeatTaskClaim(ctx context.Context, lease db.Lease) (bool, error)
+	HeartbeatSyncTaskClaim(ctx context.Context, lease db.Lease, generation int) (bool, error)
+	DequeueTask(ctx context.Context, workerID string) (*db.DequeuedTask, error)
+}
+
+// SyncStore is the narrow sync-job persistence seam required by Processor.
+type SyncStore interface {
+	GetSyncJob(id string) (*db.SyncJob, error)
+	UpdateSyncJobStatusForGeneration(id string, generation int, status string, errMsg *string) error
+	AddSyncJobLiveBytesForGeneration(ctx context.Context, id string, generation int, bytesDelta int64) error
+	IncrementSyncJobProgressForGeneration(ctx context.Context, id string, generation, filesDelta, changedDelta, deletedDelta, failedDelta int, bytesDelta int64) error
+	UpdateClaimedSyncTaskStatus(ctx context.Context, t *db.Task) error
+	UpdateSyncTaskStatusAndIncrementProgress(ctx context.Context, t *db.Task, filesDelta, changedDelta, deletedDelta, failedDelta int, bytesDelta int64) error
+	CancelRemainingPendingSyncTasksForGeneration(syncJobID string, generation int) (int, error)
+}
+
+// AuditStore is the narrow audit-log seam required by Processor.
+type AuditStore interface {
+	WriteAuditLog(e db.AuditEntry)
+}
+
 type Processor struct {
-	db                 *sql.DB
-	migrations         db.MigrationStore
-	tasks              db.TaskStore
-	syncs              db.SyncStore
-	auditLog           db.AuditStore
+	migrations         MigrationStore
+	tasks              TaskStore
+	syncs              SyncStore
+	auditLog           AuditStore
+	rotations          db.OAuthRotationStore
 	queue              *queue.Queue
 	oauthRefresher     *oauth.JobTokenRefresher
 	oauthRefresherOnce sync.Once
@@ -81,12 +121,6 @@ type Processor struct {
 	// with stale filesystem trees can otherwise race while creating parents.
 	megaTargetLocks keyedMutexes
 	providerFactory ProviderFactoryFunc
-}
-
-// SetProviderFactory overrides provider construction for tests or focused
-// source-only/target-only transfer adapters.
-func (p *Processor) SetProviderFactory(factory ProviderFactoryFunc) {
-	p.providerFactory = factory
 }
 
 func (p *Processor) newWorkerPool() *providerPool {
@@ -227,7 +261,7 @@ func fileManagerTransferOperation(pickerSessionID string) string {
 }
 
 func (p *Processor) reconcileFileManagerTransferIfDone(mig *db.Migration) {
-	if p.db != nil && mig != nil && fileManagerTransferOperation(mig.PickerSessionID) != "" {
+	if p.migrations != nil && mig != nil && fileManagerTransferOperation(mig.PickerSessionID) != "" {
 		_ = p.migrations.ReconcileMigrationProgress(mig.ID)
 	}
 }
@@ -324,8 +358,14 @@ func immichYearMonthFromMetadata(metadata []byte) (string, string) {
 // loads and validates it once at startup; the processor never reads the
 // environment itself.
 type Config struct {
-	WorkerID  string
-	SecretKey string
+	Migrations MigrationStore
+	Tasks      TaskStore
+	Syncs      SyncStore
+	AuditLog   AuditStore
+	Rotations  db.OAuthRotationStore
+	Queue      *queue.Queue
+	WorkerID   string
+	SecretKey  string
 	// MaxThreads is the global parallelism of this worker process. It must be
 	// at least 1.
 	MaxThreads int
@@ -340,6 +380,9 @@ type Config struct {
 	// concurrent transfer and verification refreshes for the same job and role
 	// serialize on the same in-process lock set. When nil, NewProcessor builds one.
 	TokenRefresher *oauth.JobTokenRefresher
+	// ProviderFactory optionally overrides provider construction for tests or
+	// focused source-only/target-only transfer adapters.
+	ProviderFactory ProviderFactoryFunc
 }
 
 func queueTokenLocker(q *queue.Queue) oauth.TokenLocker {
@@ -349,8 +392,23 @@ func queueTokenLocker(q *queue.Queue) oauth.TokenLocker {
 	return q
 }
 
+func buildDefaultJobTokenRefresher(migrations MigrationStore, syncs SyncStore, rotations db.OAuthRotationStore, secretKey string, q *queue.Queue) *oauth.JobTokenRefresher {
+	cfg := oauth.JobTokenRefresherConfig{
+		Rotations: rotations,
+		SecretKey: secretKey,
+		Locker:    queueTokenLocker(q),
+	}
+	if m, ok := migrations.(oauth.JobMigrationStore); ok {
+		cfg.Migrations = m
+	}
+	if s, ok := syncs.(oauth.JobSyncStore); ok {
+		cfg.Syncs = s
+	}
+	return oauth.NewJobTokenRefresher(cfg)
+}
+
 // NewProcessor builds a Processor from validated configuration.
-func NewProcessor(database *sql.DB, q *queue.Queue, cfg Config) (*Processor, error) {
+func NewProcessor(cfg Config) (*Processor, error) {
 	if cfg.MaxThreads < 1 {
 		return nil, errors.New("processor MaxThreads must be at least 1")
 	}
@@ -360,25 +418,15 @@ func NewProcessor(database *sql.DB, q *queue.Queue, cfg Config) (*Processor, err
 	slots := cfg.ProviderSlots
 	refresher := cfg.TokenRefresher
 	if refresher == nil {
-		refresher = oauth.NewJobTokenRefresher(database, cfg.SecretKey, queueTokenLocker(q))
-	}
-	var migrations db.MigrationStore
-	var tasks db.TaskStore
-	var syncs db.SyncStore
-	var auditLog db.AuditStore
-	if database != nil {
-		migrations = db.NewMigrationStore(database)
-		tasks = db.NewTaskStore(database)
-		syncs = db.NewSyncStore(database)
-		auditLog = db.NewAuditStore(database)
+		refresher = buildDefaultJobTokenRefresher(cfg.Migrations, cfg.Syncs, cfg.Rotations, cfg.SecretKey, cfg.Queue)
 	}
 	return &Processor{
-		db:              database,
-		migrations:      migrations,
-		tasks:           tasks,
-		syncs:           syncs,
-		auditLog:        auditLog,
-		queue:           q,
+		migrations:      cfg.Migrations,
+		tasks:           cfg.Tasks,
+		syncs:           cfg.Syncs,
+		auditLog:        cfg.AuditLog,
+		rotations:       cfg.Rotations,
+		queue:           cfg.Queue,
 		oauthRefresher:  refresher,
 		workerID:        cfg.WorkerID,
 		secretKey:       cfg.SecretKey,
@@ -387,13 +435,14 @@ func NewProcessor(database *sql.DB, q *queue.Queue, cfg Config) (*Processor, err
 		providerSlots:   slots,
 		notifyDSN:       cfg.NotifyDSN,
 		listenForTasks:  queue.ListenForTasks,
+		providerFactory: cfg.ProviderFactory,
 	}, nil
 }
 
 func (p *Processor) tokenRefresher() *oauth.JobTokenRefresher {
 	p.oauthRefresherOnce.Do(func() {
 		if p.oauthRefresher == nil {
-			p.oauthRefresher = oauth.NewJobTokenRefresher(p.db, p.secretKey, queueTokenLocker(p.queue))
+			p.oauthRefresher = buildDefaultJobTokenRefresher(p.migrations, p.syncs, p.rotations, p.secretKey, p.queue)
 		}
 	})
 	return p.oauthRefresher
@@ -413,15 +462,21 @@ func (p *Processor) releaseProviderSlot() {
 }
 
 func (p *Processor) pruneProviderPool(ctx context.Context, pool *providerPool) {
-	if p.db == nil {
+	if p.migrations == nil && p.syncs == nil {
 		return
 	}
 	pool.prune(func(key providerPoolKey) bool {
 		switch key.entityType {
 		case "migration":
+			if p.migrations == nil {
+				return false
+			}
 			mig, err := p.migrations.GetMigration(key.entityID)
 			return err == nil && (mig.Status == "COMPLETED" || mig.Status == "COMPLETED_WITH_ERRORS" || mig.Status == "FAILED" || mig.Status == "CANCELLED")
 		case "sync":
+			if p.syncs == nil {
+				return false
+			}
 			job, err := p.syncs.GetSyncJob(key.entityID)
 			return err == nil && (job.RunGeneration != key.generation || job.Status == "COMPLETED" || job.Status == "FAILED")
 		default:
@@ -607,7 +662,7 @@ func (p *Processor) runThrottlerCleanup(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if p.db != nil {
+			if p.migrations != nil && p.syncs != nil {
 				p.cleanupThrottlers()
 			}
 		}

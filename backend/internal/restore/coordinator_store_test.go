@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	"backend/internal/coordcfg"
 	"backend/internal/db"
 )
 
 // fakeRestoreStore implements the persistence PollOnce uses on the paths under
-// test. Any other store call panics through the nil embedded interface, which
-// also pins which persistence a path is allowed to touch.
+// test.
 type fakeRestoreStore struct {
-	db.RestoreStore
+	stubStore
 	calls []string
 
 	recovered   int64
@@ -113,7 +113,14 @@ func (f *fakeRestoreStore) RetryRestoreItemContext(_ context.Context, lease db.L
 }
 
 func newFakeStoreCoordinator(store *fakeRestoreStore) *Coordinator {
-	return &Coordinator{store: store, workerID: "restore-worker-3"}
+	c, err := NewCoordinator(Config{
+		Common: coordcfg.Common{EncryptionKey: "test-key", WorkerID: "restore-worker-3", OAuthLocker: stubLocker{}},
+		Store:  store,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return c
 }
 
 func TestPollOnceReportsWorkWhenStaleItemsWereRecovered(t *testing.T) {

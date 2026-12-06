@@ -111,8 +111,13 @@ func NewQueue(redisAddr, redisPassword string) (*Queue, error) {
 	return nil, fmt.Errorf("failed to ping redis after 10 attempts: %w", pingErr)
 }
 
+// TaskDequeuer is the narrow persistence seam required to dequeue tasks.
+type TaskDequeuer interface {
+	DequeueTask(ctx context.Context, workerID string) (*db.DequeuedTask, error)
+}
+
 // DequeueSQL pops a task from the database queue natively respecting migration/sync thread limits.
-func (q *Queue) DequeueSQL(ctx context.Context, tasks db.TaskStore, workerID string) (*Payload, error) {
+func (q *Queue) DequeueSQL(ctx context.Context, tasks TaskDequeuer, workerID string) (*Payload, error) {
 	if tasks == nil {
 		return nil, errors.New("task store is required")
 	}
@@ -596,10 +601,16 @@ func (q *Queue) SubscribeToBandwidthChanges(ctx context.Context, callback func(e
 	}
 }
 
+// TaskNotifier is the narrow persistence seam required to publish PostgreSQL
+// task_available notifications.
+type TaskNotifier interface {
+	NotifyTaskAvailable(ctx context.Context) error
+}
+
 // NotifyTaskAvailable sends a PostgreSQL NOTIFY on the 'task_available' channel.
 // Call this after inserting PENDING tasks so that idle worker threads wake up
 // immediately instead of waiting for their next 2-second poll cycle.
-func (q *Queue) NotifyTaskAvailable(ctx context.Context, tasks db.TaskStore) {
+func (q *Queue) NotifyTaskAvailable(ctx context.Context, tasks TaskNotifier) {
 	if tasks == nil {
 		return
 	}
