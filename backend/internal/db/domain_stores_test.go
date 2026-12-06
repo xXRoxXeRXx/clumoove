@@ -271,6 +271,9 @@ func requireFencedByEpoch(t *testing.T, rec *recordingDriver, lease Lease) {
 
 func backupFencedWrites(lease Lease) map[string]func(BackupStore) error {
 	return map[string]func(BackupStore) error{
+		"release": func(s BackupStore) error {
+			return s.ReleaseBackupVerifyTargetClaimContext(context.Background(), lease)
+		},
 		"complete": func(s BackupStore) error {
 			_, err := s.CompleteBackupVerifyTargetContext(context.Background(), lease, true, 10, 10)
 			return err
@@ -307,6 +310,9 @@ func TestBackupVerifyTargetExposesItsClaimAsALease(t *testing.T) {
 func restoreFencedWrites(lease Lease) map[string]func(RestoreStore) error {
 	ctx := context.Background()
 	return map[string]func(RestoreStore) error{
+		"heartbeat": func(s RestoreStore) error {
+			return s.HeartbeatRestoreItemContext(ctx, lease, "run-1", "worker-1")
+		},
 		"set item target path": func(s RestoreStore) error {
 			return s.SetRestoreItemTargetPathContext(ctx, lease, "run-1", "/target")
 		},
