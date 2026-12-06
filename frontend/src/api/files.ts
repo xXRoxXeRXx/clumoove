@@ -1,4 +1,11 @@
-import { apiJson, type ApiJsonFailure, type ApiJsonResult } from '../utils/apiClient';
+import {
+  apiFetch,
+  apiJson,
+  getConfiguredAccessToken,
+  resolveApiUrl,
+  type ApiJsonFailure,
+  type ApiJsonResult,
+} from '../utils/apiClient';
 
 export type FileEntry = {
   ref: string;
@@ -87,20 +94,32 @@ export type FileTransferSummary = {
 };
 
 export async function startCrossProfileFileTransfer(
-  apiUrl: string, token: string, sourceProfileId: string, refs: string[], targetProfileId: string,
+  sourceProfileId: string, refs: string[], targetProfileId: string,
   targetParentRef: string | null, operation: 'copy' | 'move', conflictStrategy?: FileMutationConflictStrategy, signal?: AbortSignal,
 ): Promise<ApiJsonResult<FileTransferResponse>> {
-  const init = requestInit(token, signal);
-  init.body = JSON.stringify({ refs, target_profile_id: targetProfileId, ...(targetParentRef ? { target_parent_ref: targetParentRef } : {}), operation, ...(conflictStrategy ? { conflict_strategy: conflictStrategy } : {}) });
-  return apiJson<FileTransferResponse>(profileUrl(apiUrl, sourceProfileId, '/transfers'), init);
+  const init = requestInit(signal);
+  init.body = JSON.stringify({
+    refs,
+    target_profile_id: targetProfileId,
+    ...(targetParentRef ? { target_parent_ref: targetParentRef } : {}),
+    operation,
+    ...(conflictStrategy ? { conflict_strategy: conflictStrategy } : {}),
+  });
+  return apiJson<FileTransferResponse>(profileUrl(sourceProfileId, '/transfers'), init);
 }
 
-export async function listCrossProfileFileTransfers(apiUrl: string, token: string, profileId: string, signal?: AbortSignal): Promise<ApiJsonResult<{ transfers: FileTransferSummary[] }>> {
-  return apiJson<{ transfers: FileTransferSummary[] }>(profileUrl(apiUrl, profileId, '/transfers'), { headers: { Authorization: `Bearer ${token}` }, signal });
+export async function listCrossProfileFileTransfers(
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<ApiJsonResult<{ transfers: FileTransferSummary[] }>> {
+  return apiJson<{ transfers: FileTransferSummary[] }>(profileUrl(profileId, '/transfers'), signal ? { signal } : undefined);
 }
 
-export async function cancelCrossProfileFileTransfer(apiUrl: string, token: string, transferId: string, signal?: AbortSignal): Promise<ApiJsonResult<Record<string, never>>> {
-  return apiJson<Record<string, never>>(`${apiUrl}/api/files/transfers/${encodeURIComponent(transferId)}/cancel`, requestInit(token, signal));
+export async function cancelCrossProfileFileTransfer(
+  transferId: string,
+  signal?: AbortSignal,
+): Promise<ApiJsonResult<Record<string, never>>> {
+  return apiJson<Record<string, never>>(`/api/files/transfers/${encodeURIComponent(transferId)}/cancel`, requestInit(signal));
 }
 
 export type FileMutationFailure = ApiJsonFailure<FileMutationResponse> & {
@@ -119,36 +138,26 @@ export type UploadProgress = {
   total: number;
 };
 
-function profileUrl(apiUrl: string, profileId: string, suffix: string): string {
-  return `${apiUrl}/api/files/profiles/${encodeURIComponent(profileId)}${suffix}`;
+function profileUrl(profileId: string, suffix: string): string {
+  return `/api/files/profiles/${encodeURIComponent(profileId)}${suffix}`;
 }
 
-function requestInit(token: string, signal?: AbortSignal): RequestInit {
+function requestInit(signal?: AbortSignal): RequestInit {
   return {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    signal,
+    headers: { 'Content-Type': 'application/json' },
+    ...(signal ? { signal } : {}),
   };
 }
 
 export async function getFileCapabilities(
-  apiUrl: string,
-  token: string,
   profileId: string,
   signal?: AbortSignal,
 ): Promise<ApiJsonResult<FileCapabilitiesResponse>> {
-  return apiJson<FileCapabilitiesResponse>(profileUrl(apiUrl, profileId, '/capabilities'), {
-    headers: { Authorization: `Bearer ${token}` },
-    signal,
-  });
+  return apiJson<FileCapabilitiesResponse>(profileUrl(profileId, '/capabilities'), signal ? { signal } : undefined);
 }
 
 export async function listFileEntries(
-  apiUrl: string,
-  token: string,
   profileId: string,
   parentRef: string | null,
   cursor?: string,
@@ -157,33 +166,29 @@ export async function listFileEntries(
   const body: { resource_type: 'files'; parent_ref?: string; cursor?: string } = { resource_type: 'files' };
   if (parentRef) body.parent_ref = parentRef;
   if (cursor) body.cursor = cursor;
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify(body);
-  return apiJson<FileEntriesResponse>(profileUrl(apiUrl, profileId, '/entries:list'), init);
+  return apiJson<FileEntriesResponse>(profileUrl(profileId, '/entries:list'), init);
 }
 
 export async function createDownloadTicket(
-  apiUrl: string,
-  token: string,
   profileId: string,
   ref: string,
   signal?: AbortSignal,
 ): Promise<ApiJsonResult<DownloadTicketResponse>> {
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify({ ref });
-  return apiJson<DownloadTicketResponse>(profileUrl(apiUrl, profileId, '/download-tickets'), init);
+  return apiJson<DownloadTicketResponse>(profileUrl(profileId, '/download-tickets'), init);
 }
 
 export async function resolveFilePath(
-  apiUrl: string,
-  token: string,
   profileId: string,
   path: string,
   signal?: AbortSignal,
 ): Promise<ApiJsonResult<ResolveFilePathResponse>> {
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify({ resource_type: 'files', path });
-  return apiJson<ResolveFilePathResponse>(profileUrl(apiUrl, profileId, '/entries:resolve'), init);
+  return apiJson<ResolveFilePathResponse>(profileUrl(profileId, '/entries:resolve'), init);
 }
 
 export type CreateDirectoryResponse = {
@@ -192,8 +197,6 @@ export type CreateDirectoryResponse = {
 };
 
 export async function createDirectory(
-  apiUrl: string,
-  token: string,
   profileId: string,
   name: string,
   parentRef: string | null,
@@ -201,47 +204,41 @@ export async function createDirectory(
 ): Promise<ApiJsonResult<CreateDirectoryResponse>> {
   const body: { name: string; parent_ref?: string } = { name };
   if (parentRef) body.parent_ref = parentRef;
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify(body);
-  return apiJson<CreateDirectoryResponse>(profileUrl(apiUrl, profileId, '/directories'), init);
+  return apiJson<CreateDirectoryResponse>(profileUrl(profileId, '/directories'), init);
 }
 
 export async function createArchiveTicket(
-  apiUrl: string,
-  token: string,
   profileId: string,
   refs: string[],
   signal?: AbortSignal,
 ): Promise<ApiJsonResult<DownloadTicketResponse>> {
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify({ refs });
-  return apiJson<DownloadTicketResponse>(profileUrl(apiUrl, profileId, '/archive-tickets'), init);
+  return apiJson<DownloadTicketResponse>(profileUrl(profileId, '/archive-tickets'), init);
 }
 
 export async function deleteFileEntry(
-  apiUrl: string,
-  token: string,
   profileId: string,
   ref: string,
   recursive: boolean,
   signal?: AbortSignal,
 ): Promise<ApiJsonResult<Record<string, never>>> {
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.method = 'DELETE';
   init.body = JSON.stringify({ ref, recursive });
-  return apiJson<Record<string, never>>(profileUrl(apiUrl, profileId, '/entries'), init);
+  return apiJson<Record<string, never>>(profileUrl(profileId, '/entries'), init);
 }
 
 export async function batchDeleteFileEntries(
-  apiUrl: string,
-  token: string,
   profileId: string,
   items: Array<{ ref: string; recursive: boolean }>,
   signal?: AbortSignal,
 ): Promise<ApiJsonResult<BatchMutationResponse>> {
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify({ items });
-  return apiJson<BatchMutationResponse>(profileUrl(apiUrl, profileId, '/entries:batch-delete'), init);
+  return apiJson<BatchMutationResponse>(profileUrl(profileId, '/entries:batch-delete'), init);
 }
 
 type FileMutationRequest = {
@@ -253,27 +250,23 @@ type FileMutationRequest = {
 
 async function mutateFileEntry(
   operation: 'rename' | 'copy' | 'move',
-  apiUrl: string,
-  token: string,
   profileId: string,
   body: FileMutationRequest,
   signal?: AbortSignal,
 ): Promise<FileMutationResult> {
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify(body);
-  return apiJson<FileMutationResponse>(profileUrl(apiUrl, profileId, `/entries:${operation}`), init);
+  return apiJson<FileMutationResponse>(profileUrl(profileId, `/entries:${operation}`), init);
 }
 
 export function renameFileEntry(
-  apiUrl: string,
-  token: string,
   profileId: string,
   ref: string,
   newName: string,
   conflictStrategy?: FileMutationConflictStrategy,
   signal?: AbortSignal,
 ): Promise<FileMutationResult> {
-  return mutateFileEntry('rename', apiUrl, token, profileId, {
+  return mutateFileEntry('rename', profileId, {
     ref,
     new_name: newName,
     ...(conflictStrategy ? { conflict_strategy: conflictStrategy } : {}),
@@ -281,15 +274,13 @@ export function renameFileEntry(
 }
 
 export function copyFileEntry(
-  apiUrl: string,
-  token: string,
   profileId: string,
   ref: string,
   destinationParentRef: string | null,
   conflictStrategy?: FileMutationConflictStrategy,
   signal?: AbortSignal,
 ): Promise<FileMutationResult> {
-  return mutateFileEntry('copy', apiUrl, token, profileId, {
+  return mutateFileEntry('copy', profileId, {
     ref,
     ...(destinationParentRef ? { destination_parent_ref: destinationParentRef } : {}),
     ...(conflictStrategy ? { conflict_strategy: conflictStrategy } : {}),
@@ -297,15 +288,13 @@ export function copyFileEntry(
 }
 
 export function moveFileEntry(
-  apiUrl: string,
-  token: string,
   profileId: string,
   ref: string,
   destinationParentRef: string | null,
   conflictStrategy?: FileMutationConflictStrategy,
   signal?: AbortSignal,
 ): Promise<FileMutationResult> {
-  return mutateFileEntry('move', apiUrl, token, profileId, {
+  return mutateFileEntry('move', profileId, {
     ref,
     ...(destinationParentRef ? { destination_parent_ref: destinationParentRef } : {}),
     ...(conflictStrategy ? { conflict_strategy: conflictStrategy } : {}),
@@ -314,21 +303,19 @@ export function moveFileEntry(
 
 export async function batchMutateFileEntries(
   operation: 'copy' | 'move',
-  apiUrl: string,
-  token: string,
   profileId: string,
   refs: string[],
   destinationParentRef: string | null,
   conflictStrategy?: FileMutationConflictStrategy,
   signal?: AbortSignal,
 ): Promise<ApiJsonResult<BatchMutationResponse>> {
-  const init = requestInit(token, signal);
+  const init = requestInit(signal);
   init.body = JSON.stringify({
     refs,
     ...(destinationParentRef ? { destination_parent_ref: destinationParentRef } : {}),
     ...(conflictStrategy ? { conflict_strategy: conflictStrategy } : {}),
   });
-  return apiJson<BatchMutationResponse>(profileUrl(apiUrl, profileId, `/entries:batch-${operation}`), init);
+  return apiJson<BatchMutationResponse>(profileUrl(profileId, `/entries:batch-${operation}`), init);
 }
 
 function encodeHeaderFileName(name: string): string {
@@ -352,8 +339,6 @@ function uploadError(xhr: XMLHttpRequest): ApiJsonFailure<UploadFileResponse> {
 }
 
 export function uploadFile(
-  apiUrl: string,
-  token: string,
   profileId: string,
   file: File,
   parentRef: string | null,
@@ -366,8 +351,9 @@ export function uploadFile(
     const cleanup = () => signal?.removeEventListener('abort', abort);
     const abort = () => xhr.abort();
     signal?.addEventListener('abort', abort, { once: true });
-    xhr.open('PUT', profileUrl(apiUrl, profileId, '/content'));
-    xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.open('PUT', resolveApiUrl(profileUrl(profileId, '/content')));
+    const token = getConfiguredAccessToken();
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.setRequestHeader('X-Clumoove-File-Name', encodeHeaderFileName(file.name));
     xhr.setRequestHeader('X-Clumoove-Conflict-Strategy', strategy);
     if (parentRef) xhr.setRequestHeader('X-Clumoove-Parent-Ref', parentRef);
@@ -409,8 +395,6 @@ export type ThumbnailFetchResult = {
 };
 
 export async function getFileThumbnailResult(
-  apiUrl: string,
-  token: string,
   profileId: string,
   ref: string,
   width?: number,
@@ -422,12 +406,9 @@ export async function getFileThumbnailResult(
   if (height) body.height = height;
 
   try {
-    const response = await fetch(profileUrl(apiUrl, profileId, '/thumbnail'), {
+    const response = await apiFetch(profileUrl(profileId, '/thumbnail'), {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal,
     });
@@ -442,15 +423,12 @@ export async function getFileThumbnailResult(
 }
 
 export async function getFileThumbnail(
-  apiUrl: string,
-  token: string,
   profileId: string,
   ref: string,
   width?: number,
   height?: number,
   signal?: AbortSignal,
 ): Promise<Blob | null> {
-  const result = await getFileThumbnailResult(apiUrl, token, profileId, ref, width, height, signal);
+  const result = await getFileThumbnailResult(profileId, ref, width, height, signal);
   return result.blob;
 }
-

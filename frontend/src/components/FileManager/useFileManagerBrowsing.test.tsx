@@ -150,11 +150,9 @@ describe('useFileManagerBrowsing', () => {
   }
 
   async function renderBrowsing(overrides?: Partial<Omit<UseFileManagerBrowsingOptions, 'request'>> & Partial<FileRequestContext>) {
-    const { apiUrl, token, profileId, ...options } = overrides ?? {};
+    const { profileId, ...options } = overrides ?? {};
     const props: UseFileManagerBrowsingOptions = {
       request: {
-        apiUrl: apiUrl ?? 'https://api.example.test',
-        token: token ?? 'jwt-token',
         profileId: profileId ?? 'profile-1',
       },
       onProfileChange,
@@ -228,8 +226,6 @@ describe('useFileManagerBrowsing', () => {
     ]);
     expect(latest.currentRef).toBe('ref-dir-docs');
     expect(listFileEntries).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-dir-docs',
       undefined,
@@ -268,7 +264,9 @@ describe('useFileManagerBrowsing', () => {
       networkError: false,
     });
 
-    await renderBrowsing({ apiUrl: 'https://api-2.example.test' });
+    act(() => root.unmount());
+    root = createRoot(container);
+    await renderBrowsing({ profileId: 'profile-2' });
     expect(latest.capabilities.browse).toBe(false);
     expect(latest.error).toBe(i18n.t('errors.FORBIDDEN'));
 
@@ -277,7 +275,7 @@ describe('useFileManagerBrowsing', () => {
       status: 200,
       data: { capabilities: { ...fullCapabilities, browse: false } },
     });
-    await renderBrowsing({ apiUrl: 'https://api-3.example.test' });
+    await renderBrowsing({ profileId: 'profile-1' });
     expect(latest.capabilities.browse).toBe(false);
     expect(latest.entries).toEqual([]);
     expect(latest.error).toBe('');
@@ -363,6 +361,8 @@ describe('useFileManagerBrowsing', () => {
     });
     expect(onProfileChange).toHaveBeenCalledWith('profile-2');
 
+    act(() => root.unmount());
+    root = createRoot(container);
     await renderBrowsing({ profileId: 'profile-2' });
     expect(latest.selection.active).toBe(false);
     expect(latest.breadcrumbs).toEqual([{ ref: null, name: 'Dropbox' }]);
@@ -396,7 +396,7 @@ describe('useFileManagerBrowsing', () => {
 
     vi.mocked(listFileEntries)
       .mockResolvedValueOnce({ ok: true, status: 200, data: { entries: [docsDir, projectsDir], next_cursor: null } })
-      .mockImplementation((_url, _token, _profileId, parentRef) => {
+      .mockImplementation((_profileId, parentRef) => {
         if (parentRef === docsDir.ref) return docsDeferred.promise;
         if (parentRef === null) return rootJumpDeferred.promise;
         return Promise.resolve({ ok: true, status: 200, data: { entries: [notesFile], next_cursor: null } });
@@ -441,8 +441,8 @@ describe('useFileManagerBrowsing', () => {
       data: { entries: [notesFile], next_cursor: null },
     });
 
-    await renderBrowsing({ apiUrl: 'https://api-stale.example.test', profileId: 'profile-1' });
-    await renderBrowsing({ apiUrl: 'https://api-stale.example.test', profileId: 'profile-2' });
+    await renderBrowsing({ profileId: 'profile-1', initialBreadcrumbs: [] });
+    await renderBrowsing({ profileId: 'profile-2', initialBreadcrumbs: [] });
 
     profile2CapDeferred.resolve({
       ok: true,
@@ -490,8 +490,6 @@ describe('useFileManagerBrowsing', () => {
     expect(latest.loadingMore).toBe(true);
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledTimes(2);
     expect(vi.mocked(listFileEntries)).toHaveBeenLastCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       null,
       'cursor-1',

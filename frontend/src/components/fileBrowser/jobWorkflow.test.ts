@@ -1,12 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MigrationConfig } from '../../types';
-import { apiFetch } from '../../utils/apiClient';
+import { configureApiClient } from '../../utils/apiClient';
 import { buildJobRequest, submitJob, type JobOptions, type JobSelection } from './jobWorkflow';
-
-vi.mock('../../utils/apiClient', async () => {
-  const actual = await vi.importActual<typeof import('../../utils/apiClient')>('../../utils/apiClient');
-  return { ...actual, apiFetch: vi.fn() };
-});
 
 const baseCredentials: MigrationConfig = {
   source_url: 'https://source.example.test',
@@ -214,14 +209,25 @@ describe('buildJobRequest', () => {
 });
 
 describe('submitJob', () => {
-  const ctx = { apiUrl: 'https://api.example.test', token: 'jwt' };
+  let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    vi.mocked(apiFetch).mockReset();
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   function respond(body: unknown, init?: ResponseInit) {
-    vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify(body), init));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), init));
   }
 
   it('submits a migration request and returns the migration id', async () => {
@@ -230,9 +236,9 @@ describe('submitJob', () => {
     if (!built.ok) return;
 
     respond({ success: true, migration_id: 'mig-1' });
-    const result = await submitJob(built.request, ctx);
+    const result = await submitJob(built.request);
     expect(result).toEqual({ ok: true, id: 'mig-1', jobType: 'migration' });
-    const [url] = vi.mocked(apiFetch).mock.calls[0];
+    const [url] = fetchMock.mock.calls[0] as [string];
     expect(String(url)).toBe('https://api.example.test/api/migration/start');
   });
 
@@ -244,7 +250,7 @@ describe('submitJob', () => {
     respond({ id: 'sync-1', success: true });
     respond({ error_code: 'SYNC_BUSY' }, { status: 503 });
 
-    const failedStart = await submitJob(built.request, ctx);
+    const failedStart = await submitJob(built.request);
     expect(failedStart).toEqual({
       ok: false,
       pendingSyncId: 'sync-1',
@@ -255,12 +261,12 @@ describe('submitJob', () => {
     expect(retryBuilt.ok).toBe(true);
     if (!retryBuilt.ok) return;
 
-    vi.mocked(apiFetch).mockReset();
+    fetchMock.mockReset();
     respond({ success: true });
-    const retryResult = await submitJob(retryBuilt.request, ctx);
+    const retryResult = await submitJob(retryBuilt.request);
     expect(retryResult).toEqual({ ok: true, id: 'sync-1', jobType: 'sync' });
-    expect(vi.mocked(apiFetch)).toHaveBeenCalledTimes(1);
-    expect(String(vi.mocked(apiFetch).mock.calls[0][0])).toBe('https://api.example.test/api/sync/sync-1/start');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.example.test/api/sync/sync-1/start');
   });
 
   it('submits a backup request and maps API, network, and abort failures', async () => {
@@ -269,24 +275,24 @@ describe('submitJob', () => {
     if (!built.ok) return;
 
     respond({ id: 'bak-1' });
-    expect(await submitJob(built.request, ctx)).toEqual({ ok: true, id: 'bak-1', jobType: 'backup' });
+    expect(await submitJob(built.request)).toEqual({ ok: true, id: 'bak-1', jobType: 'backup' });
 
     respond({ error_code: 'BACKUP_QUOTA' }, { status: 400 });
-    expect(await submitJob(built.request, ctx)).toEqual({
+    expect(await submitJob(built.request)).toEqual({
       ok: false,
       failure: { kind: 'api', errorCode: 'BACKUP_QUOTA', fallbackKey: 'backup.createFailed' },
     });
 
-    vi.mocked(apiFetch).mockRejectedValueOnce(new Error('offline'));
-    expect(await submitJob(built.request, ctx)).toEqual({
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await submitJob(built.request)).toEqual({
       ok: false,
       failure: { kind: 'network' },
     });
 
     const controller = new AbortController();
     controller.abort();
-    vi.mocked(apiFetch).mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
-    expect(await submitJob(built.request, { ...ctx, signal: controller.signal })).toEqual({
+    fetchMock.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+    expect(await submitJob(built.request, { signal: controller.signal })).toEqual({
       ok: false,
       failure: { kind: 'aborted' },
     });

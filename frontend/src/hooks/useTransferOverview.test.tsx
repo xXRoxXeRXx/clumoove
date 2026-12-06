@@ -187,7 +187,7 @@ describe('useTransferOverview', () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     await act(async () => {
-      streams.get('https://api.example.test/api/migration/stream')?.onEvent('migrations', JSON.stringify([migration('https://live.example.test')]));
+      streams.get('/api/migration/stream')?.onEvent('migrations', JSON.stringify([migration('https://live.example.test')]));
       snapshot.resolve(jsonResponse([migration('https://stale.example.test')]));
       await Promise.resolve();
     });
@@ -218,7 +218,7 @@ describe('useTransferOverview', () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     await act(async () => {
-      streams.get('https://api.example.test/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([syncJob('https://live-sync.example.test')]));
+      streams.get('/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([syncJob('https://live-sync.example.test')]));
       snapshot.resolve(jsonResponse([syncJob('https://stale-sync.example.test')]));
       await Promise.resolve();
     });
@@ -249,7 +249,7 @@ describe('useTransferOverview', () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     await act(async () => {
-      streams.get('https://api.example.test/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://live-backup.example.test')]));
+      streams.get('/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://live-backup.example.test')]));
       snapshot.resolve(jsonResponse([backupJob('https://stale-backup.example.test')]));
       await Promise.resolve();
     });
@@ -272,8 +272,8 @@ describe('useTransferOverview', () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     await act(async () => {
-      streams.get('https://api.example.test/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([syncJob('https://live-sync.example.test')]));
-      streams.get('https://api.example.test/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://live-backup.example.test')]));
+      streams.get('/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([syncJob('https://live-sync.example.test')]));
+      streams.get('/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://live-backup.example.test')]));
       await Promise.resolve();
     });
 
@@ -298,9 +298,9 @@ describe('useTransferOverview', () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     await act(async () => {
-      streams.get('https://api.example.test/api/migration/stream')?.onEvent('migrations', 'not json');
-      streams.get('https://api.example.test/api/sync/stream')?.onEvent('sync_jobs', 'not json');
-      streams.get('https://api.example.test/api/backup/stream')?.onEvent('backup_jobs', 'not json');
+      streams.get('/api/migration/stream')?.onEvent('migrations', 'not json');
+      streams.get('/api/sync/stream')?.onEvent('sync_jobs', 'not json');
+      streams.get('/api/backup/stream')?.onEvent('backup_jobs', 'not json');
     });
 
     expect(container.textContent).toContain('https://migration.example.test');
@@ -350,7 +350,7 @@ describe('useTransferOverview', () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     await act(async () => {
-      streams.get('https://api.example.test/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://live-backup.example.test')]));
+      streams.get('/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://live-backup.example.test')]));
       root.render(<OverviewProbe backupActive />);
       refreshSnapshot.resolve(jsonResponse([backupJob('https://stale-backup.example.test')]));
       await Promise.resolve();
@@ -377,7 +377,7 @@ describe('useTransferOverview', () => {
       await Promise.resolve();
     });
     await act(async () => {
-      streams.get('https://api.example.test/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://stream-after-refresh.example.test')]));
+      streams.get('/api/backup/stream')?.onEvent('backup_jobs', JSON.stringify([backupJob('https://stream-after-refresh.example.test')]));
       await Promise.resolve();
     });
 

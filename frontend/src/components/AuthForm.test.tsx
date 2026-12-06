@@ -2,12 +2,15 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
-import { apiFetch } from '../utils/apiClient';
+import { apiJson } from '../utils/apiClient';
 import { AuthForm } from './AuthForm';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('../utils/apiClient', () => ({ apiFetch: vi.fn() }));
+vi.mock('../utils/apiClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/apiClient')>();
+  return { ...actual, apiJson: vi.fn() };
+});
 
 function setInputValue(input: HTMLInputElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -21,16 +24,16 @@ describe('AuthForm TOTP completion', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en');
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch).mockImplementation((url) => {
+    vi.mocked(apiJson).mockReset();
+    vi.mocked(apiJson).mockImplementation((url) => {
       const path = String(url);
       if (path.endsWith('/api/auth/login')) {
-        return Promise.resolve(new Response(JSON.stringify({ totp_required: true, temp_session: 'twofa-session' })));
+        return Promise.resolve({ ok: true, status: 200, data: { totp_required: true, temp_session: 'twofa-session' } });
       }
       if (path.endsWith('/api/auth/totp')) {
-        return Promise.resolve(new Response(JSON.stringify({ must_change_password: true, temp_session: 'must-change-session' }), { status: 202 }));
+        return Promise.resolve({ ok: true, status: 202, data: { must_change_password: true, temp_session: 'must-change-session' } });
       }
-      return Promise.resolve(new Response(JSON.stringify({})));
+      return Promise.resolve({ ok: true, status: 200, data: {} });
     });
   });
 
@@ -46,7 +49,7 @@ describe('AuthForm TOTP completion', () => {
     root = createRoot(container);
 
     await act(async () => {
-      root.render(<AuthForm apiUrl="https://api.example.test" onAuthSuccess={onAuthSuccess} />);
+      root.render(<AuthForm onAuthSuccess={onAuthSuccess} />);
       await Promise.resolve();
     });
 
@@ -65,8 +68,8 @@ describe('AuthForm TOTP completion', () => {
 
     expect(onAuthSuccess).not.toHaveBeenCalled();
     expect(container.querySelector('#must-change-new-password')).not.toBeNull();
-    expect(vi.mocked(apiFetch)).toHaveBeenCalledWith(
-      'https://api.example.test/api/auth/totp',
+    expect(vi.mocked(apiJson)).toHaveBeenCalledWith(
+      '/api/auth/totp',
       expect.objectContaining({ body: JSON.stringify({ temp_session: 'twofa-session', code: '123456' }) }),
     );
   });

@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
+import { configureApiClient } from '../../utils/apiClient';
 import { FileManager } from './FileManager';
 import { getFileCapabilities, listCrossProfileFileTransfers, listFileEntries, createDownloadTicket, createDirectory, deleteFileEntry, renameFileEntry, copyFileEntry, moveFileEntry, startCrossProfileFileTransfer, type FileEntry } from '../../api/files';
 import { listConnectionProfiles } from '../../api/profiles';
@@ -107,6 +108,12 @@ describe('FileManager component', () => {
   beforeEach(async () => {
     localStorage.clear();
     await i18n.changeLanguage('en');
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     onProfileChange.mockReset();
     onBack.mockReset();
     onOpenManager.mockReset();
@@ -142,7 +149,7 @@ describe('FileManager component', () => {
       data: { capabilities: mockCapabilities },
     });
 
-    vi.mocked(listFileEntries).mockImplementation((_url, _token, _prof, parentRef, cursor) => {
+    vi.mocked(listFileEntries).mockImplementation((_prof, parentRef, cursor) => {
       if (parentRef === null && cursor === 'cursor-page-2') {
         return Promise.resolve({
           ok: true as const,
@@ -206,8 +213,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
           onBack={onBack}
@@ -228,7 +233,7 @@ describe('FileManager component', () => {
     vi.mocked(getFileCapabilities).mockResolvedValue({ ok: true, status: 200, data: { capabilities: { ...mockCapabilities, copy: true } } });
     vi.mocked(listFileEntries).mockResolvedValue({ ok: true, status: 200, data: { entries: [{ ...rootEntries[1], allowed_actions: ['copy'] }], next_cursor: null } });
     await act(async () => {
-      root.render(<FileManager apiUrl="https://api.example.test" token="jwt-token" profileId="profile-1" onProfileChange={onProfileChange} />);
+      root.render(<FileManager profileId="profile-1" onProfileChange={onProfileChange} />);
       await Promise.resolve();
     });
     await flushAsync();
@@ -248,11 +253,11 @@ describe('FileManager component', () => {
       await Promise.resolve();
     });
     await flushAsync();
-    expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith('https://api.example.test', 'jwt-token', 'profile-2', null, undefined, expect.any(AbortSignal));
+    expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith('profile-2', null, undefined, expect.any(AbortSignal));
 
     const confirm = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((button) => button.textContent === 'Copy');
     await act(async () => { confirm?.click(); await Promise.resolve(); });
-    expect(vi.mocked(startCrossProfileFileTransfer)).toHaveBeenCalledWith('https://api.example.test', 'jwt-token', 'profile-1', ['ref-file-1'], 'profile-2', null, 'copy', undefined);
+    expect(vi.mocked(startCrossProfileFileTransfer)).toHaveBeenCalledWith('profile-1', ['ref-file-1'], 'profile-2', null, 'copy', undefined);
   });
 
   it('keeps same-profile copies on the existing direct mutation endpoint', async () => {
@@ -260,7 +265,7 @@ describe('FileManager component', () => {
     vi.mocked(listFileEntries).mockResolvedValue({ ok: true, status: 200, data: { entries: [{ ...rootEntries[1], allowed_actions: ['copy'] }], next_cursor: null } });
     vi.mocked(copyFileEntry).mockResolvedValue({ ok: true, status: 200, data: { success: true, status: 'copied', name: 'report.txt', native: true } });
     await act(async () => {
-      root.render(<FileManager apiUrl="https://api.example.test" token="jwt-token" profileId="profile-1" onProfileChange={onProfileChange} />);
+      root.render(<FileManager profileId="profile-1" onProfileChange={onProfileChange} />);
       await Promise.resolve();
     });
     await flushAsync();
@@ -271,7 +276,7 @@ describe('FileManager component', () => {
     await act(async () => { copy?.click(); await Promise.resolve(); });
     const confirm = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((button) => button.textContent === 'Copy');
     await act(async () => { confirm?.click(); await Promise.resolve(); });
-    expect(vi.mocked(copyFileEntry)).toHaveBeenCalledWith('https://api.example.test', 'jwt-token', 'profile-1', 'ref-file-1', null, undefined, expect.any(AbortSignal));
+    expect(vi.mocked(copyFileEntry)).toHaveBeenCalledWith('profile-1', 'ref-file-1', null, undefined, expect.any(AbortSignal));
     expect(vi.mocked(startCrossProfileFileTransfer)).not.toHaveBeenCalled();
     // Modal dialog is closed immediately
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -284,7 +289,7 @@ describe('FileManager component', () => {
     vi.mocked(copyFileEntry).mockReturnValue(copyDeferred.promise);
 
     await act(async () => {
-      root.render(<FileManager apiUrl="https://api.example.test" token="jwt-token" profileId="profile-1" onProfileChange={onProfileChange} />);
+      root.render(<FileManager profileId="profile-1" onProfileChange={onProfileChange} />);
       await Promise.resolve();
     });
     await flushAsync();
@@ -320,8 +325,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -346,8 +349,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -370,8 +371,6 @@ describe('FileManager component', () => {
     await flushAsync();
 
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       null,
       'cursor-page-2',
@@ -390,8 +389,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -411,8 +408,6 @@ describe('FileManager component', () => {
 
     expect(container.textContent).toContain('invoice.pdf');
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-dir-1',
       undefined,
@@ -433,7 +428,7 @@ describe('FileManager component', () => {
   it('discards late directory entry responses when rapid navigation occurs', async () => {
     const deferredSlow = deferred<{ ok: true; status: 200; data: { entries: FileEntry[]; next_cursor: null } }>();
 
-    vi.mocked(listFileEntries).mockImplementation((_url, _token, _profileId, parentRef, _cursor, signal) => {
+    vi.mocked(listFileEntries).mockImplementation((_profileId, parentRef, _cursor, signal) => {
       if (parentRef === null) {
         return Promise.resolve({
           ok: true as const,
@@ -461,8 +456,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -529,8 +522,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -558,8 +549,6 @@ describe('FileManager component', () => {
     await flushAsync();
 
     expect(vi.mocked(createDownloadTicket)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-file-1',
       expect.any(AbortSignal)
@@ -577,8 +566,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -601,8 +588,6 @@ describe('FileManager component', () => {
 
     expect(container.textContent).toContain('invoice.pdf');
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-dir-1',
       undefined,
@@ -626,8 +611,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -670,8 +653,6 @@ describe('FileManager component', () => {
     await flushAsync();
 
     expect(vi.mocked(createDirectory)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'My New Folder',
       null,
@@ -686,8 +667,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -710,8 +689,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -768,8 +745,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -793,8 +768,6 @@ describe('FileManager component', () => {
 
     expect(container.textContent).toContain('invoice.pdf');
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-dir-1',
       undefined,
@@ -816,8 +789,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -848,8 +819,6 @@ describe('FileManager component', () => {
     await flushAsync();
 
     expect(vi.mocked(createDownloadTicket)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-file-1',
       expect.any(AbortSignal)
@@ -879,8 +848,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -913,8 +880,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
           onOpenManager={onOpenManager}
@@ -957,7 +922,7 @@ describe('FileManager component', () => {
       data: { entries: [{ ...rootEntries[1], allowed_actions: ['download', 'delete'] }], next_cursor: null },
     });
     await act(async () => {
-      root.render(<FileManager apiUrl="https://api.example.test" token="jwt-token" profileId="profile-1" onProfileChange={onProfileChange} />);
+      root.render(<FileManager profileId="profile-1" onProfileChange={onProfileChange} />);
       await Promise.resolve();
     });
     await flushAsync();
@@ -973,7 +938,7 @@ describe('FileManager component', () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Delete item');
     const confirmButton = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((button) => button.textContent === 'Delete');
     await act(async () => { confirmButton?.click(); await Promise.resolve(); });
-    expect(vi.mocked(deleteFileEntry)).toHaveBeenCalledWith('https://api.example.test', 'jwt-token', 'profile-1', 'ref-file-1', false, expect.any(AbortSignal));
+    expect(vi.mocked(deleteFileEntry)).toHaveBeenCalledWith('profile-1', 'ref-file-1', false, expect.any(AbortSignal));
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledTimes(2);
   });
 
@@ -990,7 +955,7 @@ describe('FileManager component', () => {
     });
 
     await act(async () => {
-      root.render(<FileManager apiUrl="https://api.example.test" token="jwt-token" profileId="profile-1" onProfileChange={onProfileChange} />);
+      root.render(<FileManager profileId="profile-1" onProfileChange={onProfileChange} />);
       await Promise.resolve();
     });
     await flushAsync();
@@ -1051,7 +1016,7 @@ describe('FileManager component', () => {
       });
 
     await act(async () => {
-      root.render(<FileManager apiUrl="https://api.example.test" token="jwt-token" profileId="profile-1" onProfileChange={onProfileChange} />);
+      root.render(<FileManager profileId="profile-1" onProfileChange={onProfileChange} />);
       await Promise.resolve();
     });
     await flushAsync();
@@ -1074,8 +1039,6 @@ describe('FileManager component', () => {
 
     expect(vi.mocked(deleteFileEntry)).toHaveBeenNthCalledWith(
       1,
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-dir-1',
       false,
@@ -1091,8 +1054,6 @@ describe('FileManager component', () => {
 
     expect(vi.mocked(deleteFileEntry)).toHaveBeenNthCalledWith(
       2,
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-dir-1',
       true,
@@ -1104,8 +1065,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           initialBreadcrumbs={[
             { ref: null, name: 'Root' },
@@ -1162,8 +1121,6 @@ describe('FileManager component', () => {
     await flushAsync();
 
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-folder-1',
       undefined,
@@ -1198,8 +1155,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -1259,8 +1214,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -1299,8 +1252,6 @@ describe('FileManager component', () => {
 
     // Should NOT have opened/navigated into the directory
     expect(vi.mocked(listFileEntries)).not.toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-file-1',
       undefined,
@@ -1344,8 +1295,6 @@ describe('FileManager component', () => {
     await flushAsync();
 
     expect(vi.mocked(listFileEntries)).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'ref-dir-1',
       undefined,
@@ -1359,8 +1308,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -1411,8 +1358,6 @@ describe('FileManager component', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
         />
@@ -1488,8 +1433,6 @@ describe('FileManager component', () => {
       await act(async () => {
         root.render(
           <FileManager
-            apiUrl="https://api.example.test"
-            token="jwt-token"
             profileId="profile-1"
             onProfileChange={onProfileChange}
           />

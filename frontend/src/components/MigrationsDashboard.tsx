@@ -143,7 +143,7 @@ export function MigrationsDashboard({
 
     setDeleteLoading(id);
     try {
-      const result = await deleteMigration({ apiUrl, token, migrationId: id });
+      const result = await deleteMigration({ migrationId: id });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('migrations.deleteFailed')));
       removeMigration(id);
     } catch (err: unknown) {
@@ -187,7 +187,7 @@ export function MigrationsDashboard({
 
     for (const id of ids) {
       try {
-        const result = await deleteMigration({ apiUrl, token, migrationId: id });
+        const result = await deleteMigration({ migrationId: id });
         if (result.ok === true) {
           successIds.add(id);
         } else {
@@ -223,7 +223,7 @@ export function MigrationsDashboard({
     if (!action) return;
     setControlLoading(migration.id);
     try {
-      const result = await controlMigration({ apiUrl, token, migrationId: migration.id, action });
+      const result = await controlMigration({ migrationId: migration.id, action });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailedMsg', { action })));
       setMigrationStatus(migration.id, action === 'pause' ? 'PAUSED' : 'RUNNING');
     } catch (err) {
@@ -501,8 +501,6 @@ export function MigrationsDashboard({
           if (activeTab === 'sync') {
             return (
               <SyncList
-                apiUrl={apiUrl}
-                token={token}
                 syncJobs={syncJobs}
                 searchTerm={searchTerm}
                 statusFilter={statusFilter}
@@ -521,8 +519,6 @@ export function MigrationsDashboard({
           if (activeTab === 'backup') {
             return (
               <BackupList
-                apiUrl={apiUrl}
-                token={token}
                 backupJobs={backupJobs}
                 loading={backupLoading}
                 error={backupError}
@@ -750,8 +746,6 @@ export function MigrationsDashboard({
 }
 
 function SyncList({
-  apiUrl,
-  token,
   syncJobs,
   searchTerm = '',
   statusFilter = 'all',
@@ -764,8 +758,6 @@ function SyncList({
   onStartNewSync,
   onOpenFileManager,
 }: {
-  apiUrl: string;
-  token: string;
   syncJobs: SyncJob[];
   searchTerm?: string;
   statusFilter?: string;
@@ -795,7 +787,7 @@ function SyncList({
 
     setDeleteLoading(id);
     try {
-      const result = await deleteSync({ apiUrl, token, syncId: id });
+      const result = await deleteSync({ syncId: id });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('sync.deleteFailed')));
       removeSyncJob(id);
     } catch (err: unknown) {
@@ -840,7 +832,7 @@ function SyncList({
 
     for (const id of ids) {
       try {
-        const result = await deleteSync({ apiUrl, token, syncId: id });
+        const result = await deleteSync({ syncId: id });
         if (result.ok === true) {
           successIds.add(id);
         } else {
@@ -877,8 +869,8 @@ function SyncList({
     setControlLoading(job.id);
     try {
       const result = action === 'pause'
-        ? await pauseSync({ apiUrl, token, syncId: job.id })
-        : await resumeSync({ apiUrl, token, syncId: job.id });
+        ? await pauseSync({ syncId: job.id })
+        : await resumeSync({ syncId: job.id });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailedMsg', { action })));
       if (action === 'pause') {
         setSyncJobStatus(job.id, 'PAUSED');
@@ -1075,8 +1067,6 @@ function SyncList({
 }
 
 function BackupList({
-  apiUrl,
-  token,
   backupJobs,
   loading,
   error,
@@ -1084,8 +1074,6 @@ function BackupList({
   onSelectActiveBackup,
   onOpenFileManager,
 }: {
-  apiUrl: string;
-  token: string;
   backupJobs: BackupJob[];
   loading: boolean;
   error: string;
@@ -1104,7 +1092,7 @@ function BackupList({
   const handleAction = async (job: BackupJob, action: 'run' | 'pause' | 'resume') => {
     setControlLoading(`${job.id}:${action}`);
     try {
-      const result = await controlBackup({ apiUrl, token, backupId: job.id, action });
+      const result = await controlBackup({ backupId: job.id, action });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('backup.actionFailed')));
       setBackupJobStatus(job.id, action === 'pause' ? 'PAUSED' : action === 'resume' ? 'IDLE' : 'QUEUED');
     } catch (err: unknown) {
@@ -1119,7 +1107,7 @@ function BackupList({
     if (!accepted) return;
     setControlLoading(`${job.id}:delete`);
     try {
-      const result = await deleteBackup({ apiUrl, token, backupId: job.id });
+      const result = await deleteBackup({ backupId: job.id });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('backup.actionFailed')));
       setBackupJobStatus(job.id, 'DELETING');
     } catch (err: unknown) {
@@ -1129,7 +1117,7 @@ function BackupList({
     }
   };
 
-  if (browseJobID) return <BackupSnapshotBrowser apiUrl={apiUrl} token={token} jobID={browseJobID} onBack={() => setBrowseJobID(null)} />;
+  if (browseJobID) return <BackupSnapshotBrowser jobID={browseJobID} onBack={() => setBrowseJobID(null)} />;
   if (loading) return <div className="py-20 text-center text-xs text-[var(--color-text-muted)]">{t('common.loading')}</div>;
   if (error) return <div className="ui-alert ui-alert-error p-4 text-sm" role="alert">{error}</div>;
   if (backupJobs.length === 0) {

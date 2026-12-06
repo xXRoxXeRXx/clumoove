@@ -28,7 +28,6 @@ import {
 interface ConnectFormProps {
   onConnectSuccess: (config: MigrationConfig, initialFiles: CloudFile[]) => void;
   apiUrl: string;
-  token: string;
   localStorageEnabled?: boolean;
   oauthProviders?: Record<string, boolean>;
   onBack?: () => void;
@@ -47,7 +46,7 @@ function MegaCredentialFields({ idPrefix, username, password, onUsernameChange, 
   </>;
 }
 
-export const ConnectForm: React.FC<ConnectFormProps> = ({ onConnectSuccess, apiUrl, token, localStorageEnabled = false, oauthProviders = {}, onBack }) => {
+export const ConnectForm: React.FC<ConnectFormProps> = ({ onConnectSuccess, apiUrl, localStorageEnabled = false, oauthProviders = {}, onBack }) => {
   const [sourceUrl, setSourceUrl] = useState('');
   const [sourceUser, setSourceUser] = useState('');
   const [sourcePass, setSourcePass] = useState('');
@@ -123,7 +122,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({ onConnectSuccess, apiU
   const { openOAuthPopup } = useOAuthPopup(apiUrl);
 
   const getProfile = (id: string) => profiles.find((x) => x.id === id);
-  const workflow = useMemo(() => createConnectionWorkflow({ apiUrl, token }), [apiUrl, token]);
+  const workflow = useMemo(() => createConnectionWorkflow(), []);
 
   // Load reusable connection profiles for the dropdowns (non-fatal on failure).
   const reloadProfiles = () => workflow.listProfiles().then(setProfiles);

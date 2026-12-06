@@ -36,7 +36,7 @@ export function FileThumbnail({
   imageClassName,
   fallbackIconClassName,
 }: FileThumbnailProps) {
-  const { apiUrl, token, profileId } = request;
+  const { profileId } = request;
   const containerRef = useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = useState(() => typeof IntersectionObserver === 'undefined');
   const [fetchedUrl, setFetchedUrl] = useState<string | null>(null);
@@ -75,8 +75,6 @@ export function FileThumbnail({
 
     const unsubscribe = requestThumbnail(
       {
-        apiUrl,
-        token,
         profileId,
         ref: entry.ref,
         size,
@@ -94,7 +92,7 @@ export function FileThumbnail({
       unsubscribe();
       controller.abort();
     };
-  }, [apiUrl, cachedUrl, entry.ref, isVisible, profileId, shouldFetch, size, token]);
+  }, [cachedUrl, entry.ref, isVisible, profileId, shouldFetch, size]);
 
   return (
     <div ref={containerRef} className={`relative flex items-center justify-center overflow-hidden ${className || ''}`}>

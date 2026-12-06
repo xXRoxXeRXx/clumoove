@@ -3,12 +3,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
 import type { SyncJob } from '../types';
-import { apiFetch } from '../utils/apiClient';
+import { apiJson } from '../utils/apiClient';
 import { EditSyncModal } from './EditSyncModal';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('../utils/apiClient', () => ({ apiFetch: vi.fn() }));
+vi.mock('../utils/apiClient', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/apiClient')>();
+  return { ...actual, apiJson: vi.fn() };
+});
 
 const job: SyncJob = {
   id: 'sync-1',
@@ -36,8 +39,8 @@ const job: SyncJob = {
   created_at: '2026-01-01T00:00:00Z',
 };
 
-const jsonResponse = (data: unknown): Response =>
-  ({ ok: true, json: () => Promise.resolve(data) }) as Response;
+const jsonResponse = <T,>(data: T) =>
+  ({ ok: true as const, status: 200, data });
 
 describe('EditSyncModal root scope', () => {
   let container: HTMLDivElement;
@@ -45,8 +48,8 @@ describe('EditSyncModal root scope', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en');
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch).mockImplementation((url) => {
+    vi.mocked(apiJson).mockReset();
+    vi.mocked(apiJson).mockImplementation((url) => {
       if (String(url).includes('/browse')) {
         return Promise.resolve(jsonResponse({ success: true, items: [{ name: 'Projects', path: '/Projects', is_dir: true, size: 0 }] }));
       }
@@ -65,7 +68,7 @@ describe('EditSyncModal root scope', () => {
     root = createRoot(container);
 
     await act(async () => {
-      root.render(<EditSyncModal job={job} apiUrl="https://api.example.test" token="token" onClose={vi.fn()} onSuccess={vi.fn()} />);
+      root.render(<EditSyncModal job={job} onClose={vi.fn()} onSuccess={vi.fn()} />);
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
@@ -86,17 +89,17 @@ describe('EditSyncModal root scope', () => {
       save?.click();
     });
 
-    const scopeCall = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).includes('/scope'));
+    const scopeCall = vi.mocked(apiJson).mock.calls.find(([url]) => String(url).includes('/scope'));
     expect(scopeCall).toBeDefined();
     expect(JSON.parse(String(scopeCall?.[1]?.body))).toMatchObject({ selected_paths: [] });
 
-    const scheduleCall = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).includes('/schedule'));
+    const scheduleCall = vi.mocked(apiJson).mock.calls.find(([url]) => String(url).includes('/schedule'));
     expect(scheduleCall).toBeDefined();
     expect(JSON.parse(String(scheduleCall?.[1]?.body))).toEqual({ interval_minutes: 30 });
   });
 
   it('shows only directories in the target destination picker', async () => {
-    vi.mocked(apiFetch).mockImplementation((url) => {
+    vi.mocked(apiJson).mockImplementation((url) => {
       if (String(url).includes('/browse?role=target')) {
         return Promise.resolve(jsonResponse({
           success: true,
@@ -117,7 +120,7 @@ describe('EditSyncModal root scope', () => {
     root = createRoot(container);
 
     await act(async () => {
-      root.render(<EditSyncModal job={job} apiUrl="https://api.example.test" token="token" onClose={vi.fn()} onSuccess={vi.fn()} />);
+      root.render(<EditSyncModal job={job} onClose={vi.fn()} onSuccess={vi.fn()} />);
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 

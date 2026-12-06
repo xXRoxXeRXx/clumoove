@@ -38,10 +38,8 @@ import { BackupOptionsForm } from "./BackupOptionsForm";
 interface FileBrowserProps {
   initialFiles: CloudFile[];
   credentials: MigrationConfig;
-  apiUrl: string;
   onBack: () => void;
   onStartSuccess: (id: string, isSync?: boolean, isBackup?: boolean) => void;
-  token: string;
 }
 
 // toLocalInputValue formats a Date as a local-time datetime-local string
@@ -317,10 +315,8 @@ const SourceTreeRow = React.memo(function SourceTreeRow({
 export const FileBrowser: React.FC<FileBrowserProps> = ({
   initialFiles,
   credentials,
-  apiUrl,
   onBack,
   onStartSuccess,
-  token,
 }) => {
   const { t } = useTranslation();
   const { formatBytes } = useFormat();
@@ -563,7 +559,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
     setTargetError(null);
     try {
-      const response = await browseMigrationTarget({ apiUrl, token, signal: controller.signal, payload: {
+      const result = await browseMigrationTarget({ signal: controller.signal, payload: {
           target_url: credentials.target_url,
           target_username: credentials.target_username,
           target_password: credentials.target_password,
@@ -572,19 +568,16 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           path: folderPath,
         } });
 
-      if (!response.ok) {
-        const b = await response
-          .json()
-          .catch(() => ({}) as { error_code?: string });
+      if (controller.signal.aborted) return;
+      if (result.ok === false) {
         throw new Error(
-          b.error_code
-            ? translateApiError(b.error_code)
+          result.errorCode && !result.networkError
+            ? translateApiError(result.errorCode)
             : t("fileBrowser.errors.loadTarget"),
         );
       }
 
-      const data = await response.json();
-      if (controller.signal.aborted) return;
+      const data = result.data;
       if (data.success) {
         const foldersOnly = sortEntries(
           (data.files || data.items || []).filter((f: CloudFile) => f.is_dir),
@@ -618,7 +611,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: false }));
       }
     }
-  }, [apiUrl, createRequestController, credentials, releaseRequestController, t, token, translateApiError]);
+  }, [createRequestController, credentials, releaseRequestController, t, translateApiError]);
 
   const handleCreateTargetFolder = async (parentPath: string) => {
     const trimmedName = newFolderName.trim();
@@ -646,7 +639,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     setTargetLoadingPaths((prev) => ({ ...prev, [parentPath]: true }));
     setTargetError(null);
     try {
-      const response = await createMigrationTargetDirectory({ apiUrl, token, signal: controller.signal, payload: {
+      const result = await createMigrationTargetDirectory({ signal: controller.signal, payload: {
           target_url: credentials.target_url,
           target_username: credentials.target_username,
           target_password: credentials.target_password,
@@ -655,19 +648,16 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           path: fullNewPath,
         } });
 
-      if (!response.ok) {
-        const b = await response
-          .json()
-          .catch(() => ({}) as { error_code?: string });
+      if (controller.signal.aborted) return;
+      if (result.ok === false) {
         throw new Error(
-          b.error_code
-            ? translateApiError(b.error_code)
+          result.errorCode && !result.networkError
+            ? translateApiError(result.errorCode)
             : t("fileBrowser.errors.createFolder"),
         );
       }
 
-      const data = await response.json();
-      if (controller.signal.aborted) return;
+      const data = result.data;
       if (data.success) {
         setNewFolderName("");
         setIsCreatingFolder(false);
@@ -717,7 +707,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       const controller = createRequestController();
       setLoadingCalendars(true);
       try {
-        const response = await browseMigrationSource({ apiUrl, token, signal: controller.signal, payload: {
+        const result = await browseMigrationSource({ signal: controller.signal, payload: {
             source_url: credentials.source_url,
             source_username: credentials.source_username,
             source_password: credentials.source_password,
@@ -725,18 +715,15 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             source_profile_id: credentials.source_profile_id,
             resource_type: "calendars",
           } });
-        if (!response.ok) {
-          const b = await response
-            .json()
-            .catch(() => ({}) as { error_code?: string });
+        if (controller.signal.aborted) return;
+        if (result.ok === false) {
           throw new Error(
-            b.error_code
-              ? translateApiError(b.error_code)
+            result.errorCode && !result.networkError
+              ? translateApiError(result.errorCode)
               : t("fileBrowser.errors.loadCalendars"),
           );
         }
-        const data = await response.json();
-        if (controller.signal.aborted) return;
+        const data = result.data;
         if (data.success) {
           const items = sortEntries(data.items || []);
           setCalendars(items);
@@ -757,12 +744,10 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       }
     },
     [
-      apiUrl,
       createRequestController,
       credentials,
       releaseRequestController,
       t,
-      token,
       translateApiError,
     ],
   );
@@ -773,7 +758,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       const controller = createRequestController();
       setLoadingContacts(true);
       try {
-        const response = await browseMigrationSource({ apiUrl, token, signal: controller.signal, payload: {
+        const result = await browseMigrationSource({ signal: controller.signal, payload: {
             source_url: credentials.source_url,
             source_username: credentials.source_username,
             source_password: credentials.source_password,
@@ -781,18 +766,15 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             source_profile_id: credentials.source_profile_id,
             resource_type: "contacts",
           } });
-        if (!response.ok) {
-          const b = await response
-            .json()
-            .catch(() => ({}) as { error_code?: string });
+        if (controller.signal.aborted) return;
+        if (result.ok === false) {
           throw new Error(
-            b.error_code
-              ? translateApiError(b.error_code)
+            result.errorCode && !result.networkError
+              ? translateApiError(result.errorCode)
               : t("fileBrowser.errors.loadContacts"),
           );
         }
-        const data = await response.json();
-        if (controller.signal.aborted) return;
+        const data = result.data;
         if (data.success) {
           const items = sortEntries(data.items || []);
           setContacts(items);
@@ -813,12 +795,10 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       }
     },
     [
-      apiUrl,
       createRequestController,
       credentials,
       releaseRequestController,
       t,
-      token,
       translateApiError,
     ],
   );
@@ -877,7 +857,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       const controller = createRequestController();
       setLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
       try {
-        const response = await browseMigrationSource({ apiUrl, token, signal: controller.signal, payload: {
+        const result = await browseMigrationSource({ signal: controller.signal, payload: {
             source_url: credentials.source_url,
             source_username: credentials.source_username,
             source_password: credentials.source_password,
@@ -887,19 +867,16 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             path: folderPath,
           } });
 
-        if (!response.ok) {
-          const b = await response
-            .json()
-            .catch(() => ({}) as { error_code?: string });
+        if (controller.signal.aborted) return;
+        if (result.ok === false) {
           throw new Error(
-            b.error_code
-              ? translateApiError(b.error_code)
+            result.errorCode && !result.networkError
+              ? translateApiError(result.errorCode)
               : t("fileBrowser.errors.loadDir"),
           );
         }
 
-        const data = await response.json();
-        if (controller.signal.aborted) return;
+        const data = result.data;
         if (data.success) {
           const items = sortEntries(data.items || data.files || []);
           setDirectoryContents((prev) => ({ ...prev, [folderPath]: items }));
@@ -938,9 +915,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       }
     },
     [
-      apiUrl,
       createRequestController,
-      token,
       credentials,
       releaseRequestController,
       translateApiError,
@@ -1204,8 +1179,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
 
     try {
       const result = await submitJob(built.request, {
-        apiUrl,
-        token,
         signal: controller.signal,
       });
 

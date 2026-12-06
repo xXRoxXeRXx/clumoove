@@ -1,43 +1,85 @@
+import type { CloudFile } from '../types';
 import { apiFetch, apiJson, type ApiJsonResult } from '../utils/apiClient';
 
-export type MigrationRequest = { apiUrl: string; token: string; migrationId: string };
+export type MigrationRequest = { migrationId: string };
 export type MigrationAction = 'pause' | 'resume' | 'cancel';
+export type MigrationBrowseResponse = {
+  success?: boolean;
+  items?: CloudFile[];
+  files?: CloudFile[];
+  error_code?: string;
+};
+export type MigrationMutationResponse = {
+  success?: boolean;
+  error_code?: string;
+};
+export type StartMigrationResponse = {
+  success?: boolean;
+  migration_id?: string;
+  error_code?: string;
+};
+export type ConnectMigrationResponse = {
+  success?: boolean;
+  files?: CloudFile[];
+  error_code?: string;
+};
 
-const url = ({ apiUrl, migrationId }: MigrationRequest, suffix = '') =>
-  `${apiUrl}/api/migration/${encodeURIComponent(migrationId)}${suffix}`;
-const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
-const jsonAuth = (token: string) => ({ ...auth(token), 'Content-Type': 'application/json' });
+const jsonHeaders = { 'Content-Type': 'application/json' };
+const url = ({ migrationId }: MigrationRequest, suffix = '') =>
+  `/api/migration/${encodeURIComponent(migrationId)}${suffix}`;
 
 export function getMigration<T>(request: MigrationRequest & { signal?: AbortSignal }): Promise<ApiJsonResult<T>> {
-  return apiJson<T>(url(request), { headers: auth(request.token), signal: request.signal });
+  return apiJson<T>(url(request), request.signal ? { signal: request.signal } : undefined);
 }
 
 export function controlMigration(request: MigrationRequest & { action: MigrationAction }): Promise<ApiJsonResult<void>> {
-  return apiJson(url(request, `/${request.action}`), { method: 'POST', headers: auth(request.token) });
+  return apiJson(url(request, `/${request.action}`), { method: 'POST' });
 }
 
 export function deleteMigration(request: MigrationRequest): Promise<ApiJsonResult<void>> {
-  return apiJson(url(request), { method: 'DELETE', headers: auth(request.token) });
+  return apiJson(url(request), { method: 'DELETE' });
 }
 
 export function updateMigrationBandwidth(request: MigrationRequest & { limitMbps: number }): Promise<ApiJsonResult<void>> {
-  return apiJson(url(request, '/bandwidth'), { method: 'PUT', headers: jsonAuth(request.token), body: JSON.stringify({ limit_mbps: request.limitMbps }) });
+  return apiJson(url(request, '/bandwidth'), {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ limit_mbps: request.limitMbps }),
+  });
 }
 
 export function updateMigrationThreads(request: MigrationRequest & { threads: number }): Promise<ApiJsonResult<void>> {
-  return apiJson(url(request, '/threads'), { method: 'PUT', headers: jsonAuth(request.token), body: JSON.stringify({ threads: request.threads }) });
+  return apiJson(url(request, '/threads'), {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ threads: request.threads }),
+  });
 }
 
 export function retryFailedMigration(request: MigrationRequest): Promise<ApiJsonResult<{ success?: boolean; retried?: number }>> {
-  return apiJson(url(request, '/retry-failed'), { method: 'POST', headers: auth(request.token) });
+  return apiJson(url(request, '/retry-failed'), { method: 'POST' });
 }
 
-export function reauthenticateMigration(request: MigrationRequest & { role: 'source' | 'target'; accessToken: string; refreshToken?: string; expiresIn?: number }): Promise<ApiJsonResult<void>> {
-  return apiJson(url(request, '/reauth'), { method: 'POST', headers: jsonAuth(request.token), body: JSON.stringify({ role: request.role, access_token: request.accessToken, refresh_token: request.refreshToken, expires_in: request.expiresIn }) });
+export function reauthenticateMigration(request: MigrationRequest & {
+  role: 'source' | 'target';
+  accessToken: string;
+  refreshToken?: string;
+  expiresIn?: number;
+}): Promise<ApiJsonResult<void>> {
+  return apiJson(url(request, '/reauth'), {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      role: request.role,
+      access_token: request.accessToken,
+      refresh_token: request.refreshToken,
+      expires_in: request.expiresIn,
+    }),
+  });
 }
 
 export function downloadMigrationReport(request: MigrationRequest): Promise<Response> {
-  return apiFetch(url(request, '/report'), { headers: auth(request.token) });
+  return apiFetch(url(request, '/report'));
 }
 
 export function migrationStreamUrl(request: MigrationRequest): string {
@@ -48,46 +90,58 @@ export function migrationErrorsUrl(request: MigrationRequest): string {
   return url(request, '/errors');
 }
 
-type FeatureRequest = { apiUrl: string; token: string; payload: Record<string, unknown>; signal?: AbortSignal };
+type FeatureRequest = { payload: Record<string, unknown>; signal?: AbortSignal };
 
-export function browseMigrationSource(request: FeatureRequest): Promise<Response> {
-  return apiFetch(`${request.apiUrl}/api/migration/browse`, {
-    method: 'POST', headers: { ...auth(request.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(request.payload), signal: request.signal,
+export function browseMigrationSource(request: FeatureRequest): Promise<ApiJsonResult<MigrationBrowseResponse>> {
+  return apiJson<MigrationBrowseResponse>('/api/migration/browse', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
   });
 }
 
-export function browseMigrationTarget(request: FeatureRequest): Promise<Response> {
-  return apiFetch(`${request.apiUrl}/api/migration/target/browse`, {
-    method: 'POST', headers: { ...auth(request.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(request.payload), signal: request.signal,
+export function browseMigrationTarget(request: FeatureRequest): Promise<ApiJsonResult<MigrationBrowseResponse>> {
+  return apiJson<MigrationBrowseResponse>('/api/migration/target/browse', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
   });
 }
 
-export function createMigrationTargetDirectory(request: FeatureRequest): Promise<Response> {
-  return apiFetch(`${request.apiUrl}/api/migration/target/mkdir`, {
-    method: 'POST', headers: { ...auth(request.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(request.payload), signal: request.signal,
+export function createMigrationTargetDirectory(request: FeatureRequest): Promise<ApiJsonResult<MigrationMutationResponse>> {
+  return apiJson<MigrationMutationResponse>('/api/migration/target/mkdir', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
   });
 }
 
-export function startMigration(request: FeatureRequest): Promise<Response> {
-  return apiFetch(`${request.apiUrl}/api/migration/start`, {
-    method: 'POST', headers: { ...auth(request.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(request.payload), signal: request.signal,
+export function startMigration(request: FeatureRequest): Promise<ApiJsonResult<StartMigrationResponse>> {
+  return apiJson<StartMigrationResponse>('/api/migration/start', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
   });
 }
 
-export function testMigrationConnection(request: FeatureRequest): Promise<Response> {
-  return apiFetch(`${request.apiUrl}/api/migration/connect/test`, {
-    method: 'POST', headers: { ...auth(request.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(request.payload), signal: request.signal,
+export function testMigrationConnection(request: FeatureRequest): Promise<ApiJsonResult<MigrationMutationResponse>> {
+  return apiJson<MigrationMutationResponse>('/api/migration/connect/test', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
   });
 }
 
-export function connectMigration(request: FeatureRequest): Promise<Response> {
-  return apiFetch(`${request.apiUrl}/api/migration/connect`, {
-    method: 'POST', headers: { ...auth(request.token), 'Content-Type': 'application/json' },
-    body: JSON.stringify(request.payload), signal: request.signal,
+export function connectMigration(request: FeatureRequest): Promise<ApiJsonResult<ConnectMigrationResponse>> {
+  return apiJson<ConnectMigrationResponse>('/api/migration/connect', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
   });
 }

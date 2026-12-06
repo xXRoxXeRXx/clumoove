@@ -112,8 +112,6 @@ describe('BackupDashboard', () => {
       root.render(
         <BackupDashboard
           backupId="backup-123"
-          apiUrl="https://api.example.test"
-          token="test-token"
           onBack={vi.fn()}
         />
       );
@@ -144,8 +142,6 @@ describe('BackupDashboard', () => {
       root.render(
         <BackupDashboard
           backupId="backup-123"
-          apiUrl="https://api.example.test"
-          token="test-token"
           onBack={vi.fn()}
         />
       );
@@ -184,8 +180,6 @@ describe('BackupDashboard', () => {
       root.render(
         <BackupDashboard
           backupId="backup-123"
-          apiUrl="https://api.example.test"
-          token="test-token"
           onBack={vi.fn()}
         />
       );
@@ -200,7 +194,7 @@ describe('BackupDashboard', () => {
     });
 
     expect(vi.mocked(apiJson)).toHaveBeenCalledWith(
-      'https://api.example.test/api/backup/backup-123/run',
+      '/api/backup/backup-123/run',
       expect.objectContaining({ method: 'POST' })
     );
   });
@@ -223,8 +217,6 @@ describe('BackupDashboard', () => {
       root.render(
         <BackupDashboard
           backupId="backup-123"
-          apiUrl="https://api.example.test"
-          token="test-token"
           onBack={vi.fn()}
         />
       );
@@ -249,7 +241,7 @@ describe('BackupDashboard', () => {
     async function renderDetail(job: BackupJob): Promise<void> {
       vi.mocked(apiJson).mockImplementation(async (url: string) => (url.endsWith('/runs') ? jsonResult([]) : jsonResult(job)));
       await act(async () => {
-        root.render(<BackupDashboard backupId="backup-123" apiUrl="https://api.example.test" token="test-token" onBack={vi.fn()} />);
+        root.render(<BackupDashboard backupId="backup-123" onBack={vi.fn()} />);
       });
     }
 

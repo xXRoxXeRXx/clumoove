@@ -21,8 +21,6 @@ export type UploadQueue = {
 };
 
 export type UseUploadQueueOptions = {
-  apiUrl: string;
-  token: string;
   /** Called with the target profile after each upload that reached the server, so listings can refresh. */
   onCompleted: (profileId: string) => void;
 };
@@ -35,7 +33,7 @@ function nextTaskID(): string {
  * Browser upload queue. Owns concurrency (four parallel uploads), rate-limit backoff, abort
  * handling and retry; callers only enqueue files and act on task ids.
  */
-export function useUploadQueue({ apiUrl, token, onCompleted }: UseUploadQueueOptions): UploadQueue {
+export function useUploadQueue({ onCompleted }: UseUploadQueueOptions): UploadQueue {
   const translateApiError = useApiError();
   const controllers = useRef(new Map<string, AbortController>());
   const running = useRef(new Set<string>());
@@ -73,7 +71,7 @@ export function useUploadQueue({ apiUrl, token, onCompleted }: UseUploadQueueOpt
       const controller = new AbortController();
       controllers.current.set(task.id, controller);
       setTasks((current) => current.map((item) => item.id === task.id ? { ...item, status: 'uploading' } : item));
-      void uploadFile(apiUrl, token, task.profileId, task.file, task.parentRef, task.strategy, ({ loaded }) => {
+      void uploadFile(task.profileId, task.file, task.parentRef, task.strategy, ({ loaded }) => {
         setTasks((current) => current.map((item) => item.id === task.id ? { ...item, loaded } : item));
       }, controller.signal).then((result) => {
         if (controller.signal.aborted) {
@@ -95,7 +93,7 @@ export function useUploadQueue({ apiUrl, token, onCompleted }: UseUploadQueueOpt
         setTasks((current) => [...current]);
       });
     }
-  }, [apiUrl, onCompleted, tasks, token, translateApiError]);
+  }, [onCompleted, tasks, translateApiError]);
 
   const enqueue = useCallback((files: File[], target: UploadTarget) => {
     setTasks((current) => [

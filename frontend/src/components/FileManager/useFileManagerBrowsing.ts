@@ -163,7 +163,7 @@ export function useFileManagerBrowsing({
   initialBreadcrumbs,
   onProfileChange,
 }: UseFileManagerBrowsingOptions): FileManagerBrowsing {
-  const { apiUrl, token, profileId } = request;
+  const { profileId } = request;
   const translateApiError = useApiError();
   const [profiles, setProfiles] = useState<ConnectionProfilePublic[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
@@ -217,7 +217,7 @@ export function useFileManagerBrowsing({
     controller: AbortController,
     request: number,
   ) => {
-    const listResult = await listFileEntries(apiUrl, token, targetProfileId, parentRef, undefined, controller.signal);
+    const listResult = await listFileEntries(targetProfileId, parentRef, undefined, controller.signal);
     if (controller.signal.aborted || latestEntriesRequestRef.current !== request) return;
     if (listResult.ok === false) {
       setRawEntries([]);
@@ -228,7 +228,7 @@ export function useFileManagerBrowsing({
       setNextCursor(listResult.data.next_cursor ?? null);
     }
     setLoading(false);
-  }, [apiUrl, token, translateApiError]);
+  }, [translateApiError]);
 
   const loadProfiles = useCallback(async () => {
     profileRequestRef.current?.abort();
@@ -236,7 +236,7 @@ export function useFileManagerBrowsing({
     profileRequestRef.current = controller;
     const request = ++latestProfilesRequestRef.current;
     setProfilesLoading(true);
-    const result = await listConnectionProfiles(apiUrl, token, controller.signal);
+    const result = await listConnectionProfiles(controller.signal);
     if (controller.signal.aborted || latestProfilesRequestRef.current !== request) return;
     if (result.ok === true) {
       setProfiles(result.data.profiles ?? []);
@@ -245,7 +245,7 @@ export function useFileManagerBrowsing({
       setError(translateApiError(result.errorCode));
     }
     setProfilesLoading(false);
-  }, [apiUrl, token, translateApiError]);
+  }, [translateApiError]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(() => void loadProfiles(), 0);
@@ -291,7 +291,7 @@ export function useFileManagerBrowsing({
       const targetRef = resolvedBreadcrumbs[resolvedBreadcrumbs.length - 1]?.ref ?? null;
 
       async function initProfile() {
-        const capResult = await getFileCapabilities(apiUrl, token, selectedProfile!.id, controller!.signal);
+        const capResult = await getFileCapabilities(selectedProfile!.id, controller!.signal);
         if (controller!.signal.aborted || latestEntriesRequestRef.current !== request) return;
 
         if (capResult.ok === false) {
@@ -322,7 +322,7 @@ export function useFileManagerBrowsing({
       window.clearTimeout(timeoutId);
       controller?.abort();
     };
-  }, [abortListingRequests, apiUrl, cancelUploadRefresh, fetchDirectoryListing, initialBreadcrumbs, selectedProfile, token, translateApiError]);
+  }, [abortListingRequests, cancelUploadRefresh, fetchDirectoryListing, initialBreadcrumbs, selectedProfile, translateApiError]);
 
   const loadEntries = useCallback(async (parentRef: string | null) => {
     if (!profileId || !capabilities.browse) return;
@@ -343,7 +343,7 @@ export function useFileManagerBrowsing({
     const controller = new AbortController();
     loadMoreRequestRef.current = controller;
     const request = latestEntriesRequestRef.current;
-    const result = await listFileEntries(apiUrl, token, profileId, currentRef, nextCursor, controller.signal);
+    const result = await listFileEntries(profileId, currentRef, nextCursor, controller.signal);
     if (controller.signal.aborted || latestEntriesRequestRef.current !== request) {
       loadingMoreRef.current = false;
       return;
@@ -356,7 +356,7 @@ export function useFileManagerBrowsing({
     }
     loadingMoreRef.current = false;
     setLoadingMore(false);
-  }, [apiUrl, capabilities.browse, currentRef, loading, loadingMore, nextCursor, profileId, token, translateApiError]);
+  }, [capabilities.browse, currentRef, loading, loadingMore, nextCursor, profileId, translateApiError]);
 
   const selectProfile = useCallback((nextProfileId: string) => {
     if (nextProfileId === profileId) return;

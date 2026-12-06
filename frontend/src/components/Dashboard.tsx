@@ -32,7 +32,6 @@ interface DashboardProps {
   migrationId: string;
   apiUrl: string;
   onReset: () => void;
-  token: string;
 }
 
 interface ResourceStats {
@@ -105,7 +104,7 @@ const renderResourceSection = (title: string, stats: ResourceStats | undefined, 
   );
 };
 
-export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onReset, token }) => {
+export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onReset }) => {
   const { t } = useTranslation();
   const { formatBytes } = useFormat();
   const translateApiError = useApiError();
@@ -127,7 +126,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
   const handleDownloadReport = async (e?: React.MouseEvent) => {
     e?.preventDefault();
     try {
-      const response = await downloadMigrationReport({ apiUrl, token, migrationId });
+      const response = await downloadMigrationReport({ migrationId });
       const responseError = await apiResponseError(response);
       if (responseError) throw new Error(apiErrorMessage(responseError, translateApiError, t('dashboard.downloadFailed')));
       const blob = await response.blob();
@@ -153,7 +152,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
 
     setControlLoading(action);
     try {
-      const result = await controlMigration({ apiUrl, token, migrationId, action });
+      const result = await controlMigration({ migrationId, action });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailed')));
       // Status is reflected by the migration SSE stream.
     } catch (err) {
@@ -167,7 +166,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
   const commitBandwidthChange = async (value: number) => {
     setBandwidthLoading(true);
     try {
-      const result = await updateMigrationBandwidth({ apiUrl, token, migrationId, limitMbps: value });
+      const result = await updateMigrationBandwidth({ migrationId, limitMbps: value });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailed')));
     } catch (err) {
       logger.error('Failed to update migration bandwidth limit', err);
@@ -180,7 +179,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
   const commitThreadsChange = async (value: number) => {
     setThreadsLoading(true);
     try {
-      const result = await updateMigrationThreads({ apiUrl, token, migrationId, threads: value });
+      const result = await updateMigrationThreads({ migrationId, threads: value });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailed')));
     } catch (err) {
       logger.error('Failed to update migration thread count', err);
@@ -208,7 +207,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
       openOAuthPopup(provider, `migration-reauth-${migrationId}-${role}`, {
         onSuccess: async (msg) => {
           try {
-            const result = await reauthenticateMigration({ apiUrl, token, migrationId, role, accessToken: msg.token, refreshToken: msg.refreshToken, expiresIn: msg.expiresIn });
+            const result = await reauthenticateMigration({ migrationId, role, accessToken: msg.token, refreshToken: msg.refreshToken, expiresIn: msg.expiresIn });
             if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailedMsg', { action: 'reauth' })));
             setReauthRole('');
             setReconnectNonce((n) => n + 1);
@@ -222,7 +221,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
 
     setControlLoading('retry');
     try {
-      const result = await retryFailedMigration({ apiUrl, token, migrationId });
+      const result = await retryFailedMigration({ migrationId });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailed')));
       const resData = result.data;
       if (resData.success && resData.retried > 0) {
@@ -257,7 +256,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
       return '';
     };
 
-    getMigration<ProgressData>({ apiUrl, token, migrationId, signal: controller.signal })
+    getMigration<ProgressData>({ migrationId, signal: controller.signal })
       .then((result) => {
         if (isMounted && result.ok) {
           const initialData = result.data;
@@ -268,7 +267,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
       .catch((err) => logger.error('Initial migration fetch error', err));
 
     void connectSseLoop({
-      url: migrationStreamUrl({ apiUrl, token, migrationId }),
+      url: migrationStreamUrl({ migrationId }),
       signal: controller.signal,
       fetchImpl: apiFetch,
       handlers: {
@@ -321,7 +320,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
     };
   // prevStatusRef is stable, so it is intentionally omitted.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [migrationId, apiUrl, token, reconnectNonce, resetMetrics, updateMetrics]);
+  }, [migrationId, reconnectNonce, resetMetrics, updateMetrics]);
 
   if (serverUnreachable) {
     return (
@@ -594,8 +593,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
         </div>
 
         <ErrorOverview
-          endpoint={migrationErrorsUrl({ apiUrl, token, migrationId })}
-          token={token}
+          endpoint={migrationErrorsUrl({ migrationId })}
           refreshKey={`${data.failed_files}-${data.status}`}
           onDownloadReport={data.failed_files > 0 ? handleDownloadReport : undefined}
         />

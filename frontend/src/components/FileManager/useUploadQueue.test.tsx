@@ -35,7 +35,7 @@ describe('useUploadQueue', () => {
   const onCompleted = vi.fn();
 
   function Probe() {
-    queue = useUploadQueue({ apiUrl: 'https://api.example.test', token: 'jwt', onCompleted });
+    queue = useUploadQueue({ onCompleted });
     return null;
   }
 
@@ -73,7 +73,7 @@ describe('useUploadQueue', () => {
     await flush();
 
     expect(uploadFile).toHaveBeenCalledWith(
-      'https://api.example.test', 'jwt', 'profile-1', file, 'root', 'RENAME', expect.any(Function), expect.any(AbortSignal),
+      'profile-1', file, 'root', 'RENAME', expect.any(Function), expect.any(AbortSignal),
     );
     expect(queue.tasks[0].status).toBe('uploaded');
     expect(onCompleted).toHaveBeenCalledWith('profile-1');
@@ -151,7 +151,7 @@ describe('useUploadQueue', () => {
 
   it('cancels a running upload by aborting it and keeps it retryable', async () => {
     let signal: AbortSignal | undefined;
-    vi.mocked(uploadFile).mockImplementation((_u, _t, _p, _f, _r, _s, _o, abortSignal) => {
+    vi.mocked(uploadFile).mockImplementation((_p, _f, _r, _s, _o, abortSignal) => {
       signal = abortSignal;
       return new Promise((resolve) => abortSignal?.addEventListener('abort', () => resolve(failed('ABORTED'))));
     });
@@ -183,7 +183,7 @@ describe('useUploadQueue', () => {
 
   it('aborts running uploads on unmount', async () => {
     let signal: AbortSignal | undefined;
-    vi.mocked(uploadFile).mockImplementation((_u, _t, _p, _f, _r, _s, _o, abortSignal) => {
+    vi.mocked(uploadFile).mockImplementation((_p, _f, _r, _s, _o, abortSignal) => {
       signal = abortSignal;
       return new Promise(() => undefined);
     });

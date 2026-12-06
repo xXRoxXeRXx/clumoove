@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
 import type { ConnectionProfilePublic } from '../api/profiles';
+import { configureApiClient } from '../utils/apiClient';
 import { ConfirmationProvider } from '../contexts/ConfirmationContext';
 import { ConnectionManager, type ConnectionManagerProps } from './ConnectionManager';
 
@@ -143,6 +144,12 @@ describe('ConnectionManager workflows', () => {
 
     fetchMock = vi.spyOn(globalThis, 'fetch');
     installDefaultFetchMock();
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
 
     container = document.createElement('div');
     document.body.append(container);
@@ -163,7 +170,6 @@ describe('ConnectionManager workflows', () => {
         <ConfirmationProvider>
           <ConnectionManager
             apiUrl="https://api.example.test"
-            token="jwt-token"
             localStorageEnabled={false}
             oauthProviders={{}}
             {...props}

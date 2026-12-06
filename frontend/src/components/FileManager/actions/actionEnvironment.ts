@@ -56,7 +56,7 @@ export function useRequestSlot(profileId: string) {
 
 export function useActionEnvironment(options: ActionEnvironmentOptions): { environment: ActionEnvironment; error: string } {
   const { request, refreshListing, clearSelection, clearPreview } = options;
-  const { apiUrl, token, profileId } = request;
+  const { profileId } = request;
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const [error, setError] = useState('');
@@ -68,7 +68,7 @@ export function useActionEnvironment(options: ActionEnvironmentOptions): { envir
     };
   }, [profileId]);
 
-  const stableRequest = useMemo(() => ({ apiUrl, token, profileId }), [apiUrl, token, profileId]);
+  const stableRequest = useMemo(() => ({ profileId }), [profileId]);
   const requests = useMemo(() => createFileRequests(stableRequest), [stableRequest]);
 
   const translateMutationError = useCallback(

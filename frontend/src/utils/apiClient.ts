@@ -37,7 +37,11 @@ export function getConfiguredApiUrl(): string {
   return clientConfig?.apiUrl ?? '';
 }
 
-function resolveUrl(input: string): string {
+export function getConfiguredAccessToken(): string {
+  return clientConfig?.getAccessToken() ?? '';
+}
+
+export function resolveApiUrl(input: string): string {
   if (!clientConfig) return input;
   if (input.startsWith('http://') || input.startsWith('https://')) return input;
   const base = clientConfig.apiUrl.replace(/\/$/, '');
@@ -65,7 +69,7 @@ function isAuthEndpoint(url: string): boolean {
   }
 }
 
-async function refreshAccessToken(): Promise<string> {
+export async function refreshAccessToken(): Promise<string> {
   if (!clientConfig) throw new Error('api client not configured');
   if (!refreshPromise) {
     if (Date.now() < refreshFailureUntil) {
@@ -112,7 +116,7 @@ function buildHeaders(init: RequestInit | undefined, token: string | undefined):
  * single-flight cookie refresh and retries the request once with the new token.
  */
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  const url = resolveUrl(input);
+  const url = resolveApiUrl(input);
   const cfg = clientConfig;
 
   if (!cfg || !isOurApiUrl(url)) {
@@ -168,6 +172,7 @@ export type ApiJsonFailure<T> = {
   status: number;
   data?: T;
   errorCode?: string;
+  retryAfter?: string;
   networkError: boolean;
 };
 
@@ -197,8 +202,14 @@ export function apiErrorMessage<T>(
   return translateApiError(result.errorCode);
 }
 
-function unknownApiJsonFailure<T>(status: number): ApiJsonFailure<T> {
-  return { ok: false, status, errorCode: 'UNKNOWN', networkError: false };
+function unknownApiJsonFailure<T>(status: number, retryAfter?: string): ApiJsonFailure<T> {
+  return {
+    ok: false,
+    status,
+    errorCode: 'UNKNOWN',
+    ...(retryAfter !== undefined ? { retryAfter } : {}),
+    networkError: false,
+  };
 }
 
 function errorCodeFromData(data: unknown): string {
@@ -218,20 +229,30 @@ export async function apiResponseError<T = Record<string, unknown>>(
 ): Promise<ApiJsonFailure<T> | null> {
   if (response.ok) return null;
 
+  const retryAfterHeader = response.headers.get('Retry-After');
+  const retryAfter = retryAfterHeader !== null ? retryAfterHeader : undefined;
+
   const responseBody = await response.text().catch(() => null);
   if (responseBody === null || responseBody === '') {
-    return unknownApiJsonFailure<T>(response.status);
+    return unknownApiJsonFailure<T>(response.status, retryAfter);
   }
 
   let data: T;
   try {
     data = JSON.parse(responseBody) as T;
   } catch {
-    return unknownApiJsonFailure<T>(response.status);
+    return unknownApiJsonFailure<T>(response.status, retryAfter);
   }
 
   const errorCode = errorCodeFromData(data);
-  return { ok: false, status: response.status, data, errorCode, networkError: false };
+  return {
+    ok: false,
+    status: response.status,
+    data,
+    errorCode,
+    ...(retryAfter !== undefined ? { retryAfter } : {}),
+    networkError: false,
+  };
 }
 
 export async function apiJson<T = Record<string, unknown>>(

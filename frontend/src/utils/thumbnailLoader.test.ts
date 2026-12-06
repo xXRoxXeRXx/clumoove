@@ -28,8 +28,6 @@ describe('thumbnailLoader', () => {
     const callback = vi.fn();
     requestThumbnail(
       {
-        apiUrl: 'https://api.test',
-        token: 'token',
         profileId: 'p1',
         ref: 'ref-1',
         size: 'lg',
@@ -47,8 +45,6 @@ describe('thumbnailLoader', () => {
     const callback = vi.fn();
     requestThumbnail(
       {
-        apiUrl: 'https://api.test',
-        token: 'token',
         profileId: 'p1',
         ref: 'ref-1',
         size: 'sm',
@@ -70,8 +66,6 @@ describe('thumbnailLoader', () => {
     const callback = vi.fn();
     requestThumbnail(
       {
-        apiUrl: 'https://api.test',
-        token: 'token',
         profileId: 'p1',
         ref: 'ref-2',
         size: 'lg',
@@ -94,8 +88,6 @@ describe('thumbnailLoader', () => {
     const callback = vi.fn();
     requestThumbnail(
       {
-        apiUrl: 'https://api.test',
-        token: 'token',
         profileId: 'p1',
         ref: 'ref-unsupported',
         size: 'lg',
@@ -112,8 +104,6 @@ describe('thumbnailLoader', () => {
     const secondCallback = vi.fn();
     requestThumbnail(
       {
-        apiUrl: 'https://api.test',
-        token: 'token',
         profileId: 'p1',
         ref: 'ref-unsupported',
         size: 'sm',
@@ -132,8 +122,6 @@ describe('thumbnailLoader', () => {
     const callback = vi.fn();
     requestThumbnail(
       {
-        apiUrl: 'https://api.test',
-        token: 'token',
         profileId: 'p1',
         ref: 'ref-rate-limited',
         size: 'lg',
@@ -161,8 +149,6 @@ describe('thumbnailLoader', () => {
     for (let i = 0; i < 6; i++) {
       requestThumbnail(
         {
-          apiUrl: 'https://api.test',
-          token: 'token',
           profileId: 'p1',
           ref: `ref-blocker-${i}`,
           size: 'lg',
@@ -174,8 +160,6 @@ describe('thumbnailLoader', () => {
     const callback = vi.fn();
     const unsubscribe = requestThumbnail(
       {
-        apiUrl: 'https://api.test',
-        token: 'token',
         profileId: 'p1',
         ref: 'ref-queued-cancel',
         size: 'lg',

@@ -3,15 +3,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import type { CloudFile, MigrationConfig } from "../types";
-import { apiFetch } from "../utils/apiClient";
+import { configureApiClient } from "../utils/apiClient";
 import { FileBrowser } from "./FileBrowser";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock("../utils/apiClient", async () => {
-  const actual = await vi.importActual<typeof import("../utils/apiClient")>("../utils/apiClient");
-  return { ...actual, apiFetch: vi.fn() };
-});
+const apiFetch = vi.fn();
 
 const credentials: MigrationConfig = {
   source_url: "https://source.example.test",
@@ -50,12 +47,20 @@ describe("FileBrowser sync start retry", () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage("en");
+    vi.stubGlobal("fetch", apiFetch);
+    configureApiClient({
+      apiUrl: "https://api.example.test",
+      getAccessToken: () => "token",
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     vi.mocked(apiFetch).mockReset();
   });
 
   afterEach(() => {
     act(() => root?.unmount());
     container?.remove();
+    vi.unstubAllGlobals();
   });
 
   it("retries the first pass for an already-created sync without creating another job", async () => {
@@ -83,10 +88,8 @@ describe("FileBrowser sync start retry", () => {
         <FileBrowser
           initialFiles={initialFiles}
           credentials={credentials}
-          apiUrl="https://api.example.test"
           onBack={vi.fn()}
           onStartSuccess={onStartSuccess}
-          token="token"
         />,
       );
       await flush();
@@ -144,10 +147,8 @@ describe("FileBrowser sync start retry", () => {
         <FileBrowser
           initialFiles={initialFiles}
           credentials={credentials}
-          apiUrl="https://api.example.test"
           onBack={vi.fn()}
           onStartSuccess={onStartSuccess}
-          token="token"
         />,
       );
       await flush();
@@ -192,10 +193,8 @@ describe("FileBrowser sync start retry", () => {
         <FileBrowser
           initialFiles={initialFiles}
           credentials={credentials}
-          apiUrl="https://api.example.test"
           onBack={vi.fn()}
           onStartSuccess={vi.fn()}
-          token="token"
         />,
       );
       await flush();
@@ -218,12 +217,20 @@ describe("FileBrowser migration scheduling", () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage("en");
+    vi.stubGlobal("fetch", apiFetch);
+    configureApiClient({
+      apiUrl: "https://api.example.test",
+      getAccessToken: () => "token",
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     vi.mocked(apiFetch).mockReset();
   });
 
   afterEach(() => {
     act(() => root?.unmount());
     container?.remove();
+    vi.unstubAllGlobals();
   });
 
   it("does not start a migration when scheduling is enabled without a start time", async () => {
@@ -238,10 +245,8 @@ describe("FileBrowser migration scheduling", () => {
         <FileBrowser
           initialFiles={initialFiles}
           credentials={credentials}
-          apiUrl="https://api.example.test"
           onBack={vi.fn()}
           onStartSuccess={vi.fn()}
-          token="token"
         />,
       );
       await flush();
@@ -298,12 +303,20 @@ describe("FileBrowser hierarchical file selection", () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage("en");
+    vi.stubGlobal("fetch", apiFetch);
+    configureApiClient({
+      apiUrl: "https://api.example.test",
+      getAccessToken: () => "token",
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     vi.mocked(apiFetch).mockReset();
   });
 
   afterEach(() => {
     act(() => root?.unmount());
     container?.remove();
+    vi.unstubAllGlobals();
   });
 
   it("serializes selected siblings instead of a parent after excluding a child", async () => {
@@ -322,7 +335,7 @@ describe("FileBrowser hierarchical file selection", () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<FileBrowser initialFiles={initialFiles} credentials={credentials} apiUrl="https://api.example.test" onBack={vi.fn()} onStartSuccess={vi.fn()} token="token" />);
+      root.render(<FileBrowser initialFiles={initialFiles} credentials={credentials} onBack={vi.fn()} onStartSuccess={vi.fn()} />);
       await flush();
     });
     await act(async () => {
@@ -364,7 +377,7 @@ describe("FileBrowser hierarchical file selection", () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<FileBrowser initialFiles={initialFiles} credentials={credentials} apiUrl="https://api.example.test" onBack={vi.fn()} onStartSuccess={vi.fn()} token="token" />);
+      root.render(<FileBrowser initialFiles={initialFiles} credentials={credentials} onBack={vi.fn()} onStartSuccess={vi.fn()} />);
       await flush();
     });
     await act(async () => {

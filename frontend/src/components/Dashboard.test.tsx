@@ -56,7 +56,7 @@ describe('Dashboard migration controls', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<Dashboard migrationId="mig-1" apiUrl="https://api.example.test" token="token" onReset={vi.fn()} />);
+      root.render(<Dashboard migrationId="mig-1" apiUrl="https://api.example.test" onReset={vi.fn()} />);
       await Promise.resolve();
     });
   }
@@ -85,7 +85,7 @@ describe('Dashboard migration controls', () => {
   it('follows the actions of the next stream frame', async () => {
     await renderDashboard(migrationPayload('RUNNING', ['pause', 'cancel']));
     await act(async () => {
-      streams.get('https://api.example.test/api/migration/mig-1/stream')?.onEvent('migration', JSON.stringify(migrationPayload('PAUSED', ['resume', 'cancel'])));
+      streams.get('/api/migration/mig-1/stream')?.onEvent('migration', JSON.stringify(migrationPayload('PAUSED', ['resume', 'cancel'])));
     });
     expect(control(i18n.t('dashboard.resume'))?.disabled).toBe(false);
     expect(control(i18n.t('dashboard.pause'))).toBeUndefined();

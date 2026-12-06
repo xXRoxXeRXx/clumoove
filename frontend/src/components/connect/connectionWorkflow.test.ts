@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiFetch } from '../../utils/apiClient';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureApiClient } from '../../utils/apiClient';
 import {
   createConnectionDraft,
   createConnectionWorkflow,
@@ -7,11 +7,6 @@ import {
   validateConnection,
   type ConnectionDraft,
 } from './connectionWorkflow';
-
-vi.mock('../../utils/apiClient', async () => {
-  const actual = await vi.importActual<typeof import('../../utils/apiClient')>('../../utils/apiClient');
-  return { ...actual, apiFetch: vi.fn() };
-});
 
 const VALID_SFTP_KEY = 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU';
 
@@ -100,20 +95,32 @@ describe('validateConnection', () => {
 });
 
 describe('connection workflow', () => {
-  const workflow = createConnectionWorkflow({ apiUrl: 'https://api.example.test', token: 'jwt' });
+  const workflow = createConnectionWorkflow();
   const nextcloud = (patch: Partial<ConnectionDraft> = {}) =>
     draft({ provider: 'nextcloud', url: 'https://nc.example.com', username: 'alice', password: 'pw', ...patch });
+  let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    vi.mocked(apiFetch).mockReset();
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   function respond(body: unknown, init?: ResponseInit) {
-    vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify(body), init));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), init));
   }
   function lastCall() {
-    const [url, init] = vi.mocked(apiFetch).mock.calls.at(-1)!;
-    return { url: String(url), init: init!, body: JSON.parse(String(init?.body ?? 'null')) };
+    const [url, init] = fetchMock.mock.calls.at(-1)! as [string, RequestInit];
+    return { url: String(url), init, body: JSON.parse(String(init?.body ?? 'null')) };
   }
 
   describe('testSource', () => {
@@ -133,7 +140,7 @@ describe('connection workflow', () => {
     it('does not call the API when validation fails', async () => {
       const result = await workflow.testSource(nextcloud({ password: '' }));
       expect(result).toEqual({ ok: false, failure: { kind: 'validation', messageKey: 'connect.errors.missingFields' } });
-      expect(apiFetch).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('surfaces the machine-readable error code from a failed probe', async () => {
@@ -142,7 +149,7 @@ describe('connection workflow', () => {
     });
 
     it('reports network failures without leaking the raw error', async () => {
-      vi.mocked(apiFetch).mockRejectedValueOnce(new Error('boom'));
+      fetchMock.mockRejectedValueOnce(new Error('boom'));
       expect(await workflow.testSource(nextcloud())).toEqual({ ok: false, failure: { kind: 'network' } });
     });
   });
@@ -183,7 +190,7 @@ describe('connection workflow', () => {
     it('validates both sides before any request', async () => {
       const result = await workflow.connect(nextcloud(), nextcloud({ password: '' }));
       expect(result).toEqual({ ok: false, failure: { kind: 'validation', messageKey: 'connect.errors.missingFields' } });
-      expect(apiFetch).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
     });
 
     describe('first reported validation error', () => {
@@ -228,7 +235,7 @@ describe('connection workflow', () => {
     });
 
     it('reports network failures as a typed failure', async () => {
-      vi.mocked(apiFetch).mockRejectedValueOnce(new Error('boom'));
+      fetchMock.mockRejectedValueOnce(new Error('boom'));
       expect(await workflow.connect(nextcloud(), nextcloud())).toEqual({ ok: false, failure: { kind: 'network' } });
     });
   });
@@ -254,10 +261,10 @@ describe('connection workflow', () => {
 
     it('refuses a blank name and reports failed saves without throwing', async () => {
       expect(await workflow.saveProfile(nextcloud(), '   ')).toBe(false);
-      expect(apiFetch).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
       respond({}, { status: 500 });
       expect(await workflow.saveProfile(nextcloud(), 'x')).toBe(false);
-      vi.mocked(apiFetch).mockRejectedValueOnce(new Error('down'));
+      fetchMock.mockRejectedValueOnce(new Error('down'));
       expect(await workflow.saveProfile(nextcloud(), 'x')).toBe(false);
     });
 
@@ -271,7 +278,7 @@ describe('connection workflow', () => {
     it('returns saved profiles and degrades to an empty list on failure', async () => {
       respond({ profiles: [{ id: '1', name: 'A', provider: 'nextcloud' }] });
       expect(await workflow.listProfiles()).toEqual([{ id: '1', name: 'A', provider: 'nextcloud' }]);
-      vi.mocked(apiFetch).mockRejectedValueOnce(new Error('down'));
+      fetchMock.mockRejectedValueOnce(new Error('down'));
       expect(await workflow.listProfiles()).toEqual([]);
     });
   });

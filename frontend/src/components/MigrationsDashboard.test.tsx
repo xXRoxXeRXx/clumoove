@@ -316,7 +316,7 @@ describe('MigrationsDashboard tabs', () => {
     });
 
     await act(async () => {
-      streams.get('https://api.example.test/api/migration/stream')?.onEvent('migrations', JSON.stringify([createMigration('https://live-migration.example.test')]));
+      streams.get('/api/migration/stream')?.onEvent('migrations', JSON.stringify([createMigration('https://live-migration.example.test')]));
       migrationSnapshot.resolve(jsonResponse([createMigration('https://stale-migration.example.test')]));
       syncSnapshot.resolve(jsonResponse([]));
       await Promise.resolve();
@@ -354,7 +354,7 @@ describe('MigrationsDashboard tabs', () => {
     });
 
     await act(async () => {
-      streams.get('https://api.example.test/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([createSyncJob('https://live-sync.example.test')]));
+      streams.get('/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([createSyncJob('https://live-sync.example.test')]));
       migrationSnapshot.resolve(jsonResponse([]));
       syncSnapshot.resolve(jsonResponse([createSyncJob('https://stale-sync.example.test')]));
       await Promise.resolve();
@@ -516,7 +516,7 @@ describe('MigrationsDashboard tabs', () => {
         await Promise.resolve();
       });
       expect(vi.mocked(apiJson)).toHaveBeenCalledWith(
-        'https://api.example.test/api/migration/https%3A%2F%2Frunning.example.test/pause',
+        '/api/migration/https%3A%2F%2Frunning.example.test/pause',
         expect.objectContaining({ method: 'POST' }),
       );
       expect(control(i18n.t('dashboard.resume'))?.disabled ?? control(i18n.t('dashboard.pause'))?.disabled).toBe(true);

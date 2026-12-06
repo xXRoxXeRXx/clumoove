@@ -165,23 +165,6 @@ function App() {
     dismissConfirm();
   }, [step, dismissConfirm]);
 
-  useEffect(() => {
-    void getPublicSettings({ apiUrl: API_URL })
-      .then((result) => {
-        if (!result.ok || !result.data) {
-          logger.debug('Settings fetch failed', result);
-          return;
-        }
-        if (result.data.local_storage_enabled === true) {
-          setLocalStorageEnabled(true);
-        }
-        if (result.data.oauth_providers && typeof result.data.oauth_providers === 'object') {
-          setOauthProviders(result.data.oauth_providers);
-        }
-      });
-  }, []);
-  const userMenuRef = useRef<HTMLDivElement>(null);
-
   const {
     token,
     user,
@@ -197,6 +180,23 @@ function App() {
     replaceNav,
     onLogout: clearCreationState,
   });
+
+  useEffect(() => {
+    void getPublicSettings()
+      .then((result) => {
+        if (!result.ok || !result.data) {
+          logger.debug('Settings fetch failed', result);
+          return;
+        }
+        if (result.data.local_storage_enabled === true) {
+          setLocalStorageEnabled(true);
+        }
+        if (result.data.oauth_providers && typeof result.data.oauth_providers === 'object') {
+          setOauthProviders(result.data.oauth_providers);
+        }
+      });
+  }, []);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
   // Once signed in, fetch the likely next screens while the browser is idle.
   const signedIn = Boolean(token && user);
@@ -287,7 +287,7 @@ function App() {
     const controller = new AbortController();
     resolveAbortControllerRef.current = controller;
     const reqId = ++resolveRequestIdRef.current;
-    const result = await resolveFilePath(API_URL, token, nextProfileId, path, controller.signal);
+    const result = await resolveFilePath(nextProfileId, path, controller.signal);
     if (resolveRequestIdRef.current !== reqId || controller.signal.aborted) {
       return;
     }
@@ -300,7 +300,7 @@ function App() {
       setFileStart(null);
     }
     navigate('files', nextProfileId);
-  }, [navigate, token]);
+  }, [navigate]);
 
   const openFileManagerRoot = useCallback((nextProfileId = '') => {
     resolveAbortControllerRef.current?.abort();
@@ -462,12 +462,11 @@ function App() {
             )}
           >
           {step === 'login' && (
-            <AuthForm apiUrl={API_URL} onAuthSuccess={handleAuthSuccess} />
+            <AuthForm onAuthSuccess={handleAuthSuccess} />
           )}
 
           {step === 'reset-password' && (
             <ResetPasswordForm
-              apiUrl={API_URL}
               token={resetToken}
               onSuccess={handleResetPasswordSuccess}
             />
@@ -475,7 +474,6 @@ function App() {
 
           {step === 'confirm-email' && (
             <ConfirmEmailChangeForm
-              apiUrl={API_URL}
               token={emailChangeToken}
               onSuccess={handleConfirmEmailChangeSuccess}
             />
@@ -504,8 +502,6 @@ function App() {
           {step === 'files' && (
             <>
               <FileManager
-                apiUrl={API_URL}
-                token={token}
                 profileId={profileId}
                 initialBreadcrumbs={fileStart?.profileId === profileId ? fileStart.breadcrumbs : undefined}
                 initialPathFallback={fileStart?.profileId === profileId && fileStart.fallback}
@@ -527,7 +523,6 @@ function App() {
                 syncId={syncId}
                 apiUrl={API_URL}
                 onBack={handleBack}
-                token={token}
               />
             </ErrorBoundary>
           )}
@@ -541,9 +536,7 @@ function App() {
             >
               <BackupDashboard
                 backupId={backupId}
-                apiUrl={API_URL}
                 onBack={handleBack}
-                token={token}
               />
             </ErrorBoundary>
           )}
@@ -552,7 +545,6 @@ function App() {
             <ConnectForm 
               onConnectSuccess={handleConnectSuccess} 
               apiUrl={API_URL} 
-              token={token}
               localStorageEnabled={localStorageEnabled}
               oauthProviders={oauthProviders}
               onBack={handleBack}
@@ -563,10 +555,8 @@ function App() {
             <FileBrowser
               initialFiles={initialFiles}
               credentials={credentials}
-              apiUrl={API_URL}
               onBack={handleBack}
               onStartSuccess={handleStartSuccess}
-              token={token}
             />
           )}
           
@@ -581,7 +571,6 @@ function App() {
                 migrationId={migrationId}
                 apiUrl={API_URL}
                 onReset={handleReset}
-                token={token}
               />
             </ErrorBoundary>
           )}
@@ -590,7 +579,6 @@ function App() {
             <SettingsPage
               key={`${user?.id}:${settingsTab || 'account'}`}
               apiUrl={API_URL}
-              token={token}
               user={user}
               onBack={handleBack}
               onUpdateUser={(updated) => setUser(updated)}
@@ -602,8 +590,6 @@ function App() {
 
           {step === 'admin' && user?.role === 'ADMIN' && (
             <AdminPanel
-              apiUrl={API_URL}
-              token={token}
               user={user}
               onBack={handleBack}
             />

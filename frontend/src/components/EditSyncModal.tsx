@@ -16,7 +16,8 @@ import type { CloudFile, SyncJob } from "../types";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useApiError } from "../utils/apiError";
 import { useFormat } from "../utils/format";
-import { browseSyncDirectory, createSyncDirectory, updateSyncBandwidthResponse, updateSyncSchedule, updateSyncScope } from '../api/sync';
+import { browseSyncDirectory, createSyncDirectory, updateSyncBandwidth, updateSyncSchedule, updateSyncScope } from '../api/sync';
+import { apiErrorMessage } from '../utils/apiClient';
 import { logger } from "../utils/logger";
 import { SelectedPathsViewer } from "./SelectedPathsViewer";
 import { SyncOptionsForm } from "./SyncOptionsForm";
@@ -24,8 +25,6 @@ import { Button } from "./Button";
 
 interface EditSyncModalProps {
   job: SyncJob;
-  apiUrl: string;
-  token: string;
   onClose: () => void;
   onSuccess: (updates: Partial<Pick<SyncJob, "selected_paths" | "target_dir" | "conflict_strategy" | "direction" | "delete_propagation" | "interval_minutes" | "bandwidth_limit_mbps">>, partial: boolean) => void;
 }
@@ -39,8 +38,6 @@ const sortEntries = (entries: CloudFile[]): CloudFile[] => {
 
 export const EditSyncModal: React.FC<EditSyncModalProps> = ({
   job,
-  apiUrl,
-  token,
   onClose,
   onSuccess,
 }) => {
@@ -117,12 +114,11 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
 
       setLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
       try {
-        const res = await browseSyncDirectory({ apiUrl, token, syncId: job.id, role: 'source', path: folderPath });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body?.error_code ? translateApiError(body.error_code) : t("fileBrowser.errors.loadDir"));
+        const result = await browseSyncDirectory({ syncId: job.id, role: 'source', path: folderPath });
+        if (result.ok === false) {
+          throw new Error(apiErrorMessage(result, translateApiError, t("fileBrowser.errors.loadDir")));
         }
-        const data = await res.json();
+        const data = result.data;
         if (!data.success) {
           throw new Error(data.error_code ? translateApiError(data.error_code) : t("fileBrowser.errors.loadDir"));
         }
@@ -135,7 +131,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
         setLoadingPaths((prev) => ({ ...prev, [folderPath]: false }));
       }
     },
-    [apiUrl, job.id, token, t, translateApiError]
+    [job.id, t, translateApiError]
   );
 
   // Fetch directory contents for target
@@ -144,12 +140,11 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
       setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
       setTargetError(null);
       try {
-        const res = await browseSyncDirectory({ apiUrl, token, syncId: job.id, role: 'target', path: folderPath });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body?.error_code ? translateApiError(body.error_code) : t("fileBrowser.errors.loadTarget"));
+        const result = await browseSyncDirectory({ syncId: job.id, role: 'target', path: folderPath });
+        if (result.ok === false) {
+          throw new Error(apiErrorMessage(result, translateApiError, t("fileBrowser.errors.loadTarget")));
         }
-        const data = await res.json();
+        const data = result.data;
         if (!data.success) {
           throw new Error(data.error_code ? translateApiError(data.error_code) : t("fileBrowser.errors.loadTarget"));
         }
@@ -164,7 +159,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
         setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: false }));
       }
     },
-    [apiUrl, job.id, token, t, translateApiError]
+    [job.id, t, translateApiError]
   );
 
   // Load root folder on mount
@@ -197,10 +192,12 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
     if (!newFolderName.trim() || creatingFolder) return;
     setCreatingFolder(true);
     try {
-      const res = await createSyncDirectory({ apiUrl, token, syncId: job.id, role: 'target', path: parentPath, name: newFolderName.trim() });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || !body.success) {
-        throw new Error(body?.error_code ? translateApiError(body.error_code) : t("fileBrowser.mkdirFailed"));
+      const result = await createSyncDirectory({ syncId: job.id, role: 'target', path: parentPath, name: newFolderName.trim() });
+      if (result.ok === false) {
+        throw new Error(apiErrorMessage(result, translateApiError, t("fileBrowser.mkdirFailed")));
+      }
+      if (!result.data?.success) {
+        throw new Error(result.data?.error_code ? translateApiError(result.data.error_code) : t("fileBrowser.mkdirFailed"));
       }
       setIsCreatingFolder(false);
       setNewFolderName("");
@@ -258,16 +255,15 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
     try {
       // Scope changes are committed independently by the API. Keep the parent in
       // sync if a later optional update fails so it never shows stale settings.
-      const scopeRes = await updateSyncScope({ apiUrl, token, syncId: job.id, scope: {
+      const scopeRes = await updateSyncScope({ syncId: job.id, scope: {
           selected_paths: pathsToMigrate,
           target_dir: targetDir,
           conflict_strategy: conflictStrategy,
           direction: direction,
           delete_propagation: deletePropagation,
         } });
-      if (!scopeRes.ok) {
-        const body = await scopeRes.json().catch(() => ({}));
-        throw new Error(body?.error_code ? translateApiError(body.error_code) : t("sync.createFailed"));
+      if (scopeRes.ok === false) {
+        throw new Error(apiErrorMessage(scopeRes, translateApiError, t("sync.createFailed")));
       }
       Object.assign(committedUpdates, {
         selected_paths: pathsToMigrate,
@@ -278,19 +274,17 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
       });
 
       if (intervalMinutes !== (job.interval_minutes ?? 15)) {
-        const schedRes = await updateSyncSchedule({ apiUrl, token, syncId: job.id, intervalMinutes });
-        if (!schedRes.ok) {
-          const body = await schedRes.json().catch(() => ({}));
-          throw new Error(body?.error_code ? translateApiError(body.error_code) : t("sync.createFailed"));
+        const schedRes = await updateSyncSchedule({ syncId: job.id, intervalMinutes });
+        if (schedRes.ok === false) {
+          throw new Error(apiErrorMessage(schedRes, translateApiError, t("sync.createFailed")));
         }
         committedUpdates.interval_minutes = intervalMinutes;
       }
 
       if (bandwidthLimit !== (job.bandwidth_limit_mbps ?? 0)) {
-        const bwRes = await updateSyncBandwidthResponse({ apiUrl, token, syncId: job.id, limitMbps: bandwidthLimit });
-        if (!bwRes.ok) {
-          const body = await bwRes.json().catch(() => ({}));
-          throw new Error(body?.error_code ? translateApiError(body.error_code) : t("sync.createFailed"));
+        const bwRes = await updateSyncBandwidth({ syncId: job.id, limitMbps: bandwidthLimit });
+        if (bwRes.ok === false) {
+          throw new Error(apiErrorMessage(bwRes, translateApiError, t("sync.createFailed")));
         }
         committedUpdates.bandwidth_limit_mbps = bandwidthLimit;
       }

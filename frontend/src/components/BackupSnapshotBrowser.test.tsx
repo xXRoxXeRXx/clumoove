@@ -94,8 +94,6 @@ describe('BackupSnapshotBrowser', () => {
     await act(async () => {
       root.render(
         <BackupSnapshotBrowser
-          apiUrl="http://localhost:8080"
-          token="test-token"
           jobID="job-1"
           onBack={vi.fn()}
         />
@@ -167,8 +165,6 @@ describe('BackupSnapshotBrowser', () => {
     await act(async () => {
       root.render(
         <BackupSnapshotBrowser
-          apiUrl="http://localhost:8080"
-          token="test-token"
           jobID="job-1"
           onBack={vi.fn()}
         />
@@ -260,8 +256,6 @@ describe('BackupSnapshotBrowser', () => {
     await act(async () => {
       root.render(
         <BackupSnapshotBrowser
-          apiUrl="http://localhost:8080"
-          token="test-token"
           jobID="job-1"
           onBack={vi.fn()}
         />
@@ -314,8 +308,6 @@ describe('BackupSnapshotBrowser', () => {
     await act(async () => {
       root.render(
         <BackupSnapshotBrowser
-          apiUrl="http://localhost:8080"
-          token="test-token"
           jobID="job-1"
           onBack={vi.fn()}
         />
@@ -332,7 +324,7 @@ describe('BackupSnapshotBrowser', () => {
       reportBtn?.click();
     });
 
-    expect(apiFetch).toHaveBeenCalledWith('http://localhost:8080/api/restore/runs/run-done/report', expect.anything());
+    expect(apiFetch).toHaveBeenCalledWith('/api/restore/runs/run-done/report');
   });
 
   it('includes box as a direct restore target and shows the refresh-token field when selected', async () => {
@@ -377,8 +369,6 @@ describe('BackupSnapshotBrowser', () => {
     await act(async () => {
       root.render(
         <BackupSnapshotBrowser
-          apiUrl="http://localhost:8080"
-          token="test-token"
           jobID="job-1"
           onBack={vi.fn()}
         />

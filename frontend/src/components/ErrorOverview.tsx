@@ -6,14 +6,13 @@ import { ExclamationTriangleIcon } from './icons';
 
 interface ErrorOverviewProps {
   endpoint: string;
-  token: string;
   refreshKey: number | string | null | undefined;
   onDownloadReport?: () => void;
 }
 
 const PAGE_SIZE = 20;
 
-export function ErrorOverview({ endpoint, token, refreshKey, onDownloadReport }: ErrorOverviewProps) {
+export function ErrorOverview({ endpoint, refreshKey, onDownloadReport }: ErrorOverviewProps) {
   const [items, setItems] = useState<ErrorListItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -26,7 +25,7 @@ export function ErrorOverview({ endpoint, token, refreshKey, onDownloadReport }:
   useEffect(() => {
     let cancelled = false;
     const requestGeneration = ++requestGenerationRef.current;
-    void listErrors({ endpoint, token, limit: PAGE_SIZE, offset: 0 })
+    void listErrors({ endpoint, limit: PAGE_SIZE, offset: 0 })
       .then((result) => {
         if (cancelled || requestGeneration !== requestGenerationRef.current) return;
         if (!result.ok) {
@@ -44,14 +43,14 @@ export function ErrorOverview({ endpoint, token, refreshKey, onDownloadReport }:
       cancelled = true;
       requestGenerationRef.current += 1;
     };
-  }, [endpoint, token, refreshKey]);
+  }, [endpoint, refreshKey]);
 
   const loadMore = async () => {
     const requestGeneration = requestGenerationRef.current;
     setLoadingMore(true);
     setLoadMoreError(false);
     try {
-      const result = await listErrors({ endpoint, token, limit: PAGE_SIZE, offset: items.length });
+      const result = await listErrors({ endpoint, limit: PAGE_SIZE, offset: items.length });
       if (requestGeneration !== requestGenerationRef.current) return;
       if (!result.ok) {
         setLoadMoreError(true);

@@ -12,16 +12,12 @@ import { Button } from './Button';
 
 interface EditBackupModalProps {
   job: BackupJob;
-  apiUrl: string;
-  token: string;
   onClose: () => void;
   onSuccess: (updatedJob: BackupJob) => void;
 }
 
 export const EditBackupModal: React.FC<EditBackupModalProps> = ({
   job,
-  apiUrl,
-  token,
   onClose,
   onSuccess,
 }) => {
@@ -48,8 +44,6 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
 
     try {
       const result = await updateBackup<BackupJob>({
-        apiUrl,
-        token,
         backupId: job.id,
         payload: {
           cron_expression: cronExpression,

@@ -41,8 +41,6 @@ import { safeAvatarUrl } from '../utils/avatar';
 import { MessageBanner, type MessageState } from './MessageBanner';
 import { Toggle } from './Toggle';
 
-export type ApiErrBody = { error_code?: string };
-
 const cardCls = 'ui-card p-6 space-y-5';
 const inputCls = 'ui-input w-full px-4 py-2.5 text-sm font-sans';
 const primaryBtnCls = 'ui-button-primary py-2.5 text-xs font-bold font-mono disabled:opacity-50 disabled:cursor-not-allowed';
@@ -61,7 +59,6 @@ export type SettingsTab = 'account' | 'connections' | 'appearance' | 'notificati
 
 interface SettingsPageProps {
   apiUrl: string;
-  token: string;
   user: SettingsUser | null;
   onBack: () => void;
   onUpdateUser: (updatedUser: Partial<SettingsUser>) => void;
@@ -72,7 +69,6 @@ interface SettingsPageProps {
 
 export function SettingsPage({
   apiUrl,
-  token,
   user,
   onBack,
   onUpdateUser,
@@ -146,7 +142,7 @@ export function SettingsPage({
   // Fetch 2FA status on mount
   useEffect(() => {
     let cancelled = false;
-    void getTwoFactorStatus({ apiUrl, token })
+    void getTwoFactorStatus()
       .then((result) => {
         if (!cancelled) setTotpEnabled(result.ok ? Boolean(result.data.totp_enabled) : false);
       })
@@ -154,13 +150,13 @@ export function SettingsPage({
         if (!cancelled) setTotpStatusLoading(false);
       });
     return () => { cancelled = true; };
-  }, [apiUrl, token]);
+  }, []);
 
   const handle2FASetup = async () => {
     setTotpMessage(null);
     setSetupLoading(true);
     try {
-      const data = requireResult(await setupTwoFactor({ apiUrl, token }));
+      const data = requireResult(await setupTwoFactor());
       setSetupData(data);
       setBackupCodes([]);
     } catch (err) {
@@ -180,7 +176,7 @@ export function SettingsPage({
     }
     setEnableLoading(true);
     try {
-      const data = requireResult(await enableTwoFactor({ apiUrl, token, code }));
+      const data = requireResult(await enableTwoFactor({ code }));
       setTotpEnabled(true);
       setSetupData(null);
       setEnableCode('');
@@ -201,7 +197,7 @@ export function SettingsPage({
     }
     setDisableLoading(true);
     try {
-      requireResult(await disableTwoFactor({ apiUrl, token, code: disableCode.trim() }));
+      requireResult(await disableTwoFactor({ code: disableCode.trim() }));
       setTotpEnabled(false);
       setDisableCode('');
       setSetupData(null);
@@ -217,12 +213,12 @@ export function SettingsPage({
   // Fetch whether the system mail service allows email changes
   useEffect(() => {
     let cancelled = false;
-    void getEmailChangeAvailability({ apiUrl })
+    void getEmailChangeAvailability()
       .then((result) => {
         if (!cancelled) setEmailChangeAvailable(result.ok ? Boolean(result.data.available) : false);
       });
     return () => { cancelled = true; };
-  }, [apiUrl]);
+  }, []);
 
   const [smtpLoading, setSmtpLoading] = useState<boolean>(false);
   const [smtpMessage, setSmtpMessage] = useState<MessageState>(null);
@@ -239,7 +235,7 @@ export function SettingsPage({
 
   useEffect(() => {
     let cancelled = false;
-    getNotificationSettings<{ email_available?: boolean; channels?: Array<{ type: string; enabled: boolean; config?: Record<string, string> }> }>({ apiUrl, token })
+    getNotificationSettings<{ email_available?: boolean; channels?: Array<{ type: string; enabled: boolean; config?: Record<string, string> }> }>()
       .then((result) => {
         if (result.ok === false) throw result;
         const data = result.data;
@@ -257,12 +253,12 @@ export function SettingsPage({
       })
       .catch(() => { if (!cancelled) setEmailAvailable(false); });
     return () => { cancelled = true; };
-  }, [apiUrl, token]);
+  }, []);
 
   const handleEmailNotificationToggle = async (enabled: boolean) => {
     setSmtpLoading(true);
     try {
-      const result = await updateNotificationSetting({ apiUrl, token, type: 'email', enabled });
+      const result = await updateNotificationSetting({ type: 'email', enabled });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('common.error')));
       setSmtpNotify(enabled);
     } catch (err) { setSmtpMessage({ text: (err as Error).message, type: 'error' }); } finally { setSmtpLoading(false); }
@@ -273,7 +269,7 @@ export function SettingsPage({
     setPushMessage(null);
     setPushLoading(type);
     try {
-      const request = { apiUrl, token, type, enabled: pushEnabled[type], config: pushConfigs[type] };
+      const request = { type, enabled: pushEnabled[type], config: pushConfigs[type] };
       const result = test ? await testNotificationSetting(request) : await updateNotificationSetting(request);
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('common.error')));
       setPushMessage({ text: test ? t('settings.notificationTestSent') : t('settings.notificationSaved'), type: 'success' });
@@ -302,7 +298,7 @@ export function SettingsPage({
     setProfileLoading(true);
 
     try {
-      const data = requireResult(await updateCurrentUserProfile({ apiUrl, token, displayName: displayName.trim() }));
+      const data = requireResult(await updateCurrentUserProfile({ displayName: displayName.trim() }));
 
       onUpdateUser({ ...user, display_name: data.display_name });
       setProfileMessage({ text: t('settings.messages.profileUpdated'), type: 'success' });
@@ -339,7 +335,7 @@ export function SettingsPage({
     }
 
     try {
-      const data = requireResult(await uploadAvatar({ apiUrl, token, avatar: croppedDataUrl }));
+      const data = requireResult(await uploadAvatar({ avatar: croppedDataUrl }));
 
       onUpdateUser({ ...user, avatar: data.avatar });
       setAvatarMessage({ text: t('settings.messages.avatarUploaded'), type: 'success' });
@@ -357,7 +353,7 @@ export function SettingsPage({
     setAvatarLoading(true);
 
     try {
-      requireResult(await deleteAvatar({ apiUrl, token }));
+      requireResult(await deleteAvatar());
 
       // Remove avatar from state
       const updatedUser = { ...user };
@@ -389,8 +385,6 @@ export function SettingsPage({
 
     try {
       requireResult(await changePassword({
-        apiUrl,
-        token,
         currentPassword,
         newPassword,
         confirmPassword,
@@ -544,7 +538,7 @@ export function SettingsPage({
                   }
                   setEmailChangeLoading(true);
                   try {
-                    const result = await requestEmailChange({ apiUrl, token, newEmail: trimmed });
+                    const result = await requestEmailChange({ newEmail: trimmed });
                     if (result.ok === false) {
                       setEmailChangeMessage({
                         text: apiErrorMessage(result, translateApiError, t('settings.messages.emailConnectionError')),
@@ -1051,7 +1045,7 @@ export function SettingsPage({
       {/* Connections Tab */}
       {tab === 'connections' && (
         <div className="grid md:grid-cols-2 gap-6">
-          <ConnectionManager apiUrl={apiUrl} token={token} localStorageEnabled={localStorageEnabled} oauthProviders={oauthProviders} />
+          <ConnectionManager apiUrl={apiUrl} localStorageEnabled={localStorageEnabled} oauthProviders={oauthProviders} />
         </div>
       )}
 

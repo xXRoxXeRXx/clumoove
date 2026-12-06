@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { createDownloadTicket, getFileThumbnailResult, type FileEntry } from '../../api/files';
+import { configureApiClient } from '../../utils/apiClient';
 import {
   useFilePreview,
   type FilePreviewState,
@@ -100,8 +101,6 @@ describe('useFilePreview', () => {
 
   async function renderPreview(entry: FileEntry, overrides?: Partial<UseFilePreviewOptions>) {
     const props: UseFilePreviewOptions = {
-      apiUrl: 'https://api.example.test',
-      token: 'jwt-token',
       profileId: 'profile-1',
       entry,
       supportsThumbnails: false,
@@ -116,6 +115,12 @@ describe('useFilePreview', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en');
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     mockXlsxWorkers.length = 0;
     mockDocxWorkers.length = 0;
     vi.mocked(createDownloadTicket).mockReset().mockResolvedValue({
@@ -262,8 +267,6 @@ describe('useFilePreview', () => {
     await act(async () => {
       root.render(
         <Probe
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           entry={makeEntry('slow.txt', 'text/plain', 50, 'ref-slow')}
         />,

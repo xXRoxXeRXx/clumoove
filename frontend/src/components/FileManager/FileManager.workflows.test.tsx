@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
+import { configureApiClient } from '../../utils/apiClient';
 import { FileManager } from './FileManager';
 import {
   batchDeleteFileEntries,
@@ -217,8 +218,6 @@ describe('FileManager screen workflows', () => {
     await act(async () => {
       root.render(
         <FileManager
-          apiUrl="https://api.example.test"
-          token="jwt-token"
           profileId="profile-1"
           onProfileChange={onProfileChange}
           onBack={onBack}
@@ -292,6 +291,12 @@ describe('FileManager screen workflows', () => {
     localStorage.clear();
     clearThumbnailCaches();
     await i18n.changeLanguage('en');
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
 
     onProfileChange.mockReset();
     onBack.mockReset();
@@ -842,8 +847,6 @@ describe('FileManager screen workflows', () => {
       await flushAsync(2);
 
       expect(vi.mocked(createArchiveTicket)).toHaveBeenCalledWith(
-        'https://api.example.test',
-        'jwt-token',
         'profile-1',
         ['ref-dir-docs', 'ref-file-notes']
       );
@@ -1195,8 +1198,6 @@ describe('FileManager screen workflows', () => {
       await flushAsync(2);
 
       expect(vi.mocked(startCrossProfileFileTransfer)).toHaveBeenLastCalledWith(
-        'https://api.example.test',
-        'jwt-token',
         'profile-1',
         ['ref-file-notes', 'ref-file-archive'],
         'profile-2',
@@ -1256,8 +1257,6 @@ describe('FileManager screen workflows', () => {
       });
 
       expect(vi.mocked(cancelCrossProfileFileTransfer)).toHaveBeenCalledWith(
-        'https://api.example.test',
-        'jwt-token',
         'bg-transfer-1'
       );
     });
@@ -1371,8 +1370,6 @@ describe('FileManager screen workflows', () => {
       await flushAsync(2);
 
       expect(vi.mocked(renameFileEntry)).toHaveBeenLastCalledWith(
-        'https://api.example.test',
-        'jwt-token',
         'profile-1',
         'ref-file-notes',
         'existing.txt',
@@ -1415,8 +1412,6 @@ describe('FileManager screen workflows', () => {
       await flushAsync(2);
 
       expect(vi.mocked(deleteFileEntry)).toHaveBeenCalledWith(
-        'https://api.example.test',
-        'jwt-token',
         'profile-1',
         'ref-dir-docs',
         true,
@@ -1464,8 +1459,6 @@ describe('FileManager screen workflows', () => {
       await flushAsync(2);
 
       expect(vi.mocked(batchDeleteFileEntries)).toHaveBeenCalledWith(
-        'https://api.example.test',
-        'jwt-token',
         'profile-1',
         [
           { ref: 'ref-dir-docs', recursive: true },

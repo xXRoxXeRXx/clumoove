@@ -96,11 +96,11 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
     });
 
     await act(async () => {
-      streams.get('https://api.example.test/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([createSyncJob('https://live-detail.example.test')]));
+      streams.get('/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([createSyncJob('https://live-detail.example.test')]));
       snapshot.resolve(jsonResult(createSyncJob('https://stale-detail.example.test')));
       await Promise.resolve();
     });
@@ -123,11 +123,11 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
     });
 
     await act(async () => {
-      streams.get('https://api.example.test/api/sync/stream')?.onEvent('sync_jobs', '[]');
+      streams.get('/api/sync/stream')?.onEvent('sync_jobs', '[]');
       snapshot.resolve(jsonResult(createSyncJob('https://stale-detail.example.test')));
       await Promise.resolve();
     });
@@ -148,12 +148,12 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
       await Promise.resolve();
     });
 
     await act(async () => {
-      streams.get('https://api.example.test/api/sync/stream')?.onEvent('error', '');
+      streams.get('/api/sync/stream')?.onEvent('error', '');
     });
     expect(container.textContent).toContain(i18n.t('sync.loadFailed'));
   });
@@ -169,7 +169,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
       await Promise.resolve();
     });
 
@@ -184,7 +184,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={onBack} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={onBack} />);
       await Promise.resolve();
     });
 
@@ -201,7 +201,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
       await Promise.resolve();
     });
 
@@ -217,7 +217,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     });
 
     expect(apiJson).toHaveBeenCalledWith(
-      'https://api.example.test/api/sync/sync-1/bandwidth',
+      '/api/sync/sync-1/bandwidth',
       expect.objectContaining({ method: 'PUT', body: JSON.stringify({ limit_mbps: 8 }) }),
     );
   });
@@ -237,7 +237,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
       await Promise.resolve();
     });
 
@@ -267,7 +267,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     });
 
     expect(apiJson).toHaveBeenCalledWith(
-      'https://api.example.test/api/sync/sync-1/reauth',
+      '/api/sync/sync-1/reauth',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({
@@ -295,7 +295,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
       await Promise.resolve();
     });
 
@@ -326,7 +326,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+      root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -349,7 +349,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
       document.body.append(container);
       root = createRoot(container);
       await act(async () => {
-        root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" token="token" onBack={vi.fn()} />);
+        root.render(<SyncDashboard syncId="sync-1" apiUrl="https://api.example.test" onBack={vi.fn()} />);
         await Promise.resolve();
       });
     }
@@ -403,7 +403,7 @@ describe('SyncDashboard initial snapshot ordering', () => {
       expect(controlLabels()).toEqual([i18n.t('sync.pause')]);
 
       await act(async () => {
-        streams.get('https://api.example.test/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([
+        streams.get('/api/sync/stream')?.onEvent('sync_jobs', JSON.stringify([
           { ...createSyncJob('https://source.example.test'), status: 'PAUSED', allowed_actions: ['resume'] },
         ]));
       });

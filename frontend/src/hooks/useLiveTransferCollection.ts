@@ -7,7 +7,7 @@ import { connectSseLoop } from '../utils/sse';
 export interface LiveTransferAdapter<T> {
   /** Keep adapters module-level or memoized so stream effects do not reconnect on every render. */
   snapshotPath: string;
-  streamUrl: (apiUrl: string) => string;
+  streamUrl: () => string;
   eventName: string;
   snapshotFailureKey: string;
   unknownSnapshotFailureKey?: string;
@@ -39,7 +39,7 @@ export function useLiveTransferCollection<T>({ apiUrl, token, adapter }: UseLive
   const { snapshotPath, eventName, snapshotFailureKey, streamFailureKey, decodeFrame } = adapter;
   const unknownSnapshotFailureKey = adapter.unknownSnapshotFailureKey ?? snapshotFailureKey;
   const includeNamedStreamErrors = adapter.includeNamedStreamErrors ?? false;
-  const streamUrl = adapter.streamUrl(apiUrl);
+  const streamUrl = adapter.streamUrl();
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const [items, setItems] = useState<T[]>([]);

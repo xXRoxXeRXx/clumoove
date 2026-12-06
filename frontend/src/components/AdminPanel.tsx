@@ -19,7 +19,8 @@ import {
   UsersIcon,
 } from './icons';
 import { useApiError } from '../utils/apiError';
-import { adminApi, type AdminUser, type AdminStats, type AuditEntry, type ApiResult, type InstanceOAuthSettings, type InstanceOAuthUpdate } from '../utils/adminApi';
+import { adminApi, type AdminUser, type AdminStats, type AuditEntry, type InstanceOAuthSettings, type InstanceOAuthUpdate } from '../api/admin';
+import type { ApiJsonResult } from '../utils/apiClient';
 import { useFormat } from '../utils/format';
 import { useConfirm } from '../contexts/useConfirm';
 import { MessageBanner } from './MessageBanner';
@@ -33,8 +34,6 @@ import { LoadingIndicator } from './LoadingIndicator';
 type Tab = 'users' | 'migrations' | 'stats' | 'audit' | 'system';
 
 interface AdminPanelProps {
-  apiUrl: string;
-  token: string;
   user: { id?: string; role?: string } | null;
   onBack: () => void;
 }
@@ -62,7 +61,7 @@ const selectCls = 'ui-input px-3 py-2 text-sm font-sans';
 const primaryBtnCls = 'ui-button-primary px-3 py-2 text-sm font-medium';
 const secondaryBtnCls = 'ui-button-secondary px-3 py-2 text-sm';
 
-export function AdminPanel({ apiUrl, token, user, onBack }: AdminPanelProps) {
+export function AdminPanel({ user, onBack }: AdminPanelProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const { formatBytes, formatDateTime } = useFormat();
@@ -70,7 +69,7 @@ export function AdminPanel({ apiUrl, token, user, onBack }: AdminPanelProps) {
   const [tab, setTab] = useState<Tab>('users');
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  const showError = useCallback((errorCode: string) => {
+  const showError = useCallback((errorCode?: string) => {
     setMessage({ text: translateApiError(errorCode), type: 'error' });
   }, [translateApiError]);
 
@@ -142,12 +141,12 @@ export function AdminPanel({ apiUrl, token, user, onBack }: AdminPanelProps) {
 
       <div id={`admin-panel-${tab}`} role="tabpanel" aria-labelledby={`admin-tab-${tab}`} className="min-h-[60vh]">
         {tab === 'users' && (
-          <UsersTab apiUrl={apiUrl} token={token} currentUserID={user?.id} onMessage={setMessage} onError={showError} />
+          <UsersTab currentUserID={user?.id} onMessage={setMessage} onError={showError} />
         )}
-        {tab === 'migrations' && <MigrationsTab apiUrl={apiUrl} token={token} formatBytes={formatBytes} formatDateTime={formatDateTime} />}
-        {tab === 'stats' && <StatsTab apiUrl={apiUrl} token={token} />}
-        {tab === 'audit' && <AuditTab apiUrl={apiUrl} token={token} formatDateTime={formatDateTime} />}
-        {tab === 'system' && <SystemTab apiUrl={apiUrl} token={token} onMessage={setMessage} />}
+        {tab === 'migrations' && <MigrationsTab formatBytes={formatBytes} formatDateTime={formatDateTime} />}
+        {tab === 'stats' && <StatsTab />}
+        {tab === 'audit' && <AuditTab formatDateTime={formatDateTime} />}
+        {tab === 'system' && <SystemTab onMessage={setMessage} />}
       </div>
     </div>
   );
@@ -157,10 +156,10 @@ export function AdminPanel({ apiUrl, token, user, onBack }: AdminPanelProps) {
 // Users tab
 // ---------------------------------------------------------------------------
 
-function UsersTab({ apiUrl, token, currentUserID, onMessage, onError }: {
-  apiUrl: string; token: string; currentUserID?: string;
+function UsersTab({ currentUserID, onMessage, onError }: {
+  currentUserID?: string;
   onMessage: (m: { text: string; type: 'success' | 'error' } | null) => void;
-  onError: (errorCode: string) => void;
+  onError: (errorCode?: string) => void;
 }) {
   const { t } = useTranslation();
   const confirm = useConfirm();
@@ -198,18 +197,18 @@ function UsersTab({ apiUrl, token, currentUserID, onMessage, onError }: {
   const load = useCallback(async (requestGeneration: number) => {
     if (!isMountedRef.current) return;
     setLoading(true);
-    const res = await adminApi.listUsers(apiUrl, token, {
+    const res = await adminApi.listUsers({
       page, limit: LIMIT, role: roleFilter || undefined, active: activeFilter || undefined, q: q || undefined,
     });
     if (!isMountedRef.current || requestGeneration !== loadGenerationRef.current) return;
     setLoading(false);
-    if (res.ok) {
+    if (res.ok === false) {
+      onError(res.errorCode);
+    } else {
       setUsers(res.data?.users ?? []);
       setTotal(res.data?.total ?? 0);
-    } else {
-      onError(res.errorCode);
     }
-  }, [activeFilter, apiUrl, onError, page, q, roleFilter, token]);
+  }, [activeFilter, onError, page, q, roleFilter]);
 
   useEffect(() => {
     const requestGeneration = ++loadGenerationRef.current;
@@ -220,14 +219,14 @@ function UsersTab({ apiUrl, token, currentUserID, onMessage, onError }: {
     };
   }, [load]);
 
-  const act = async <T,>(fn: () => Promise<ApiResult<T>>, successKey: string) => {
+  const act = async <T,>(fn: () => Promise<ApiJsonResult<T>>, successKey: string) => {
     const res = await fn();
-    if (res.ok) {
+    if (res.ok === false) {
+      onError(res.errorCode);
+    } else {
       onMessage({ text: t(successKey), type: 'success' });
       const requestGeneration = ++loadGenerationRef.current;
       void load(requestGeneration);
-    } else {
-      onError(res.errorCode);
     }
   };
 
@@ -240,15 +239,15 @@ function UsersTab({ apiUrl, token, currentUserID, onMessage, onError }: {
       onMessage({ text: t('reset.tooShort'), type: 'error' });
       return;
     }
-    const res = await adminApi.createUser(apiUrl, token, form);
-    if (res.ok) {
+    const res = await adminApi.createUser(form);
+    if (res.ok === false) {
+      onError(res.errorCode);
+    } else {
       onMessage({ text: t('admin.users.created'), type: 'success' });
       setShowCreate(false);
       setForm({ email: '', display_name: '', password: '', role: 'USER', must_change_password: true });
       const requestGeneration = ++loadGenerationRef.current;
       void load(requestGeneration);
-    } else {
-      onError(res.errorCode);
     }
   };
 
@@ -330,18 +329,18 @@ function UsersTab({ apiUrl, token, currentUserID, onMessage, onError }: {
                 <td data-label={t('migrations.actions')} className="px-3 py-2">
                   <div className="flex justify-end gap-1.5">
                     {u.active ? (
-                      <button type="button" aria-label={t('admin.users.suspend')} title={t('admin.users.suspend')} onClick={() => act(() => adminApi.suspendUser(apiUrl, token, u.id!), 'admin.users.suspendedOk')}
+                      <button type="button" aria-label={t('admin.users.suspend')} title={t('admin.users.suspend')} onClick={() => act(() => adminApi.suspendUser(u.id!), 'admin.users.suspendedOk')}
                         className="ui-button-secondary ui-touch-target p-1.5 text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)]"><Ban className="w-3.5 h-3.5" /></button>
                     ) : (
-                      <button type="button" aria-label={t('admin.users.reactivate')} title={t('admin.users.reactivate')} onClick={() => act(() => adminApi.reactivateUser(apiUrl, token, u.id!), 'admin.users.reactivatedOk')}
+                      <button type="button" aria-label={t('admin.users.reactivate')} title={t('admin.users.reactivate')} onClick={() => act(() => adminApi.reactivateUser(u.id!), 'admin.users.reactivatedOk')}
                         className="ui-button-secondary ui-touch-target p-1.5 text-[var(--color-success-text)] hover:bg-[var(--color-success-bg)]"><CheckCircle2 className="w-3.5 h-3.5" /></button>
                     )}
-                    <button type="button" aria-label={t('admin.users.toggleRole')} title={t('admin.users.toggleRole')} onClick={() => act(() => adminApi.updateRole(apiUrl, token, u.id!, u.role === 'ADMIN' ? 'USER' : 'ADMIN'), 'admin.users.roleChanged')}
+                    <button type="button" aria-label={t('admin.users.toggleRole')} title={t('admin.users.toggleRole')} onClick={() => act(() => adminApi.updateRole(u.id!, u.role === 'ADMIN' ? 'USER' : 'ADMIN'), 'admin.users.roleChanged')}
                       className="ui-button-secondary ui-touch-target p-1.5">
                       {u.role === 'ADMIN' ? <ShieldOff className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
                     </button>
                     {u.id !== currentUserID && (
-                      <button type="button" aria-label={t('admin.users.delete')} title={t('admin.users.delete')} onClick={() => { void (async () => { if (await confirm({ message: t('admin.users.deleteConfirm') })) act(() => adminApi.deleteUser(apiUrl, token, u.id!), 'admin.users.deletedOk'); })(); }}
+                      <button type="button" aria-label={t('admin.users.delete')} title={t('admin.users.delete')} onClick={() => { void (async () => { if (await confirm({ message: t('admin.users.deleteConfirm') })) act(() => adminApi.deleteUser(u.id!), 'admin.users.deletedOk'); })(); }}
                         className="ui-button-secondary ui-touch-target p-1.5 text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)]"><Trash2 className="w-3.5 h-3.5" /></button>
                     )}
                   </div>
@@ -377,8 +376,7 @@ interface UnifiedTransfer {
   created_at: string;
 }
 
-function MigrationsTab({ apiUrl, token, formatBytes, formatDateTime }: {
-  apiUrl: string; token: string;
+function MigrationsTab({ formatBytes, formatDateTime }: {
   formatBytes: (n: number) => string; formatDateTime: (iso: string) => string;
 }) {
   const { t } = useTranslation();
@@ -392,8 +390,8 @@ function MigrationsTab({ apiUrl, token, formatBytes, formatDateTime }: {
     (async () => {
       setLoading(true);
       const [mRes, sRes] = await Promise.all([
-        adminApi.listMigrations(apiUrl, token, { page, limit: LIMIT }),
-        adminApi.listSyncs(apiUrl, token, { page, limit: LIMIT }),
+        adminApi.listMigrations({ page, limit: LIMIT }),
+        adminApi.listSyncs({ page, limit: LIMIT }),
       ]);
       setLoading(false);
       if (cancelled) return;
@@ -432,7 +430,7 @@ function MigrationsTab({ apiUrl, token, formatBytes, formatDateTime }: {
       setTotal((mRes.ok ? mRes.data?.total ?? 0 : 0) + (sRes.ok ? sRes.data?.total ?? 0 : 0));
     })();
     return () => { cancelled = true; };
-  }, [apiUrl, token, page]);
+  }, [page]);
 
   const pages = Math.max(1, Math.ceil(total / LIMIT));
 
@@ -478,18 +476,18 @@ function MigrationsTab({ apiUrl, token, formatBytes, formatDateTime }: {
 // Stats tab
 // ---------------------------------------------------------------------------
 
-function StatsTab({ apiUrl, token }: { apiUrl: string; token: string }) {
+function StatsTab() {
   const { t } = useTranslation();
   const [stats, setStats] = useState<AdminStats | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const res = await adminApi.stats(apiUrl, token);
+      const res = await adminApi.stats();
       if (res.ok && !cancelled) setStats(res.data ?? null);
     })();
     return () => { cancelled = true; };
-  }, [apiUrl, token]);
+  }, []);
 
   if (!stats) return <div className="flex justify-center py-8"><LoadingIndicator label={t('common.loading')} /></div>;
 
@@ -558,8 +556,8 @@ function StatsTab({ apiUrl, token }: { apiUrl: string; token: string }) {
 // Audit tab
 // ---------------------------------------------------------------------------
 
-function AuditTab({ apiUrl, token, formatDateTime }: {
-  apiUrl: string; token: string; formatDateTime: (iso: string) => string;
+function AuditTab({ formatDateTime }: {
+  formatDateTime: (iso: string) => string;
 }) {
   const { t } = useTranslation();
   const [entries, setEntries] = useState<AuditEntry[]>([]);
@@ -575,7 +573,7 @@ function AuditTab({ apiUrl, token, formatDateTime }: {
     let cancelled = false;
     (async () => {
       setLoading(true);
-      const res = await adminApi.auditLog(apiUrl, token, {
+      const res = await adminApi.auditLog({
         page, limit: LIMIT, action: action || undefined, user_id: userID || undefined, from: from || undefined, to: to || undefined,
       });
       setLoading(false);
@@ -585,7 +583,7 @@ function AuditTab({ apiUrl, token, formatDateTime }: {
       }
     })();
     return () => { cancelled = true; };
-  }, [apiUrl, token, page, action, userID, from, to]);
+  }, [page, action, userID, from, to]);
 
   const pages = Math.max(1, Math.ceil(total / LIMIT));
   const actions: string[] = [
@@ -650,8 +648,7 @@ function AuditTab({ apiUrl, token, formatDateTime }: {
 // System tab
 // ---------------------------------------------------------------------------
 
-function SystemTab({ apiUrl, token, onMessage }: {
-  apiUrl: string; token: string;
+function SystemTab({ onMessage }: {
   onMessage: (m: { text: string; type: 'success' | 'error' } | null) => void;
 }) {
   const { t } = useTranslation();
@@ -670,7 +667,7 @@ function SystemTab({ apiUrl, token, onMessage }: {
     const timeoutId = window.setTimeout(() => {
       setRegistrationsLoaded(false);
       void (async () => {
-        const result = await getInstanceSettings({ apiUrl, token });
+        const result = await getInstanceSettings();
         if (cancelled) return;
         if (result.ok === false) {
           logger.error('Failed to fetch settings', result);
@@ -685,15 +682,15 @@ function SystemTab({ apiUrl, token, onMessage }: {
       cancelled = true;
       window.clearTimeout(timeoutId);
     };
-  }, [apiUrl, token, translateApiError]);
+  }, [translateApiError]);
 
   const loadOAuth = useCallback(async () => {
     setOAuthLoading(true);
-    const res = await adminApi.getOAuth(apiUrl, token);
+    const res = await adminApi.getOAuth();
     setOAuthLoading(false);
-    if (res.ok) setOAuth(res.data ?? null);
-    else onMessage({ text: translateApiError(res.errorCode), type: 'error' });
-  }, [apiUrl, token, onMessage, translateApiError]);
+    if (res.ok === false) onMessage({ text: translateApiError(res.errorCode), type: 'error' });
+    else setOAuth(res.data ?? null);
+  }, [onMessage, translateApiError]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void loadOAuth(); }, 0);
@@ -705,8 +702,6 @@ function SystemTab({ apiUrl, token, onMessage }: {
     setLoading(true);
     try {
       const result = await updateInstanceSetting({
-        apiUrl,
-        token,
         key: 'registrations_enabled',
         value: checked ? 'true' : 'false',
       });
@@ -750,13 +745,13 @@ function SystemTab({ apiUrl, token, onMessage }: {
           </div>
         </SectionCard>
 
-        <SMTPSettingsCard apiUrl={apiUrl} token={token} onMessage={onMessage} />
+        <SMTPSettingsCard onMessage={onMessage} />
       </div>
 
       <div className="space-y-6">
         <OAuthRedirectCard redirectUri={oauth?.redirect_uri ?? ''} loading={oauthLoading} />
         {(oauth?.providers ?? []).map((p) => (
-          <OAuthProviderCard key={`${p.provider}-${p.updated_at ?? ''}`} apiUrl={apiUrl} token={token} provider={p} onMessage={onMessage} onChanged={() => { void loadOAuth(); }} />
+          <OAuthProviderCard key={`${p.provider}-${p.updated_at ?? ''}`} provider={p} onMessage={onMessage} onChanged={() => { void loadOAuth(); }} />
         ))}
       </div>
     </div>
@@ -796,8 +791,7 @@ function OAuthRedirectCard({ redirectUri, loading }: { redirectUri: string; load
   );
 }
 
-function OAuthProviderCard({ apiUrl, token, provider, onMessage, onChanged }: {
-  apiUrl: string; token: string;
+function OAuthProviderCard({ provider, onMessage, onChanged }: {
   provider: InstanceOAuthSettings['providers'][number];
   onMessage: (m: { text: string; type: 'success' | 'error' } | null) => void;
   onChanged: () => void;
@@ -818,9 +812,9 @@ function OAuthProviderCard({ apiUrl, token, provider, onMessage, onChanged }: {
     setSaving(true);
     const body: InstanceOAuthUpdate = { client_id: trimmed };
     if (clientSecret) body.client_secret = clientSecret;
-    const res = await adminApi.updateOAuth(apiUrl, token, provider.provider, body);
+    const res = await adminApi.updateOAuth(provider.provider, body);
     setSaving(false);
-    if (!res.ok) { onMessage({ text: translateApiError(res.errorCode), type: 'error' }); return; }
+    if (res.ok === false) { onMessage({ text: translateApiError(res.errorCode), type: 'error' }); return; }
     onMessage({ text: t('admin.system.oauth.saved'), type: 'success' });
     onChanged();
   };
@@ -828,9 +822,9 @@ function OAuthProviderCard({ apiUrl, token, provider, onMessage, onChanged }: {
   const remove = async () => {
     if (!await confirm({ message: t('admin.system.oauth.removeConfirm'), confirmLabel: t('admin.system.oauth.remove') })) return;
     setSaving(true);
-    const res = await adminApi.deleteOAuth(apiUrl, token, provider.provider);
+    const res = await adminApi.deleteOAuth(provider.provider);
     setSaving(false);
-    if (!res.ok) { onMessage({ text: translateApiError(res.errorCode), type: 'error' }); return; }
+    if (res.ok === false) { onMessage({ text: translateApiError(res.errorCode), type: 'error' }); return; }
     onChanged();
   };
 
@@ -854,7 +848,7 @@ function OAuthProviderCard({ apiUrl, token, provider, onMessage, onChanged }: {
   );
 }
 
-function SMTPSettingsCard({ apiUrl, token, onMessage }: { apiUrl: string; token: string; onMessage: (m: { text: string; type: 'success' | 'error' } | null) => void }) {
+function SMTPSettingsCard({ onMessage }: { onMessage: (m: { text: string; type: 'success' | 'error' } | null) => void }) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const confirm = useConfirm();
@@ -873,14 +867,14 @@ function SMTPSettingsCard({ apiUrl, token, onMessage }: { apiUrl: string; token:
 
   const load = useCallback(async () => {
     setLoading(true);
-    const result = await adminApi.getSMTP(apiUrl, token);
-    if (!result.ok) { onMessageRef.current({ text: translateApiErrorRef.current(result.errorCode), type: 'error' }); setLoading(false); return; }
-    const cfg = result.data!;
+    const result = await adminApi.getSMTP();
+    if (result.ok === false) { onMessageRef.current({ text: translateApiErrorRef.current(result.errorCode), type: 'error' }); setLoading(false); return; }
+    const cfg = result.data;
     setConfigured(cfg.configured);
     setPasswordSet(cfg.smtp_password_set);
     setForm({ smtp_host: cfg.smtp_host ?? '', smtp_port: String(cfg.smtp_port ?? 587), smtp_username: cfg.smtp_username ?? '', smtp_password: '', smtp_from_email: cfg.smtp_from_email ?? '', smtp_from_name: cfg.smtp_from_name ?? '', smtp_encryption: cfg.smtp_encryption ?? 'starttls' });
     setLoading(false);
-  }, [apiUrl, token]);
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void load(); }, 0);
@@ -894,27 +888,27 @@ function SMTPSettingsCard({ apiUrl, token, onMessage }: { apiUrl: string; token:
     setSaving(true);
     const body = { ...form, smtp_port: port };
     if (!body.smtp_password) delete (body as { smtp_password?: string }).smtp_password;
-    const result = await adminApi.updateSMTP(apiUrl, token, body);
+    const result = await adminApi.updateSMTP(body);
     setSaving(false);
-    if (!result.ok) { onMessage({ text: translateApiError(result.errorCode), type: 'error' }); return; }
+    if (result.ok === false) { onMessage({ text: translateApiError(result.errorCode), type: 'error' }); return; }
     setConfigured(true); setPasswordSet(true); setForm((current) => ({ ...current, smtp_password: '' }));
     onMessage({ text: t('admin.system.smtp.saved'), type: 'success' });
   };
   const test = async () => {
     setSaving(true);
-    const result = await adminApi.testSMTP(apiUrl, token);
+    const result = await adminApi.testSMTP();
     setSaving(false);
-    onMessage(result.ok
-      ? { text: t('admin.system.smtp.testSent'), type: 'success' }
-      : { text: translateApiError(result.errorCode), type: 'error' });
+    onMessage(result.ok === false
+      ? { text: translateApiError(result.errorCode), type: 'error' }
+      : { text: t('admin.system.smtp.testSent'), type: 'success' });
   };
 
   const remove = async () => {
     if (!await confirm({ message: t('admin.system.smtp.removeConfirm'), confirmLabel: t('admin.system.smtp.remove') })) return;
     setSaving(true);
-    const result = await adminApi.deleteSMTP(apiUrl, token);
+    const result = await adminApi.deleteSMTP();
     setSaving(false);
-    if (!result.ok) {
+    if (result.ok === false) {
       onMessage({ text: translateApiError(result.errorCode), type: 'error' });
       return;
     }

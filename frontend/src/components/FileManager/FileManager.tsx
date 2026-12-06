@@ -34,8 +34,8 @@ type FileManagerProps = FileRequestContext & {
  * the presentation modules in `views/`. It owns the request context and passes the presentation
  * modules view models and intent callbacks only.
  */
-export function FileManager({ apiUrl, token, profileId, initialBreadcrumbs, initialPathFallback = false, onProfileChange, onOpenManager, onBack }: FileManagerProps) {
-  const request = useMemo<FileRequestContext>(() => ({ apiUrl, token, profileId }), [apiUrl, token, profileId]);
+export function FileManager({ profileId, initialBreadcrumbs, initialPathFallback = false, onProfileChange, onOpenManager, onBack }: FileManagerProps) {
+  const request = useMemo<FileRequestContext>(() => ({ profileId }), [profileId]);
   const [viewMode, setViewMode] = useViewMode();
 
   const browsing = useFileManagerBrowsing({ request, initialBreadcrumbs, onProfileChange });
@@ -52,7 +52,6 @@ export function FileManager({ apiUrl, token, profileId, initialBreadcrumbs, init
     clearPreview: browsing.preview.close,
   });
   const transfers = useTransferCenter({
-    request,
     transfers: actions.transfers,
     onCancelTransfer: actions.cancelTransfer,
     onDismissTransfer: actions.dismissTransfer,

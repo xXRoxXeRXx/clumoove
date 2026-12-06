@@ -62,7 +62,7 @@ describe('FileThumbnail component', () => {
     act(() => {
       root.render(
         <FileThumbnail
-          request={{ apiUrl: 'https://api.example.test', token: 'test-token', profileId: 'p1' }}
+          request={{ profileId: 'p1' }}
           entry={imageEntry}
           thumbnailsEnabled={false}
         />
@@ -78,7 +78,7 @@ describe('FileThumbnail component', () => {
     act(() => {
       root.render(
         <FileThumbnail
-          request={{ apiUrl: 'https://api.example.test', token: 'test-token', profileId: 'p1' }}
+          request={{ profileId: 'p1' }}
           entry={dirEntry}
           thumbnailsEnabled={true}
         />
@@ -100,7 +100,7 @@ describe('FileThumbnail component', () => {
     act(() => {
       root.render(
         <FileThumbnail
-          request={{ apiUrl: 'https://api.example.test', token: 'test-token', profileId: 'p1' }}
+          request={{ profileId: 'p1' }}
           entry={imageEntry}
           thumbnailsEnabled={true}
           size="lg"
@@ -110,8 +110,6 @@ describe('FileThumbnail component', () => {
     await flushAsync();
 
     expect(spy).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'test-token',
       'p1',
       'ref-photo-1',
       256,
@@ -134,7 +132,7 @@ describe('FileThumbnail component', () => {
     act(() => {
       root.render(
         <FileThumbnail
-          request={{ apiUrl: 'https://api.example.test', token: 'test-token', profileId: 'p1' }}
+          request={{ profileId: 'p1' }}
           entry={{ ...imageEntry, ref: 'ref-photo-sm' }}
           thumbnailsEnabled={true}
           size="sm"
@@ -144,8 +142,6 @@ describe('FileThumbnail component', () => {
     await flushAsync();
 
     expect(spy).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'test-token',
       'p1',
       'ref-photo-sm',
       128,
@@ -165,7 +161,7 @@ describe('FileThumbnail component', () => {
     act(() => {
       root.render(
         <FileThumbnail
-          request={{ apiUrl: 'https://api.example.test', token: 'test-token', profileId: 'p1' }}
+          request={{ profileId: 'p1' }}
           entry={{ ...imageEntry, ref: 'ref-photo-failed' }}
           thumbnailsEnabled={true}
         />
@@ -197,7 +193,7 @@ describe('FileThumbnail component', () => {
     act(() => {
       root.render(
         <FileThumbnail
-          request={{ apiUrl: 'https://api.example.test', token: 'test-token', profileId: 'p1' }}
+          request={{ profileId: 'p1' }}
           entry={videoEntry}
           thumbnailsEnabled={true}
           size="sm"
@@ -225,7 +221,7 @@ describe('FileThumbnail component', () => {
     act(() => {
       root.render(
         <FileThumbnail
-          request={{ apiUrl: 'https://api.example.test', token: 'test-token', profileId: 'p1' }}
+          request={{ profileId: 'p1' }}
           entry={textEntry}
           thumbnailsEnabled={true}
           size="sm"

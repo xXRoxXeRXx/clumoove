@@ -47,8 +47,6 @@ type SnapshotItem = {
 };
 
 type Props = {
-  apiUrl: string;
-  token: string;
   jobID: string;
   onBack: () => void;
 };
@@ -58,7 +56,7 @@ type RestoreRun = { id: string; status: string; total_files: number; processed_f
 type RestoreItem = { id: string; snapshot_relative_path: string; target_path: string; status: string; verification_kind: string | null; error_code: string | null };
 type BackupVerify = { id: string; state: string; verify_mode: string; byte_budget: number | null; processed_bytes: number; total_packs: number; checked_packs: number; missing_packs: number; damaged_packs: number };
 
-export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
+export function BackupSnapshotBrowser({ jobID, onBack }: Props) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const { formatBytes, formatDateTime } = useFormat();
@@ -114,7 +112,7 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
 
   useEffect(() => {
     let disposed = false;
-    void listBackupSnapshots<Snapshot>({ apiUrl, token, backupId: jobID })
+    void listBackupSnapshots<Snapshot>({ backupId: jobID })
       .then((result) => {
         if (disposed) return;
         if (result.ok === false) {
@@ -126,53 +124,53 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
       .catch(() => !disposed && setError(t('backup.snapshotLoadFailed')))
       .finally(() => !disposed && setLoading(false));
     return () => { disposed = true; };
-  }, [apiUrl, jobID, t, token]);
+  }, [jobID, t]);
 
   const loadVerifies = async () => {
-    const result = await listBackupVerifies<BackupVerify>({ apiUrl, token, backupId: jobID });
+    const result = await listBackupVerifies<BackupVerify>({ backupId: jobID });
     if (result.ok !== false) setVerifies(result.data || []);
   };
 
   useEffect(() => {
     let disposed = false;
-    void listBackupVerifies<BackupVerify>({ apiUrl, token, backupId: jobID })
+    void listBackupVerifies<BackupVerify>({ backupId: jobID })
       .then((result) => { if (!disposed && result.ok !== false) setVerifies(result.data || []); });
     return () => { disposed = true; };
-  }, [apiUrl, jobID, token]);
+  }, [jobID]);
 
   useEffect(() => {
     let disposed = false;
-    void listRestoreRuns<RestoreRun>({ apiUrl, token })
+    void listRestoreRuns<RestoreRun>()
       .then((result) => { if (!disposed && result.ok !== false) setRestoreRuns(result.data || []); });
     return () => { disposed = true; };
-  }, [apiUrl, token]);
+  }, []);
 
   const hasActiveRestoreHistory = restoreRuns.some((run) => !['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(run.status));
   useEffect(() => {
     if (!hasActiveRestoreHistory) return;
     const refresh = () => {
-      void listRestoreRuns<RestoreRun>({ apiUrl, token })
+      void listRestoreRuns<RestoreRun>()
         .then((result) => { if (result.ok !== false) setRestoreRuns(result.data || []); });
     };
     const timer = window.setInterval(refresh, 1500);
     return () => window.clearInterval(timer);
-  }, [apiUrl, hasActiveRestoreHistory, token]);
+  }, [hasActiveRestoreHistory]);
 
   const hasActiveVerify = verifies.some((verify) => ['PENDING', 'RUNNING', 'RETRY_WAIT', 'CANCELLING'].includes(verify.state));
   useEffect(() => {
     if (!hasActiveVerify) return;
     const refresh = () => {
-      void listBackupVerifies<BackupVerify>({ apiUrl, token, backupId: jobID })
+      void listBackupVerifies<BackupVerify>({ backupId: jobID })
         .then((result) => { if (result.ok !== false) setVerifies(result.data || []); });
     };
     const timer = window.setInterval(refresh, 3000);
     return () => window.clearInterval(timer);
-  }, [apiUrl, hasActiveVerify, jobID, token]);
+  }, [hasActiveVerify, jobID]);
 
   useEffect(() => {
     if (!snapshot) return;
     let disposed = false;
-    void listSnapshotItems<SnapshotItem>({ apiUrl, token, backupId: jobID, snapshotId: snapshot.id, path: directory || undefined })
+    void listSnapshotItems<SnapshotItem>({ backupId: jobID, snapshotId: snapshot.id, path: directory || undefined })
       .then((result) => {
         if (disposed) return;
         if (result.ok === false) {
@@ -184,34 +182,34 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
       .catch(() => !disposed && setError(t('backup.snapshotLoadFailed')))
       .finally(() => !disposed && setLoading(false));
     return () => { disposed = true; };
-  }, [apiUrl, directory, jobID, snapshot, t, token]);
+  }, [directory, jobID, snapshot, t]);
 
   useEffect(() => {
     if (!restoreOpen || profiles.length > 0) return;
-    void listConnectionProfiles(apiUrl, token)
+    void listConnectionProfiles()
       .then((result) => result.ok !== false && setProfiles((result.data?.profiles || []).filter((profile) => profile.provider !== 'immich')));
-  }, [apiUrl, profiles.length, restoreOpen, token]);
+  }, [profiles.length, restoreOpen]);
 
   useEffect(() => {
     if (!preview || !['QUEUED', 'RUNNING'].includes(preview.status)) return;
     let disposed = false;
     const timer = window.setInterval(() => {
-      void getRestorePreview<RestorePreview>({ apiUrl, token, previewId: preview.id })
+      void getRestorePreview<RestorePreview>({ previewId: preview.id })
         .then((result) => {
           if (!disposed && result.ok !== false && result.data) setPreview(result.data);
         });
     }, 1500);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiUrl, preview, token]);
+  }, [preview]);
 
   useEffect(() => {
     if (!restoreRun || ['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(restoreRun.status)) return;
     const timer = window.setInterval(() => {
-      void getRestoreRun<RestoreRun>({ apiUrl, token, runId: restoreRun.id })
+      void getRestoreRun<RestoreRun>({ runId: restoreRun.id })
         .then((result) => result.ok !== false && result.data && setRestoreRun(result.data));
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [apiUrl, restoreRun, token]);
+  }, [restoreRun]);
 
   const togglePath = (value: string) => setSelectedPaths((current) => {
     if (current.includes(value)) return current.filter((selected) => selected !== value);
@@ -227,15 +225,13 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
         ? { target_profile_id: targetProfileID }
         : { target_provider: directProvider, target_url: directURL, target_username: directUsername, target_password: directPassword, target_refresh_token: directRefreshToken };
       const result = await createRestorePreview({
-        apiUrl,
-        token,
         backupId: jobID,
         snapshotId: snapshot.id,
         payload: { ...target, selected_paths: selectedPaths, target_root: targetRoot, conflict_strategy: strategy, threads: restoreThreads, bandwidth_mbps: restoreBandwidthMbps },
       });
       if (result.ok === false) { setError(translateApiError(result.errorCode)); return; }
       if (!result.data?.id) throw new Error();
-      const previewResult = await getRestorePreview<RestorePreview>({ apiUrl, token, previewId: result.data.id });
+      const previewResult = await getRestorePreview<RestorePreview>({ previewId: result.data.id });
       if (previewResult.ok !== false && previewResult.data) setPreview(previewResult.data);
       setDirectPassword(''); setDirectRefreshToken('');
     } catch { setError(t('backup.restoreFailed')); } finally { setRestoreLoading(false); }
@@ -244,7 +240,7 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
     if (!preview) return;
     setRestoreLoading(true);
     try {
-      const result = await consumeRestorePreview({ apiUrl, token, previewId: preview.id });
+      const result = await consumeRestorePreview({ previewId: preview.id });
       if (result.ok === false) { setError(translateApiError(result.errorCode)); return; }
       if (!result.data?.restore_run_id) throw new Error();
       setRestoreRun({ id: result.data.restore_run_id, status: 'QUEUED', total_files: preview.total_files, processed_files: 0, total_bytes: preview.total_bytes, processed_bytes: 0, failed_files: 0 });
@@ -259,7 +255,7 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
       const body: { mode: string; byte_budget?: number; confirm_full?: boolean } = { mode: verifyMode };
       if (verifyMode === 'BUDGETED') body.byte_budget = verifyBudgetMiB * 1024 * 1024;
       if (verifyMode === 'FULL') body.confirm_full = true;
-      const result = await startBackupVerify({ apiUrl, token, backupId: jobID, payload: body });
+      const result = await startBackupVerify({ backupId: jobID, payload: body });
       if (result.ok === false) { setError(translateApiError(result.errorCode)); return; }
       await loadVerifies();
     } catch { setError(t('backup.verifyFailed')); } finally { setVerifyLoading(false); }
@@ -267,14 +263,14 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
   const cancelVerify = async (verifyID: string) => {
     setVerifyLoading(true);
     try {
-      const result = await cancelBackupVerify({ apiUrl, token, backupId: jobID, verifyId: verifyID });
+      const result = await cancelBackupVerify({ backupId: jobID, verifyId: verifyID });
       if (result.ok === false) { setError(translateApiError(result.errorCode)); return; }
       await loadVerifies();
     } catch { setError(t('backup.verifyFailed')); } finally { setVerifyLoading(false); }
   };
   const downloadRestoreReport = async (runID: string) => {
     try {
-      const response = await fetchRestoreReport({ apiUrl, token, runId: runID });
+      const response = await fetchRestoreReport({ runId: runID });
       const responseError = await apiResponseError(response);
       if (responseError) {
         setError(translateApiError(responseError.errorCode));
@@ -290,12 +286,12 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
   };
   const loadRestoreItems = async (runID: string) => {
     setSelectedRestoreRunID(runID);
-    const result = await listRestoreRunItems<RestoreItem>({ apiUrl, token, runId: runID });
+    const result = await listRestoreRunItems<RestoreItem>({ runId: runID });
     if (result.ok === false) { setError(translateApiError(result.errorCode)); return; }
     setRestoreItems(result.data || []);
   };
   const cancelRestoreHistoryRun = async (runID: string) => {
-    const result = await cancelRestoreRun({ apiUrl, token, runId: runID });
+    const result = await cancelRestoreRun({ runId: runID });
     if (result.ok === false) { setError(translateApiError(result.errorCode)); return; }
     setRestoreRuns((runs) => runs.map((run) => run.id === runID ? { ...run, status: 'CANCELLING' } : run));
   };
@@ -367,12 +363,12 @@ export function BackupSnapshotBrowser({ apiUrl, token, jobID, onBack }: Props) {
        <div><label htmlFor={targetFolderInputId} className="block text-xs font-medium">{t('backup.restoreFolder')}</label><input id={targetFolderInputId} className="ui-input mt-1 w-full" value={targetRoot} onChange={(event) => setTargetRoot(event.target.value)} /></div>
        <div><label htmlFor={conflictStrategySelectId} className="block text-xs font-medium">{t('backup.restoreConflict')}</label><select id={conflictStrategySelectId} className="ui-input mt-1 w-full" value={strategy} onChange={(event) => setStrategy(event.target.value)}><option value="RENAME">{t('backup.restoreRename')}</option><option value="SKIP">{t('backup.restoreSkip')}</option><option value="OVERWRITE">{t('backup.restoreOverwrite')}</option></select></div>
        <div className="grid gap-3 sm:grid-cols-2"><div><label htmlFor={restoreThreadsInputId} className="block text-xs font-medium">{t('backup.restoreThreads')}</label><input id={restoreThreadsInputId} className="ui-input mt-1 w-full" type="number" min="1" max="16" value={restoreThreads} onChange={(event) => setRestoreThreads(Math.max(1, Math.min(16, Number(event.target.value) || 1)))} /></div><div><label htmlFor={restoreBandwidthInputId} className="block text-xs font-medium">{t('backup.restoreBandwidth')}</label><input id={restoreBandwidthInputId} className="ui-input mt-1 w-full" type="number" min="0" max="1000" value={restoreBandwidthMbps} onChange={(event) => setRestoreBandwidthMbps(Math.max(0, Math.min(1000, Number(event.target.value) || 0)))} /></div></div>
-       {!preview ? <button type="button" className="ui-button-primary px-3 py-2 text-xs" disabled={restoreLoading || (targetMode === 'profile' ? !targetProfileID : (!directPassword && directProvider !== 'local'))} onClick={() => void createPreview()}>{t('backup.restorePreview')}</button> : <div className="space-y-2 text-xs"><div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><button type="button" className="ui-button-primary px-3 py-2" disabled={restoreLoading || preview.status !== 'READY'} onClick={() => void consumePreview()}>{t('backup.restoreStart')}</button><button type="button" className="ui-button-secondary px-3 py-2" disabled={restoreLoading} onClick={() => void cancelRestorePreview({ apiUrl, token, previewId: preview.id }).then(() => setPreview(null))}>{t('backup.restoreCancelPreview')}</button></div>{preview.status === 'READY' && <div className="border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</div>}
+       {!preview ? <button type="button" className="ui-button-primary px-3 py-2 text-xs" disabled={restoreLoading || (targetMode === 'profile' ? !targetProfileID : (!directPassword && directProvider !== 'local'))} onClick={() => void createPreview()}>{t('backup.restorePreview')}</button> : <div className="space-y-2 text-xs"><div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><button type="button" className="ui-button-primary px-3 py-2" disabled={restoreLoading || preview.status !== 'READY'} onClick={() => void consumePreview()}>{t('backup.restoreStart')}</button><button type="button" className="ui-button-secondary px-3 py-2" disabled={restoreLoading} onClick={() => void cancelRestorePreview({ previewId: preview.id }).then(() => setPreview(null))}>{t('backup.restoreCancelPreview')}</button></div>{preview.status === 'READY' && <div className="border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</div>}
       </div>
     </div>}
     {restoreRun && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-[var(--color-border)] p-3 text-xs" role="status">
       <span><strong>{t('backup.restoreProgress')}</strong> {restoreRun.status} · {t('migrations.filesCount', { processed: restoreRun.processed_files, total: restoreRun.total_files })} · {formatBytes(restoreRun.processed_bytes)} / {formatBytes(restoreRun.total_bytes)}</span>
-      {!['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(restoreRun.status) && <button type="button" className="ui-button-secondary px-3 py-2 text-xs" onClick={() => void cancelRestoreRun({ apiUrl, token, runId: restoreRun.id })}>{t('backup.restoreCancel')}</button>}
+      {!['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(restoreRun.status) && <button type="button" className="ui-button-secondary px-3 py-2 text-xs" onClick={() => void cancelRestoreRun({ runId: restoreRun.id })}>{t('backup.restoreCancel')}</button>}
     </div>}
     {loading && <p className="text-sm text-[var(--color-text-muted)]">{t('common.loading')}</p>}
     {error && <p className="ui-alert ui-alert-error text-sm" role="alert">{error}</p>}

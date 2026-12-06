@@ -6,7 +6,6 @@ import { resetPassword } from '../api/auth';
 import { ProgressBar } from './ProgressBar';
 
 interface ResetPasswordFormProps {
-  apiUrl: string;
   token: string;
   onSuccess: () => void;
 }
@@ -27,7 +26,7 @@ function getPasswordStrength(password: string): { score: number; label: Password
   return { score, label: 'strong', color: 'ui-progress-success' };
 }
 
-export function ResetPasswordForm({ apiUrl, token, onSuccess }: ResetPasswordFormProps) {
+export function ResetPasswordForm({ token, onSuccess }: ResetPasswordFormProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const [password, setPassword] = useState<string>('');
@@ -64,7 +63,7 @@ export function ResetPasswordForm({ apiUrl, token, onSuccess }: ResetPasswordFor
     setLoading(true);
 
     try {
-      const result = await resetPassword({ apiUrl, token, newPassword: password });
+      const result = await resetPassword({ token, newPassword: password });
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('reset.networkError')));
 
       setSuccess(true);

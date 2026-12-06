@@ -1,7 +1,8 @@
 import type { MigrationConfig } from '../../types';
+import type { ApiJsonResult } from '../../utils/apiClient';
 import { createBackup } from '../../api/backups';
 import { startMigration } from '../../api/migrations';
-import { createSync, startSyncResponse } from '../../api/sync';
+import { createSync, startSync } from '../../api/sync';
 
 export type JobType = 'migration' | 'sync' | 'backup';
 
@@ -156,8 +157,6 @@ export function buildJobRequest(
 }
 
 export interface SubmitJobContext {
-  apiUrl: string;
-  token: string;
   signal?: AbortSignal;
 }
 
@@ -170,16 +169,6 @@ export type SubmitJobResult =
   | { ok: true; id: string; jobType: JobType }
   | { ok: false; failure: JobSubmitFailure; pendingSyncId?: string };
 
-const isAbortError = (error: unknown): boolean =>
-  error instanceof DOMException
-    ? error.name === 'AbortError'
-    : error instanceof Error && error.name === 'AbortError';
-
-async function readErrorCode(response: Response): Promise<string | undefined> {
-  const body = await response.json().catch(() => ({} as { error_code?: string }));
-  return body.error_code;
-}
-
 function apiFailure(errorCode: string | undefined, fallbackKey: string, pendingSyncId?: string): SubmitJobResult {
   return {
     ok: false,
@@ -188,70 +177,58 @@ function apiFailure(errorCode: string | undefined, fallbackKey: string, pendingS
   };
 }
 
-async function readJsonOrFail<T>(
-  response: Response,
+function requestFailure<T>(
+  result: ApiJsonResult<T>,
   signal: AbortSignal | undefined,
   fallbackKey: string,
-): Promise<{ data: T } | { fail: SubmitJobResult }> {
-  if (!response.ok) {
-    return { fail: apiFailure(await readErrorCode(response), fallbackKey) };
+  pendingSyncId?: string,
+): SubmitJobResult | null {
+  if (signal?.aborted) return { ok: false, failure: { kind: 'aborted' } };
+  if (result.ok === false) {
+    return result.networkError
+      ? { ok: false, failure: { kind: 'network' } }
+      : apiFailure(result.errorCode, fallbackKey, pendingSyncId);
   }
-  const data = await response.json() as T;
-  if (signal?.aborted) {
-    return { fail: { ok: false, failure: { kind: 'aborted' } } };
-  }
-  return { data };
+  return null;
 }
 
-export async function submitJob(request: JobRequest, context: SubmitJobContext): Promise<SubmitJobResult> {
-  const { apiUrl, token, signal } = context;
-  try {
-    if (request.jobType === 'backup') {
-      const response = await createBackup({ apiUrl, token, signal, payload: request.payload });
-      const parsed = await readJsonOrFail<{ id?: string }>(response, signal, 'backup.createFailed');
-      if ('fail' in parsed) return parsed.fail;
-      return parsed.data.id
-        ? { ok: true, id: parsed.data.id, jobType: 'backup' }
-        : apiFailure(undefined, 'backup.createFailed');
-    }
+export async function submitJob(request: JobRequest, context: SubmitJobContext = {}): Promise<SubmitJobResult> {
+  const { signal } = context;
 
-    if (request.jobType === 'sync') {
-      let syncId = request.existingSyncId;
-      if (!syncId) {
-        const response = await createSync({ apiUrl, token, signal, payload: request.payload });
-        const parsed = await readJsonOrFail<{ id?: string; success?: boolean; error_code?: string }>(
-          response,
-          signal,
-          'sync.createFailed',
-        );
-        if ('fail' in parsed) return parsed.fail;
-        if (parsed.data.success === false) return apiFailure(parsed.data.error_code, 'sync.createFailed');
-        if (!parsed.data.id) return apiFailure(undefined, 'sync.createFailed');
-        syncId = parsed.data.id;
-      }
-
-      const startResponse = await startSyncResponse({ apiUrl, token, syncId, signal });
-      if (!startResponse.ok) {
-        return apiFailure(await readErrorCode(startResponse), 'sync.startFailed', syncId);
-      }
-      return { ok: true, id: syncId, jobType: 'sync' };
-    }
-
-    const response = await startMigration({ apiUrl, token, payload: request.payload, signal });
-    const parsed = await readJsonOrFail<{ success?: boolean; migration_id?: string; error_code?: string }>(
-      response,
-      signal,
-      'fileBrowser.errors.startFailed',
-    );
-    if ('fail' in parsed) return parsed.fail;
-    if (parsed.data.success && parsed.data.migration_id) {
-      return { ok: true, id: parsed.data.migration_id, jobType: 'migration' };
-    }
-    return apiFailure(parsed.data.error_code, 'fileBrowser.errors.startError');
-  } catch (err) {
-    if (signal?.aborted || isAbortError(err)) {
-      return { ok: false, failure: { kind: 'aborted' } };
-    }
-    return { ok: false, failure: { kind: 'network' } };
+  if (request.jobType === 'backup') {
+    const result = await createBackup({ signal, payload: request.payload });
+    const failed = requestFailure(result, signal, 'backup.createFailed');
+    if (failed) return failed;
+    if (result.ok === false) return apiFailure(result.errorCode, 'backup.createFailed');
+    return result.data?.id
+      ? { ok: true, id: result.data.id, jobType: 'backup' }
+      : apiFailure(undefined, 'backup.createFailed');
   }
+
+  if (request.jobType === 'sync') {
+    let syncId = request.existingSyncId;
+    if (!syncId) {
+      const result = await createSync({ signal, payload: request.payload });
+      const failed = requestFailure(result, signal, 'sync.createFailed');
+      if (failed) return failed;
+      if (result.ok === false) return apiFailure(result.errorCode, 'sync.createFailed');
+      if (result.data?.success === false) return apiFailure(result.data.error_code, 'sync.createFailed');
+      if (!result.data?.id) return apiFailure(undefined, 'sync.createFailed');
+      syncId = result.data.id;
+    }
+
+    const startResult = await startSync({ syncId, signal });
+    const startFailed = requestFailure(startResult, signal, 'sync.startFailed', syncId);
+    if (startFailed) return startFailed;
+    return { ok: true, id: syncId, jobType: 'sync' };
+  }
+
+  const result = await startMigration({ payload: request.payload, signal });
+  const failed = requestFailure(result, signal, 'fileBrowser.errors.startFailed');
+  if (failed) return failed;
+  if (result.ok === false) return apiFailure(result.errorCode, 'fileBrowser.errors.startFailed');
+  if (result.data?.success && result.data?.migration_id) {
+    return { ok: true, id: result.data.migration_id, jobType: 'migration' };
+  }
+  return apiFailure(result.data?.error_code, 'fileBrowser.errors.startError');
 }

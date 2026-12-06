@@ -8,7 +8,6 @@ import { MessageBanner, type MessageState } from './MessageBanner';
 import { LoadingIndicator } from './LoadingIndicator';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useOAuthPopup } from '../hooks/useOAuthPopup';
-import type { ApiErrBody } from './SettingsPage';
 import { LinkIcon as Plug } from './icons';
 import {
   parseSmbUrl,
@@ -29,7 +28,6 @@ import { isOAuthProvider, type ProviderId } from '../types';
 
 export interface ConnectionManagerProps {
   apiUrl: string;
-  token: string;
   localStorageEnabled?: boolean;
   oauthProviders?: Record<string, boolean>;
 }
@@ -67,7 +65,7 @@ function formatExpiry(expiresAt?: string | null): number | null {
   return days < 0 ? -1 : days;
 }
 
-export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, oauthProviders = {} }: ConnectionManagerProps) {
+export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthProviders = {} }: ConnectionManagerProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const confirm = useConfirm();
@@ -81,7 +79,7 @@ export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, 
 
   const loadProfiles = useCallback(() => {
     const controller = createRequestController();
-    void listConnectionProfiles(apiUrl, token, controller.signal)
+    void listConnectionProfiles(controller.signal)
       .then((result) => {
         if (result.ok === false) throw new Error('profiles request failed');
         if (!controller.signal.aborted) {
@@ -96,7 +94,7 @@ export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, 
         }
       })
       .finally(() => releaseRequestController(controller));
-  }, [apiUrl, createRequestController, releaseRequestController, token]);
+  }, [createRequestController, releaseRequestController]);
 
   useEffect(() => {
     loadProfiles();
@@ -108,10 +106,9 @@ export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, 
     setMessage(null);
     const controller = createRequestController();
     try {
-      const res = await deleteConnectionProfile({ apiUrl, token, profileId: p.id, signal: controller.signal });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}) as ApiErrBody);
-        throw new Error(translateApiError(data.error_code));
+      const result = await deleteConnectionProfile({ profileId: p.id, signal: controller.signal });
+      if (result.ok === false) {
+        throw new Error(translateApiError(result.errorCode));
       }
       if (!controller.signal.aborted) {
         setMessage({ text: t('settings.connections.deleted'), type: 'success' });
@@ -130,10 +127,12 @@ export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, 
     setMessage(null);
     const controller = createRequestController();
     try {
-      const res = await testConnectionProfile({ apiUrl, token, profileId: p.id, signal: controller.signal });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(translateApiError(data.error_code));
+      const result = await testConnectionProfile({ profileId: p.id, signal: controller.signal });
+      if (result.ok === false) {
+        throw new Error(translateApiError(result.errorCode));
+      }
+      if (!result.data?.success) {
+        throw new Error(translateApiError(result.data?.error_code));
       }
       if (!controller.signal.aborted) {
         setMessage({ text: t('settings.connections.testSuccess'), type: 'success' });
@@ -251,7 +250,6 @@ export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, 
                   {isOAuthProvider(p.provider) && (
                     <ReauthorizeButton
                       apiUrl={apiUrl}
-                      token={token}
                       profile={p}
                       onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
                       onError={(msg) => setMessage({ text: msg, type: 'error' })}
@@ -274,7 +272,6 @@ export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, 
       {(creating || editing) && (
         <ProfileEditor
           apiUrl={apiUrl}
-          token={token}
           providerOptions={providerOptions}
           editing={editing}
           onClose={() => { setCreating(false); setEditing(null); }}
@@ -288,8 +285,8 @@ export function ConnectionManager({ apiUrl, token, localStorageEnabled = false, 
 
 // ReauthorizeButton opens the provider OAuth popup and, on success, writes the
 // new refresh token to the existing profile via PUT.
-function ReauthorizeButton({ apiUrl, token, profile, onReauthorized, onError }: {
-  apiUrl: string; token: string; profile: ConnectionProfilePublic;
+function ReauthorizeButton({ apiUrl, profile, onReauthorized, onError }: {
+  apiUrl: string; profile: ConnectionProfilePublic;
   onReauthorized: () => void; onError: (msg: string) => void;
 }) {
   const { t } = useTranslation();
@@ -311,17 +308,16 @@ function ReauthorizeButton({ apiUrl, token, profile, onReauthorized, onError }: 
           return;
         }
         const controller = createRequestController();
-        updateConnectionProfile({ apiUrl, token, profileId: profile.id, signal: controller.signal, payload: {
+        updateConnectionProfile({ profileId: profile.id, signal: controller.signal, payload: {
             password: accessToken,
             refresh_token: refreshToken,
             refresh_token_expires_in: msg.expiresIn,
             oauth_user: msg.username || provider,
           } })
-          .then(async (res) => {
+          .then((result) => {
             if (controller.signal.aborted) return;
-            if (!res.ok) {
-              const data = await res.json().catch(() => ({}) as ApiErrBody);
-              throw new Error(translateApiError(data.error_code));
+            if (result.ok === false) {
+              throw new Error(translateApiError(result.errorCode));
             }
             onReauthorized();
           })
@@ -353,7 +349,6 @@ function ReauthorizeButton({ apiUrl, token, profile, onReauthorized, onError }: 
 
 interface ProfileEditorProps {
   apiUrl: string;
-  token: string;
   providerOptions: { id: ProviderId; name: string }[];
   editing: ConnectionProfilePublic | null;
   onClose: () => void;
@@ -421,7 +416,7 @@ function initFormState(editing: ConnectionProfilePublic | null): FormState {
   };
 }
 
-function ProfileEditor({ apiUrl, token, providerOptions, editing, onClose, onSaved, onError }: ProfileEditorProps) {
+function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onError }: ProfileEditorProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -610,13 +605,12 @@ function ProfileEditor({ apiUrl, token, providerOptions, editing, onClose, onSav
 
     const controller = createRequestController();
     try {
-      const res = editing
-        ? await updateConnectionProfile({ apiUrl, token, profileId: editing.id, payload, signal: controller.signal, includeUrlAndUsername: true })
-        : await createConnectionProfile({ apiUrl, token, payload, signal: controller.signal });
+      const result = editing
+        ? await updateConnectionProfile({ profileId: editing.id, payload, signal: controller.signal, includeUrlAndUsername: true })
+        : await createConnectionProfile({ payload, signal: controller.signal });
       if (controller.signal.aborted) return;
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}) as ApiErrBody);
-        throw new Error(translateApiError(data.error_code));
+      if (result.ok === false) {
+        throw new Error(translateApiError(result.errorCode));
       }
       onSaved();
     } catch (err) {

@@ -33,14 +33,12 @@ import {
 
 interface BackupDashboardProps {
   backupId: string;
-  apiUrl: string;
-  token: string;
   onBack: () => void;
 }
 
 type BackupDashboardTab = 'overview' | 'runs' | 'snapshots';
 
-export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashboardProps) {
+export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
   const { t } = useTranslation();
   const { formatBytes, formatDateTime, formatPercent } = useFormat();
   const translateApiError = useApiError();
@@ -69,7 +67,7 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
   const fetchRuns = useCallback(async () => {
     setRunsLoading(true);
     try {
-      const result = await listBackupRuns<BackupRun>({ apiUrl, token, backupId });
+      const result = await listBackupRuns<BackupRun>({ backupId });
       if (result.ok === false) {
         throw new Error(apiErrorMessage(result, translateApiErrorRef.current, tRef.current('backup.loadFailed')));
       }
@@ -79,7 +77,7 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
     } finally {
       setRunsLoading(false);
     }
-  }, [apiUrl, backupId, token]);
+  }, [backupId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,7 +86,7 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
 
     async function fetchJob(): Promise<void> {
       try {
-        const result = await getBackup<BackupJob>({ apiUrl, token, backupId, signal: snapshotController.signal });
+        const result = await getBackup<BackupJob>({ backupId, signal: snapshotController.signal });
         if (result.ok === false) {
           throw new Error(apiErrorMessage(result, translateApiErrorRef.current, tRef.current('backup.loadFailed')));
         }
@@ -112,7 +110,7 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
 
     async function loadInitialRuns(): Promise<void> {
       try {
-        const result = await listBackupRuns<BackupRun>({ apiUrl, token, backupId });
+        const result = await listBackupRuns<BackupRun>({ backupId });
         if (!cancelled && result.ok !== false) {
           setRuns(result.data || []);
         }
@@ -126,7 +124,7 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
 
     const streamController = new AbortController();
     void connectSseLoop({
-      url: backupStreamUrl(apiUrl),
+      url: backupStreamUrl(),
       signal: streamController.signal,
       fetchImpl: apiFetch,
       handlers: {
@@ -170,12 +168,12 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
       snapshotController.abort();
       streamController.abort();
     };
-  }, [apiUrl, backupId, token, updateMetrics]);
+  }, [backupId, updateMetrics]);
 
   const handleAction = async (action: 'run' | 'pause' | 'resume') => {
     setActionLoading(action);
     try {
-      const result = await controlBackup({ apiUrl, token, backupId, action });
+      const result = await controlBackup({ backupId, action });
       if (result.ok === false) {
         throw new Error(apiErrorMessage(result, translateApiError, t('backup.actionFailed')));
       }
@@ -201,7 +199,7 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
 
     setActionLoading('delete');
     try {
-      const result = await deleteBackup({ apiUrl, token, backupId });
+      const result = await deleteBackup({ backupId });
       if (result.ok === false) {
         throw new Error(apiErrorMessage(result, translateApiError, t('backup.actionFailed')));
       }
@@ -583,8 +581,6 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
         {activeTab === 'snapshots' && (
           <div className="pt-4">
             <BackupSnapshotBrowser
-              apiUrl={apiUrl}
-              token={token}
               jobID={backupId}
               onBack={() => setActiveTab('overview')}
             />
@@ -596,8 +592,6 @@ export function BackupDashboard({ backupId, apiUrl, token, onBack }: BackupDashb
       {isEditing && (
         <EditBackupModal
           job={job}
-          apiUrl={apiUrl}
-          token={token}
           onClose={() => setIsEditing(false)}
           onSuccess={(updated) => {
             setJob(updated);

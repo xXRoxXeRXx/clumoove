@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
 import type { FileCapabilities, FileEntry } from '../../../api/files';
+import { resolveApiUrl } from '../../../utils/apiClient';
 import { useRequestSlot, type ActionEnvironment } from './actionEnvironment';
 import type { BatchStatus } from './useBatchStatus';
 
@@ -22,14 +23,14 @@ export function useDownloads(
 
   const triggerDownloadUrl = useCallback(
     (downloadUrl: string) => {
-      const resolvedUrl = new URL(downloadUrl, request.apiUrl).toString();
+      const resolvedUrl = resolveApiUrl(downloadUrl);
       if (navigateToDownload) {
         navigateToDownload(resolvedUrl);
       } else {
         window.location.assign(resolvedUrl);
       }
     },
-    [navigateToDownload, request.apiUrl],
+    [navigateToDownload],
   );
 
   const download = useCallback(

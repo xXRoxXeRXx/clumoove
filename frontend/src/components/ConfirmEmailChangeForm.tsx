@@ -4,12 +4,11 @@ import { LoadingIndicator } from './LoadingIndicator';
 import { useApiError } from '../utils/apiError';
 import { confirmEmailChange } from '../api/auth';
 interface ConfirmEmailChangeFormProps {
-  apiUrl: string;
   token: string;
   onSuccess: () => void;
 }
 
-export function ConfirmEmailChangeForm({ apiUrl, token, onSuccess }: ConfirmEmailChangeFormProps) {
+export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeFormProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const [errorCode, setErrorCode] = useState<string>('');
@@ -29,7 +28,7 @@ export function ConfirmEmailChangeForm({ apiUrl, token, onSuccess }: ConfirmEmai
       setLoading(true);
       setErrorCode('');
       try {
-        const result = await confirmEmailChange({ apiUrl, token });
+        const result = await confirmEmailChange({ token });
 
         if (result.ok === false) {
           if (!cancelled) setErrorCode(result.networkError ? 'NETWORK' : (result.errorCode || 'UNKNOWN'));
@@ -50,7 +49,7 @@ export function ConfirmEmailChangeForm({ apiUrl, token, onSuccess }: ConfirmEmai
       cancelled = true;
       if (redirectTimer !== undefined) window.clearTimeout(redirectTimer);
     };
-  }, [apiUrl, token]);
+  }, [token]);
 
   if (loading) {
     return (

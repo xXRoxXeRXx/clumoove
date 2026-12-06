@@ -1,5 +1,4 @@
 import { apiJson, type ApiJsonResult } from '../utils/apiClient';
-import { authHeaders } from './headers';
 
 export type ErrorListItem = {
   id: string;
@@ -19,11 +18,8 @@ export type ErrorListResponse = {
 
 export function listErrors(request: {
   endpoint: string;
-  token: string;
   limit: number;
   offset: number;
 }): Promise<ApiJsonResult<ErrorListResponse>> {
-  return apiJson<ErrorListResponse>(`${request.endpoint}?limit=${request.limit}&offset=${request.offset}`, {
-    headers: authHeaders(request.token),
-  });
+  return apiJson<ErrorListResponse>(`${request.endpoint}?limit=${request.limit}&offset=${request.offset}`);
 }

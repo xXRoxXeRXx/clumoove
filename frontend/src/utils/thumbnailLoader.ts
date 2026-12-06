@@ -3,8 +3,6 @@ import { getFileThumbnailResult } from '../api/files';
 export type ThumbnailSize = 'sm' | 'lg';
 
 export type ThumbnailRequestConfig = {
-  apiUrl: string;
-  token: string;
   profileId: string;
   ref: string;
   size: ThumbnailSize;
@@ -18,8 +16,6 @@ type Subscriber = {
 
 type QueuedItem = {
   key: string;
-  apiUrl: string;
-  token: string;
   profileId: string;
   ref: string;
   size: ThumbnailSize;
@@ -134,8 +130,6 @@ function processQueue(): void {
     const height = item.size === 'sm' ? 128 : 256;
 
     void getFileThumbnailResult(
-      item.apiUrl,
-      item.token,
       item.profileId,
       item.ref,
       width,
@@ -220,7 +214,7 @@ export function requestThumbnail(
   config: ThumbnailRequestConfig,
   onComplete: (url: string | null) => void
 ): () => void {
-  const { apiUrl, token, profileId, ref, size, signal } = config;
+  const { profileId, ref, size, signal } = config;
   const key = buildCacheKey(profileId, ref, size);
 
   // 1. Immediate exact cache hit
@@ -269,8 +263,6 @@ export function requestThumbnail(
   // 6. Queue new item at the FRONT of queue (LIFO priority for viewport visibility)
   const newItem: QueuedItem = {
     key,
-    apiUrl,
-    token,
     profileId,
     ref,
     size,

@@ -1,5 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ApiDisplayError, apiErrorMessage, apiFetch, apiJson, apiResponseError, configureApiClient } from './apiClient';
+import {
+  ApiDisplayError,
+  apiErrorMessage,
+  apiFetch,
+  apiJson,
+  apiResponseError,
+  configureApiClient,
+  getConfiguredAccessToken,
+  refreshAccessToken,
+  resolveApiUrl,
+} from './apiClient';
 
 describe('apiFetch', () => {
   const apiUrl = 'https://api.example.com';
@@ -104,6 +114,30 @@ describe('apiFetch', () => {
     await apiFetch(`${apiUrl}/api/migration`);
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('exposes configured access token, relative URL resolution, and single-flight refreshAccessToken', async () => {
+    expect(getConfiguredAccessToken()).toBe('tok-1');
+    expect(resolveApiUrl('/api/files/content')).toBe('https://api.example.com/api/files/content');
+    expect(resolveApiUrl('https://other.example.com/x')).toBe('https://other.example.com/x');
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ access_token: 'tok-refreshed' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const [a, b] = await Promise.all([refreshAccessToken(), refreshAccessToken()]);
+    expect(a).toBe('tok-refreshed');
+    expect(b).toBe('tok-refreshed');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('https://api.example.com/api/auth/refresh', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    expect(setAccessToken).toHaveBeenCalledWith('tok-refreshed');
   });
 });
 

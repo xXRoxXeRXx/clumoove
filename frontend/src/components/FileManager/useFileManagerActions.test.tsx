@@ -2,6 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
+import { configureApiClient } from '../../utils/apiClient';
 import {
   batchDeleteFileEntries,
   batchMutateFileEntries,
@@ -232,7 +233,7 @@ describe('useFileManagerActions', () => {
   async function renderActions(overrides?: Partial<UseFileManagerActionsOptions> & { profileId?: string }) {
     const { profileId, ...rest } = overrides ?? {};
     const props: UseFileManagerActionsOptions = {
-      request: { apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: profileId ?? 'profile-1' },
+      request: { profileId: profileId ?? 'profile-1' },
       profileName: 'Google Drive',
       profiles: defaultProfiles,
       currentRef: 'ref-parent',
@@ -254,6 +255,12 @@ describe('useFileManagerActions', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en');
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     refreshListing.mockReset();
     clearSelection.mockReset();
     clearPreview.mockReset();
@@ -439,8 +446,6 @@ describe('useFileManagerActions', () => {
     // Retry succeeds, closes dialog, and refreshes browsing session
     await submitForm(createDialog()!);
     expect(createDirectory).toHaveBeenLastCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'Projects',
       'ref-parent',
@@ -508,8 +513,6 @@ describe('useFileManagerActions', () => {
       await latest.downloadArchive();
     });
     expect(createArchiveTicket).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       ['ref-dir-docs', 'ref-file-notes']
     );
@@ -541,8 +544,6 @@ describe('useFileManagerActions', () => {
 
     await press(deleteDialog()!, 'Delete recursively');
     expect(deleteFileEntry).toHaveBeenLastCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       dirEntry.ref,
       true,
@@ -607,8 +608,6 @@ describe('useFileManagerActions', () => {
 
     await press(batchDeleteDialog()!, 'Delete recursively');
     expect(batchDeleteFileEntries).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       [
         { ref: dirEntry.ref, recursive: true },
@@ -693,8 +692,6 @@ describe('useFileManagerActions', () => {
     // Resolving with RENAME succeeds and closes
     await press(conflictDialog()!, 'Keep both files');
     expect(renameFileEntry).toHaveBeenLastCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       fileEntry.ref,
       'existing.txt',
@@ -709,7 +706,7 @@ describe('useFileManagerActions', () => {
   it('aborts in-flight rename on unmount and ignores late settlement', async () => {
     const renameDeferred = deferred<Awaited<ReturnType<typeof renameFileEntry>>>();
     let capturedSignal: AbortSignal | undefined;
-    vi.mocked(renameFileEntry).mockImplementationOnce((_u, _t, _p, _r, _n, _s, signal) => {
+    vi.mocked(renameFileEntry).mockImplementationOnce((_p, _r, _n, _s, signal) => {
       capturedSignal = signal;
       return renameDeferred.promise;
     });
@@ -802,8 +799,6 @@ describe('useFileManagerActions', () => {
     // Picker closes immediately while transfer runs in background
     expect(pickerDialog()).toBeNull();
     expect(moveFileEntry).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       fileEntry.ref,
       dirEntry.ref,
@@ -933,8 +928,6 @@ describe('useFileManagerActions', () => {
     await selectDestinationProfile('profile-2');
     expect(pickerBreadcrumbs()).toEqual(['Dropbox']);
     expect(listFileEntries).toHaveBeenLastCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-2',
       null,
       undefined,
@@ -944,8 +937,6 @@ describe('useFileManagerActions', () => {
     await press(pickerDialog()!, 'Copy');
     expect(startCrossProfileFileTransfer).toHaveBeenNthCalledWith(
       1,
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       [fileEntry.ref],
       'profile-2',
@@ -966,7 +957,7 @@ describe('useFileManagerActions', () => {
     expect(alertText(pickerDialog())).toBe('Access forbidden.');
     expect(clearSelection).not.toHaveBeenCalled();
     // Batch transfers keep the exact call arity: no signal argument
-    expect(vi.mocked(startCrossProfileFileTransfer).mock.calls[1]).toHaveLength(8);
+    expect(vi.mocked(startCrossProfileFileTransfer).mock.calls[1]).toHaveLength(6);
     expect(latest.batchBusy).toBe(false);
 
     // Retry succeeds
@@ -1039,7 +1030,7 @@ describe('useFileManagerActions', () => {
     await act(async () => {
       await latest.cancelTransfer('bg-transfer-1');
     });
-    expect(cancelCrossProfileFileTransfer).toHaveBeenCalledWith('https://api.example.test', 'jwt-token', 'bg-transfer-1');
+    expect(cancelCrossProfileFileTransfer).toHaveBeenCalledWith('bg-transfer-1');
 
     act(() => latest.dismissTransfer('bg-transfer-2'));
     expect(latest.transfers.map((t) => t.id)).toEqual(['bg-transfer-1']);
@@ -1049,7 +1040,7 @@ describe('useFileManagerActions', () => {
     const copyDeferred = deferred<Awaited<ReturnType<typeof copyFileEntry>>>();
     let copySignal: AbortSignal | undefined;
     vi.mocked(copyFileEntry).mockImplementationOnce((...args) => {
-      copySignal = args[6] as AbortSignal | undefined;
+      copySignal = args[4] as AbortSignal | undefined;
       return copyDeferred.promise;
     });
 
@@ -1103,11 +1094,11 @@ describe('useFileManagerActions', () => {
     let mkdirSignal: AbortSignal | undefined;
     let deleteSignal: AbortSignal | undefined;
 
-    vi.mocked(createDirectory).mockImplementationOnce((_u, _t, _p, _n, _parent, signal) => {
+    vi.mocked(createDirectory).mockImplementationOnce((_p, _n, _parent, signal) => {
       mkdirSignal = signal;
       return mkdirDeferred.promise;
     });
-    vi.mocked(deleteFileEntry).mockImplementationOnce((_u, _t, _p, _r, _rec, signal) => {
+    vi.mocked(deleteFileEntry).mockImplementationOnce((_p, _r, _rec, signal) => {
       deleteSignal = signal;
       return deleteDeferred.promise;
     });
@@ -1215,7 +1206,7 @@ describe('useFileManagerActions', () => {
     const batchDeferred = deferred<Awaited<ReturnType<typeof batchMutateFileEntries>>>();
     let batchSignal: AbortSignal | undefined;
     vi.mocked(batchMutateFileEntries).mockImplementationOnce(
-      (_op, _url, _tok, _pid, _refs, _dest, _strat, signal) => {
+      (_op, _pid, _refs, _dest, _strat, signal) => {
         batchSignal = signal;
         return batchDeferred.promise;
       },

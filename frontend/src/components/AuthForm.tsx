@@ -3,11 +3,11 @@ import { useTranslation } from 'react-i18next';
 import { EyeIcon as Eye, EyeSlashIcon as EyeOff } from './icons';
 import type { User as UserType } from '../types';
 import { useApiError } from '../utils/apiError';
-import { authenticate, changePasswordWithSession, getAuthSettings, getPasswordResetAvailabilityResponse, requestPasswordResetResponse, setupAdmin, submitTotpResponse } from '../api/auth';
+import { apiErrorMessage } from '../utils/apiClient';
+import { authenticate, changePasswordWithSession, getAuthSettings, getPasswordResetAvailability, requestPasswordReset, setupAdmin, submitTotp } from '../api/auth';
 import { logger } from '../utils/logger';
 
 interface AuthFormProps {
-  apiUrl: string;
   onAuthSuccess: (token: string, user: UserType) => void;
 }
 
@@ -19,7 +19,7 @@ const authSuccessClass = 'ui-alert ui-alert-success p-3.5 text-xs mb-6 text-cent
 const authLinkClass = 'ui-link hover:underline cursor-pointer';
 const spinnerClass = 'animate-spin rounded-full h-4 w-4 border-2 border-current/30 border-t-current';
 
-export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
+export function AuthForm({ onAuthSuccess }: AuthFormProps) {
 	const { t, i18n } = useTranslation();
 	const language = i18n.language?.startsWith('de') ? 'de' : 'en';
   const translateApiError = useApiError();
@@ -49,38 +49,38 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
 
   useEffect(() => {
     let cancelled = false;
-    getAuthSettings({ apiUrl })
-      .then((res) => res.json())
-      .then((data) => {
+    void getAuthSettings()
+      .then((result) => {
         if (cancelled) return;
-        if (data) {
-          setRegistrationsEnabled(String(data.registrations_enabled) === 'true');
-          if (data.needs_setup === true) {
+        if (result.ok === false) {
+          logger.error('Failed to fetch settings', result);
+          return;
+        }
+        if (result.data) {
+          setRegistrationsEnabled(String(result.data.registrations_enabled) === 'true');
+          if (result.data.needs_setup === true) {
             setNeedsSetup(true);
           }
         }
-      })
-      .catch((err) => {
-        logger.error('Failed to fetch settings', err);
       });
     return () => { cancelled = true; };
-  }, [apiUrl]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    getPasswordResetAvailabilityResponse({ apiUrl })
-      .then((res) => res.json())
-      .then((data) => {
+    void getPasswordResetAvailability()
+      .then((result) => {
         if (cancelled) return;
-        if (data && data.available === true) {
+        if (result.ok === false) {
+          logger.error('Failed to fetch password reset availability', result);
+          return;
+        }
+        if (result.data?.available === true) {
           setPasswordResetAvailable(true);
         }
-      })
-      .catch((err) => {
-        logger.error('Failed to fetch password reset availability', err);
       });
     return () => { cancelled = true; };
-  }, [apiUrl]);
+  }, []);
 
   useEffect(() => {
     if (!isLocked) return;
@@ -103,11 +103,10 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
     }
 
     try {
-      const response = await requestPasswordResetResponse({ apiUrl, email: trimmedEmail });
+      const result = await requestPasswordReset({ email: trimmedEmail });
 
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error_code?: string };
-        throw new Error(translateApiError(data.error_code));
+      if (result.ok === false) {
+        throw new Error(apiErrorMessage(result, translateApiError, t('reset.networkError')));
       }
 
       setResetEmailSent(true);
@@ -131,22 +130,19 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
     }
 
     try {
-      const response = await submitTotpResponse({ apiUrl, tempSession: totpSession, code });
+      const result = await submitTotp({ tempSession: totpSession, code });
 
-      if (response.status === 429) {
-        const retryAfter = Number(response.headers.get('Retry-After') || '900');
-        setLockSeconds(retryAfter);
-        setOtpError(t('auth.totpLocked'));
-        setLoading(false);
-        return;
+      if (result.ok === false) {
+        if (result.status === 429) {
+          const retryAfter = Number(result.retryAfter || '900');
+          setLockSeconds(retryAfter);
+          setOtpError(t('auth.totpLocked'));
+          return;
+        }
+        throw new Error(apiErrorMessage(result, translateApiError, t('reset.networkError')));
       }
 
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error_code?: string };
-        throw new Error(translateApiError(data.error_code));
-      }
-
-      const data = await response.json();
+      const data = result.data;
       if (data.must_change_password && data.temp_session) {
         setMustChangeSession(data.temp_session);
         setTotpSession('');
@@ -155,6 +151,9 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
         setMustChangeError('');
         setOtpError('');
         return;
+      }
+      if (!data.access_token || !data.user) {
+        throw new Error(translateApiError('UNKNOWN'));
       }
       onAuthSuccess(data.access_token, data.user);
     } catch (err: unknown) {
@@ -179,18 +178,20 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
       return;
     }
     try {
-      const response = await changePasswordWithSession({ apiUrl, session: mustChangeSession, newPassword, confirmPassword: confirmNewPassword });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error_code?: string };
-        throw new Error(translateApiError(data.error_code));
+      const result = await changePasswordWithSession({ session: mustChangeSession, newPassword, confirmPassword: confirmNewPassword });
+      if (result.ok === false) {
+        throw new Error(apiErrorMessage(result, translateApiError, t('reset.networkError')));
       }
-      const data = await response.json();
+      const data = result.data;
       if (data.totp_required && data.temp_session) {
         setMustChangeSession('');
         setTotpSession(data.temp_session);
         setOtpCode('');
         setOtpError('');
         return;
+      }
+      if (!data.access_token || !data.user) {
+        throw new Error(translateApiError('UNKNOWN'));
       }
       onAuthSuccess(data.access_token, data.user);
     } catch (err: unknown) {
@@ -469,14 +470,13 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
     }
 
     try {
-      const response = await setupAdmin({ apiUrl, email: trimmedEmail, password, displayName: trimmedName, language });
+      const result = await setupAdmin({ email: trimmedEmail, password, displayName: trimmedName, language });
 
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error_code?: string };
-        throw new Error(translateApiError(data.error_code));
+      if (result.ok === false) {
+        throw new Error(apiErrorMessage(result, translateApiError, t('reset.networkError')));
       }
 
-      const data = await response.json() as { access_token?: string; user?: UserType };
+      const data = result.data;
       if (!data.access_token || !data.user) {
         throw new Error(translateApiError('UNKNOWN'));
       }
@@ -616,15 +616,14 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
 		: { email: trimmedEmail, password, display_name: displayName.trim(), language };
 
     try {
-      const response = await authenticate({ apiUrl, mode: isLogin ? 'login' : 'register', payload });
+      const result = await authenticate({ mode: isLogin ? 'login' : 'register', payload });
 
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error_code?: string };
-        throw new Error(translateApiError(data.error_code));
+      if (result.ok === false) {
+        throw new Error(apiErrorMessage(result, translateApiError, t('reset.networkError')));
       }
 
       if (isLogin) {
-        const data = await response.json();
+        const data = result.data;
         if (data.must_change_password && data.temp_session) {
           setMustChangeSession(data.temp_session);
           setNewPassword('');
@@ -636,8 +635,10 @@ export function AuthForm({ apiUrl, onAuthSuccess }: AuthFormProps) {
           setOtpCode('');
           setOtpError('');
           setError('');
-        } else {
+        } else if (data.access_token && data.user) {
           onAuthSuccess(data.access_token, data.user);
+        } else {
+          throw new Error(translateApiError('UNKNOWN'));
         }
       } else {
         // Registration success: switch to login and show success message

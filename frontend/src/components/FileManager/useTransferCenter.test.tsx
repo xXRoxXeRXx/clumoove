@@ -54,7 +54,6 @@ describe('useTransferCenter', () => {
     await act(async () => {
       root.render(
         <Probe
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt' }}
           transfers={transfers}
           onCancelTransfer={cancelTransfer}
           onDismissTransfer={dismissTransfer}
@@ -108,7 +107,7 @@ describe('useTransferCenter', () => {
 
   it('cancels each origin through its own source', async () => {
     let signal: AbortSignal | undefined;
-    vi.mocked(uploadFile).mockImplementation((_u, _t, _p, _f, _r, _s, _o, abortSignal) => {
+    vi.mocked(uploadFile).mockImplementation((_p, _f, _r, _s, _o, abortSignal) => {
       signal = abortSignal;
       return new Promise(() => undefined);
     });

@@ -3,15 +3,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
 import type { CloudFile, MigrationConfig } from '../types';
-import { apiFetch } from '../utils/apiClient';
+import { configureApiClient } from '../utils/apiClient';
 import { ConnectForm } from './ConnectForm';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('../utils/apiClient', async () => {
-  const actual = await vi.importActual<typeof import('../utils/apiClient')>('../utils/apiClient');
-  return { ...actual, apiFetch: vi.fn() };
-});
+const apiFetch = vi.fn();
 
 const VALID_SFTP_KEY = 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU';
 
@@ -85,6 +82,13 @@ describe('ConnectForm Koofr', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en');
+    vi.stubGlobal('fetch', apiFetch);
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     vi.mocked(apiFetch).mockReset();
     vi.mocked(apiFetch).mockImplementation((url, init) => {
       if (String(url).endsWith('/api/profiles') && (!init?.method || init.method === 'GET')) {
@@ -106,7 +110,7 @@ describe('ConnectForm Koofr', () => {
     document.body.append(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<ConnectForm apiUrl="https://api.example.test" token="token" onConnectSuccess={vi.fn()} />);
+      root.render(<ConnectForm apiUrl="https://api.example.test" onConnectSuccess={vi.fn()} />);
       await Promise.resolve();
     });
   });
@@ -114,6 +118,7 @@ describe('ConnectForm Koofr', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
   });
 
   it('connects and saves a Koofr profile without a server URL', async () => {
@@ -200,6 +205,13 @@ describe('ConnectForm workflows', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en');
+    vi.stubGlobal('fetch', apiFetch);
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     localStorage.clear();
     sessionStorage.clear();
     savedProfiles = [];
@@ -218,6 +230,7 @@ describe('ConnectForm workflows', () => {
     act(() => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     localStorage.clear();
     sessionStorage.clear();
   });
@@ -227,7 +240,6 @@ describe('ConnectForm workflows', () => {
       root.render(
         <ConnectForm
           apiUrl="https://api.example.test"
-          token="jwt-token"
           onConnectSuccess={onConnectSuccess}
           onBack={onBack}
           {...props}

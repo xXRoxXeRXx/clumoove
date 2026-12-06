@@ -100,6 +100,19 @@ vi.mock('./utils/apiClient', async () => {
     }),
     apiJson: vi.fn((url) => {
       const path = String(url);
+      if (path.endsWith('/api/auth/me')) {
+        return Promise.resolve({
+          ok: true as const,
+          status: 200,
+          data: {
+            id: 'user-1',
+            email: 'user@example.com',
+            display_name: 'Test User',
+            role: 'USER',
+            language: 'en',
+          },
+        });
+      }
       if (path.endsWith('/api/migration')) {
         return Promise.resolve({
           ok: true as const,
@@ -182,7 +195,7 @@ describe('App openFileManagerAtPath race condition', () => {
   it('ignores late resolve response of A after quick selection B has succeeded', async () => {
     const deferredA = deferred<{ ok: true; status: 200; data: ResolveFilePathResponse }>();
 
-    vi.mocked(resolveFilePath).mockImplementation((_url, _token, profileId, _path, signal) => {
+    vi.mocked(resolveFilePath).mockImplementation((profileId, _path, signal) => {
       if (profileId === 'profile-a') {
         return new Promise((resolve) => {
           deferredA.promise.then(resolve);

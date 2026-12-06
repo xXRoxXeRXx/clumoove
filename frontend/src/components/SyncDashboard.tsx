@@ -33,11 +33,10 @@ import {
 interface SyncDashboardProps {
   syncId: string;
   apiUrl: string;
-  token: string;
   onBack: () => void;
 }
 
-export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardProps) {
+export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
   const [job, setJob] = useState<SyncJob | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
@@ -88,7 +87,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
   const commitThreadsChange = async (value: number) => {
     setThreadsLoading(true);
     try {
-      const result = await updateSyncThreads({ apiUrl, token, syncId, threads: value });
+      const result = await updateSyncThreads({ syncId, threads: value });
       if (result.ok === false) {
         toast(apiErrorMessage(result, translateApiError, t('dashboard.threadsFailed')), 'error');
         if (job?.threads !== undefined) setThreads(job.threads);
@@ -105,7 +104,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
   const commitBandwidthChange = async (value: number) => {
     setBandwidthLoading(true);
     try {
-      const result = await updateSyncBandwidth({ apiUrl, token, syncId, limitMbps: value });
+      const result = await updateSyncBandwidth({ syncId, limitMbps: value });
       if (result.ok === false) {
         toast(apiErrorMessage(result, translateApiError, t('dashboard.bandwidthFailed')), 'error');
         setBandwidthLimit(job?.bandwidth_limit_mbps ?? 0);
@@ -128,7 +127,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
     const snapshotController = new AbortController();
     async function fetchJob(): Promise<void> {
       try {
-        const result = await getSync<SyncJob>({ apiUrl, token, syncId, signal: snapshotController.signal });
+        const result = await getSync<SyncJob>({ syncId, signal: snapshotController.signal });
         if (result.ok === false) {
           throw new Error(apiErrorMessage(result, translateApiErrorRef.current, tRef.current('sync.loadFailed')));
         }
@@ -150,7 +149,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
 
     const streamController = new AbortController();
     void connectSseLoop({
-      url: syncStreamUrl(apiUrl),
+      url: syncStreamUrl(),
       signal: streamController.signal,
       fetchImpl: apiFetch,
       handlers: {
@@ -191,12 +190,12 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
       snapshotController.abort();
       streamController.abort();
     };
-  }, [apiUrl, syncId, token, updateMetrics]);
+  }, [syncId, updateMetrics]);
 
   const handleTriggerStart = async () => {
     setActionLoading(true);
     try {
-      const result = await startSync({ apiUrl, token, syncId });
+      const result = await startSync({ syncId });
       if (result.ok === false) {
         throw new Error(apiErrorMessage(result, translateApiError, t('sync.startFailed')));
       }
@@ -215,7 +214,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
     openOAuthPopup(provider, `sync-reauth-${syncId}-${role}`, {
       onSuccess: async (msg) => {
         try {
-          const result = await reauthenticateSync({ apiUrl, token, syncId, role, accessToken: msg.token, refreshToken: msg.refreshToken, expiresIn: msg.expiresIn });
+          const result = await reauthenticateSync({ syncId, role, accessToken: msg.token, refreshToken: msg.refreshToken, expiresIn: msg.expiresIn });
           if (result.ok === false) {
             throw new Error(apiErrorMessage(result, translateApiError, t('sync.startFailed')));
           }
@@ -234,7 +233,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
   const handlePause = async () => {
     setActionLoading(true);
     try {
-      const result = await pauseSync({ apiUrl, token, syncId });
+      const result = await pauseSync({ syncId });
       if (result.ok === false) {
         throw new Error(apiErrorMessage(result, translateApiError, t('sync.pauseFailed')));
       }
@@ -250,7 +249,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
   const handleResume = async () => {
     setActionLoading(true);
     try {
-      const result = await resumeSync({ apiUrl, token, syncId });
+      const result = await resumeSync({ syncId });
       if (result.ok === false) {
         throw new Error(apiErrorMessage(result, translateApiError, t('sync.resumeFailed')));
       }
@@ -265,7 +264,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
   const handleDownloadReport = async (e?: React.MouseEvent) => {
     if (e) e.preventDefault();
     try {
-      const response = await downloadSyncReport({ apiUrl, token, syncId });
+      const response = await downloadSyncReport({ syncId });
       const responseError = await apiResponseError(response);
       if (responseError) {
         throw new ApiDisplayError(apiErrorMessage(responseError, translateApiError, t('dashboard.downloadFailed')));
@@ -604,8 +603,7 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
         </div>
 
         <ErrorOverview
-          endpoint={syncErrorsUrl({ apiUrl, token, syncId })}
-          token={token}
+          endpoint={syncErrorsUrl({ syncId })}
           refreshKey={`${job.failed_files}-${job.last_run_at}-${job.status}`}
           onDownloadReport={job.failed_files > 0 || job.last_run_status === 'PARTIAL' || job.last_run_status === 'FAILED' ? handleDownloadReport : undefined}
         />
@@ -620,8 +618,6 @@ export function SyncDashboard({ syncId, apiUrl, token, onBack }: SyncDashboardPr
       {isEditing && job && (
         <EditSyncModal
           job={job}
-          apiUrl={apiUrl}
-          token={token}
           onClose={() => setIsEditing(false)}
           onSuccess={(updates, partial) => {
             setJob((currentJob) => currentJob ? { ...currentJob, ...updates } : currentJob);

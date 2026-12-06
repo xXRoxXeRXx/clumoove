@@ -14,7 +14,7 @@ function decodeTransferFrame<T>(data: string): T[] | null {
 
 export const migrationOverviewAdapter: LiveTransferAdapter<Migration> = {
   snapshotPath: '/api/migration',
-  streamUrl: (apiUrl) => `${apiUrl}/api/migration/stream`,
+  streamUrl: () => '/api/migration/stream',
   eventName: 'migrations',
   snapshotFailureKey: 'migrations.loadFailed',
   unknownSnapshotFailureKey: 'migrations.connectionError',

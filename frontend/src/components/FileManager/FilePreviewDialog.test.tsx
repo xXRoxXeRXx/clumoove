@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { FilePreviewDialog } from './FilePreviewDialog';
 import { createDownloadTicket, getFileThumbnailResult, type FileEntry } from '../../api/files';
+import { configureApiClient } from '../../utils/apiClient';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -96,6 +97,12 @@ describe('FilePreviewDialog', () => {
 
   beforeEach(async () => {
     await i18n.changeLanguage('en');
+    configureApiClient({
+      apiUrl: 'https://api.example.test',
+      getAccessToken: () => 'jwt-token',
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
     vi.mocked(createDownloadTicket).mockReset();
     vi.mocked(getFileThumbnailResult).mockReset();
     vi.mocked(createDownloadTicket).mockResolvedValue({
@@ -124,7 +131,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={unsupported}
           onClose={onClose}
           onDownload={onDownload}
@@ -157,7 +164,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={file2}
           entries={[file1, dir, file2, file3]}
           onNavigate={onNavigate}
@@ -197,7 +204,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={file1}
           entries={[file1, file2]}
           onNavigate={onNavigate}
@@ -226,7 +233,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={file2}
           entries={[file1, file2, file3]}
           onNavigate={onNavigate}
@@ -270,7 +277,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={pdfEntry}
           onClose={onClose}
           onDownload={onDownload}
@@ -297,7 +304,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={entry}
           onClose={onClose}
           onDownload={onDownload}
@@ -342,7 +349,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={xlsxEntry}
           onClose={onClose}
           onDownload={onDownload}
@@ -418,7 +425,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={xlsxEntry}
           onClose={onClose}
           onDownload={onDownload}
@@ -477,7 +484,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={xlsxEntry}
           onClose={onClose}
           onDownload={onDownload}
@@ -527,7 +534,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={audioEntry}
           onClose={onClose}
           onDownload={onDownload}
@@ -570,7 +577,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={videoEntry}
           onClose={onClose}
           onDownload={onDownload}
@@ -604,7 +611,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={imageEntry}
           supportsThumbnails={true}
           onClose={onClose}
@@ -619,8 +626,6 @@ describe('FilePreviewDialog', () => {
     });
 
     expect(getFileThumbnailResult).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'safe-ref',
       1920,
@@ -660,7 +665,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={imageEntry}
           supportsThumbnails={true}
           onClose={onClose}
@@ -676,8 +681,6 @@ describe('FilePreviewDialog', () => {
 
     expect(getFileThumbnailResult).toHaveBeenCalled();
     expect(createDownloadTicket).toHaveBeenCalledWith(
-      'https://api.example.test',
-      'jwt-token',
       'profile-1',
       'safe-ref',
       expect.any(AbortSignal)
@@ -711,7 +714,7 @@ describe('FilePreviewDialog', () => {
     await act(async () => {
       root.render(
         <FilePreviewDialog
-          request={{ apiUrl: 'https://api.example.test', token: 'jwt-token', profileId: 'profile-1' }}
+          request={{ profileId: 'profile-1' }}
           entry={imageEntry}
           supportsThumbnails={false}
           onClose={onClose}

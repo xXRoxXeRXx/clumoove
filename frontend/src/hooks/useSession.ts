@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { User } from '../types';
-import { configureApiClient } from '../utils/apiClient';
+import { configureApiClient, refreshAccessToken } from '../utils/apiClient';
 import { getCurrentUser, getSessionTarget } from '../api/auth';
 import { logger } from '../utils/logger';
 import type { AppStep } from './useAppHistory';
@@ -59,16 +59,9 @@ export function useSession({
     () => !resetToken && !emailChangeToken && hasStoredSession,
   );
   const applyPreferredLanguage = usePreferredLanguage();
-  // Raw fetch is intentional for refresh/logout: both rely on HttpOnly cookie credentials
-  // and must not re-enter apiFetch's 401 refresh-and-retry interceptor.
-  const refreshAccessToken = useCallback(async () => {
-    const response = await fetch(`${apiUrl}/api/auth/refresh`, { method: 'POST', credentials: 'include' });
-    if (!response.ok) throw new Error('Session refresh failed');
-    const data = await response.json() as { access_token?: string };
-    if (!data.access_token) throw new Error('Session refresh failed');
-    return data.access_token;
-  }, [apiUrl]);
 
+  // Raw fetch is intentional for logout: it relies on HttpOnly cookie credentials
+  // and must not re-enter apiFetch's 401 refresh-and-retry interceptor.
   const logout = useCallback(async () => {
     try {
       await fetch(`${apiUrl}/api/auth/logout`, { method: 'POST', credentials: 'include' });
@@ -101,21 +94,19 @@ export function useSession({
 
     const restore = async () => {
       try {
-        const accessToken = await refreshAccessToken();
+        await refreshAccessToken();
         if (cancelled) return;
-        tokenRef.current = accessToken;
-        setToken(accessToken);
 
-        const meResponse = await getCurrentUser(apiUrl);
-        if (!meResponse.ok) throw new Error('Profile fetch failed');
-        const nextUser = await meResponse.json() as User;
+        const meResult = await getCurrentUser();
+        if (meResult.ok === false) throw new Error('Profile fetch failed');
+        const nextUser = meResult.data;
         if (cancelled) return;
         setUser(nextUser);
         applyPreferredLanguage(nextUser);
 
         const target = deepLinkTarget({ initialMigrationId, initialSyncId, initialBackupId, initialProfileId });
         if (target) {
-          const response = await getSessionTarget(apiUrl, target.path as 'migration' | 'sync' | 'backup' | 'profiles', target.id);
+          const response = await getSessionTarget(target.path as 'migration' | 'sync' | 'backup' | 'profiles', target.id);
           replaceNav(response.ok ? target.step : 'history', response.ok ? target.id : '');
         } else {
           replaceNav('history', '');
@@ -133,21 +124,19 @@ export function useSession({
 
     void restore();
     return () => { cancelled = true; };
-  }, [apiUrl, applyPreferredLanguage, emailChangeToken, hasStoredSession, initialBackupId, initialMigrationId, initialProfileId, initialSyncId, refreshAccessToken, replaceNav, resetToken]);
+  }, [applyPreferredLanguage, emailChangeToken, hasStoredSession, initialBackupId, initialMigrationId, initialProfileId, initialSyncId, replaceNav, resetToken]);
 
   useEffect(() => {
     if (!token) return;
     const interval = window.setInterval(async () => {
       try {
-        const accessToken = await refreshAccessToken();
-        tokenRef.current = accessToken;
-        setToken(accessToken);
+        await refreshAccessToken();
       } catch {
         void logout();
       }
     }, 14 * 60 * 1000);
     return () => window.clearInterval(interval);
-  }, [logout, refreshAccessToken, token]);
+  }, [logout, token]);
 
   const authenticate = useCallback((accessToken: string, loggedUser: User) => {
     localStorage.setItem('has_session', 'true');

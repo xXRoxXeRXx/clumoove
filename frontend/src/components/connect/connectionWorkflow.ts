@@ -4,14 +4,14 @@
 // state into a request lives here behind a small interface:
 //   resolveConnection   draft -> credentials/URL that may be sent to the API
 //   validateConnection  draft -> locale key of the first problem, or null
-//   createConnectionWorkflow({ apiUrl, token })
+//   createConnectionWorkflow()
 //                       testSource / connect / saveProfile / listProfiles
 // Credentials are only ever resolved at call time and a draft that points at a
 // saved profile resolves to empty values, so ad-hoc secrets cannot leak next to
 // a profile id.
 import { isOAuthProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../../types';
 import { connectMigration, testMigrationConnection } from '../../api/migrations';
-import { createConnectionProfile, listConnectionProfilesResponse } from '../../api/profiles';
+import { createConnectionProfile, listConnectionProfiles } from '../../api/profiles';
 import { buildFtpUrl, sftpHostKeyFingerprintPattern, type FtpTlsMode } from '../../utils/providerUrls';
 
 export type ConnectionRole = 'source' | 'target';
@@ -179,12 +179,7 @@ export function validateConnectionPair(source: ConnectionDraft, target: Connecti
   return null;
 }
 
-async function errorCodeOf(response: Response): Promise<string | undefined> {
-  const body = await response.json().catch(() => ({} as { error_code?: string }));
-  return body.error_code;
-}
-
-export function createConnectionWorkflow({ apiUrl, token }: { apiUrl: string; token: string }): ConnectionWorkflow {
+export function createConnectionWorkflow(): ConnectionWorkflow {
   const fail = (failure: WorkflowFailure): { ok: false; failure: WorkflowFailure } => ({ ok: false, failure });
   const validation = (messageKey: string) => fail({ kind: 'validation', messageKey });
   const apiFailure = (errorCode?: string) => fail({ kind: 'api', errorCode });
@@ -202,22 +197,18 @@ export function createConnectionWorkflow({ apiUrl, token }: { apiUrl: string; to
     async testSource(source) {
       const invalid = validateConnection('source', source);
       if (invalid) return validation(invalid);
-      try {
-        const response = await testMigrationConnection({
-          apiUrl,
-          token,
-          payload: {
-            ...sideFields('source', source, resolveConnection(source)),
-            source_profile_id: source.profileId,
-            role: 'source',
-          },
-        });
-        const body = await response.json().catch(() => ({} as { success?: boolean; error_code?: string }));
-        if (!response.ok || !body.success) return apiFailure(body.error_code);
-        return { ok: true };
-      } catch {
-        return networkFailure();
+      const result = await testMigrationConnection({
+        payload: {
+          ...sideFields('source', source, resolveConnection(source)),
+          source_profile_id: source.profileId,
+          role: 'source',
+        },
+      });
+      if (result.ok === false) {
+        return result.networkError ? networkFailure() : apiFailure(result.errorCode);
       }
+      if (!result.data?.success) return apiFailure(result.data?.error_code);
+      return { ok: true };
     },
 
     async connect(source, target) {
@@ -226,45 +217,41 @@ export function createConnectionWorkflow({ apiUrl, token }: { apiUrl: string; to
 
       const resolvedSource = resolveConnection(source);
       const resolvedTarget = resolveConnection(target);
-      try {
-        const response = await connectMigration({
-          apiUrl,
-          token,
-          payload: {
-            ...sideFields('source', source, resolvedSource),
-            ...sideFields('target', target, resolvedTarget),
-            source_picker_session_id: '',
-            source_profile_id: source.profileId,
-            target_profile_id: target.profileId,
-          },
-        });
-        if (!response.ok) return apiFailure(await errorCodeOf(response));
-
-        const data = await response.json() as { success: boolean; files?: CloudFile[]; error_code?: string };
-        if (!data.success) return apiFailure(data.error_code);
-        return {
-          ok: true,
-          files: data.files || [],
-          config: {
-            source_url: resolvedSource.url,
-            source_username: resolvedSource.username,
-            source_password: resolvedSource.password,
-            source_refresh_token: source.refreshToken,
-            source_token_expires_in: source.tokenExpiresIn,
-            target_url: resolvedTarget.url,
-            target_username: resolvedTarget.username,
-            target_password: resolvedTarget.password,
-            target_refresh_token: target.refreshToken,
-            target_token_expires_in: target.tokenExpiresIn,
-            source_provider: source.provider,
-            target_provider: target.provider,
-            source_profile_id: source.profileId,
-            target_profile_id: target.profileId,
-          },
-        };
-      } catch {
-        return networkFailure();
+      const result = await connectMigration({
+        payload: {
+          ...sideFields('source', source, resolvedSource),
+          ...sideFields('target', target, resolvedTarget),
+          source_picker_session_id: '',
+          source_profile_id: source.profileId,
+          target_profile_id: target.profileId,
+        },
+      });
+      if (result.ok === false) {
+        return result.networkError ? networkFailure() : apiFailure(result.errorCode);
       }
+
+      const data = result.data;
+      if (!data?.success) return apiFailure(data?.error_code);
+      return {
+        ok: true,
+        files: data.files || [],
+        config: {
+          source_url: resolvedSource.url,
+          source_username: resolvedSource.username,
+          source_password: resolvedSource.password,
+          source_refresh_token: source.refreshToken,
+          source_token_expires_in: source.tokenExpiresIn,
+          target_url: resolvedTarget.url,
+          target_username: resolvedTarget.username,
+          target_password: resolvedTarget.password,
+          target_refresh_token: target.refreshToken,
+          target_token_expires_in: target.tokenExpiresIn,
+          source_provider: source.provider,
+          target_provider: target.provider,
+          source_profile_id: source.profileId,
+          target_profile_id: target.profileId,
+        },
+      };
     },
 
     async saveProfile(draft, name) {
@@ -283,23 +270,16 @@ export function createConnectionWorkflow({ apiUrl, token }: { apiUrl: string; to
         payload.refresh_token = draft.refreshToken;
         payload.oauth_user = oauthUser;
       }
-      try {
-        return (await createConnectionProfile({ apiUrl, token, payload })).ok;
-      } catch {
-        return false;
-      }
+      const result = await createConnectionProfile({ payload });
+      return result.ok;
     },
 
     defaultProfileName: (draft) => resolveConnection(draft).url || draft.provider,
 
     async listProfiles() {
-      try {
-        const res = await listConnectionProfilesResponse(apiUrl, token);
-        const data = await res.json().catch(() => ({})) as { profiles?: SavedProfileSummary[] };
-        return data.profiles ?? [];
-      } catch {
-        return [];
-      }
+      const result = await listConnectionProfiles();
+      if (result.ok === false) return [];
+      return result.data.profiles ?? [];
     },
   };
 }

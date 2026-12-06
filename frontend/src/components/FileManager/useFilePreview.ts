@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { createDownloadTicket, getFileThumbnailResult, type FileEntry } from '../../api/files';
+import { apiResponseError, resolveApiUrl } from '../../utils/apiClient';
 import { useApiError } from '../../utils/apiError';
 import { canPreview, getPreviewThumbnailDimensions, previewKindFor, previewLimit, type PreviewKind } from './filePreview';
 import DocxWorker from './docxPreview.worker.ts?worker';
@@ -14,8 +15,6 @@ export type PreviewSheet = {
 export type PreviewStatus = 'loading' | 'ready' | 'fallback';
 
 export type UseFilePreviewOptions = {
-  apiUrl: string;
-  token: string;
   profileId: string;
   entry: FileEntry;
   supportsThumbnails?: boolean;
@@ -34,8 +33,6 @@ export type FilePreviewState = {
 };
 
 type PreviewTarget = {
-  apiUrl: string;
-  token: string;
   profileId: string;
   entryRef: string;
   entrySize: number;
@@ -116,8 +113,6 @@ function isAbortError(err: unknown): boolean {
 }
 
 export function useFilePreview({
-  apiUrl,
-  token,
   profileId,
   entry,
   supportsThumbnails,
@@ -132,15 +127,13 @@ export function useFilePreview({
 
   const target = useMemo<PreviewTarget>(
     () => ({
-      apiUrl,
-      token,
       profileId,
       entryRef,
       entrySize,
       mimeType: entryMimeType,
       supportsThumbnails: thumbnailsEnabled,
     }),
-    [apiUrl, entryMimeType, entryRef, entrySize, profileId, thumbnailsEnabled, token],
+    [entryMimeType, entryRef, entrySize, profileId, thumbnailsEnabled],
   );
 
   const [loaded, setLoaded] = useState<LoadedPreviewData | null>(null);
@@ -167,8 +160,6 @@ export function useFilePreview({
         const { width, height } = getPreviewThumbnailDimensions();
         try {
           const thumbResult = await getFileThumbnailResult(
-            target.apiUrl,
-            target.token,
             target.profileId,
             target.entryRef,
             width,
@@ -186,7 +177,7 @@ export function useFilePreview({
         }
       }
 
-      const ticket = await createDownloadTicket(target.apiUrl, target.token, target.profileId, target.entryRef, controller.signal);
+      const ticket = await createDownloadTicket(target.profileId, target.entryRef, controller.signal);
       if (controller.signal.aborted) return;
       if (ticket.ok === false) {
         commit('fallback', { error: translateApiError(ticket.errorCode) });
@@ -196,14 +187,14 @@ export function useFilePreview({
       try {
         // Raw fetch is intentional: download_url may be a pre-signed absolute URL
         // and must omit credentials/Authorization headers rather than routing through apiFetch.
-        const response = await fetch(new URL(ticket.data.download_url, target.apiUrl), {
+        const response = await fetch(resolveApiUrl(ticket.data.download_url), {
           cache: 'no-store',
           credentials: 'omit',
           signal: controller.signal,
         });
-        if (!response.ok) {
-          const body = (await response.json().catch(() => ({}))) as { error_code?: string };
-          commit('fallback', { error: translateApiError(body.error_code) });
+        const responseError = await apiResponseError(response);
+        if (responseError) {
+          commit('fallback', { error: translateApiError(responseError.errorCode) });
           return;
         }
 
