@@ -12,7 +12,18 @@
 import { isOAuthProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../../types';
 import { connectMigration, testMigrationConnection } from '../../api/migrations';
 import { createConnectionProfile, listConnectionProfiles } from '../../api/profiles';
-import { buildFtpUrl, sftpHostKeyFingerprintPattern, type FtpTlsMode } from '../../utils/providerUrls';
+import {
+  buildFtpUrl,
+  buildS3Url,
+  buildSftpUrl,
+  buildSmbUrl,
+  parseFtpUrl,
+  parseS3Url,
+  parseSftpUrl,
+  parseSmbUrl,
+  sftpHostKeyFingerprintPattern,
+  type FtpTlsMode,
+} from '../../utils/providerUrls';
 
 export type ConnectionRole = 'source' | 'target';
 
@@ -79,21 +90,36 @@ export function createConnectionDraft(): ConnectionDraft {
   };
 }
 
+export function hydrateConnectionDraft(
+  provider: ProviderId,
+  url: string,
+  fields: Partial<Pick<ConnectionDraft, 'username' | 'oauthUser'>> = {},
+): ConnectionDraft {
+  const base = createConnectionDraft();
+  const smb = parseSmbUrl(provider === 'smb' ? url : '');
+  const s3 = parseS3Url(provider === 's3' ? url : '');
+  const sftp = parseSftpUrl(provider === 'sftp' ? url : '');
+  const ftp = parseFtpUrl(provider === 'ftp' ? url : '');
+  return {
+    ...base,
+    provider,
+    url,
+    username: fields.username ?? '',
+    oauthUser: fields.oauthUser ?? '',
+    smb: { host: smb.host, port: smb.port || '445', share: smb.share, domain: smb.domain },
+    s3: { bucket: s3.bucket, region: s3.region || 'us-east-1', endpoint: s3.endpoint },
+    sftp: { ...base.sftp, host: sftp.host, port: sftp.port || '22', hostKey: sftp.hostKey },
+    ftp: { host: ftp.host, port: ftp.port, tlsMode: ftp.tlsMode },
+  };
+}
+
 const FIXED_ENDPOINT_PROVIDERS: readonly ProviderId[] = ['magentacloud', 'koofr', 'local', 'mega'];
 
 function resolveUrl(draft: ConnectionDraft): string {
   const { provider } = draft;
-  if (provider === 'smb') {
-    const { host, port, share, domain } = draft.smb;
-    return `smb://${host}:${port}/${share.replace(/^\//, '')}${domain ? '?domain=' + encodeURIComponent(domain) : ''}`;
-  }
-  if (provider === 's3') {
-    const { bucket, region, endpoint } = draft.s3;
-    return `s3://${bucket}?region=${encodeURIComponent(region)}${endpoint ? '&endpoint=' + encodeURIComponent(endpoint) : ''}`;
-  }
-  if (provider === 'sftp') {
-    return `sftp://${draft.sftp.host}:${draft.sftp.port}?host_key=${encodeURIComponent(draft.sftp.hostKey.trim())}`;
-  }
+  if (provider === 'smb') return buildSmbUrl(draft.smb.host, draft.smb.port, draft.smb.share, draft.smb.domain);
+  if (provider === 's3') return buildS3Url(draft.s3.bucket, draft.s3.region, draft.s3.endpoint);
+  if (provider === 'sftp') return buildSftpUrl(draft.sftp.host, draft.sftp.port, draft.sftp.hostKey);
   if (provider === 'ftp') return buildFtpUrl(draft.ftp.host, draft.ftp.port, draft.ftp.tlsMode);
   if (FIXED_ENDPOINT_PROVIDERS.includes(provider)) return '';
   if (isOAuthProvider(provider)) return provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`;
@@ -106,9 +132,63 @@ export function resolveConnection(draft: ConnectionDraft): ResolvedConnection {
   const local = provider === 'local';
   return {
     url: resolveUrl(draft),
-    username: local ? '' : isOAuthProvider(provider) ? (draft.oauthUser || provider) : draft.username,
+    username: local || provider === 'immich' ? '' : isOAuthProvider(provider) ? (draft.oauthUser || provider) : draft.username,
     password: local ? '' : provider === 'sftp' && draft.sftp.authMode === 'key' ? draft.sftp.privateKey : draft.password,
   };
+}
+
+export type PrepareProfileResult =
+  | { ok: true; payload: Record<string, unknown> }
+  | { ok: false; messageKey: string };
+
+/** Validates a draft for saving as a connection profile and builds the API payload. */
+export function prepareProfilePayload(draft: ConnectionDraft, name: string): PrepareProfileResult {
+  const trimmedName = name.trim();
+  if (!trimmedName) return { ok: false, messageKey: 'settings.connections.nameRequired' };
+
+  const { provider } = draft;
+  const isOAuth = isOAuthProvider(provider);
+  if (isOAuth && (!draft.password || !draft.refreshToken)) {
+    return { ok: false, messageKey: 'settings.connections.oauthRequired' };
+  }
+
+  const resolved = resolveConnection({ ...draft, profileId: '' });
+
+  if (provider === 'smb') {
+    if (!draft.smb.host.trim() || !draft.smb.share.trim()) return { ok: false, messageKey: 'common.required' };
+    if (!resolved.url) return { ok: false, messageKey: 'connect.errors.invalidConnectionUrl' };
+  } else if (provider === 's3') {
+    if (!draft.s3.bucket.trim()) return { ok: false, messageKey: 'common.required' };
+    if (!resolved.url) return { ok: false, messageKey: 'connect.errors.invalidConnectionUrl' };
+  } else if (provider === 'sftp') {
+    if (!draft.sftp.host.trim() || !draft.sftp.hostKey.trim()) return { ok: false, messageKey: 'common.required' };
+    if (!sftpHostKeyFingerprintPattern.test(draft.sftp.hostKey.trim())) return { ok: false, messageKey: 'connect.sftpHostKeyHint' };
+    if (!resolved.url) return { ok: false, messageKey: 'connect.errors.invalidConnectionUrl' };
+  } else if (provider === 'ftp') {
+    if (!draft.ftp.host.trim()) return { ok: false, messageKey: 'connect.errors.ftpHost' };
+    if (!resolved.url) return { ok: false, messageKey: 'connect.errors.ftpPort' };
+  } else if (!FIXED_ENDPOINT_PROVIDERS.includes(provider) && !isOAuth) {
+    if (!draft.url.trim()) return { ok: false, messageKey: 'common.required' };
+  }
+
+  const finalUrl = isOAuth ? `oauth://${provider}` : resolved.url;
+  const payload: Record<string, unknown> = {
+    name: trimmedName,
+    provider,
+    url: finalUrl,
+    username: resolved.username,
+  };
+
+  if (isOAuth) {
+    payload.password = draft.password;
+    payload.refresh_token = draft.refreshToken;
+    payload.refresh_token_expires_in = draft.tokenExpiresIn;
+    payload.oauth_user = draft.oauthUser || provider;
+  } else if (provider !== 'local' && resolved.password) {
+    payload.password = resolved.password;
+  }
+
+  return { ok: true, payload };
 }
 
 // Validation runs in phases, mirroring the order in which the wizard has always

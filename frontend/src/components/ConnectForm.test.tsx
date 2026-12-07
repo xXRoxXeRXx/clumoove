@@ -130,12 +130,12 @@ describe('ConnectForm Koofr', () => {
     const link = container.querySelector<HTMLAnchorElement>('a[href="https://app.koofr.net/app/admin/preferences/password"]');
     expect(link?.target).toBe('_blank');
     expect(link?.rel).toBe('noopener noreferrer');
-    expect(container.querySelector('#source-koofr-username')).not.toBeNull();
-    expect(container.querySelector('#source-provider-url')).toBeNull();
+    expect(container.querySelector('#source-username')).not.toBeNull();
+    expect(container.querySelector('#source-url')).toBeNull();
 
     await act(async () => {
-      setInputValue(container.querySelector<HTMLInputElement>('#source-koofr-username')!, 'koofr-user');
-      setInputValue(container.querySelector<HTMLInputElement>('#source-koofr-password')!, 'source-app-password');
+      setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'koofr-user');
+      setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'source-app-password');
       Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent?.includes('Test connection & continue'))!.click();
       await Promise.resolve();
     });
@@ -145,8 +145,8 @@ describe('ConnectForm Koofr', () => {
       targetKoofr.click();
     });
     await act(async () => {
-      setInputValue(container.querySelector<HTMLInputElement>('#target-koofr-username')!, 'target-user');
-      setInputValue(container.querySelector<HTMLInputElement>('#target-koofr-password')!, 'target-app-password');
+      setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'target-user');
+      setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'target-app-password');
       container.querySelector<HTMLInputElement>('#saveProfile-target')!.click();
     });
     await act(async () => {
@@ -301,9 +301,9 @@ describe('ConnectForm workflows', () => {
       expect(container.textContent).toContain('Instructions for creating an application password');
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://source.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'alice');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'src-pass');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://source.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'alice');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'src-pass');
       });
       await clickVerifyAndAdvance();
 
@@ -325,9 +325,9 @@ describe('ConnectForm workflows', () => {
       expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).endsWith('/api/migration/connect/test'))).toBe(false);
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://src.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'src-user');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'src-pass');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://src.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'src-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'src-pass');
       });
       await clickVerifyAndAdvance();
 
@@ -336,9 +336,9 @@ describe('ConnectForm workflows', () => {
       expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).endsWith('/api/migration/connect'))).toBe(false);
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-url')!, 'https://dst.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-username')!, 'dst-user');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-password')!, 'dst-pass');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-url')!, 'https://dst.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'dst-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'dst-pass');
       });
       await submitConnectForm();
 
@@ -376,17 +376,17 @@ describe('ConnectForm workflows', () => {
 
       await act(async () => { selectProviderRadio(container, 'OpenCloud'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://oc.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'oc-user');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'oc-pass');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://oc.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'oc-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'oc-pass');
       });
       await clickVerifyAndAdvance();
 
       await act(async () => { selectProviderRadio(container, 'Seafile'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-url')!, 'https://sf.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-username')!, 'sf-user');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-password')!, 'sf-pass');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-url')!, 'https://sf.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'sf-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'sf-pass');
       });
       await submitConnectForm();
 
@@ -401,16 +401,16 @@ describe('ConnectForm workflows', () => {
       await act(async () => { findButton(container, 'Back')!.click(); });
       await act(async () => { selectProviderRadio(container, 'WebDAV'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://dav.example.com/dav');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'dav-user');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'dav-pass');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://dav.example.com/dav');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'dav-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'dav-pass');
       });
       await clickVerifyAndAdvance();
 
       await act(async () => { selectProviderRadio(container, 'MagentaCLOUD'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#target-magentacloud-username')!, 'mc@t-online.de');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-magentacloud-password')!, 'mc-pass');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'mc@t-online.de');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'mc-pass');
       });
       await submitConnectForm();
 
@@ -436,8 +436,8 @@ describe('ConnectForm workflows', () => {
         setInputValue(container.querySelector<HTMLInputElement>('#source-smb-host')!, '10.0.0.10');
         setInputValue(container.querySelector<HTMLInputElement>('#source-smb-share')!, '/media');
         setInputValue(container.querySelector<HTMLInputElement>('#source-smb-domain')!, 'HOME');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-smb-username')!, 'smb-u');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-smb-password')!, 'smb-p');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'smb-u');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'smb-p');
       });
       await clickVerifyAndAdvance();
 
@@ -449,8 +449,8 @@ describe('ConnectForm workflows', () => {
         setInputValue(container.querySelector<HTMLInputElement>('#target-smb-host')!, '10.0.0.20');
         setInputValue(container.querySelector<HTMLInputElement>('#target-smb-port')!, '1445');
         setInputValue(container.querySelector<HTMLInputElement>('#target-smb-share')!, 'backups');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-smb-username')!, 'smb-u2');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-smb-password')!, 'smb-p2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'smb-u2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'smb-p2');
       });
       await submitConnectForm();
 
@@ -474,16 +474,16 @@ describe('ConnectForm workflows', () => {
         setInputValue(container.querySelector<HTMLInputElement>('#source-s3-bucket')!, 'src-bucket');
         setInputValue(container.querySelector<HTMLInputElement>('#source-s3-region')!, 'eu-west-1');
         setInputValue(container.querySelector<HTMLInputElement>('#source-s3-endpoint')!, 'https://s3.wasabisys.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-s3-access-key')!, 'AKIA1');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-s3-secret-key')!, 'SECRET1');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'AKIA1');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'SECRET1');
       });
       await clickVerifyAndAdvance();
 
       await act(async () => { selectProviderRadio(container, 'S3'); });
       await act(async () => {
         setInputValue(container.querySelector<HTMLInputElement>('#target-s3-bucket')!, 'dst-bucket');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-s3-access-key')!, 'AKIA2');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-s3-secret-key')!, 'SECRET2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'AKIA2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'SECRET2');
       });
       await submitConnectForm();
 
@@ -505,21 +505,21 @@ describe('ConnectForm workflows', () => {
 
       await act(async () => {
         setInputValue(container.querySelector<HTMLInputElement>('#source-sftp-host')!, 'sftp.src.test');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-sftp-host-key')!, 'SHA256:bad');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-sftp-hostkey')!, 'SHA256:bad');
       });
       await clickVerifyAndAdvance();
       expect(container.querySelector('[role="alert"]')?.textContent).toContain('host-key fingerprint');
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-sftp-host-key')!, VALID_SFTP_KEY);
-        setInputValue(container.querySelector<HTMLInputElement>('#source-sftp-username')!, 'sftp-u');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-sftp-hostkey')!, VALID_SFTP_KEY);
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'sftp-u');
         findButton(container, 'Security key')!.click();
       });
       await clickVerifyAndAdvance();
       expect(container.querySelector('[role="alert"]')?.textContent).toContain('security key for the source');
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLTextAreaElement>('#source-sftp-private-key')!, 'PRIVATE-KEY-PEM');
+        setInputValue(container.querySelector<HTMLTextAreaElement>('#source-sftp-privatekey')!, 'PRIVATE-KEY-PEM');
         container.querySelector<HTMLInputElement>('#saveProfile-source')!.click();
       });
       await act(async () => {
@@ -531,9 +531,9 @@ describe('ConnectForm workflows', () => {
       await act(async () => {
         setInputValue(container.querySelector<HTMLInputElement>('#target-sftp-host')!, 'sftp.dst.test');
         setInputValue(container.querySelector<HTMLInputElement>('#target-sftp-port')!, '2222');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-sftp-host-key')!, VALID_SFTP_KEY);
-        setInputValue(container.querySelector<HTMLInputElement>('#target-sftp-username')!, 'sftp-u2');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-sftp-password')!, 'sftp-pw2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-sftp-hostkey')!, VALID_SFTP_KEY);
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'sftp-u2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'sftp-pw2');
       });
       await submitConnectForm();
 
@@ -571,8 +571,8 @@ describe('ConnectForm workflows', () => {
 
       await act(async () => {
         setInputValue(container.querySelector<HTMLInputElement>('#source-ftp-port')!, '21');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-ftp-username')!, 'ftp-u1');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-ftp-password')!, 'ftp-p1');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'ftp-u1');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'ftp-p1');
       });
       await clickVerifyAndAdvance();
 
@@ -585,8 +585,8 @@ describe('ConnectForm workflows', () => {
 
       await act(async () => {
         setInputValue(container.querySelector<HTMLInputElement>('#target-ftp-host')!, 'ftp.dst.test');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-ftp-username')!, 'ftp-u2');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-ftp-password')!, 'ftp-p2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'ftp-u2');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'ftp-p2');
       });
       await submitConnectForm();
 
@@ -602,8 +602,8 @@ describe('ConnectForm workflows', () => {
       await act(async () => { selectProviderRadio(container, 'Immich'); });
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-immich-url')!, 'https://immich.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-immich-api-key')!, 'immich-secret');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://immich.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'immich-secret');
       });
       await clickVerifyAndAdvance();
 
@@ -788,29 +788,29 @@ describe('ConnectForm workflows', () => {
 
       // Type ad-hoc credentials first, then switch provider -> credentials must reset
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://leaked.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'leaked-user');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'leaked-secret');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://leaked.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'leaked-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'leaked-secret');
         selectProviderRadio(container, 'WebDAV');
       });
-      expect(container.querySelector<HTMLInputElement>('#source-provider-url')?.value).toBe('');
-      expect(container.querySelector<HTMLInputElement>('#source-provider-username')?.value).toBe('');
-      expect(container.querySelector<HTMLInputElement>('#source-provider-password')?.value).toBe('');
+      expect(container.querySelector<HTMLInputElement>('#source-url')?.value).toBe('');
+      expect(container.querySelector<HTMLInputElement>('#source-username')?.value).toBe('');
+      expect(container.querySelector<HTMLInputElement>('#source-password')?.value).toBe('');
 
       // Type credentials, then select a saved profile -> credential inputs vanish and payload sends profile_id with empty credentials
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://typed.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'typed-user');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'typed-secret');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://typed.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'typed-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'typed-secret');
         setSelectValue(container.querySelector<HTMLSelectElement>('#connection-profile-source')!, 'prof-src');
       });
-      expect(container.querySelector('#source-provider-password')).toBeNull();
+      expect(container.querySelector('#source-password')).toBeNull();
       expect(container.querySelector('#saveProfile-source')).toBeNull();
       expect(container.textContent).toContain('Using the saved profile "Saved Nextcloud"');
 
       // Clearing profile restores manual inputs
       await act(async () => { findButton(container, 'Clear')!.click(); });
-      expect(container.querySelector('#source-provider-password')).not.toBeNull();
+      expect(container.querySelector('#source-password')).not.toBeNull();
 
       // Re-select saved profile and verify step 1 + step 2
       await act(async () => {
@@ -853,17 +853,17 @@ describe('ConnectForm workflows', () => {
 
       await renderForm();
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://src.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'alice');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'src-pw');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://src.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'alice');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'src-pw');
         container.querySelector<HTMLInputElement>('#saveProfile-source')!.click();
       });
       await clickVerifyAndAdvance();
 
       await act(async () => { selectProviderRadio(container, 'MEGA'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#target-mega-email')!, 'bob@mega.test');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-mega-password')!, 'mega-pw');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'bob@mega.test');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'mega-pw');
         container.querySelector<HTMLInputElement>('#saveProfile-target')!.click();
       });
       await submitConnectForm();
@@ -890,9 +890,9 @@ describe('ConnectForm workflows', () => {
 
       await renderForm();
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://src.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'alice');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'wrong');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://src.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'alice');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'wrong');
       });
       await clickVerifyAndAdvance();
 
@@ -911,16 +911,16 @@ describe('ConnectForm workflows', () => {
 
       await renderForm();
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-url')!, 'https://src.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-username')!, 'alice');
-        setInputValue(container.querySelector<HTMLInputElement>('#source-provider-password')!, 'src-pw');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://src.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'alice');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'src-pw');
       });
       await clickVerifyAndAdvance();
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-url')!, 'https://dst.example.com');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-username')!, 'bob');
-        setInputValue(container.querySelector<HTMLInputElement>('#target-provider-password')!, 'dst-pw');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-url')!, 'https://dst.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'bob');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'dst-pw');
         container.querySelector<HTMLInputElement>('#saveProfile-target')!.click();
       });
       await submitConnectForm();

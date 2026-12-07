@@ -3,6 +3,8 @@ import { configureApiClient } from '../../utils/apiClient';
 import {
   createConnectionDraft,
   createConnectionWorkflow,
+  hydrateConnectionDraft,
+  prepareProfilePayload,
   resolveConnection,
   validateConnection,
   type ConnectionDraft,
@@ -280,6 +282,118 @@ describe('connection workflow', () => {
       expect(await workflow.listProfiles()).toEqual([{ id: '1', name: 'A', provider: 'nextcloud' }]);
       fetchMock.mockRejectedValueOnce(new Error('down'));
       expect(await workflow.listProfiles()).toEqual([]);
+    });
+  });
+});
+
+describe('hydrateConnectionDraft', () => {
+  it('parses structured provider URLs into ConnectionDraft sub-objects', () => {
+    const smb = hydrateConnectionDraft('smb', 'smb://10.0.0.5:1445/files?domain=CORP', { username: 'u' });
+    expect(smb.provider).toBe('smb');
+    expect(smb.username).toBe('u');
+    expect(smb.smb).toEqual({ host: '10.0.0.5', port: '1445', share: 'files', domain: 'CORP' });
+
+    const s3 = hydrateConnectionDraft('s3', 's3://archive?region=eu-central-1&endpoint=https%3A%2F%2Fs3.wasabisys.com');
+    expect(s3.s3).toEqual({ bucket: 'archive', region: 'eu-central-1', endpoint: 'https://s3.wasabisys.com' });
+
+    const sftp = hydrateConnectionDraft('sftp', `sftp://sftp.example.com:2222?host_key=${encodeURIComponent(VALID_SFTP_KEY)}`);
+    expect(sftp.sftp).toMatchObject({ host: 'sftp.example.com', port: '2222', hostKey: VALID_SFTP_KEY });
+
+    const ftp = hydrateConnectionDraft('ftp', 'ftps://ftp.example.com:990');
+    expect(ftp.ftp).toEqual({ host: 'ftp.example.com', port: '990', tlsMode: 'implicit' });
+
+    const nc = hydrateConnectionDraft('nextcloud', 'https://nc.example.com', { username: 'alice' });
+    expect(nc.url).toBe('https://nc.example.com');
+    expect(nc.username).toBe('alice');
+  });
+});
+
+describe('prepareProfilePayload', () => {
+  it('rejects blank names, missing OAuth tokens, and invalid structured provider URLs', () => {
+    expect(prepareProfilePayload(draft({ provider: 'nextcloud', url: 'https://nc.example.com' }), '  '))
+      .toEqual({ ok: false, messageKey: 'settings.connections.nameRequired' });
+
+    expect(prepareProfilePayload(draft({ provider: 'google', password: '', refreshToken: '' }), 'Drive'))
+      .toEqual({ ok: false, messageKey: 'settings.connections.oauthRequired' });
+
+    expect(prepareProfilePayload(draft({ provider: 'smb', smb: { host: '10.0.0.1', port: '445', share: '../escape', domain: '' } }), 'NAS'))
+      .toEqual({ ok: false, messageKey: 'connect.errors.invalidConnectionUrl' });
+
+    expect(prepareProfilePayload(draft({ provider: 's3', s3: { bucket: 'b', region: 'eu-1', endpoint: 'http://169.254.169.254' } }), 'S3'))
+      .toEqual({ ok: false, messageKey: 'connect.errors.invalidConnectionUrl' });
+
+    expect(prepareProfilePayload(draft({ provider: 'sftp', sftp: { host: 'h', port: '22', hostKey: 'MD5:bad', authMode: 'password', privateKey: '' } }), 'SSH'))
+      .toEqual({ ok: false, messageKey: 'connect.sftpHostKeyHint' });
+
+    expect(prepareProfilePayload(draft({ provider: 'ftp', ftp: { host: 'ftp.example.com', port: '0', tlsMode: 'implicit' } }), 'FTPS'))
+      .toEqual({ ok: false, messageKey: 'connect.errors.ftpPort' });
+  });
+
+  it('builds valid profile payloads and omits blank passwords when preserving existing credentials', () => {
+    expect(prepareProfilePayload(draft({
+      provider: 'smb',
+      username: 'olduser',
+      password: '',
+      smb: { host: '10.0.0.5', port: '445', share: 'archive', domain: 'CORP' },
+    }), '  Renamed SMB  ')).toEqual({
+      ok: true,
+      payload: {
+        name: 'Renamed SMB',
+        provider: 'smb',
+        url: 'smb://10.0.0.5:445/archive?domain=CORP',
+        username: 'olduser',
+      },
+    });
+
+    expect(prepareProfilePayload(draft({
+      provider: 'google',
+      oauthUser: 'user@gmail.com',
+      password: 'access-tok',
+      refreshToken: 'refresh-tok',
+      tokenExpiresIn: 3600,
+    }), 'My Drive')).toEqual({
+      ok: true,
+      payload: {
+        name: 'My Drive',
+        provider: 'google',
+        url: 'oauth://google',
+        username: 'user@gmail.com',
+        password: 'access-tok',
+        refresh_token: 'refresh-tok',
+        refresh_token_expires_in: 3600,
+        oauth_user: 'user@gmail.com',
+      },
+    });
+
+    expect(prepareProfilePayload(draft({
+      provider: 'sftp',
+      username: 'deploy',
+      sftp: { host: 'sftp.example.com', port: '2222', hostKey: VALID_SFTP_KEY, authMode: 'key', privateKey: 'PEM-KEY' },
+    }), 'SSH Backup')).toEqual({
+      ok: true,
+      payload: {
+        name: 'SSH Backup',
+        provider: 'sftp',
+        url: `sftp://sftp.example.com:2222?host_key=${encodeURIComponent(VALID_SFTP_KEY)}`,
+        username: 'deploy',
+        password: 'PEM-KEY',
+      },
+    });
+
+    expect(prepareProfilePayload(draft({
+      provider: 'immich',
+      url: 'https://immich.example.com',
+      username: 'ignored',
+      password: 'api-key',
+    }), 'Photos')).toEqual({
+      ok: true,
+      payload: {
+        name: 'Photos',
+        provider: 'immich',
+        url: 'https://immich.example.com',
+        username: '',
+        password: 'api-key',
+      },
     });
   });
 });

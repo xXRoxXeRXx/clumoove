@@ -10,17 +10,10 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useOAuthPopup } from '../hooks/useOAuthPopup';
 import { LinkIcon as Plug } from './icons';
 import {
-  parseSmbUrl,
-  buildSmbUrl,
-  parseS3Url,
-  buildS3Url,
-  parseSftpUrl,
-  buildSftpUrl,
-  sftpHostKeyFingerprintPattern,
-  parseFtpUrl,
-  buildFtpUrl,
-  type FtpTlsMode,
-} from '../utils/providerUrls';
+  hydrateConnectionDraft,
+  prepareProfilePayload,
+  type ConnectionDraft,
+} from './connect/connectionWorkflow';
 import { ProviderFields } from './connect/ProviderFields';
 import { ProviderIcon } from './connect/ProviderIcon';
 import { ProviderSelector } from './connect/ProviderSelector';
@@ -356,66 +349,6 @@ interface ProfileEditorProps {
   onError: (msg: string) => void;
 }
 
-interface FormState {
-  name: string;
-  provider: ProviderId;
-  url: string;
-  username: string;
-  password: string;
-  oauthUser: string;
-  oauthRefreshToken: string;
-  oauthExpiresIn: number;
-  smbHost: string;
-  smbPort: string;
-  smbShare: string;
-  smbDomain: string;
-  s3Bucket: string;
-  s3Region: string;
-  s3Endpoint: string;
-  sftpHost: string;
-  sftpPort: string;
-  sftpHostKey: string;
-  sftpAuthMode: 'password' | 'key';
-  sftpPrivateKey: string;
-  ftpHost: string;
-  ftpPort: string;
-  ftpTlsMode: FtpTlsMode;
-}
-
-function initFormState(editing: ConnectionProfilePublic | null): FormState {
-  const provider = (editing?.provider as ProviderId) || 'nextcloud';
-  const smb = parseSmbUrl(provider === 'smb' ? editing?.url || '' : '');
-  const s3 = parseS3Url(provider === 's3' ? editing?.url || '' : '');
-  const sftp = parseSftpUrl(provider === 'sftp' ? editing?.url || '' : '');
-  const ftp = parseFtpUrl(provider === 'ftp' ? editing?.url || '' : '');
-
-  return {
-    name: editing?.name || '',
-    provider,
-    url: editing?.url || '',
-    username: editing?.username || '',
-    password: '',
-    oauthUser: editing?.oauth_user || '',
-    oauthRefreshToken: '',
-    oauthExpiresIn: 0,
-    smbHost: smb.host,
-    smbPort: smb.port || '445',
-    smbShare: smb.share,
-    smbDomain: smb.domain,
-    s3Bucket: s3.bucket,
-    s3Region: s3.region || 'us-east-1',
-    s3Endpoint: s3.endpoint,
-    sftpHost: sftp.host,
-    sftpPort: sftp.port || '22',
-    sftpHostKey: sftp.hostKey,
-    sftpAuthMode: 'password',
-    sftpPrivateKey: '',
-    ftpHost: ftp.host,
-    ftpPort: ftp.port,
-    ftpTlsMode: ftp.tlsMode,
-  };
-}
-
 function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onError }: ProfileEditorProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
@@ -424,76 +357,43 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
   const titleId = useId();
   const nameId = useId();
 
-  const fieldIds = useMemo(() => ({
-    urlId: 'profile-editor-url',
-    usernameId: 'profile-editor-username',
-    passwordId: 'profile-editor-password',
-    smbHostId: 'profile-editor-smb-host',
-    smbPortId: 'profile-editor-smb-port',
-    smbShareId: 'profile-editor-smb-share',
-    smbDomainId: 'profile-editor-smb-domain',
-    s3BucketId: 'profile-editor-s3-bucket',
-    s3RegionId: 'profile-editor-s3-region',
-    s3EndpointId: 'profile-editor-s3-endpoint',
-    sftpHostId: 'profile-editor-sftp-host',
-    sftpPortId: 'profile-editor-sftp-port',
-    sftpHostKeyId: 'profile-editor-sftp-hostkey',
-    sftpPrivateKeyId: 'profile-editor-sftp-privatekey',
-    ftpHostId: 'profile-editor-ftp-host',
-    ftpPortId: 'profile-editor-ftp-port',
-    ftpTlsModeId: 'profile-editor-ftp-tls-mode',
-  }), []);
-
   const { openOAuthPopup: triggerOAuthPopup } = useOAuthPopup(apiUrl);
 
-  const [form, setForm] = useState<FormState>(() => initFormState(editing));
+  const [name, setName] = useState<string>(() => editing?.name || '');
+  const [draft, setDraft] = useState<ConnectionDraft>(() =>
+    hydrateConnectionDraft((editing?.provider as ProviderId) || 'nextcloud', editing?.url || '', {
+      username: editing?.username || '',
+      oauthUser: editing?.oauth_user || '',
+    }),
+  );
   const [saving, setSaving] = useState<boolean>(false);
   const { create: createRequestController, release: releaseRequestController } = useRequestAbortController();
   useFocusTrap(dialogRef, closeRef, onClose);
 
-  const isOAuth = isOAuthProvider(form.provider);
-  const needsPassword = !isOAuth && form.provider !== 'local';
-
-  const updateField = <K extends keyof FormState>(key: K, value: FormState[K]) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
+  const patchDraft = (patch: Partial<ConnectionDraft>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
   };
 
   const handleProviderSelect = (newProvider: ProviderId) => {
-    setForm((prev) => {
-      const next = { ...prev, provider: newProvider };
-      if (editing && editing.provider === newProvider && editing.url) {
-        if (newProvider === 'smb') {
-          const smb = parseSmbUrl(editing.url);
-          next.smbHost = smb.host; next.smbPort = smb.port || '445'; next.smbShare = smb.share; next.smbDomain = smb.domain;
-        } else if (newProvider === 's3') {
-          const s3 = parseS3Url(editing.url);
-          next.s3Bucket = s3.bucket; next.s3Region = s3.region || 'us-east-1'; next.s3Endpoint = s3.endpoint;
-        } else if (newProvider === 'sftp') {
-          const sftp = parseSftpUrl(editing.url);
-          next.sftpHost = sftp.host; next.sftpPort = sftp.port || '22'; next.sftpHostKey = sftp.hostKey;
-        } else if (newProvider === 'ftp') {
-          const ftp = parseFtpUrl(editing.url);
-          next.ftpHost = ftp.host; next.ftpPort = ftp.port; next.ftpTlsMode = ftp.tlsMode;
-        } else {
-          next.url = editing.url;
-        }
-      } else {
-        if (newProvider === 'smb' && !prev.smbPort) next.smbPort = '445';
-        if (newProvider === 's3' && !prev.s3Region) next.s3Region = 'us-east-1';
-        if (newProvider === 'sftp' && !prev.sftpPort) next.sftpPort = '22';
-        if (newProvider === 'ftp' && !prev.ftpPort) next.ftpPort = '21';
-      }
-      return next;
-    });
+    setDraft((prev) => ({
+      ...prev,
+      provider: newProvider,
+      smb: { ...prev.smb, port: prev.smb.port || '445' },
+      s3: { ...prev.s3, region: prev.s3.region || 'us-east-1' },
+      sftp: { ...prev.sftp, port: prev.sftp.port || '22' },
+      ftp: { ...prev.ftp, port: prev.ftp.port || '21' },
+    }));
   };
 
   const openOAuthPopup = () => {
-    triggerOAuthPopup(form.provider, 'connect', {
+    triggerOAuthPopup(draft.provider, 'connect', {
       onSuccess: (msg) => {
-        updateField('oauthUser', msg.username || form.provider);
-        updateField('password', msg.token || '');
-        updateField('oauthRefreshToken', msg.refreshToken || '');
-        updateField('oauthExpiresIn', msg.expiresIn || 0);
+        patchDraft({
+          oauthUser: msg.username || draft.provider,
+          password: msg.token || '',
+          refreshToken: msg.refreshToken || '',
+          tokenExpiresIn: msg.expiresIn || 0,
+        });
       },
       onError: (code) => {
         onError(translateApiError(code));
@@ -503,111 +403,18 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim()) {
-      onError(t('settings.connections.nameRequired'));
+    const prepared = prepareProfilePayload(draft, name);
+    if (prepared.ok === false) {
+      onError(t(prepared.messageKey));
       return;
-    }
-    if (isOAuth && (!form.password || !form.oauthRefreshToken)) {
-      onError(t('settings.connections.oauthRequired'));
-      return;
-    }
-
-    let finalUrl: string;
-    let finalUsername = form.username;
-    let finalPassword = form.password;
-
-    if (form.provider === 'smb') {
-      if (!form.smbHost.trim() || !form.smbShare.trim()) {
-        onError(t('common.required'));
-        return;
-      }
-      finalUrl = buildSmbUrl(form.smbHost, form.smbPort, form.smbShare, form.smbDomain);
-      if (!finalUrl) {
-        onError(t('connect.errors.invalidConnectionUrl'));
-        return;
-      }
-    } else if (form.provider === 's3') {
-      if (!form.s3Bucket.trim()) {
-        onError(t('common.required'));
-        return;
-      }
-      finalUrl = buildS3Url(form.s3Bucket, form.s3Region, form.s3Endpoint);
-      if (!finalUrl) {
-        onError(t('connect.errors.invalidConnectionUrl'));
-        return;
-      }
-    } else if (form.provider === 'sftp') {
-      if (!form.sftpHost.trim() || !form.sftpHostKey.trim()) {
-        onError(t('common.required'));
-        return;
-      }
-      if (!sftpHostKeyFingerprintPattern.test(form.sftpHostKey.trim())) {
-        onError(t('connect.sftpHostKeyHint'));
-        return;
-      }
-      finalUrl = buildSftpUrl(form.sftpHost, form.sftpPort, form.sftpHostKey);
-      if (!finalUrl) {
-        onError(t('connect.errors.invalidConnectionUrl'));
-        return;
-      }
-      finalPassword = form.sftpAuthMode === 'key' ? form.sftpPrivateKey : form.password;
-    } else if (form.provider === 'ftp') {
-      if (!form.ftpHost.trim()) {
-        onError(t('connect.errors.ftpHost'));
-        return;
-      }
-      finalUrl = buildFtpUrl(form.ftpHost, form.ftpPort, form.ftpTlsMode);
-      if (!finalUrl) {
-        onError(t('connect.errors.ftpPort'));
-        return;
-      }
-    } else if (form.provider === 'immich') {
-      if (!form.url.trim()) {
-        onError(t('common.required'));
-        return;
-      }
-      finalUrl = form.url;
-      finalUsername = '';
-      finalPassword = form.password;
-    } else if (form.provider === 'magentacloud' || form.provider === 'koofr' || form.provider === 'local' || form.provider === 'mega') {
-      finalUrl = '';
-      finalUsername = form.provider === 'local' ? '' : form.username;
-    } else if (isOAuth) {
-      // Backend ignores the URL for OAuth, setting placeholder to satisfy NOT NULL constraints
-      finalUrl = `oauth://${form.provider}`;
-      finalUsername = form.oauthUser || form.provider;
-    } else {
-      if (!form.url.trim()) {
-        onError(t('common.required'));
-        return;
-      }
-      finalUrl = form.url;
     }
 
     setSaving(true);
-
-    const payload: Record<string, unknown> = {
-      name: form.name.trim(),
-      provider: form.provider,
-      url: finalUrl,
-      username: finalUsername,
-    };
-
-    if (isOAuth) {
-      payload.username = form.oauthUser || form.provider;
-      payload.password = form.password;
-      payload.refresh_token = form.oauthRefreshToken;
-      payload.refresh_token_expires_in = form.oauthExpiresIn;
-      payload.oauth_user = form.oauthUser || form.provider;
-    } else if (needsPassword && finalPassword) {
-      payload.password = finalPassword;
-    }
-
     const controller = createRequestController();
     try {
       const result = editing
-        ? await updateConnectionProfile({ profileId: editing.id, payload, signal: controller.signal, includeUrlAndUsername: true })
-        : await createConnectionProfile({ payload, signal: controller.signal });
+        ? await updateConnectionProfile({ profileId: editing.id, payload: prepared.payload, signal: controller.signal, includeUrlAndUsername: true })
+        : await createConnectionProfile({ payload: prepared.payload, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (result.ok === false) {
         throw new Error(translateApiError(result.errorCode));
@@ -644,7 +451,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
             <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border-light)] md:pr-4">
               <ProviderSelector
                 providers={providerOptions}
-                selectedProvider={form.provider}
+                selectedProvider={draft.provider}
                 onSelectProvider={(val) => {
                   if (!editing) {
                     handleProviderSelect(val as ProviderId);
@@ -657,58 +464,15 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
             <div className="md:col-span-6 space-y-4">
               <div className="space-y-1.5">
                 <label htmlFor={nameId} className={labelCls}>{t('settings.connections.nameLabel')}</label>
-                <input id={nameId} type="text" required value={form.name} onChange={(e) => updateField('name', e.target.value)} className={inputCls} placeholder={t('connect.profileNamePlaceholder')} />
+                <input id={nameId} type="text" required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder={t('connect.profileNamePlaceholder')} />
               </div>
 
               <ProviderFields
-                provider={form.provider}
+                draft={draft}
+                onChange={patchDraft}
+                idPrefix="profile-editor"
                 editing={!!editing}
-                oauthUser={form.oauthUser}
-                oauthRefreshToken={form.oauthRefreshToken}
                 onOpenOAuthPopup={openOAuthPopup}
-                onDisconnectOAuth={() => {
-                  updateField('password', '');
-                  updateField('oauthRefreshToken', '');
-                  updateField('oauthExpiresIn', 0);
-                  updateField('oauthUser', '');
-                }}
-                url={form.url}
-                onUrlChange={(v) => updateField('url', v)}
-                username={form.username}
-                onUsernameChange={(v) => updateField('username', v)}
-                password={form.password}
-                onPasswordChange={(v) => updateField('password', v)}
-                smbHost={form.smbHost}
-                onSmbHostChange={(v) => updateField('smbHost', v)}
-                smbPort={form.smbPort}
-                onSmbPortChange={(v) => updateField('smbPort', v)}
-                smbShare={form.smbShare}
-                onSmbShareChange={(v) => updateField('smbShare', v)}
-                smbDomain={form.smbDomain}
-                onSmbDomainChange={(v) => updateField('smbDomain', v)}
-                s3Bucket={form.s3Bucket}
-                onS3BucketChange={(v) => updateField('s3Bucket', v)}
-                s3Region={form.s3Region}
-                onS3RegionChange={(v) => updateField('s3Region', v)}
-                s3Endpoint={form.s3Endpoint}
-                onS3EndpointChange={(v) => updateField('s3Endpoint', v)}
-                sftpHost={form.sftpHost}
-                onSftpHostChange={(v) => updateField('sftpHost', v)}
-                sftpPort={form.sftpPort}
-                onSftpPortChange={(v) => updateField('sftpPort', v)}
-                sftpHostKey={form.sftpHostKey}
-                onSftpHostKeyChange={(v) => updateField('sftpHostKey', v)}
-                sftpAuthMode={form.sftpAuthMode}
-                onSftpAuthModeChange={(v) => updateField('sftpAuthMode', v)}
-                sftpPrivateKey={form.sftpPrivateKey}
-                onSftpPrivateKeyChange={(v) => updateField('sftpPrivateKey', v)}
-                ftpHost={form.ftpHost}
-                onFtpHostChange={(v) => updateField('ftpHost', v)}
-                ftpPort={form.ftpPort}
-                onFtpPortChange={(v) => updateField('ftpPort', v)}
-                ftpTlsMode={form.ftpTlsMode}
-                onFtpTlsModeChange={(v) => updateField('ftpTlsMode', v)}
-                ids={fieldIds}
               />
 
               <div className="flex gap-2 pt-4">
