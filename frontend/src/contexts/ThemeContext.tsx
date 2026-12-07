@@ -1,14 +1,6 @@
-import { createContext, useMemo, type ReactNode } from 'react';
-import { useTheme, type ThemePreference, type EffectiveTheme } from '../hooks/useTheme';
-
-interface ThemeContextValue {
-  preference: ThemePreference;
-  effectiveTheme: EffectiveTheme;
-  systemTheme: EffectiveTheme;
-  setPreference: (preference: ThemePreference) => void;
-}
-
-const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
+import { useMemo, type ReactNode } from 'react';
+import { useTheme } from '../hooks/useTheme';
+import { ThemeContext } from './ThemeContextCore';
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const { preference, effectiveTheme, systemTheme, setPreference } = useTheme();
@@ -23,5 +15,3 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     </ThemeContext.Provider>
   );
 }
-
-export { ThemeContext };

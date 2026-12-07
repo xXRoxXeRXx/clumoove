@@ -1,5 +1,4 @@
 import {
-  createContext,
   useCallback,
   useEffect,
   useMemo,
@@ -9,27 +8,13 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmationDialog } from '../components/ConfirmationDialog';
+import {
+  ConfirmationContext,
+  type ConfirmFn,
+  type ConfirmOptions,
+} from './ConfirmationContextCore';
 
-export interface ConfirmOptions {
-  title?: string;
-  message: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-}
-
-/**
- * Opens a confirmation dialog. Each returned promise resolves exactly once:
- * `true` when confirmed, or `false` when dismissed, replaced, or unmounted.
- */
-export type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
-
-interface ConfirmationContextValue {
-  confirm: ConfirmFn;
-  /** Resolve any open confirm as cancelled (e.g. on navigation). */
-  dismiss: () => void;
-}
-
-const ConfirmationContext = createContext<ConfirmationContextValue | undefined>(undefined);
+export type { ConfirmFn, ConfirmOptions };
 
 interface DialogState {
   title: string;
@@ -106,5 +91,3 @@ export function ConfirmationProvider({ children }: { children: ReactNode }) {
     </ConfirmationContext.Provider>
   );
 }
-
-export { ConfirmationContext };

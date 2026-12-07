@@ -1,5 +1,5 @@
 import { useContext } from 'react';
-import { ConfirmationContext } from './ConfirmationContext';
+import { ConfirmationContext } from './ConfirmationContextCore';
 
 export function useConfirmationContext() {
   const context = useContext(ConfirmationContext);
