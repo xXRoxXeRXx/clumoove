@@ -309,7 +309,7 @@ describe('FileManager component', () => {
     // Dialog closes immediately even while copyFileEntry is still pending
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     // Transfer pill/queue button is present in the UI
-    const transferPill = container.querySelector('button[aria-label*="Transfers"], button[aria-label*="Übertragungen"]');
+    const transferPill = container.querySelector('button[aria-label*="transfers" i], button[aria-label*="übertragungen" i]');
     expect(transferPill).not.toBeNull();
 
     // Now resolve copyFileEntry
