@@ -1,15 +1,17 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFormat, type TFunc } from '../utils/format';
 import { useApiError } from '../utils/apiError';
 import { useConfirm } from '../contexts/useConfirm';
 import { useToast } from '../contexts/useToast';
 import { useTransferMetrics } from '../hooks/useTransferMetrics';
+import { useLiveTransferDetail, type LiveTransferDetailAdapter } from '../hooks/useLiveTransferDetail';
 import { useSliderCommit } from '../hooks/useSliderCommit';
 import { Badge } from './Badge';
 import { StatusBadge } from './StatusBadge';
 import { BANDWIDTH_OPTIONS, valueToBandwidthIndex, bandwidthIndexToValue, getBandwidthLabel } from '../utils/bandwidth';
-import { apiErrorMessage, apiFetch, apiResponseError } from '../utils/apiClient';
+import { apiErrorMessage } from '../utils/apiClient';
+import { downloadCsvReport } from '../utils/downloadReport';
 import { controlMigration, downloadMigrationReport, getMigration, migrationErrorsUrl, migrationStreamUrl, reauthenticateMigration, retryFailedMigration, updateMigrationBandwidth, updateMigrationThreads } from '../api/migrations';
 import { ErrorOverview } from './ErrorOverview';
 import { LoadingIndicator } from './LoadingIndicator';
@@ -17,7 +19,6 @@ import { TransferDetailHeader } from './TransferDetailHeader';
 import { TransferProgress } from './TransferProgress';
 import { TransferEndpoints } from './TransferEndpoints';
 import { ActiveTransfersPanel, TransferStatusPanel } from './TransferRunSummary';
-import { connectSseLoop } from '../utils/sse';
 import { useOAuthPopup } from '../hooks/useOAuthPopup';
 import { logger } from '../utils/logger';
 import { isAuthFailureError } from '../utils/authFailure';
@@ -76,6 +77,36 @@ interface ProgressData {
   created_at?: string;
 }
 
+const sanitizeErrorMsg = (val: unknown): string => {
+  if (typeof val === 'string') return val;
+  if (val && typeof val === 'object' && 'String' in val && (val as { Valid?: boolean }).Valid) {
+    return String((val as { String?: unknown }).String || '');
+  }
+  return '';
+};
+
+const normalizeMigrationDetail = (item: ProgressData): ProgressData => ({
+  ...item,
+  error_message: sanitizeErrorMsg(item.error_message),
+});
+
+const migrationDetailAdapter: LiveTransferDetailAdapter<ProgressData> = {
+  fetchSnapshot: (migrationId, signal) => getMigration<ProgressData>({ migrationId, signal }),
+  streamUrl: (migrationId) => migrationStreamUrl({ migrationId }),
+  eventName: 'migration',
+  normalizeSnapshot: normalizeMigrationDetail,
+  decodeFrame: (eventData) => ({
+    kind: 'update',
+    item: normalizeMigrationDetail(JSON.parse(eventData) as ProgressData),
+  }),
+  loadFailureKey: 'dashboard.serverUnreachable',
+  snapshotErrorMode: 'ignore',
+  abortOnNamedError: true,
+  maxRetryDelayMs: 16000,
+  shouldStopStream: (item) =>
+    item.status === 'COMPLETED' || item.status === 'COMPLETED_WITH_ERRORS' || item.status === 'FAILED',
+};
+
 const renderResourceSection = (title: string, stats: ResourceStats | undefined, t: TFunc) => {
   if (!stats || stats.total === 0) return null;
   const success = stats.processed;
@@ -111,37 +142,47 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
   const confirm = useConfirm();
   const toast = useToast();
   const { openOAuthPopup } = useOAuthPopup(apiUrl);
-  const { speed, eta, updateMetrics, reset: resetMetrics, prevStatusRef } = useTransferMetrics();
+  const { speed, eta, updateMetrics, reset: resetMetrics } = useTransferMetrics();
 
-  const [data, setData] = useState<ProgressData | null>(null);
   const [controlLoading, setControlLoading] = useState<string | null>(null);
-  const [serverUnreachable, setServerUnreachable] = useState<boolean>(false);
-  const [reconnectNonce, setReconnectNonce] = useState<number>(0);
   const [bandwidthLimit, setBandwidthLimit] = useState<number>(0);
   const [bandwidthLoading, setBandwidthLoading] = useState<boolean>(false);
   const [threads, setThreads] = useState<number>(8);
   const [threadsLoading, setThreadsLoading] = useState<boolean>(false);
   const [reauthRole, setReauthRole] = useState<'source' | 'target' | ''>('');
 
+  const threadsDraggingRef = useRef<boolean>(false);
+  const bandwidthDraggingRef = useRef<boolean>(false);
+
+  const {
+    item: data,
+    serverUnreachable,
+    reconnect,
+  } = useLiveTransferDetail({
+    id: migrationId,
+    adapter: migrationDetailAdapter,
+    onItem: (payload) => {
+      if (payload.bandwidth_limit_mbps !== undefined && !bandwidthDraggingRef.current) {
+        setBandwidthLimit(payload.bandwidth_limit_mbps);
+      }
+      if (payload.threads !== undefined && !threadsDraggingRef.current) {
+        setThreads(payload.threads);
+      }
+      updateMetrics(payload);
+    },
+    onReset: resetMetrics,
+  });
+
   const handleDownloadReport = async (e?: React.MouseEvent) => {
     e?.preventDefault();
-    try {
-      const response = await downloadMigrationReport({ migrationId });
-      const responseError = await apiResponseError(response);
-      if (responseError) throw new Error(apiErrorMessage(responseError, translateApiError, t('dashboard.downloadFailed')));
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `migration_report_${migrationId}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      logger.error('Failed to download migration report', err);
-      toast(err instanceof Error ? err.message : t('dashboard.downloadFailed'), 'error');
-    }
+    await downloadCsvReport({
+      fetchReport: () => downloadMigrationReport({ migrationId }),
+      filename: `migration_report_${migrationId}.csv`,
+      translateApiError,
+      fallbackMessage: t('dashboard.downloadFailed'),
+      logContext: 'Failed to download migration report',
+      onError: (message) => toast(message, 'error'),
+    });
   };
 
   const handleMigrationControl = async (action: 'pause' | 'resume' | 'cancel') => {
@@ -210,7 +251,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
             const result = await reauthenticateMigration({ migrationId, role, accessToken: msg.token, refreshToken: msg.refreshToken, expiresIn: msg.expiresIn });
             if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailedMsg', { action: 'reauth' })));
             setReauthRole('');
-            setReconnectNonce((n) => n + 1);
+            reconnect();
           } catch (err) { toast(err instanceof Error ? err.message : t('dashboard.actionFailedMsg', { action: 'reauth' }), 'error'); } finally { setControlLoading(null); }
         }, onError: (code) => { toast(translateApiError(code), 'error'); setControlLoading(null); },
       });
@@ -225,7 +266,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
       if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailed')));
       const resData = result.data;
       if (resData.success && resData.retried > 0) {
-        setReconnectNonce((n) => n + 1);
+        reconnect();
       } else {
         toast(t('dashboard.noFailed'), 'info');
       }
@@ -237,90 +278,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
     }
   };
 
-  const threadsDraggingRef = useRef<boolean>(false);
-  const bandwidthDraggingRef = useRef<boolean>(false);
   const threadsHandlers = useSliderCommit(threadsDraggingRef, (value) => void commitThreadsChange(value));
   const bandwidthHandlers = useSliderCommit(bandwidthDraggingRef, (index) => void commitBandwidthChange(bandwidthIndexToValue(index)));
-
-
-  useEffect(() => {
-    resetMetrics();
-    let isMounted = true;
-    const controller = new AbortController();
-
-    const sanitizeErrorMsg = (val: unknown): string => {
-      if (typeof val === 'string') return val;
-      if (val && typeof val === 'object' && 'String' in val && (val as { Valid?: boolean }).Valid) {
-        return String((val as { String?: unknown }).String || '');
-      }
-      return '';
-    };
-
-    getMigration<ProgressData>({ migrationId, signal: controller.signal })
-      .then((result) => {
-        if (isMounted && result.ok) {
-          const initialData = result.data;
-          initialData.error_message = sanitizeErrorMsg(initialData.error_message);
-          setData((prev) => (prev ? { ...initialData, ...prev } : initialData));
-        }
-      })
-      .catch((err) => logger.error('Initial migration fetch error', err));
-
-    void connectSseLoop({
-      url: migrationStreamUrl({ migrationId }),
-      signal: controller.signal,
-      fetchImpl: apiFetch,
-      handlers: {
-        onEvent: (event, eventData) => {
-          if (event === 'error') {
-            if (isMounted) setServerUnreachable(true);
-            controller.abort();
-            return;
-          }
-          if (event !== 'migration' || !eventData) return;
-          let payload: ProgressData;
-          try {
-            payload = JSON.parse(eventData);
-          } catch (err) {
-            logger.error('Failed to parse migration SSE data', err);
-            return;
-          }
-          payload.error_message = sanitizeErrorMsg(payload.error_message);
-          setServerUnreachable(false);
-          setData((prev) => (prev ? { ...prev, ...payload } : payload));
-
-          if (payload.bandwidth_limit_mbps !== undefined && !bandwidthDraggingRef.current) {
-            setBandwidthLimit(payload.bandwidth_limit_mbps);
-          }
-          if (payload.threads !== undefined && !threadsDraggingRef.current) {
-            setThreads(payload.threads);
-          }
-
-          updateMetrics(payload);
-          if (prevStatusRef.current === 'COMPLETED' || prevStatusRef.current === 'COMPLETED_WITH_ERRORS' || prevStatusRef.current === 'FAILED') {
-            controller.abort();
-          }
-        },
-        onError: () => {
-          // Retrying is handled by connectSseLoop; the banner is deferred until
-          // its bounded exponential backoff has been exhausted.
-        },
-      },
-      onRetryScheduled: (delayMs) => {
-        if (delayMs >= 16000 && isMounted) {
-          setServerUnreachable(true);
-          controller.abort();
-        }
-      },
-    });
-
-    return () => {
-      isMounted = false;
-      controller.abort();
-    };
-  // prevStatusRef is stable, so it is intentionally omitted.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [migrationId, reconnectNonce, resetMetrics, updateMetrics]);
 
   if (serverUnreachable) {
     return (
@@ -331,10 +290,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
         </p>
         <button
           type="button"
-          onClick={() => {
-            setServerUnreachable(false);
-            setReconnectNonce((n) => n + 1);
-          }}
+          onClick={reconnect}
           className="ui-button-primary mt-2 px-4 py-2 text-xs font-bold"
         >
           {t('common.retry')}

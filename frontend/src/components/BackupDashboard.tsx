@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import type { BackupJob, BackupRun } from '../types';
 import { useTranslation } from 'react-i18next';
 import { useFormat, formatDuration } from '../utils/format';
@@ -6,10 +6,14 @@ import { useApiError } from '../utils/apiError';
 import { useToast } from '../contexts/useToast';
 import { useConfirm } from '../contexts/useConfirm';
 import { useTransferMetrics } from '../hooks/useTransferMetrics';
+import {
+  decodeJobListDetailFrame,
+  useLiveTransferDetail,
+  type LiveTransferDetailAdapter,
+} from '../hooks/useLiveTransferDetail';
 import { StatusBadge } from './StatusBadge';
-import { apiErrorMessage, apiFetch } from '../utils/apiClient';
+import { apiErrorMessage } from '../utils/apiClient';
 import { backupStreamUrl, controlBackup, deleteBackup, getBackup, listBackupRuns } from '../api/backups';
-import { connectSseLoop } from '../utils/sse';
 import { logger } from '../utils/logger';
 import { TransferDetailHeader } from './TransferDetailHeader';
 import { TransferProgress } from './TransferProgress';
@@ -38,6 +42,14 @@ interface BackupDashboardProps {
 
 type BackupDashboardTab = 'overview' | 'runs' | 'snapshots';
 
+const backupDetailAdapter: LiveTransferDetailAdapter<BackupJob> = {
+  fetchSnapshot: (backupId, signal) => getBackup<BackupJob>({ backupId, signal }),
+  streamUrl: () => backupStreamUrl(),
+  eventName: 'backup_jobs',
+  decodeFrame: decodeJobListDetailFrame,
+  loadFailureKey: 'backup.loadFailed',
+};
+
 export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
   const { t } = useTranslation();
   const { formatBytes, formatDateTime, formatPercent } = useFormat();
@@ -45,31 +57,37 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
   const toast = useToast();
   const confirm = useConfirm();
 
-  const [job, setJob] = useState<BackupJob | null>(null);
   const [runs, setRuns] = useState<BackupRun[]>([]);
   const [runsLoading, setRunsLoading] = useState<boolean>(false);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string>('');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<BackupDashboardTab>('overview');
 
   const { speed, eta, updateMetrics } = useTransferMetrics();
 
-  const tRef = useRef(t);
-  const translateApiErrorRef = useRef(translateApiError);
-
-  useEffect(() => {
-    tRef.current = t;
-    translateApiErrorRef.current = translateApiError;
-  }, [t, translateApiError]);
+  const {
+    item: job,
+    loading,
+    error,
+    setItem: setJob,
+  } = useLiveTransferDetail({
+    id: backupId,
+    adapter: backupDetailAdapter,
+    onItem: (item) => {
+      updateMetrics({
+        processed_bytes: item.processed_bytes,
+        total_bytes: item.total_bytes,
+        status: item.status,
+      });
+    },
+  });
 
   const fetchRuns = useCallback(async () => {
     setRunsLoading(true);
     try {
       const result = await listBackupRuns<BackupRun>({ backupId });
       if (result.ok === false) {
-        throw new Error(apiErrorMessage(result, translateApiErrorRef.current, tRef.current('backup.loadFailed')));
+        throw new Error(apiErrorMessage(result, translateApiError, t('backup.loadFailed')));
       }
       setRuns(result.data || []);
     } catch (err: unknown) {
@@ -77,37 +95,10 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
     } finally {
       setRunsLoading(false);
     }
-  }, [backupId]);
+  }, [backupId, t, translateApiError]);
 
   useEffect(() => {
     let cancelled = false;
-    let hasStreamData = false;
-    const snapshotController = new AbortController();
-
-    async function fetchJob(): Promise<void> {
-      try {
-        const result = await getBackup<BackupJob>({ backupId, signal: snapshotController.signal });
-        if (result.ok === false) {
-          throw new Error(apiErrorMessage(result, translateApiErrorRef.current, tRef.current('backup.loadFailed')));
-        }
-        const data = result.data;
-        if (!cancelled && !hasStreamData) {
-          setJob(data);
-          updateMetrics({
-            processed_bytes: data.processed_bytes,
-            total_bytes: data.total_bytes,
-            status: data.status,
-          });
-          setLoading(false);
-        }
-      } catch (err: unknown) {
-        if (!cancelled && !hasStreamData) {
-          setError(err instanceof Error ? err.message : tRef.current('backup.loadFailed'));
-          setLoading(false);
-        }
-      }
-    }
-
     async function loadInitialRuns(): Promise<void> {
       try {
         const result = await listBackupRuns<BackupRun>({ backupId });
@@ -118,57 +109,11 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
         logger.error('Failed to load initial backup runs', err);
       }
     }
-
-    void fetchJob();
     void loadInitialRuns();
-
-    const streamController = new AbortController();
-    void connectSseLoop({
-      url: backupStreamUrl(),
-      signal: streamController.signal,
-      fetchImpl: apiFetch,
-      handlers: {
-        onEvent: (event, data) => {
-          if (cancelled) return;
-          if (event === 'error') {
-            setError(tRef.current('backup.loadFailed'));
-            setLoading(false);
-            return;
-          }
-          if (event !== 'backup_jobs' || !data) return;
-          try {
-            const jobs: BackupJob[] = JSON.parse(data);
-            const updatedJob = jobs.find((j) => j.id === backupId);
-            hasStreamData = true;
-            snapshotController.abort();
-            setError('');
-            setLoading(false);
-            if (updatedJob) {
-              setJob(updatedJob);
-              updateMetrics({
-                processed_bytes: updatedJob.processed_bytes,
-                total_bytes: updatedJob.total_bytes,
-                status: updatedJob.status,
-              });
-            } else {
-              setJob(null);
-            }
-          } catch {
-            // ignore JSON parse errors on stream frame
-          }
-        },
-        onError: () => {
-          // Reconnect loop handled by connectSseLoop
-        },
-      },
-    });
-
     return () => {
       cancelled = true;
-      snapshotController.abort();
-      streamController.abort();
     };
-  }, [backupId, updateMetrics]);
+  }, [backupId]);
 
   const handleAction = async (action: 'run' | 'pause' | 'resume') => {
     setActionLoading(action);

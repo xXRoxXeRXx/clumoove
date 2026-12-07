@@ -145,5 +145,5 @@ export function useTransferMetrics() {
     [staticEtaForStatus, t],
   );
 
-  return { speed, eta, updateMetrics, reset, prevStatusRef };
+  return { speed, eta, updateMetrics, reset };
 }

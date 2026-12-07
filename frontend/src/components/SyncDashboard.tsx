@@ -5,12 +5,17 @@ import { useFormat, formatDuration } from '../utils/format';
 import { useApiError } from '../utils/apiError';
 import { useToast } from '../contexts/useToast';
 import { useTransferMetrics } from '../hooks/useTransferMetrics';
+import {
+  decodeJobListDetailFrame,
+  useLiveTransferDetail,
+  type LiveTransferDetailAdapter,
+} from '../hooks/useLiveTransferDetail';
 import { useSliderCommit } from '../hooks/useSliderCommit';
 import { Badge } from './Badge';
 import { StatusBadge } from './StatusBadge';
-import { ApiDisplayError, apiErrorMessage, apiFetch, apiResponseError } from '../utils/apiClient';
+import { apiErrorMessage } from '../utils/apiClient';
+import { downloadCsvReport } from '../utils/downloadReport';
 import { downloadSyncReport, getSync, pauseSync, reauthenticateSync, resumeSync, startSync, syncErrorsUrl, syncStreamUrl, updateSyncBandwidth, updateSyncThreads } from '../api/sync';
-import { connectSseLoop } from '../utils/sse';
 import { useOAuthPopup } from '../hooks/useOAuthPopup';
 import { logger } from '../utils/logger';
 import { isAuthFailureError } from '../utils/authFailure';
@@ -36,10 +41,15 @@ interface SyncDashboardProps {
   onBack: () => void;
 }
 
+const syncDetailAdapter: LiveTransferDetailAdapter<SyncJob> = {
+  fetchSnapshot: (syncId, signal) => getSync<SyncJob>({ syncId, signal }),
+  streamUrl: () => syncStreamUrl(),
+  eventName: 'sync_jobs',
+  decodeFrame: decodeJobListDetailFrame,
+  loadFailureKey: 'sync.loadFailed',
+};
+
 export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
-  const [job, setJob] = useState<SyncJob | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string>('');
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [threads, setThreads] = useState<number>(8);
@@ -57,13 +67,17 @@ export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
   const toast = useToast();
   const { openOAuthPopup } = useOAuthPopup(apiUrl);
   const { speed, eta, updateMetrics } = useTransferMetrics();
-  const tRef = useRef(t);
-  const translateApiErrorRef = useRef(translateApiError);
 
-  useEffect(() => {
-    tRef.current = t;
-    translateApiErrorRef.current = translateApiError;
-  }, [t, translateApiError]);
+  const {
+    item: job,
+    loading,
+    error,
+    setItem: setJob,
+  } = useLiveTransferDetail({
+    id: syncId,
+    adapter: syncDetailAdapter,
+    onItem: updateMetrics,
+  });
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -120,77 +134,6 @@ export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
 
   const threadsHandlers = useSliderCommit(threadsDraggingRef, (value) => void commitThreadsChange(value));
   const bandwidthHandlers = useSliderCommit(bandwidthDraggingRef, (index) => void commitBandwidthChange(bandwidthIndexToValue(index)));
-
-  useEffect(() => {
-    let cancelled = false;
-    let hasStreamData = false;
-    const snapshotController = new AbortController();
-    async function fetchJob(): Promise<void> {
-      try {
-        const result = await getSync<SyncJob>({ syncId, signal: snapshotController.signal });
-        if (result.ok === false) {
-          throw new Error(apiErrorMessage(result, translateApiErrorRef.current, tRef.current('sync.loadFailed')));
-        }
-        const data = result.data;
-        if (!cancelled && !hasStreamData) {
-          setJob(data);
-          updateMetrics(data);
-          setLoading(false);
-        }
-      } catch (err: unknown) {
-        if (!cancelled && !hasStreamData) {
-          setError(err instanceof Error ? err.message : tRef.current('sync.loadFailed'));
-          setLoading(false);
-        }
-      }
-    }
-
-    void fetchJob();
-
-    const streamController = new AbortController();
-    void connectSseLoop({
-      url: syncStreamUrl(),
-      signal: streamController.signal,
-      fetchImpl: apiFetch,
-      handlers: {
-        onEvent: (event, data) => {
-          if (cancelled) return;
-          if (event === 'error') {
-            setError(tRef.current('sync.loadFailed'));
-            setLoading(false);
-            return;
-          }
-          if (event !== 'sync_jobs' || !data) return;
-          try {
-            const jobs: SyncJob[] = JSON.parse(data);
-            const updatedJob = jobs.find((job) => job.id === syncId);
-            hasStreamData = true;
-            snapshotController.abort();
-            setError('');
-            setLoading(false);
-            if (updatedJob) {
-              setJob(updatedJob);
-              updateMetrics(updatedJob);
-            } else {
-              // The list frame is authoritative: this job was deleted while
-              // its detail snapshot was still in flight.
-              setJob(null);
-            }
-          } catch { /* ignore */ }
-        },
-        onError: () => {
-          // Transport failures are retried by connectSseLoop. Keep any loaded
-          // snapshot visible while a reconnect is in progress.
-        },
-      },
-    });
-
-    return () => {
-      cancelled = true;
-      snapshotController.abort();
-      streamController.abort();
-    };
-  }, [syncId, updateMetrics]);
 
   const handleTriggerStart = async () => {
     setActionLoading(true);
@@ -262,26 +205,15 @@ export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
   };
 
   const handleDownloadReport = async (e?: React.MouseEvent) => {
-    if (e) e.preventDefault();
-    try {
-      const response = await downloadSyncReport({ syncId });
-      const responseError = await apiResponseError(response);
-      if (responseError) {
-        throw new ApiDisplayError(apiErrorMessage(responseError, translateApiError, t('dashboard.downloadFailed')));
-      }
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `sync_report_${syncId}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      logger.error('Failed to download sync report', err);
-      toast(err instanceof ApiDisplayError ? err.message : t('dashboard.downloadFailed'), 'error');
-    }
+    e?.preventDefault();
+    await downloadCsvReport({
+      fetchReport: () => downloadSyncReport({ syncId }),
+      filename: `sync_report_${syncId}.csv`,
+      translateApiError,
+      fallbackMessage: t('dashboard.downloadFailed'),
+      logContext: 'Failed to download sync report',
+      onError: (message) => toast(message, 'error'),
+    });
   };
 
   if (loading) {

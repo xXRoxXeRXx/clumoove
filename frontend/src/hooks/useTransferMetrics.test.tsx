@@ -55,4 +55,8 @@ describe('useTransferMetrics', () => {
     const output = container.querySelector('output');
     expect(output?.dataset).toMatchObject({ eta: 'Calculating...', speed: '0' });
   });
+
+  it('keeps internal status tracking private without leaking prevStatusRef', () => {
+    expect('prevStatusRef' in metrics).toBe(false);
+  });
 });
