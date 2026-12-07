@@ -9,7 +9,10 @@ export interface ScheduleConfig {
   customCron: string;
 }
 
-export type TFunc = (key: string, options?: Record<string, unknown>) => string;
+export interface TFunc {
+  (key: string): string;
+  (key: string, options: Record<string, unknown>): string;
+}
 
 const pad2 = (num: number): string => num.toString().padStart(2, '0');
 

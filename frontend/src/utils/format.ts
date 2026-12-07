@@ -40,7 +40,10 @@ export const formatDateTime = (iso: string, lng?: string): string => {
   }).format(d);
 };
 
-export type TFunc = (key: string, options?: Record<string, unknown>) => string;
+export interface TFunc {
+  (key: string): string;
+  (key: string, options: Record<string, unknown>): string;
+}
 
 export const formatDuration = (seconds: number, t: TFunc): string => {
   if (seconds === Infinity || isNaN(seconds)) return t('dashboard.eta.computing');
