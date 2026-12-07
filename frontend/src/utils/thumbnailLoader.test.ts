@@ -1,173 +1,335 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as filesApi from '../api/files';
-import {
-  clearThumbnailCaches,
-  getCachedThumbnail,
-  isThumbnailPermanentlyFailed,
-  requestThumbnail,
-  thumbnailBlobCache,
-} from './thumbnailLoader';
+import { describe, expect, it, vi } from 'vitest';
+import type { ThumbnailFetchResult } from '../api/files';
+import { createThumbnailLoader, type ThumbnailFetcher } from './thumbnailLoader';
 
-describe('thumbnailLoader', () => {
-  beforeEach(() => {
-    clearThumbnailCaches();
-    vi.stubGlobal('URL', {
-      createObjectURL: vi.fn((blob: Blob) => `blob:mock-uuid-${blob.size}`),
-      revokeObjectURL: vi.fn(),
-    });
-  });
+function createFakeUrlFactory() {
+  let counter = 0;
+  return (blob: Blob) => `blob:fake-${++counter}-${blob.size}`;
+}
 
-  afterEach(() => {
-    clearThumbnailCaches();
-    vi.restoreAllMocks();
-  });
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
 
-  it('returns cached thumbnail immediately without calling API', () => {
-    thumbnailBlobCache.set('p1:ref-1:lg', 'blob:cached-lg-url');
-
-    const callback = vi.fn();
-    requestThumbnail(
-      {
-        profileId: 'p1',
-        ref: 'ref-1',
-        size: 'lg',
-      },
-      callback
-    );
-
-    expect(callback).toHaveBeenCalledWith('blob:cached-lg-url');
-    expect(getCachedThumbnail('p1', 'ref-1', 'lg')).toBe('blob:cached-lg-url');
-  });
-
-  it('reuses lg thumbnail for sm requests without calling API', () => {
-    thumbnailBlobCache.set('p1:ref-1:lg', 'blob:cached-lg-url');
-
-    const callback = vi.fn();
-    requestThumbnail(
-      {
-        profileId: 'p1',
-        ref: 'ref-1',
-        size: 'sm',
-      },
-      callback
-    );
-
-    expect(callback).toHaveBeenCalledWith('blob:cached-lg-url');
-    expect(getCachedThumbnail('p1', 'ref-1', 'sm')).toBe('blob:cached-lg-url');
-  });
-
-  it('fetches thumbnail, creates object URL and caches it', async () => {
+describe('createThumbnailLoader', () => {
+  it('fetches a thumbnail through the injected fetcher, caches it, and serves repeat requests without refetching', async () => {
     const mockBlob = new Blob(['image-bytes-100'], { type: 'image/jpeg' });
-    vi.spyOn(filesApi, 'getFileThumbnailResult').mockResolvedValue({
+    const fetchThumbnail = vi.fn<ThumbnailFetcher>().mockResolvedValue({
       blob: mockBlob,
       status: 200,
     });
 
-    const callback = vi.fn();
-    requestThumbnail(
-      {
-        profileId: 'p1',
-        ref: 'ref-2',
-        size: 'lg',
-      },
-      callback
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+
+    const firstCallback = vi.fn();
+    loader.requestThumbnail(
+      { profileId: 'p1', ref: 'ref-1', size: 'lg' },
+      firstCallback,
     );
 
-    await new Promise((r) => setTimeout(r, 10));
+    await flushMicrotasks();
 
-    expect(callback).toHaveBeenCalledWith('blob:mock-uuid-15');
-    expect(thumbnailBlobCache.get('p1:ref-2:lg')).toBe('blob:mock-uuid-15');
+    expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+    expect(fetchThumbnail).toHaveBeenCalledWith(
+      'p1',
+      'ref-1',
+      256,
+      256,
+      expect.any(AbortSignal),
+    );
+    expect(firstCallback).toHaveBeenCalledWith('blob:fake-1-15');
+    expect(loader.getCachedThumbnail('p1', 'ref-1', 'lg')).toBe('blob:fake-1-15');
+
+    const secondCallback = vi.fn();
+    loader.requestThumbnail(
+      { profileId: 'p1', ref: 'ref-1', size: 'lg' },
+      secondCallback,
+    );
+
+    expect(secondCallback).toHaveBeenCalledWith('blob:fake-1-15');
+    expect(fetchThumbnail).toHaveBeenCalledTimes(1);
   });
 
-  it('marks permanent failure for 404/415 and does not retry', async () => {
-    vi.spyOn(filesApi, 'getFileThumbnailResult').mockResolvedValue({
+  it('isolates cache and failure state between separate loader instances', async () => {
+    const fetchA = vi.fn<ThumbnailFetcher>().mockResolvedValue({
+      blob: new Blob(['aaa'], { type: 'image/jpeg' }),
+      status: 200,
+    });
+    const fetchB = vi.fn<ThumbnailFetcher>().mockResolvedValue({
       blob: null,
       status: 415,
     });
 
-    const callback = vi.fn();
-    requestThumbnail(
-      {
-        profileId: 'p1',
-        ref: 'ref-unsupported',
-        size: 'lg',
-      },
-      callback
+    const loaderA = createThumbnailLoader({
+      fetchThumbnail: fetchA,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+    const loaderB = createThumbnailLoader({
+      fetchThumbnail: fetchB,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+
+    loaderA.requestThumbnail({ profileId: 'p1', ref: 'ref-1', size: 'lg' }, vi.fn());
+    loaderB.requestThumbnail({ profileId: 'p1', ref: 'ref-1', size: 'lg' }, vi.fn());
+    await flushMicrotasks();
+
+    expect(loaderA.getCachedThumbnail('p1', 'ref-1', 'lg')).toBe('blob:fake-1-3');
+    expect(loaderA.isThumbnailPermanentlyFailed('p1', 'ref-1', 'lg')).toBe(false);
+    expect(loaderB.getCachedThumbnail('p1', 'ref-1', 'lg')).toBeNull();
+    expect(loaderB.isThumbnailPermanentlyFailed('p1', 'ref-1', 'lg')).toBe(true);
+  });
+
+  it('reuses a cached lg thumbnail for sm requests without calling the fetcher again', async () => {
+    const mockBlob = new Blob(['lg-thumbnail-data'], { type: 'image/jpeg' });
+    const fetchThumbnail = vi.fn<ThumbnailFetcher>().mockResolvedValue({
+      blob: mockBlob,
+      status: 200,
+    });
+
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-1', size: 'lg' }, vi.fn());
+    await flushMicrotasks();
+
+    const smCallback = vi.fn();
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-1', size: 'sm' }, smCallback);
+
+    expect(smCallback).toHaveBeenCalledWith('blob:fake-1-17');
+    expect(loader.getCachedThumbnail('p1', 'ref-1', 'sm')).toBe('blob:fake-1-17');
+    expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a cached sm thumbnail as fallback when looking up lg', async () => {
+    const fetchThumbnail = vi.fn<ThumbnailFetcher>().mockResolvedValue({
+      blob: new Blob(['sm-data'], { type: 'image/jpeg' }),
+      status: 200,
+    });
+
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-sm', size: 'sm' }, vi.fn());
+    await flushMicrotasks();
+
+    expect(loader.getCachedThumbnail('p1', 'ref-sm', 'lg')).toBe('blob:fake-1-7');
+  });
+
+  it('marks permanent failure across all sizes for 415 and skips subsequent fetches', async () => {
+    const fetchThumbnail = vi.fn<ThumbnailFetcher>().mockResolvedValue({
+      blob: null,
+      status: 415,
+    });
+
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+
+    const firstCallback = vi.fn();
+    loader.requestThumbnail(
+      { profileId: 'p1', ref: 'ref-unsupported', size: 'lg' },
+      firstCallback,
     );
 
-    await new Promise((r) => setTimeout(r, 10));
+    await flushMicrotasks();
 
-    expect(callback).toHaveBeenCalledWith(null);
-    expect(isThumbnailPermanentlyFailed('p1', 'ref-unsupported', 'lg')).toBe(true);
-    expect(isThumbnailPermanentlyFailed('p1', 'ref-unsupported', 'sm')).toBe(true);
+    expect(firstCallback).toHaveBeenCalledWith(null);
+    expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-unsupported', 'lg')).toBe(true);
+    expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-unsupported', 'sm')).toBe(true);
 
     const secondCallback = vi.fn();
-    requestThumbnail(
-      {
-        profileId: 'p1',
-        ref: 'ref-unsupported',
-        size: 'sm',
-      },
-      secondCallback
+    loader.requestThumbnail(
+      { profileId: 'p1', ref: 'ref-unsupported', size: 'sm' },
+      secondCallback,
     );
+
     expect(secondCallback).toHaveBeenCalledWith(null);
+    expect(fetchThumbnail).toHaveBeenCalledTimes(1);
   });
 
-  it('retries on 429 and does not mark permanently failed', async () => {
-    const mockBlob = new Blob(['image-bytes-retry'], { type: 'image/jpeg' });
-    const spy = vi.spyOn(filesApi, 'getFileThumbnailResult')
-      .mockResolvedValueOnce({ blob: null, status: 429 })
-      .mockResolvedValueOnce({ blob: mockBlob, status: 200 });
+  it('marks permanent failure only for the requested size on 404', async () => {
+    const fetchThumbnail = vi.fn<ThumbnailFetcher>().mockResolvedValue({
+      blob: null,
+      status: 404,
+    });
 
-    const callback = vi.fn();
-    requestThumbnail(
-      {
-        profileId: 'p1',
-        ref: 'ref-rate-limited',
-        size: 'lg',
-      },
-      callback
-    );
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+    });
 
-    await new Promise((r) => setTimeout(r, 10));
-    expect(spy).toHaveBeenCalledTimes(1);
-    expect(isThumbnailPermanentlyFailed('p1', 'ref-rate-limited', 'lg')).toBe(false);
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-missing', size: 'lg' }, vi.fn());
+    await flushMicrotasks();
 
-    // Advance time to allow 429 backoff timer to fire
-    await new Promise((r) => setTimeout(r, 1600));
-
-    expect(spy).toHaveBeenCalledTimes(2);
-    expect(callback).toHaveBeenCalledWith('blob:mock-uuid-17');
-    expect(thumbnailBlobCache.get('p1:ref-rate-limited:lg')).toBe('blob:mock-uuid-17');
+    expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-missing', 'lg')).toBe(true);
+    expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-missing', 'sm')).toBe(false);
   });
 
-  it('cancels pending item when unsubscribed before execution', async () => {
-    // Fill active slots to force queueing
-    const unresolving = new Promise<filesApi.ThumbnailFetchResult>(() => {});
-    vi.spyOn(filesApi, 'getFileThumbnailResult').mockReturnValue(unresolving);
+  it('retries on 429 after backoff and caches the eventual result without marking permanently failed', async () => {
+    vi.useFakeTimers();
+    try {
+      const mockBlob = new Blob(['image-bytes-retry'], { type: 'image/jpeg' });
+      const fetchThumbnail = vi
+        .fn<ThumbnailFetcher>()
+        .mockResolvedValueOnce({ blob: null, status: 429 })
+        .mockResolvedValueOnce({ blob: mockBlob, status: 200 });
 
-    for (let i = 0; i < 6; i++) {
-      requestThumbnail(
-        {
-          profileId: 'p1',
-          ref: `ref-blocker-${i}`,
-          size: 'lg',
-        },
-        () => {}
+      const loader = createThumbnailLoader({
+        fetchThumbnail,
+        createObjectUrl: createFakeUrlFactory(),
+        backoffMs429: 1500,
+      });
+
+      const callback = vi.fn();
+      loader.requestThumbnail(
+        { profileId: 'p1', ref: 'ref-rate-limited', size: 'lg' },
+        callback,
       );
-    }
 
-    const callback = vi.fn();
-    const unsubscribe = requestThumbnail(
-      {
-        profileId: 'p1',
-        ref: 'ref-queued-cancel',
-        size: 'lg',
-      },
-      callback
+      await flushMicrotasks();
+      expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+      expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-rate-limited', 'lg')).toBe(false);
+      expect(callback).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1500);
+
+      expect(fetchThumbnail).toHaveBeenCalledTimes(2);
+      expect(callback).toHaveBeenCalledWith('blob:fake-1-17');
+      expect(loader.getCachedThumbnail('p1', 'ref-rate-limited', 'lg')).toBe('blob:fake-1-17');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('notifies null without marking permanently failed when 429 retries are exhausted', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchThumbnail = vi.fn<ThumbnailFetcher>().mockResolvedValue({
+        blob: null,
+        status: 429,
+      });
+
+      const loader = createThumbnailLoader({
+        fetchThumbnail,
+        createObjectUrl: createFakeUrlFactory(),
+        max429Retries: 1,
+        backoffMs429: 100,
+      });
+
+      const callback = vi.fn();
+      loader.requestThumbnail(
+        { profileId: 'p1', ref: 'ref-429-exhausted', size: 'lg' },
+        callback,
+      );
+
+      await flushMicrotasks();
+      expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(100);
+      await flushMicrotasks();
+
+      expect(fetchThumbnail).toHaveBeenCalledTimes(2);
+      expect(callback).toHaveBeenCalledWith(null);
+      expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-429-exhausted', 'lg')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates concurrent requests for the same thumbnail and notifies all subscribers', async () => {
+    let resolveFetch!: (result: ThumbnailFetchResult) => void;
+    const fetchThumbnail = vi.fn<ThumbnailFetcher>(
+      () =>
+        new Promise<ThumbnailFetchResult>((resolve) => {
+          resolveFetch = resolve;
+        }),
     );
 
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+
+    const firstCallback = vi.fn();
+    const secondCallback = vi.fn();
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-dup', size: 'lg' }, firstCallback);
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-dup', size: 'lg' }, secondCallback);
+
+    expect(fetchThumbnail).toHaveBeenCalledTimes(1);
+
+    resolveFetch({ blob: new Blob(['shared'], { type: 'image/jpeg' }), status: 200 });
+    await flushMicrotasks();
+
+    expect(firstCallback).toHaveBeenCalledWith('blob:fake-1-6');
+    expect(secondCallback).toHaveBeenCalledWith('blob:fake-1-6');
+  });
+
+  it('cancels a pending queued item when unsubscribed before an active slot frees up', async () => {
+    const resolvers: Array<(result: ThumbnailFetchResult) => void> = [];
+    const fetchThumbnail = vi.fn<ThumbnailFetcher>(
+      () =>
+        new Promise<ThumbnailFetchResult>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+      maxConcurrentRequests: 2,
+    });
+
+    // Fill all active slots
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-active-1', size: 'lg' }, vi.fn());
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-active-2', size: 'lg' }, vi.fn());
+    expect(fetchThumbnail).toHaveBeenCalledTimes(2);
+
+    // Enqueue a third request and unsubscribe before a slot frees up
+    const cancelledCallback = vi.fn();
+    const unsubscribe = loader.requestThumbnail(
+      { profileId: 'p1', ref: 'ref-queued-cancel', size: 'lg' },
+      cancelledCallback,
+    );
     unsubscribe();
-    expect(callback).not.toHaveBeenCalled();
+
+    // Free both active slots; the cancelled queued request must never execute
+    resolvers.forEach((resolve) => resolve({ blob: null, status: 404 }));
+    await flushMicrotasks();
+
+    expect(fetchThumbnail).toHaveBeenCalledTimes(2);
+    expect(cancelledCallback).not.toHaveBeenCalled();
+  });
+
+  it('clears cached thumbnails and failure markers via clearCaches', async () => {
+    const fetchThumbnail = vi
+      .fn<ThumbnailFetcher>()
+      .mockResolvedValueOnce({ blob: new Blob(['cached'], { type: 'image/jpeg' }), status: 200 })
+      .mockResolvedValueOnce({ blob: null, status: 415 });
+
+    const loader = createThumbnailLoader({
+      fetchThumbnail,
+      createObjectUrl: createFakeUrlFactory(),
+    });
+
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-ok', size: 'lg' }, vi.fn());
+    loader.requestThumbnail({ profileId: 'p1', ref: 'ref-bad', size: 'lg' }, vi.fn());
+    await flushMicrotasks();
+
+    expect(loader.getCachedThumbnail('p1', 'ref-ok', 'lg')).toBe('blob:fake-1-6');
+    expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-bad', 'lg')).toBe(true);
+
+    loader.clearCaches();
+
+    expect(loader.getCachedThumbnail('p1', 'ref-ok', 'lg')).toBeNull();
+    expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-bad', 'lg')).toBe(false);
   });
 });
