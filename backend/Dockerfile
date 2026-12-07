@@ -1,5 +1,5 @@
 # --- Development Stage ---
-FROM golang:1.25-alpine AS dev
+FROM golang:1.26-alpine AS dev
 WORKDIR /app/backend
 # Install git and other utilities if needed
 RUN apk add --no-cache git build-base
@@ -13,7 +13,7 @@ RUN go generate ./internal/i18n
 CMD ["go", "run", "./cmd/api"]
 
 # --- Build Stage ---
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src/backend

@@ -10,7 +10,7 @@ File-manager changes require handler coverage for ownership, sealed-reference/cu
 
 ## 1. Local Setup (no Docker)
 
-You need Go 1.25+ and a running PostgreSQL + Redis (or Docker just for those two services).
+You need Go 1.26+ and a running PostgreSQL + Redis (or Docker just for those two services).
 
 ### Backend
 

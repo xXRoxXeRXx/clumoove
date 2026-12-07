@@ -1,7 +1,7 @@
 # 02 – Backend
 
 The backend is a single Go module (`backend/`) with two binary entrypoints that share the same
-internal packages. It is written in Go 1.25 and uses the standard library `net/http` mux
+internal packages. It is written in Go 1.26 and uses the standard library `net/http` mux
 (Go 1.22 method/pattern routing) — no external router dependencies.
 
 Immich is a files-only, one-time-migration provider. Its API key is stored as the encrypted password, URLs use the normal SSRF-safe transport, and API handlers reject calendars, contacts, non-`SKIP` target conflicts, and sync/backup/restore job creation involving Immich.
