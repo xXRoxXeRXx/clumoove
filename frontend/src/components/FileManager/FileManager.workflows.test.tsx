@@ -19,6 +19,7 @@ import {
   listFileEntries,
   moveFileEntry,
   renameFileEntry,
+  resolveFilePath,
   startCrossProfileFileTransfer,
   uploadFile,
   type FileCapabilities,
@@ -40,6 +41,7 @@ vi.mock('../../api/files', () => ({
   renameFileEntry: vi.fn(),
   copyFileEntry: vi.fn(),
   moveFileEntry: vi.fn(),
+  resolveFilePath: vi.fn(),
   batchMutateFileEntries: vi.fn(),
   listCrossProfileFileTransfers: vi.fn(),
   cancelCrossProfileFileTransfer: vi.fn(),
@@ -480,7 +482,16 @@ describe('FileManager screen workflows', () => {
     });
 
     it('displays path fallback notice and triggers onBack when Back is clicked', async () => {
-      await renderManager({ initialPathFallback: true });
+      vi.mocked(resolveFilePath).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          ref: '',
+          breadcrumbs: [{ ref: '', name: 'Google Drive' }],
+          fallback: true,
+        },
+      });
+      await renderManager({ initialPath: '/DeletedFolder' });
 
       expect(container.querySelector('[role="status"]')?.textContent).toContain(
         'The saved folder is no longer available. Opened its nearest available parent instead.'

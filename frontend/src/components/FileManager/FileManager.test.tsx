@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../../i18n';
 import { configureApiClient } from '../../utils/apiClient';
 import { FileManager } from './FileManager';
-import { getFileCapabilities, listCrossProfileFileTransfers, listFileEntries, createDownloadTicket, createDirectory, deleteFileEntry, renameFileEntry, copyFileEntry, moveFileEntry, startCrossProfileFileTransfer, type FileEntry } from '../../api/files';
+import { getFileCapabilities, listCrossProfileFileTransfers, listFileEntries, resolveFilePath, createDownloadTicket, createDirectory, deleteFileEntry, renameFileEntry, copyFileEntry, moveFileEntry, startCrossProfileFileTransfer, type FileEntry } from '../../api/files';
 import { listConnectionProfiles } from '../../api/profiles';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -12,6 +12,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('../../api/files', () => ({
   getFileCapabilities: vi.fn(),
   listFileEntries: vi.fn(),
+  resolveFilePath: vi.fn(),
   createDownloadTicket: vi.fn(),
   createDirectory: vi.fn(),
   deleteFileEntry: vi.fn(),
@@ -1062,17 +1063,26 @@ describe('FileManager component', () => {
   });
 
   it('collapses deep breadcrumbs into ellipsis menu and navigates to intermediate folder', async () => {
+    vi.mocked(resolveFilePath).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        ref: 'ref-folder-4',
+        breadcrumbs: [
+          { ref: '', name: 'Root' },
+          { ref: 'ref-folder-1', name: 'Folder 1' },
+          { ref: 'ref-folder-2', name: 'Folder 2' },
+          { ref: 'ref-folder-3', name: 'Folder 3' },
+          { ref: 'ref-folder-4', name: 'Current' },
+        ],
+        fallback: false,
+      },
+    });
     await act(async () => {
       root.render(
         <FileManager
           profileId="profile-1"
-          initialBreadcrumbs={[
-            { ref: null, name: 'Root' },
-            { ref: 'ref-folder-1', name: 'Folder 1' },
-            { ref: 'ref-folder-2', name: 'Folder 2' },
-            { ref: 'ref-folder-3', name: 'Folder 3' },
-            { ref: 'ref-folder-4', name: 'Current' },
-          ]}
+          initialPath="/Folder 1/Folder 2/Folder 3/Current"
           onProfileChange={onProfileChange}
         />
       );

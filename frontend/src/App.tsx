@@ -17,7 +17,6 @@ import { useSession } from './hooks/useSession';
 import type { MigrationConfig, CloudFile } from './types';
 import { safeAvatarUrl } from './utils/avatar';
 import { associateUnlinkedFormLabels } from './utils/formLabels';
-import { resolveFilePath, type FileBreadcrumb } from './api/files';
 import { getPublicSettings } from './api/settings';
 
 function parseSettingsTab(tab: string): SettingsTab {
@@ -123,9 +122,7 @@ function App() {
     : null;
 
   const hasStoredSession = localStorage.getItem('has_session') === 'true';
-  const [fileStart, setFileStart] = useState<{ profileId: string; breadcrumbs: FileBreadcrumb[]; fallback: boolean } | null>(null);
-  const resolveAbortControllerRef = useRef<AbortController | null>(null);
-  const resolveRequestIdRef = useRef<number>(0);
+  const [fileStart, setFileStart] = useState<{ profileId: string; path: string } | null>(null);
   const [credentials, setCredentials] = useState<MigrationConfig | null>(null);
   const [initialFiles, setInitialFiles] = useState<CloudFile[]>([]);
   const clearCreationState = useCallback(() => {
@@ -271,40 +268,17 @@ function App() {
     void handleLogout();
   };
 
-  useEffect(() => () => {
-    resolveAbortControllerRef.current?.abort();
-  }, []);
-
   const handleReset = () => {
-    resolveAbortControllerRef.current?.abort();
-    resolveRequestIdRef.current += 1;
     clearCreationState();
     goToOverview();
   };
 
-  const openFileManagerAtPath = useCallback(async (nextProfileId: string, path: string) => {
-    resolveAbortControllerRef.current?.abort();
-    const controller = new AbortController();
-    resolveAbortControllerRef.current = controller;
-    const reqId = ++resolveRequestIdRef.current;
-    const result = await resolveFilePath(nextProfileId, path, controller.signal);
-    if (resolveRequestIdRef.current !== reqId || controller.signal.aborted) {
-      return;
-    }
-    if (result.ok) {
-      setFileStart({ profileId: nextProfileId, breadcrumbs: result.data.breadcrumbs, fallback: result.data.fallback });
-    } else {
-      // A deleted/moved quick-link target should not prevent opening the
-      // manager. The resolve handler normally returns the nearest ancestor;
-      // this path is only for a transient request failure.
-      setFileStart(null);
-    }
+  const openFileManagerAtPath = useCallback((nextProfileId: string, path: string) => {
+    setFileStart({ profileId: nextProfileId, path });
     navigate('files', nextProfileId);
   }, [navigate]);
 
   const openFileManagerRoot = useCallback((nextProfileId = '') => {
-    resolveAbortControllerRef.current?.abort();
-    resolveRequestIdRef.current += 1;
     setFileStart(null);
     navigate('files', nextProfileId);
   }, [navigate]);
@@ -494,7 +468,7 @@ function App() {
               onSelectActiveBackup={(id) => {
                 navigate('backupdetail', id);
               }}
-              onOpenFileManager={(id, path) => void openFileManagerAtPath(id, path)}
+              onOpenFileManager={openFileManagerAtPath}
               onOpenFilemanagerRoot={() => openFileManagerRoot(profileId)}
             />
           )}
@@ -503,8 +477,7 @@ function App() {
             <>
               <FileManager
                 profileId={profileId}
-                initialBreadcrumbs={fileStart?.profileId === profileId ? fileStart.breadcrumbs : undefined}
-                initialPathFallback={fileStart?.profileId === profileId && fileStart.fallback}
+                initialPath={fileStart?.profileId === profileId ? fileStart.path : undefined}
                 onProfileChange={openFileManagerRoot}
                 onOpenManager={() => navigate('settings', 'connections')}
                 onBack={handleBack}

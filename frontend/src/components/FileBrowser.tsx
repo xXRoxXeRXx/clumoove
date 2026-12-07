@@ -28,6 +28,15 @@ import { useFormat } from "../utils/format";
 import { useApiError } from "../utils/apiError";
 import { createMigrationTargetDirectory, browseMigrationSource, browseMigrationTarget } from '../api/migrations';
 import { buildJobRequest, submitJob } from './fileBrowser/jobWorkflow';
+import {
+  canExpandNode,
+  createInitialSelectedPaths,
+  deriveSelectedPaths,
+  deriveSyncSelectedPaths,
+  inheritLoadedChildrenSelection,
+  isOneDrivePersonalVault,
+  resolveSelectionToggle,
+} from './fileBrowser/treeSelection';
 import { logger } from "../utils/logger";
 import { SelectedPathsViewer } from "./SelectedPathsViewer";
 import { Button } from "./Button";
@@ -64,104 +73,8 @@ const sortEntries = (entries: CloudFile[]): CloudFile[] => {
   });
 };
 
-const isOneDrivePersonalVault = (file: CloudFile) =>
-  file.metadata?.custom_props?.onedrive_special_folder === "vault";
-
 const isAbortError = (error: unknown) =>
   error instanceof DOMException && error.name === "AbortError";
-
-const canExpandNode = (file: CloudFile, isImmich: boolean): boolean => {
-  if (!file.is_dir) return false;
-  if (isImmich) {
-    return file.path === "/Albums";
-  }
-  return true;
-};
-
-const resolveImmichSelectionState = (
-  prev: Record<string, boolean>,
-  filePath: string,
-): Record<string, boolean> => {
-  const willBeSelected = !prev[filePath];
-  const next = { ...prev, [filePath]: willBeSelected };
-
-  if (filePath === "/Library" && willBeSelected) {
-    next["/Albums"] = false;
-    for (const key of Object.keys(next)) {
-      if (key.startsWith("/Albums/")) {
-        next[key] = false;
-      }
-    }
-  } else if (filePath === "/Albums") {
-    if (willBeSelected) {
-      next["/Library"] = false;
-    }
-    for (const key of Object.keys(next)) {
-      if (key.startsWith("/Albums/")) {
-        next[key] = willBeSelected;
-      }
-    }
-  } else if (filePath.startsWith("/Albums/")) {
-    if (willBeSelected) {
-      next["/Library"] = false;
-    } else {
-      next["/Albums"] = false;
-    }
-  }
-
-  return next;
-};
-
-const parentPath = (path: string): string | null => {
-  const separator = path.lastIndexOf("/");
-  return separator <= 0 ? null : path.slice(0, separator);
-};
-
-// A selected directory represents its complete recursive contents to the API.
-// Keep the checkbox state compatible with that contract: excluding a descendant
-// replaces every selected ancestor with its selected siblings.
-const resolveHierarchicalSelectionState = (
-  prev: Record<string, boolean>,
-  filePath: string,
-  directoryContents: Record<string, CloudFile[]>,
-): Record<string, boolean> => {
-  const next = { ...prev };
-  const setLoadedSubtree = (path: string, selected: boolean) => {
-    next[path] = selected;
-    for (const child of directoryContents[path] || []) {
-      if (isOneDrivePersonalVault(child)) {
-        next[child.path] = false;
-        continue;
-      }
-      setLoadedSubtree(child.path, selected);
-    }
-  };
-
-  if (!prev[filePath]) {
-    setLoadedSubtree(filePath, true);
-    return next;
-  }
-
-  setLoadedSubtree(filePath, false);
-  let excludedPath = filePath;
-  let ancestorPath = parentPath(filePath);
-  while (ancestorPath !== null) {
-    // If this ancestor was the inclusive scope, replace it with all of its
-    // other children. If it was already excluded, its existing child scopes
-    // may contain earlier exclusions and must be preserved unchanged.
-    if (prev[ancestorPath]) {
-      for (const sibling of directoryContents[ancestorPath] || []) {
-        if (sibling.path !== excludedPath && !isOneDrivePersonalVault(sibling)) {
-          setLoadedSubtree(sibling.path, true);
-        }
-      }
-    }
-    next[ancestorPath] = false;
-    excludedPath = ancestorPath;
-    ancestorPath = parentPath(ancestorPath);
-  }
-  return next;
-};
 
 interface SourceTreeRowProps {
   file: CloudFile;
@@ -371,19 +284,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   // All files/folders are selected by default. Pre-populate the top-level
   // entries so the selection checkboxes render checked on first paint.
   const [selectedPaths, setSelectedPaths] = useState<Record<string, boolean>>(
-    () => {
-      return initialFiles.reduce(
-        (acc, f) => {
-          if (isImmichSource) {
-            acc[f.path] = f.path === "/Library";
-          } else {
-            acc[f.path] = !isOneDrivePersonalVault(f);
-          }
-          return acc;
-        },
-        {} as Record<string, boolean>,
-      );
-    },
+    () => createInitialSelectedPaths(initialFiles, isImmichSource),
   );
   const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({});
   const [conflictStrategy, setConflictStrategy] = useState("SKIP");
@@ -497,28 +398,13 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   );
 
   const pathsToMigrate = useMemo(
-    () => {
-      const selectedKeys = Object.keys(selectedPaths).filter(
-        (path) => selectedPaths[path],
-      );
-      return selectedKeys.filter(
-        (candidate) => !selectedKeys.some(
-          (other) => other !== candidate && candidate.startsWith(`${other}/`),
-        ),
-      );
-    },
+    () => deriveSelectedPaths(selectedPaths),
     [selectedPaths],
   );
 
   const syncSelectedPaths = useMemo(() => {
     const rootItems = directoryContents["/"] || sortEntries(initialFiles);
-    const selectableRootItems = rootItems.filter(
-      (item) => !isOneDrivePersonalVault(item),
-    );
-    const allRootSelected =
-      selectableRootItems.length > 0 &&
-      selectableRootItems.every((item) => selectedPaths[item.path]);
-    return allRootSelected ? [] : pathsToMigrate;
+    return deriveSyncSelectedPaths(rootItems, selectedPaths, pathsToMigrate);
   }, [directoryContents, initialFiles, selectedPaths, pathsToMigrate]);
 
   const syncConfigurationKey = useMemo(() => JSON.stringify({
@@ -880,20 +766,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         if (data.success) {
           const items = sortEntries(data.items || data.files || []);
           setDirectoryContents((prev) => ({ ...prev, [folderPath]: items }));
-          setSelectedPaths((prev) => {
-            const next = { ...prev };
-            for (const child of items) {
-              if (next[child.path] === undefined) {
-                if (isImmichSource && folderPath === "/Albums") {
-                  next[child.path] = !!prev["/Albums"];
-                } else {
-                  next[child.path] =
-                    !!prev[folderPath] && !isOneDrivePersonalVault(child);
-                }
-              }
-            }
-            return next;
-          });
+          setSelectedPaths((prev) =>
+            inheritLoadedChildrenSelection(prev, folderPath, items, isImmichSource),
+          );
         } else {
           setError(
             data.error_code
@@ -938,13 +813,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const toggleSelect = useCallback(
     (filePath: string) => {
       setSelectedPaths((prev) =>
-        isImmichSource
-          ? resolveImmichSelectionState(prev, filePath)
-          : resolveHierarchicalSelectionState(
-              prev,
-              filePath,
-              directoryContentsRef.current,
-            ),
+        resolveSelectionToggle(prev, filePath, directoryContentsRef.current, isImmichSource),
       );
     },
     [isImmichSource],

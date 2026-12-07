@@ -1,5 +1,5 @@
 import { useEffect, useMemo, lazy, Suspense } from 'react';
-import type { FileBreadcrumb, UploadConflictStrategy } from '../../api/files';
+import type { UploadConflictStrategy } from '../../api/files';
 import type { FileRequestContext } from './actions/fileRequests';
 import { FileUploadControl } from './FileUploadControl';
 import { TransferPanel } from './TransferPanel';
@@ -22,8 +22,7 @@ import { useViewMode } from './views/useViewMode';
 const FilePreviewDialog = lazy(() => import('./FilePreviewDialog').then((m) => ({ default: m.FilePreviewDialog })));
 
 type FileManagerProps = FileRequestContext & {
-  initialBreadcrumbs?: FileBreadcrumb[];
-  initialPathFallback?: boolean;
+  initialPath?: string;
   onProfileChange: (profileId: string) => void;
   onOpenManager?: () => void;
   onBack?: () => void;
@@ -34,11 +33,11 @@ type FileManagerProps = FileRequestContext & {
  * the presentation modules in `views/`. It owns the request context and passes the presentation
  * modules view models and intent callbacks only.
  */
-export function FileManager({ profileId, initialBreadcrumbs, initialPathFallback = false, onProfileChange, onOpenManager, onBack }: FileManagerProps) {
+export function FileManager({ profileId, initialPath, onProfileChange, onOpenManager, onBack }: FileManagerProps) {
   const request = useMemo<FileRequestContext>(() => ({ profileId }), [profileId]);
   const [viewMode, setViewMode] = useViewMode();
 
-  const browsing = useFileManagerBrowsing({ request, initialBreadcrumbs, onProfileChange });
+  const browsing = useFileManagerBrowsing({ request, initialPath, onProfileChange });
   const actions = useFileManagerActions({
     request,
     profileName: browsing.selectedProfile?.name ?? '',
@@ -81,7 +80,7 @@ export function FileManager({ profileId, initialBreadcrumbs, initialPathFallback
   return (
     <section className="w-full space-y-5" aria-labelledby="file-manager-title">
       <ScreenHeader onBack={onBack} />
-      <StatusBanners error={browsing.error || actions.error} pathFallback={initialPathFallback} />
+      <StatusBanners error={browsing.error || actions.error} pathFallback={browsing.pathFallback} />
 
       <div className="grid gap-5 lg:grid-cols-[15rem_minmax(0,1fr)] items-start">
         <ProfileSidebar

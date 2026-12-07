@@ -240,20 +240,31 @@ describe('App openFileManagerAtPath race condition', () => {
     expect(buttonA).not.toBeNull();
     expect(buttonB).not.toBeNull();
 
-    // 1. Click button A -> starts slow resolve request A
+    // 1. Click button A -> opens FileManager for profile-a, which starts slow resolve request A
     await act(async () => {
       buttonA?.click();
       await Promise.resolve();
     });
 
-    // 2. Click button B -> starts fast resolve request B and completes
+    // Wait for FileManager to mount and start resolving profile-a
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 25));
+      });
+    }
+
+    // 2. Switch to Profile B in the FileManager sidebar while request A is still pending
+    const profileBButton = Array.from(container.querySelectorAll<HTMLButtonElement>('aside button'))
+      .find((button) => button.textContent?.includes('Profile B'));
+    expect(profileBButton).not.toBeUndefined();
+
     await act(async () => {
-      buttonB?.click();
+      profileBButton?.click();
       await Promise.resolve();
     });
 
-    // Flush async lazy loading and profile resolution
-    for (let i = 0; i < 20; i++) {
+    // Flush async profile switch
+    for (let i = 0; i < 10; i++) {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 25));
       });
@@ -278,7 +289,7 @@ describe('App openFileManagerAtPath race condition', () => {
       await Promise.resolve();
     });
 
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 10; i++) {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 25));
       });

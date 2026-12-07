@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getFileCapabilities,
   listFileEntries,
-  type FileBreadcrumb,
+  resolveFilePath,
   type FileCapabilities,
   type FileEntry,
 } from '../../api/files';
@@ -17,7 +17,7 @@ export type SortDirection = 'asc' | 'desc';
 export type UseFileManagerBrowsingOptions = {
   /** Where requests go and which profile is browsed. */
   request: FileRequestContext;
-  initialBreadcrumbs?: FileBreadcrumb[];
+  initialPath?: string;
   onProfileChange: (profileId: string) => void;
 };
 
@@ -49,6 +49,7 @@ export type FileManagerBrowsing = {
   hasMore: boolean;
   error: string;
   breadcrumbs: FileManagerBreadcrumb[];
+  pathFallback: boolean;
   currentRef: string | null;
   sortField: SortField;
   sortDirection: SortDirection;
@@ -160,7 +161,7 @@ function sortFileEntries(entries: FileEntry[], sortField: SortField, sortDirecti
 
 export function useFileManagerBrowsing({
   request,
-  initialBreadcrumbs,
+  initialPath,
   onProfileChange,
 }: UseFileManagerBrowsingOptions): FileManagerBrowsing {
   const { profileId } = request;
@@ -174,6 +175,7 @@ export function useFileManagerBrowsing({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [breadcrumbs, setBreadcrumbs] = useState<FileManagerBreadcrumb[]>([]);
+  const [pathFallback, setPathFallback] = useState(false);
   const [selectedRefs, setSelectedRefs] = useState<Set<string>>(() => new Set());
   const [previewEntry, setPreviewEntry] = useState<FileEntry | null>(null);
   const [sortField, setSortField] = useState<SortField>(() => readStoredPreference(SORT_FIELD_KEY, isSortField, 'name'));
@@ -266,6 +268,7 @@ export function useFileManagerBrowsing({
       if (!selectedProfile) {
         setCapabilities(unavailableCapabilities);
         setBreadcrumbs([]);
+        setPathFallback(false);
         setSelectedRefs(new Set());
         setRawEntries([]);
         setNextCursor(null);
@@ -277,18 +280,14 @@ export function useFileManagerBrowsing({
       controller = new AbortController();
       entriesRequestRef.current = controller;
 
-      const resolvedBreadcrumbs = initialBreadcrumbs?.length
-        ? initialBreadcrumbs.map((breadcrumb) => ({ ref: breadcrumb.ref || null, name: breadcrumb.name }))
-        : [{ ref: null, name: selectedProfile.name }];
-      setBreadcrumbs(resolvedBreadcrumbs);
+      setBreadcrumbs([{ ref: null, name: selectedProfile.name }]);
+      setPathFallback(false);
       setSelectedRefs(new Set());
       setRawEntries([]);
       setNextCursor(null);
       setLoadingMore(false);
       setError('');
       setLoading(true);
-
-      const targetRef = resolvedBreadcrumbs[resolvedBreadcrumbs.length - 1]?.ref ?? null;
 
       async function initProfile() {
         const capResult = await getFileCapabilities(selectedProfile!.id, controller!.signal);
@@ -312,6 +311,21 @@ export function useFileManagerBrowsing({
           return;
         }
 
+        let targetRef: string | null = null;
+        if (initialPath) {
+          const resolved = await resolveFilePath(selectedProfile!.id, initialPath, controller!.signal);
+          if (controller!.signal.aborted || latestEntriesRequestRef.current !== request) return;
+          if (resolved.ok && resolved.data.breadcrumbs?.length) {
+            const resolvedBreadcrumbs = resolved.data.breadcrumbs.map((breadcrumb) => ({
+              ref: breadcrumb.ref || null,
+              name: breadcrumb.name,
+            }));
+            setBreadcrumbs(resolvedBreadcrumbs);
+            setPathFallback(Boolean(resolved.data.fallback));
+            targetRef = resolvedBreadcrumbs[resolvedBreadcrumbs.length - 1]?.ref ?? null;
+          }
+        }
+
         await fetchDirectoryListing(selectedProfile!.id, targetRef, controller!, request);
       }
 
@@ -322,7 +336,7 @@ export function useFileManagerBrowsing({
       window.clearTimeout(timeoutId);
       controller?.abort();
     };
-  }, [abortListingRequests, cancelUploadRefresh, fetchDirectoryListing, initialBreadcrumbs, selectedProfile, translateApiError]);
+  }, [abortListingRequests, cancelUploadRefresh, fetchDirectoryListing, initialPath, selectedProfile, translateApiError]);
 
   const loadEntries = useCallback(async (parentRef: string | null) => {
     if (!profileId || !capabilities.browse) return;
@@ -366,6 +380,7 @@ export function useFileManagerBrowsing({
   const openDirectory = useCallback((entry: FileEntry) => {
     if (entry.kind !== 'directory' || !capabilities.browse) return;
     cancelUploadRefresh();
+    setPathFallback(false);
     setBreadcrumbs((current) => [...current, { ref: entry.ref, name: entry.name }]);
     setSelectedRefs(new Set());
     void loadEntries(entry.ref);
@@ -374,6 +389,7 @@ export function useFileManagerBrowsing({
   const goToBreadcrumb = useCallback((index: number) => {
     if (index < 0 || index >= breadcrumbs.length - 1) return;
     cancelUploadRefresh();
+    setPathFallback(false);
     const targetBreadcrumbs = breadcrumbs.slice(0, index + 1);
     const targetRef = targetBreadcrumbs[targetBreadcrumbs.length - 1]?.ref ?? null;
     setBreadcrumbs(targetBreadcrumbs);
@@ -507,6 +523,7 @@ export function useFileManagerBrowsing({
     hasMore: nextCursor !== null,
     error,
     breadcrumbs,
+    pathFallback,
     currentRef,
     sortField,
     sortDirection,

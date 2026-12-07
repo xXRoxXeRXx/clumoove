@@ -1,71 +1,20 @@
-import { useState, useCallback, useRef } from 'react';
-import type { User, Migration, SyncJob, BackupJob } from '../types';
+import { useState, useRef } from 'react';
+import type React from 'react';
+import type { User } from '../types';
 import { useTranslation } from 'react-i18next';
 import { useFormat } from '../utils/format';
-import { useApiError } from '../utils/apiError';
-import { useConfirm } from '../contexts/useConfirm';
-import { useToast } from '../contexts/useToast';
-import { StatusBadge } from './StatusBadge';
 import { LoadingIndicator } from './LoadingIndicator';
-import { apiErrorMessage } from '../utils/apiClient';
-import { controlMigration, deleteMigration } from '../api/migrations';
-import { deleteSync, pauseSync, resumeSync } from '../api/sync';
-import { controlBackup, deleteBackup } from '../api/backups';
 import { useTransferOverview } from '../hooks/useTransferOverview';
 import {
   ArrowPathIcon,
   ArrowsRightLeftIcon,
-  CalendarDaysIcon,
   CircleStackIcon,
-  CloudArrowDownIcon,
-  CloudArrowUpIcon,
   FolderIcon,
-  PauseIcon,
-  PlayIcon,
-  TrashIcon,
 } from './icons';
-import { ProgressBar } from './ProgressBar';
-import { BackupSnapshotBrowser } from './BackupSnapshotBrowser';
-import { formatCronHuman } from '../utils/cronFormatter';
-import { backupBadgeStatus, isActiveBackupStatus } from '../utils/backupPresentation';
-import { canPerform, pauseResumeAction } from '../utils/jobActions';
-
-interface PauseResumeIconButtonProps {
-  toggleAction: 'resume' | 'pause' | null;
-  loading: boolean;
-  disabled?: boolean;
-  pauseLabel: string;
-  resumeLabel: string;
-  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
-}
-
-function PauseResumeIconButton({
-  toggleAction,
-  loading,
-  disabled = false,
-  pauseLabel,
-  resumeLabel,
-  onClick,
-}: PauseResumeIconButtonProps) {
-  const isPaused = toggleAction === 'resume';
-  const label = isPaused ? resumeLabel : pauseLabel;
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled || toggleAction === null}
-      className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)] disabled:opacity-30"
-      aria-label={label}
-      title={label}
-    >
-      {loading
-        ? <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-        : isPaused
-          ? <PlayIcon className="size-4" aria-hidden="true" />
-          : <PauseIcon className="size-4" aria-hidden="true" />}
-    </button>
-  );
-}
+import { isActiveBackupStatus } from '../utils/backupPresentation';
+import { MigrationsTab } from './migrationsDashboard/MigrationsTab';
+import { SyncTab } from './migrationsDashboard/SyncTab';
+import { BackupTab } from './migrationsDashboard/BackupTab';
 
 interface MigrationsDashboardProps {
   apiUrl: string;
@@ -81,18 +30,6 @@ interface MigrationsDashboardProps {
 
 type DashboardTab = 'migrations' | 'sync' | 'backup' | 'fileManager';
 
-function commonParentPath(paths: string[] | undefined): string {
-  if (!paths?.length) return '/';
-  const parents = paths.map((value) => value.split('/').filter(Boolean).slice(0, -1));
-  const shared = [...parents[0]];
-  for (const candidate of parents.slice(1)) {
-    let index = 0;
-    while (index < shared.length && index < candidate.length && shared[index] === candidate[index]) index++;
-    shared.length = index;
-  }
-  return shared.length ? `/${shared.join('/')}` : '/';
-}
-
 export function MigrationsDashboard({
   apiUrl,
   token,
@@ -105,9 +42,6 @@ export function MigrationsDashboard({
   onOpenFilemanagerRoot,
 }: MigrationsDashboardProps) {
   const [activeTab, setActiveTab] = useState<DashboardTab>('migrations');
-  const [deleteLoading, setDeleteLoading] = useState<string | null>(null);
-  const [deleteAllLoading, setDeleteAllLoading] = useState<boolean>(false);
-  const [controlLoading, setControlLoading] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const tabRefs = useRef<Record<DashboardTab, HTMLButtonElement | null>>({
@@ -117,10 +51,7 @@ export function MigrationsDashboard({
     fileManager: null,
   });
   const { t } = useTranslation();
-  const { formatBytes, formatDateTime, formatPercent } = useFormat();
-  const translateApiError = useApiError();
-  const confirm = useConfirm();
-  const toast = useToast();
+  const { formatBytes, formatPercent } = useFormat();
   const { migrations: migrationOverview, syncJobs: syncOverview, backups: backupOverview } = useTransferOverview({ apiUrl, token, backupActive: activeTab === 'backup' });
   const {
     items: migrations, loading, error, remove: removeMigration,
@@ -135,126 +66,25 @@ export function MigrationsDashboard({
     setStatus: setBackupJobStatus,
   } = backupOverview;
 
-  const handleDelete = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-
-    const ok = await confirm({ message: t('migrations.deleteConfirm') });
-    if (!ok) return;
-
-    setDeleteLoading(id);
-    try {
-      const result = await deleteMigration({ migrationId: id });
-      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('migrations.deleteFailed')));
-      removeMigration(id);
-    } catch (err: unknown) {
-      toast(err instanceof Error ? err.message : t('migrations.deleteError'), 'error');
-    } finally {
-      setDeleteLoading(null);
-    }
-  };
-
-  const matchesMigrationFilter = useCallback((m: Migration) => {
-    const matchSearch = !searchTerm || [m.id, m.source_provider, m.target_provider, m.source_url, m.target_url]
-      .some((val) => val && String(val).toLowerCase().includes(searchTerm.toLowerCase()));
-    if (!matchSearch) return false;
-
-    if (statusFilter === 'active') return m.status === 'RUNNING' || m.status === 'INDEXING' || m.status === 'VERIFYING';
-    if (statusFilter === 'completed') return m.status === 'COMPLETED' || m.status === 'COMPLETED_WITH_ERRORS';
-    if (statusFilter === 'failed') return m.status === 'FAILED' || m.status === 'CANCELLED';
-    if (statusFilter === 'paused') return m.status === 'PAUSED' || m.status === 'PAUSED_CONNECTION_LOSS';
-    return true;
-  }, [searchTerm, statusFilter]);
-
-  const isDeletableMigration = (status: string) =>
-    !['RUNNING', 'INDEXING', 'VERIFYING', 'SCHEDULED', 'PENDING'].includes(status);
-
-  const handleDeleteAllMigrations = async () => {
-    const deletable = migrations.filter(matchesMigrationFilter).filter((m) => isDeletableMigration(m.status));
-    const ids = deletable.map((m) => m.id);
-
-    if (ids.length === 0) return;
-
-    const ok = await confirm({
-      message: t('migrations.deleteAllConfirm', { count: ids.length }),
-      confirmLabel: t('migrations.deleteAll'),
-    });
-    if (!ok) return;
-
-    setDeleteAllLoading(true);
-    let failCount = 0;
-    let firstErrorCode: string | null = null;
-    const successIds = new Set<string>();
-
-    for (const id of ids) {
-      try {
-        const result = await deleteMigration({ migrationId: id });
-        if (result.ok === true) {
-          successIds.add(id);
-        } else {
-          failCount++;
-          if (
-            !firstErrorCode
-            && !result.networkError
-            && result.errorCode
-            && result.errorCode !== 'UNKNOWN'
-          ) {
-            firstErrorCode = result.errorCode;
-          }
-        }
-      } catch {
-        failCount++;
-      }
-    }
-
-    if (successIds.size > 0) {
-      removeMigrations(successIds);
-    }
-
-    if (failCount > 0) {
-      toast(firstErrorCode ? translateApiError(firstErrorCode) : t('migrations.deleteError'), 'error');
-    }
-
-    setDeleteAllLoading(false);
-  };
-
-  const handleMigrationControl = async (migration: Migration, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const action = pauseResumeAction(migration);
-    if (!action) return;
-    setControlLoading(migration.id);
-    try {
-      const result = await controlMigration({ migrationId: migration.id, action });
-      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailedMsg', { action })));
-      setMigrationStatus(migration.id, action === 'pause' ? 'PAUSED' : 'RUNNING');
-    } catch (err) {
-      toast(err instanceof Error ? err.message : t('dashboard.actionFailedMsg', { action }), 'error');
-    } finally {
-      setControlLoading(null);
-    }
-  };
-
-  const totalMigrations = migrations.length;
-  const totalSyncs = syncJobs.length;
-  const totalBackups = backupJobs.length;
-  const totalTransfers = totalMigrations + totalSyncs + totalBackups;
+  const totalTransfers = migrations.length + syncJobs.length + backupJobs.length;
   const initialDataLoading = loading || syncLoading || backupLoading;
 
-  const activeMigrations = migrations.filter(m => m.status === 'RUNNING' || m.status === 'INDEXING' || m.status === 'VERIFYING').length;
-  const activeSyncs = syncJobs.filter(s => s.status === 'RUNNING' || s.status === 'INDEXING' || s.status === 'VERIFYING').length;
+  const activeMigrations = migrations.filter((m) => m.status === 'RUNNING' || m.status === 'INDEXING' || m.status === 'VERIFYING').length;
+  const activeSyncs = syncJobs.filter((s) => s.status === 'RUNNING' || s.status === 'INDEXING' || s.status === 'VERIFYING').length;
   const activeBackups = backupJobs.filter((job) => isActiveBackupStatus(job.status)).length;
   const activeTotal = activeMigrations + activeSyncs + activeBackups;
 
-  const completedMigrations = migrations.filter(m => m.status === 'COMPLETED' || m.status === 'COMPLETED_WITH_ERRORS').length;
-  const failedMigrations = migrations.filter(m => m.status === 'FAILED' || m.status === 'CANCELLED').length;
+  const completedMigrations = migrations.filter((m) => m.status === 'COMPLETED' || m.status === 'COMPLETED_WITH_ERRORS').length;
+  const failedMigrations = migrations.filter((m) => m.status === 'FAILED' || m.status === 'CANCELLED').length;
 
-  const completedSyncs = syncJobs.filter(s => s.status === 'COMPLETED' || (s.status === 'IDLE' && s.last_run_status !== 'FAILED')).length;
-  const failedSyncs = syncJobs.filter(s => s.status === 'FAILED' || (s.status === 'IDLE' && s.last_run_status === 'FAILED')).length;
+  const completedSyncs = syncJobs.filter((s) => s.status === 'COMPLETED' || (s.status === 'IDLE' && s.last_run_status !== 'FAILED')).length;
+  const failedSyncs = syncJobs.filter((s) => s.status === 'FAILED' || (s.status === 'IDLE' && s.last_run_status === 'FAILED')).length;
 
   const totalCompleted = completedMigrations + completedSyncs;
   const totalFailed = failedMigrations + failedSyncs;
 
-  const successRate = (totalCompleted + totalFailed) > 0 
-    ? Math.round((totalCompleted / (totalCompleted + totalFailed)) * 100) 
+  const successRate = (totalCompleted + totalFailed) > 0
+    ? Math.round((totalCompleted / (totalCompleted + totalFailed)) * 100)
     : 100;
 
   const totalBytesMigrated = migrations.reduce((acc, m) => acc + (m.processed_bytes || 0), 0)
@@ -333,7 +163,6 @@ export function MigrationsDashboard({
 
   return (
     <div className="w-full space-y-6">
-      
       {/* Welcome Banner */}
       <section className="ui-section-elevated p-6">
         <div className="flex flex-col items-start justify-between gap-6 md:flex-row md:items-center">
@@ -361,904 +190,174 @@ export function MigrationsDashboard({
         <div className="flex flex-col items-center justify-center py-20 gap-4" aria-live="polite">
           <LoadingIndicator label={t('migrations.loadingData')} />
         </div>
-      ) : <>
-      {/* Stats Widgets Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Bytes */}
-        <div className="ui-card p-4 flex items-center gap-4">
-          <div className="flex flex-col text-left">
-            <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.dataTransferred')}</span>
-            <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
-              {formatBytes(totalBytesMigrated)}
-            </span>
-          </div>
-        </div>
+      ) : (
+        <>
+          {/* Stats Widgets Grid */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="ui-card p-4 flex items-center gap-4">
+              <div className="flex flex-col text-left">
+                <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.dataTransferred')}</span>
+                <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
+                  {formatBytes(totalBytesMigrated)}
+                </span>
+              </div>
+            </div>
 
-        {/* Total Migrations + Sync Jobs */}
-        <div className="ui-card p-4 flex items-center gap-4">
-          <div className="flex flex-col text-left">
-            <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.migrations')}</span>
-            <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
-              {totalTransfers}
-            </span>
-          </div>
-        </div>
+            <div className="ui-card p-4 flex items-center gap-4">
+              <div className="flex flex-col text-left">
+                <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.migrations')}</span>
+                <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
+                  {totalTransfers}
+                </span>
+              </div>
+            </div>
 
-        {/* Active Transits */}
-        <div className="ui-card p-4 flex items-center gap-4">
-          <div className="flex flex-col text-left">
-            <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.active')}</span>
-            <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
-              {activeTotal}
-            </span>
-          </div>
-        </div>
+            <div className="ui-card p-4 flex items-center gap-4">
+              <div className="flex flex-col text-left">
+                <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.active')}</span>
+                <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
+                  {activeTotal}
+                </span>
+              </div>
+            </div>
 
-        {/* Success Rate */}
-        <div className="ui-card p-4 flex items-center gap-4">
-          <div className="flex flex-col text-left">
-            <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.successRate')}</span>
-            <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
-              {formatPercent(successRate)}
-            </span>
+            <div className="ui-card p-4 flex items-center gap-4">
+              <div className="flex flex-col text-left">
+                <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase tracking-wider">{t('migrations.successRate')}</span>
+                <span className="font-display font-extrabold text-lg text-[var(--color-text-primary)] leading-tight mt-0.5">
+                  {formatPercent(successRate)}
+                </span>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
 
-      {/* Navigation Tabs (Settings-style with Icons & Counts) */}
-      <div
-        className="flex flex-wrap items-center gap-2"
-        role="tablist"
-        aria-label={t('migrations.title')}
-      >
-        {dashboardTabs.map((item) => {
-          const isSelected = activeTab === item.key;
-          return (
-            <button
-              key={item.key}
-              ref={(node) => { tabRefs.current[item.key] = node; }}
-              id={item.id}
-              onClick={() => selectTab(item.key)}
-              role="tab"
-              aria-selected={item.key === 'fileManager' ? false : isSelected}
-              aria-controls={item.panelId}
-              tabIndex={item.key === 'fileManager' ? -1 : (isSelected ? 0 : -1)}
-              onKeyDown={(event) => handleTabKeyDown(event, item.key)}
-              className={`flex items-center gap-2 px-4 py-2 border font-medium text-sm transition-colors ${
-                isSelected && item.key !== 'fileManager'
-                  ? 'ui-button-primary border-[var(--color-bg-inverse)]'
-                  : 'ui-button-secondary hover:bg-[var(--color-bg-tertiary)]'
-              }`}
-            >
-              <item.icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{item.label}</span>
-              {typeof item.count === 'number' && (
-                <span
-                  className={`shrink-0 px-2 py-0.5 text-[10px] font-mono rounded-full ${
+          {/* Navigation Tabs */}
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="tablist"
+            aria-label={t('migrations.title')}
+          >
+            {dashboardTabs.map((item) => {
+              const isSelected = activeTab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  ref={(node) => { tabRefs.current[item.key] = node; }}
+                  id={item.id}
+                  onClick={() => selectTab(item.key)}
+                  role="tab"
+                  aria-selected={item.key === 'fileManager' ? false : isSelected}
+                  aria-controls={item.panelId}
+                  tabIndex={item.key === 'fileManager' ? -1 : (isSelected ? 0 : -1)}
+                  onKeyDown={(event) => handleTabKeyDown(event, item.key)}
+                  className={`flex items-center gap-2 px-4 py-2 border font-medium text-sm transition-colors ${
                     isSelected && item.key !== 'fileManager'
-                      ? 'bg-[var(--color-bg-primary)] text-[var(--color-text-primary)]'
-                      : 'bg-[var(--color-bg-tertiary)] text-[var(--color-text-muted)]'
+                      ? 'ui-button-primary border-[var(--color-bg-inverse)]'
+                      : 'ui-button-secondary hover:bg-[var(--color-bg-tertiary)]'
                   }`}
                 >
-                  {item.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Main Section with Search Filter Bar & Tab Content */}
-      <div className="ui-card min-h-[560px] space-y-6 p-4 sm:p-6">
-
-        {/* Controls / Filter Header */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between pb-4 border-b border-[var(--color-border)]/60 gap-4">
-          <div className="flex items-center gap-2">
-            <h2 className="font-display font-semibold text-base text-[var(--color-text-primary)]">
-              {activeTab === 'sync' ? t('sync.tabSyncs') : activeTab === 'backup' ? t('backup.tab') : t('sync.tabMigrations')}
-            </h2>
-          </div>
-
-          {/* Search Input & Status Filter Dropdown */}
-          <div className="flex items-center gap-2.5 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-64">
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder={t('migrations.searchPlaceholder')}
-                aria-label={t('migrations.searchLabel')}
-                className="ui-input h-9 w-full px-3 text-sm text-[var(--color-text-primary)]"
-              />
-            </div>
-
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label={t('migrations.statusFilterLabel')}
-              className="ui-input h-9 cursor-pointer px-3 text-xs font-mono text-[var(--color-text-secondary)]"
-            >
-              <option value="all">{t('migrations.filterAll')}</option>
-              <option value="active">{t('migrations.filterActive')}</option>
-              <option value="completed">{t('migrations.filterCompleted')}</option>
-              <option value="failed">{t('migrations.filterFailed')}</option>
-              <option value="paused">{t('migrations.filterPaused')}</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Filtered Data Rendering */}
-        <div
-          id={activeTab === 'sync' ? 'sync-panel' : activeTab === 'backup' ? 'backup-panel' : 'migrations-panel'}
-          role="tabpanel"
-          aria-labelledby={activeTab === 'sync' ? 'sync-tab' : activeTab === 'backup' ? 'backup-tab' : 'migrations-tab'}
-          className="min-h-[360px]"
-        >
-        {(() => {
-          const filteredMigrations = migrations.filter(matchesMigrationFilter);
-          const deletableMigrations = filteredMigrations.filter((m) => isDeletableMigration(m.status));
-
-          if (activeTab === 'sync') {
-            return (
-              <SyncList
-                syncJobs={syncJobs}
-                searchTerm={searchTerm}
-                statusFilter={statusFilter}
-                loading={syncLoading}
-                error={syncError}
-                removeSyncJob={removeSyncJob}
-                removeSyncJobs={removeSyncJobs}
-                setSyncJobStatus={setSyncJobStatus}
-                onSelectActiveSync={onSelectActiveSync}
-                onStartNewSync={onStartNewMigration}
-                onOpenFileManager={onOpenFileManager}
-              />
-            );
-          }
-
-          if (activeTab === 'backup') {
-            return (
-              <BackupList
-                backupJobs={backupJobs}
-                loading={backupLoading}
-                error={backupError}
-                setBackupJobStatus={setBackupJobStatus}
-                onSelectActiveBackup={onSelectActiveBackup}
-                onOpenFileManager={onOpenFileManager}
-              />
-            );
-          }
-
-          if (loading) {
-            return (
-              <div className="flex flex-col items-center justify-center py-20 gap-4">
-                <LoadingIndicator label={t('migrations.loadingData')} />
-              </div>
-            );
-          }
-
-          if (error) {
-            return (
-              <div className="ui-card p-4 bg-[var(--color-error-bg)] text-[var(--color-error-text)] border-[var(--color-error-border)] text-xs font-mono text-center">
-                {error}
-              </div>
-            );
-          }
-
-          if (filteredMigrations.length === 0) {
-            return (
-              <div className="ui-card text-center py-16 border-2 border-dashed bg-[var(--color-bg-tertiary)]">
-                <p className="font-display font-bold text-[var(--color-text-secondary)]">{t('migrations.noMigrations')}</p>
-                <p className="text-xs text-[var(--color-text-muted)] mt-1 mb-5 leading-relaxed max-w-md mx-auto">{t('migrations.noMigrationsSub')}</p>
-                <button
-                  onClick={onStartNewMigration}
-                  className="ui-button-primary px-5 py-2.5 text-xs font-bold font-mono uppercase tracking-wider"
-                >
-                  {t('migrations.startFirst')}
-                </button>
-              </div>
-            );
-          }
-
-          return (
-            <div className="overflow-x-auto">
-              <table className="ui-responsive-table w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[var(--color-border)]/60 text-[10px] font-bold text-[var(--color-text-muted)] uppercase font-mono tracking-wider">
-                    <th className="py-4.5 px-4 font-semibold">{t('migrations.createdAt')}</th>
-                    <th className="py-4.5 px-4 font-semibold">{t('migrations.sourceTarget')}</th>
-                    <th className="py-4.5 px-4 font-semibold">{t('migrations.status')}</th>
-                    <th className="py-4.5 px-4 font-semibold">{t('migrations.progress')}</th>
-                    <th className="py-4.5 px-4 font-semibold text-right">{t('migrations.actions')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--color-border-light)]">
-                  {filteredMigrations.map((mig) => {
-                    const createdDate = formatDateTime(mig.created_at);
-
-                  return (
-                     <tr key={mig.id} className="transition-colors hover:bg-[var(--color-bg-tertiary)]">
-                      {/* Date */}
-                      <td data-label={t('migrations.createdAt')} className="py-4 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-2 text-xs font-mono text-[var(--color-text-secondary)]">
-                          <CalendarDaysIcon className="size-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-                          {createdDate}
-                        </div>
-                      </td>
-
-                      {/* Providers */}
-                      <td data-label={t('migrations.sourceTarget')} className="py-4 px-4">
-                         <button type="button" onClick={() => onSelectActiveMigration(mig.id)} className="flex w-full items-center gap-2.5 text-left" aria-label={t('migrations.sourceTarget')}>
-                          <div className="flex flex-col text-left">
-                            <span className="text-xs font-bold text-[var(--color-text-primary)] capitalize leading-snug">
-                              {mig.source_provider}
-                            </span>
-                            <span className="text-[10px] text-[var(--color-text-muted)] max-w-[120px] truncate block">
-                              {mig.source_url || t('migrations.oauth')}
-                            </span>
-                            <span className="text-[10px] font-mono text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.selected_paths?.join(', ') || '/'}>
-                              {t('sync.sourcePath')}: {mig.selected_paths?.length ? mig.selected_paths.join(', ') : '/'}
-                            </span>
-                          </div>
-                           
-                           <span className="text-[var(--color-text-muted)]" aria-hidden="true">→</span>
-                          
-                          <div className="flex flex-col text-left">
-                            <span className="text-xs font-bold text-[var(--color-text-primary)] capitalize leading-snug">
-                              {mig.target_provider}
-                            </span>
-                            <span className="text-[10px] text-[var(--color-text-muted)] max-w-[120px] truncate block">
-                              {mig.target_url || t('migrations.oauth')}
-                            </span>
-                            <span className="text-[10px] font-mono text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.target_dir || '/'}>
-                              {t('sync.targetPath')}: {mig.target_dir || '/'}
-                            </span>
-                          </div>
-                        </button>
-                      </td>
-
-                      {/* Status */}
-                      <td data-label={t('migrations.status')} className="py-4 px-4 whitespace-nowrap">
-                        <StatusBadge status={mig.status} size="sm" />
-                      </td>
-
-                      {/* Progress */}
-                      <td data-label={t('migrations.progress')} className="py-4 px-4">
-                        {(() => {
-                          const verifiableFiles = Math.max(0, mig.total_files - (mig.skipped_files || 0));
-                          const isVerifying = mig.status === 'VERIFYING';
-                          const valueText = isVerifying
-                            ? t('migrations.verifyingCount', { verified: mig.verified_files || 0, total: verifiableFiles })
-                            : t('migrations.filesCount', { processed: mig.processed_files, total: mig.total_files });
-                          const progress = isVerifying
-                            ? (verifiableFiles > 0 ? ((mig.verified_files || 0) / verifiableFiles) * 100 : 0)
-                            : (mig.total_files > 0 ? (mig.processed_files / mig.total_files) * 100 : 0);
-                          return (
-                            <div className="flex flex-col gap-1.5 min-w-[120px]">
-                              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--color-text-muted)]">
-                                <span>{valueText}</span>
-                                {!isVerifying && mig.total_bytes > 0 && (
-                                  <span>
-                                    {formatBytes(mig.processed_bytes)}
-                                  </span>
-                                )}
-                              </div>
-                              
-                              {/* Progress bar */}
-                               <ProgressBar
-                                 label={t('migrations.progress')}
-                                 valueText={valueText}
-                                 className="h-1.5"
-                                 value={progress}
-                                  indicatorClassName={
-                                    mig.status === 'FAILED'
-                                      ? 'ui-progress-error'
-                                      : mig.status === 'COMPLETED_WITH_ERRORS'
-                                        ? 'ui-progress-warning'
-                                        : mig.status === 'COMPLETED'
-                                          ? 'ui-progress-success'
-                                          : 'bg-[var(--color-bg-inverse)]'
-                                  }
-                               />
-                            </div>
-                          );
-                        })()}
-                      </td>
-
-                      {/* Actions */}
-                       <td data-label={t('migrations.actions')} className="py-4 px-4 text-right whitespace-nowrap">
-                        <div className="flex justify-end items-center gap-2">
-                          <PauseResumeIconButton
-                            toggleAction={pauseResumeAction(mig)}
-                            loading={controlLoading === mig.id}
-                            disabled={controlLoading === mig.id}
-                            pauseLabel={t('dashboard.pause')}
-                            resumeLabel={t('dashboard.resume')}
-                            onClick={(e) => handleMigrationControl(mig, e)}
-                          />
-                          <button
-                            onClick={(e) => handleDelete(mig.id, e)}
-                            disabled={deleteLoading === mig.id || !isDeletableMigration(mig.status)}
-                            className="ui-button-secondary p-2 text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] disabled:opacity-30"
-                            aria-label={t('migrations.deleteMigration')}
-                            title={t('migrations.deleteMigration')}
-                          >
-                            {deleteLoading === mig.id
-                              ? <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-                              : <TrashIcon className="size-4" aria-hidden="true" />}
-                          </button>
-                          {mig.source_profile_id && onOpenFileManager && (
-                            <button
-                              type="button"
-                              onClick={(event) => { event.stopPropagation(); onOpenFileManager(mig.source_profile_id!, commonParentPath(mig.selected_paths)); }}
-                              className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                              aria-label={t('files.openSource')}
-                              title={t('files.openSource')}
-                            >
-                              <CloudArrowDownIcon className="size-4" aria-hidden="true" />
-                            </button>
-                          )}
-                          {mig.target_profile_id && onOpenFileManager && (
-                            <button
-                              type="button"
-                              onClick={(event) => { event.stopPropagation(); onOpenFileManager(mig.target_profile_id!, mig.target_dir || '/'); }}
-                              className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                              aria-label={t('files.openTarget')}
-                              title={t('files.openTarget')}
-                            >
-                              <CloudArrowUpIcon className="size-4" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {deletableMigrations.length > 3 && (
-              <div className="p-4 flex justify-end">
-                <button
-                  onClick={handleDeleteAllMigrations}
-                  disabled={deleteAllLoading}
-                  className="ui-button-secondary text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] flex items-center gap-2 px-3 py-1.5 text-xs font-medium disabled:opacity-30"
-                  aria-label={t('migrations.deleteAll')}
-                  title={t('migrations.deleteAll')}
-                >
-                  {deleteAllLoading ? (
-                    <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <TrashIcon className="size-4" aria-hidden="true" />
+                  <item.icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  {typeof item.count === 'number' && (
+                    <span
+                      className={`shrink-0 px-2 py-0.5 text-[10px] font-mono rounded-full ${
+                        isSelected && item.key !== 'fileManager'
+                          ? 'bg-[var(--color-bg-primary)] text-[var(--color-text-primary)]'
+                          : 'bg-[var(--color-bg-tertiary)] text-[var(--color-text-muted)]'
+                      }`}
+                    >
+                      {item.count}
+                    </span>
                   )}
-                  <span>{t('migrations.deleteAll')}</span>
                 </button>
+              );
+            })}
+          </div>
+
+          {/* Main Section with Search Filter Bar & Tab Content */}
+          <div className="ui-card min-h-[560px] space-y-6 p-4 sm:p-6">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between pb-4 border-b border-[var(--color-border)]/60 gap-4">
+              <div className="flex items-center gap-2">
+                <h2 className="font-display font-semibold text-base text-[var(--color-text-primary)]">
+                  {activeTab === 'sync' ? t('sync.tabSyncs') : activeTab === 'backup' ? t('backup.tab') : t('sync.tabMigrations')}
+                </h2>
               </div>
-            )}
-            </div>
-          );
-        })()}
-        </div>
 
-      </div>
-      </>}
-    </div>
-  );
-}
-
-function SyncList({
-  syncJobs,
-  searchTerm = '',
-  statusFilter = 'all',
-  loading,
-  error,
-  removeSyncJob,
-  removeSyncJobs,
-  setSyncJobStatus,
-  onSelectActiveSync,
-  onStartNewSync,
-  onOpenFileManager,
-}: {
-  syncJobs: SyncJob[];
-  searchTerm?: string;
-  statusFilter?: string;
-  loading: boolean;
-  error: string;
-  removeSyncJob: (id: string) => void;
-  removeSyncJobs: (ids: Iterable<string>) => void;
-  setSyncJobStatus: (id: string, status: SyncJob['status']) => void;
-  onSelectActiveSync?: (id: string) => void;
-  onStartNewSync: () => void;
-  onOpenFileManager?: (profileId: string, path: string) => void;
-}) {
-  const [deleteLoading, setDeleteLoading] = useState<string | null>(null);
-  const [deleteAllLoading, setDeleteAllLoading] = useState<boolean>(false);
-  const [controlLoading, setControlLoading] = useState<string | null>(null);
-
-  const { t } = useTranslation();
-  const { formatBytes, formatDateTime } = useFormat();
-  const translateApiError = useApiError();
-  const confirm = useConfirm();
-  const toast = useToast();
-
-  const handleDelete = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const ok = await confirm({ message: t('sync.deleteConfirm') });
-    if (!ok) return;
-
-    setDeleteLoading(id);
-    try {
-      const result = await deleteSync({ syncId: id });
-      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('sync.deleteFailed')));
-      removeSyncJob(id);
-    } catch (err: unknown) {
-      toast(err instanceof Error ? err.message : t('sync.deleteFailed'), 'error');
-    } finally {
-      setDeleteLoading(null);
-    }
-  };
-
-  const isDeletableSync = (status: string) =>
-    !['RUNNING', 'INDEXING', 'VERIFYING'].includes(status);
-
-  const matchesSyncFilter = useCallback((job: SyncJob) => {
-    const matchSearch = !searchTerm || [job.id, job.source_provider, job.target_provider, job.source_url, job.target_url]
-      .some((val) => val && String(val).toLowerCase().includes(searchTerm.toLowerCase()));
-    if (!matchSearch) return false;
-
-    if (statusFilter === 'active') return job.status === 'RUNNING' || job.status === 'INDEXING' || job.status === 'VERIFYING';
-    if (statusFilter === 'completed') return job.status === 'COMPLETED' || (job.status === 'IDLE' && job.last_run_status !== 'FAILED');
-    if (statusFilter === 'failed') return job.status === 'FAILED' || (job.status === 'IDLE' && job.last_run_status === 'FAILED');
-    if (statusFilter === 'paused') return job.status === 'PAUSED' || job.status === 'PAUSED_CONNECTION_LOSS';
-    return true;
-  }, [searchTerm, statusFilter]);
-
-  const filteredSyncJobs = syncJobs.filter(matchesSyncFilter);
-  const deletableSyncJobs = filteredSyncJobs.filter((j) => isDeletableSync(j.status));
-
-  const handleDeleteAllSyncs = async () => {
-    const ids = deletableSyncJobs.map((j) => j.id);
-    if (ids.length === 0) return;
-
-    const ok = await confirm({
-      message: t('sync.deleteAllConfirm', { count: ids.length }),
-      confirmLabel: t('sync.deleteAll'),
-    });
-    if (!ok) return;
-
-    setDeleteAllLoading(true);
-    let failCount = 0;
-    let firstErrorCode: string | null = null;
-    const successIds = new Set<string>();
-
-    for (const id of ids) {
-      try {
-        const result = await deleteSync({ syncId: id });
-        if (result.ok === true) {
-          successIds.add(id);
-        } else {
-          failCount++;
-          if (
-            !firstErrorCode
-            && !result.networkError
-            && result.errorCode
-            && result.errorCode !== 'UNKNOWN'
-          ) {
-            firstErrorCode = result.errorCode;
-          }
-        }
-      } catch {
-        failCount++;
-      }
-    }
-
-    if (successIds.size > 0) {
-      removeSyncJobs(successIds);
-    }
-
-    if (failCount > 0) {
-      toast(firstErrorCode ? translateApiError(firstErrorCode) : t('sync.deleteFailed'), 'error');
-    }
-
-    setDeleteAllLoading(false);
-  };
-
-  const handleSyncControl = async (job: SyncJob, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const action = pauseResumeAction(job);
-    if (!action) return;
-    setControlLoading(job.id);
-    try {
-      const result = action === 'pause'
-        ? await pauseSync({ syncId: job.id })
-        : await resumeSync({ syncId: job.id });
-      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.actionFailedMsg', { action })));
-      if (action === 'pause') {
-        setSyncJobStatus(job.id, 'PAUSED');
-      }
-    } catch (err) {
-      toast(err instanceof Error ? err.message : t('dashboard.actionFailedMsg', { action }), 'error');
-    } finally {
-      setControlLoading(null);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 gap-4">
-        <p className="text-xs font-mono text-[var(--color-text-muted)]">{t('common.loading')}</p>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="ui-card p-4 bg-[var(--color-error-bg)] border-[var(--color-error-border)] text-[var(--color-error-text)] text-xs font-mono text-center">
-        {error}
-      </div>
-    );
-  }
-
-  if (filteredSyncJobs.length === 0) {
-    return (
-      <div className="ui-card text-center py-16 border-2 border-dashed bg-[var(--color-bg-tertiary)]">
-        <p className="font-display font-bold text-[var(--color-text-secondary)]">{t('sync.noSyncJobs')}</p>
-        <p className="text-[10px] text-[var(--color-text-muted)] font-mono mt-1 mb-5">{t('sync.noSyncSub')}</p>
-        <button
-          onClick={onStartNewSync}
-          className="ui-button-primary px-5 py-2.5 text-xs font-bold font-mono uppercase tracking-wider"
-        >
-          {t('sync.startFirst')}
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-left border-collapse min-w-[600px]">
-        <thead>
-          <tr className="border-b border-[var(--color-border)]/60 text-[10px] font-bold text-[var(--color-text-muted)] uppercase font-mono tracking-wider">
-            <th className="py-4.5 px-4 font-semibold">{t('migrations.createdAt')}</th>
-            <th className="py-4.5 px-4 font-semibold">{t('migrations.sourceTarget')}</th>
-            <th className="py-4.5 px-4 font-semibold">{t('migrations.status')}</th>
-            <th className="py-4.5 px-4 font-semibold">{t('migrations.progress')}</th>
-            <th className="py-4.5 px-4 font-semibold text-right">{t('migrations.actions')}</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-[var(--color-border-light)]">
-          {filteredSyncJobs.map((job) => (
-             <tr key={job.id} className="transition-colors hover:bg-[var(--color-bg-tertiary)]">
-              <td className="py-4 px-4 whitespace-nowrap">
-                <div className="flex items-center gap-2 text-xs font-mono text-[var(--color-text-secondary)]">
-                  <CalendarDaysIcon className="size-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-                  {formatDateTime(job.created_at)}
-                </div>
-              </td>
-              <td className="py-4 px-4">
-                 <button type="button" onClick={() => onSelectActiveSync?.(job.id)} className="flex w-full items-center gap-2.5 text-left" aria-label={t('migrations.sourceTarget')}>
-                  <div className="flex flex-col text-left min-w-0">
-                    <span className="text-xs font-bold text-[var(--color-text-primary)] capitalize">
-                      {job.source_provider}
-                    </span>
-                    <span className="text-[10px] text-[var(--color-text-muted)] max-w-[130px] truncate block">
-                      {job.source_url || t('migrations.oauth')}
-                    </span>
-                    <span className="text-[10px] font-mono text-[var(--color-text-secondary)] max-w-[130px] truncate block" title={job.selected_paths?.join(', ') || '/'}>
-                      {t('sync.sourcePath')}: {job.selected_paths && job.selected_paths.length > 0 ? job.selected_paths.join(', ') : '/'}
-                    </span>
-                  </div>
-                  <span className="text-[var(--color-text-muted)]" aria-hidden="true">→</span>
-                  <div className="flex flex-col text-left min-w-0">
-                    <span className="text-xs font-bold text-[var(--color-text-primary)] capitalize">
-                      {job.target_provider}
-                    </span>
-                    <span className="text-[10px] text-[var(--color-text-muted)] max-w-[130px] truncate block">
-                      {job.target_url || t('migrations.oauth')}
-                    </span>
-                    <span className="text-[10px] font-mono text-[var(--color-text-secondary)] max-w-[130px] truncate block" title={job.target_dir || '/'}>
-                      {t('sync.targetPath')}: {job.target_dir || '/'}
-                    </span>
-                  </div>
-                </button>
-              </td>
-              <td className="py-4 px-4 whitespace-nowrap">
-                <StatusBadge status={job.status} size="sm" />
-              </td>
-              <td className="py-4 px-4 min-w-[140px]">
-                {(() => {
-                  const isVerifying = job.status === 'VERIFYING';
-                  const totalBytes = job.total_bytes ?? 0;
-                  const processedBytes = job.processed_bytes ?? 0;
-                  const liveBytes = job.live_bytes ?? processedBytes;
-                  const displayedBytes = totalBytes > 0
-                    ? Math.min(totalBytes, Math.max(processedBytes, liveBytes))
-                    : processedBytes;
-                  const progress = isVerifying
-                    ? (job.total_files > 0 ? Math.min(100, Math.round(((job.verified_files || 0) / job.total_files) * 100)) : 0)
-                    : totalBytes > 0
-                      ? Math.min(100, Math.round((displayedBytes / totalBytes) * 100))
-                      : job.total_files > 0
-                        ? Math.min(100, Math.round((job.processed_files / job.total_files) * 100))
-                        : 0;
-                  const valueText = isVerifying
-                    ? t('migrations.verifyingCount', { verified: job.verified_files || 0, total: job.total_files })
-                    : t('migrations.filesCount', { processed: job.processed_files, total: job.total_files });
-                  const color = job.status === 'FAILED' ? 'bg-[var(--color-error-text)]' : job.status === 'COMPLETED_WITH_ERRORS' ? 'bg-[var(--color-warning-border)]' : progress === 100 ? 'bg-[var(--color-success-text)]' : 'bg-[var(--color-bg-inverse)]';
-                  return (
-                    <div className="flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between text-[10px] font-mono text-[var(--color-text-muted)]">
-                        <span>{valueText}</span>
-                        {!isVerifying && totalBytes > 0 && <span>{formatBytes(displayedBytes)}</span>}
-                      </div>
-                      <ProgressBar label={t('migrations.progress')} value={progress} valueText={valueText} className="h-1.5" indicatorClassName={color} />
-                    </div>
-                  );
-                })()}
-              </td>
-              <td className="py-4 px-4 text-right whitespace-nowrap">
-                <div className="flex justify-end items-center gap-2">
-                  <PauseResumeIconButton
-                    toggleAction={pauseResumeAction(job)}
-                    loading={controlLoading === job.id}
-                    disabled={controlLoading === job.id}
-                    pauseLabel={t('sync.pause')}
-                    resumeLabel={t('sync.resume')}
-                    onClick={(e) => handleSyncControl(job, e)}
+              <div className="flex items-center gap-2.5 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder={t('migrations.searchPlaceholder')}
+                    aria-label={t('migrations.searchLabel')}
+                    className="ui-input h-9 w-full px-3 text-sm text-[var(--color-text-primary)]"
                   />
-                  <button
-                    onClick={(e) => handleDelete(job.id, e)}
-                    disabled={deleteLoading === job.id}
-                    className="ui-button-secondary p-2 text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] disabled:opacity-30"
-                    aria-label={t('sync.deleteJob')}
-                    title={t('sync.deleteJob')}
-                  >
-                    {deleteLoading === job.id
-                      ? <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-                      : <TrashIcon className="size-4" aria-hidden="true" />}
-                  </button>
-                  {job.source_profile_id && onOpenFileManager && (
-                    <button
-                      type="button"
-                      onClick={(event) => { event.stopPropagation(); onOpenFileManager(job.source_profile_id!, commonParentPath(job.selected_paths)); }}
-                      className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                      aria-label={t('files.openSource')}
-                      title={t('files.openSource')}
-                    >
-                      <CloudArrowDownIcon className="size-4" aria-hidden="true" />
-                    </button>
-                  )}
-                  {job.target_profile_id && onOpenFileManager && (
-                    <button
-                      type="button"
-                      onClick={(event) => { event.stopPropagation(); onOpenFileManager(job.target_profile_id!, job.target_dir || '/'); }}
-                      className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                      aria-label={t('files.openTarget')}
-                      title={t('files.openTarget')}
-                    >
-                      <CloudArrowUpIcon className="size-4" aria-hidden="true" />
-                    </button>
-                  )}
                 </div>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {deletableSyncJobs.length > 3 && (
-        <div className="p-4 flex justify-end">
-          <button
-            onClick={handleDeleteAllSyncs}
-            disabled={deleteAllLoading}
-            className="ui-button-secondary text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] flex items-center gap-2 px-3 py-1.5 text-xs font-medium disabled:opacity-30"
-            aria-label={t('sync.deleteAll')}
-            title={t('sync.deleteAll')}
-          >
-            {deleteAllLoading ? (
-              <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <TrashIcon className="size-4" aria-hidden="true" />
-            )}
-            <span>{t('sync.deleteAll')}</span>
-          </button>
-        </div>
+
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  aria-label={t('migrations.statusFilterLabel')}
+                  className="ui-input h-9 cursor-pointer px-3 text-xs font-mono text-[var(--color-text-secondary)]"
+                >
+                  <option value="all">{t('migrations.filterAll')}</option>
+                  <option value="active">{t('migrations.filterActive')}</option>
+                  <option value="completed">{t('migrations.filterCompleted')}</option>
+                  <option value="failed">{t('migrations.filterFailed')}</option>
+                  <option value="paused">{t('migrations.filterPaused')}</option>
+                </select>
+              </div>
+            </div>
+
+            <div
+              id={activeTab === 'sync' ? 'sync-panel' : activeTab === 'backup' ? 'backup-panel' : 'migrations-panel'}
+              role="tabpanel"
+              aria-labelledby={activeTab === 'sync' ? 'sync-tab' : activeTab === 'backup' ? 'backup-tab' : 'migrations-tab'}
+              className="min-h-[360px]"
+            >
+              {activeTab === 'sync' ? (
+                <SyncTab
+                  syncJobs={syncJobs}
+                  searchTerm={searchTerm}
+                  statusFilter={statusFilter}
+                  loading={syncLoading}
+                  error={syncError}
+                  removeSyncJob={removeSyncJob}
+                  removeSyncJobs={removeSyncJobs}
+                  setSyncJobStatus={setSyncJobStatus}
+                  onSelectActiveSync={onSelectActiveSync}
+                  onStartNewSync={onStartNewMigration}
+                  onOpenFileManager={onOpenFileManager}
+                />
+              ) : activeTab === 'backup' ? (
+                <BackupTab
+                  backupJobs={backupJobs}
+                  loading={backupLoading}
+                  error={backupError}
+                  setBackupJobStatus={setBackupJobStatus}
+                  onSelectActiveBackup={onSelectActiveBackup}
+                  onOpenFileManager={onOpenFileManager}
+                />
+              ) : (
+                <MigrationsTab
+                  migrations={migrations}
+                  searchTerm={searchTerm}
+                  statusFilter={statusFilter}
+                  loading={loading}
+                  error={error}
+                  removeMigration={removeMigration}
+                  removeMigrations={removeMigrations}
+                  setMigrationStatus={setMigrationStatus}
+                  onStartNewMigration={onStartNewMigration}
+                  onSelectActiveMigration={onSelectActiveMigration}
+                  onOpenFileManager={onOpenFileManager}
+                />
+              )}
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
 }
-
-function BackupList({
-  backupJobs,
-  loading,
-  error,
-  setBackupJobStatus,
-  onSelectActiveBackup,
-  onOpenFileManager,
-}: {
-  backupJobs: BackupJob[];
-  loading: boolean;
-  error: string;
-  setBackupJobStatus: (id: string, status: BackupJob['status']) => void;
-  onSelectActiveBackup?: (id: string) => void;
-  onOpenFileManager?: (profileId: string, path: string) => void;
-}) {
-  const { t } = useTranslation();
-  const { formatBytes } = useFormat();
-  const translateApiError = useApiError();
-  const toast = useToast();
-  const confirm = useConfirm();
-  const [controlLoading, setControlLoading] = useState<string | null>(null);
-  const [browseJobID, setBrowseJobID] = useState<string | null>(null);
-
-  const handleAction = async (job: BackupJob, action: 'run' | 'pause' | 'resume') => {
-    setControlLoading(`${job.id}:${action}`);
-    try {
-      const result = await controlBackup({ backupId: job.id, action });
-      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('backup.actionFailed')));
-      setBackupJobStatus(job.id, action === 'pause' ? 'PAUSED' : action === 'resume' ? 'IDLE' : 'QUEUED');
-    } catch (err: unknown) {
-      toast(err instanceof Error ? err.message : t('backup.actionFailed'), 'error');
-    } finally {
-      setControlLoading(null);
-    }
-  };
-
-  const handleDelete = async (job: BackupJob) => {
-    const accepted = await confirm({ title: t('backup.deleteTitle'), message: t('backup.deleteConfirm'), confirmLabel: t('backup.deleteRepository') });
-    if (!accepted) return;
-    setControlLoading(`${job.id}:delete`);
-    try {
-      const result = await deleteBackup({ backupId: job.id });
-      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('backup.actionFailed')));
-      setBackupJobStatus(job.id, 'DELETING');
-    } catch (err: unknown) {
-      toast(err instanceof Error ? err.message : t('backup.actionFailed'), 'error');
-    } finally {
-      setControlLoading(null);
-    }
-  };
-
-  if (browseJobID) return <BackupSnapshotBrowser jobID={browseJobID} onBack={() => setBrowseJobID(null)} />;
-  if (loading) return <div className="py-20 text-center text-xs text-[var(--color-text-muted)]">{t('common.loading')}</div>;
-  if (error) return <div className="ui-alert ui-alert-error p-4 text-sm" role="alert">{error}</div>;
-  if (backupJobs.length === 0) {
-    return (
-      <div className="ui-card border-2 border-dashed bg-[var(--color-bg-tertiary)] py-16 text-center">
-        <p className="font-display font-bold text-[var(--color-text-secondary)]">{t('backup.none')}</p>
-        <p className="mt-1 text-xs text-[var(--color-text-muted)]">{t('backup.noneHint')}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="overflow-x-auto">
-      <table className="ui-responsive-table w-full border-collapse text-left">
-        <thead>
-          <tr className="border-b border-[var(--color-border)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
-            <th className="px-4 py-4 font-semibold">{t('migrations.sourceTarget')}</th>
-            <th className="px-4 py-4 font-semibold">{t('migrations.status')}</th>
-            <th className="px-4 py-4 font-semibold">{t('backup.metrics')}</th>
-            <th className="px-4 py-4 font-semibold">{t('backup.nextSchedule')}</th>
-            <th className="px-4 py-4 text-right font-semibold">{t('migrations.actions')}</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-[var(--color-border-light)]">
-          {backupJobs.map((job) => {
-            const toggleAction = pauseResumeAction(job);
-            const badgeStatus = backupBadgeStatus(job.status);
-            return (
-              <tr key={job.id} className="hover:bg-[var(--color-bg-tertiary)]">
-                <td data-label={t('migrations.sourceTarget')} className="px-4 py-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onSelectActiveBackup) {
-                        onSelectActiveBackup(job.id);
-                      } else {
-                        setBrowseJobID(job.id);
-                      }
-                    }}
-                    className="flex flex-col text-left group hover:opacity-80 transition-opacity"
-                    title={t('backup.openDetail')}
-                  >
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[var(--color-text-primary)]">
-                      <span className="capitalize">{job.source_provider}</span>
-                      <span aria-hidden="true">→</span>
-                      <span className="capitalize">{job.target_provider}</span>
-                    </div>
-                    <p className="mt-1 max-w-48 truncate text-[10px] font-mono text-[var(--color-text-muted)]" title={job.selected_paths.join(', ')}>
-                      {job.selected_paths.join(', ')}
-                    </p>
-                  </button>
-                </td>
-                <td data-label={t('migrations.status')} className="px-4 py-4">
-                  <StatusBadge status={badgeStatus} size="sm" />
-                  {typeof job.error_code === 'string' && job.error_code.trim() !== '' && (
-                    <p className="mt-2 max-w-64 text-xs text-[var(--color-error-text)]" role="alert">
-                      {translateApiError(job.error_code)}
-                    </p>
-                  )}
-                </td>
-                <td data-label={t('backup.metrics')} className="px-4 py-4 text-xs text-[var(--color-text-secondary)]">
-                  <div>{t('migrations.filesCount', { processed: job.processed_files, total: job.total_files })}</div>
-                  <div className="mt-1 text-[10px] text-[var(--color-text-muted)]">{formatBytes(job.processed_bytes)} · {t('backup.deduplicated', { value: formatBytes(job.deduplicated_bytes) })}</div>
-                </td>
-                <td data-label={t('backup.nextSchedule')} className="px-4 py-4 text-xs text-[var(--color-text-secondary)]">
-                  <div className="font-medium text-[var(--color-text-primary)]">{formatCronHuman(job.cron_expression, t)}</div>
-                </td>
-                <td data-label={t('migrations.actions')} className="px-4 py-4 text-right whitespace-nowrap">
-                  <div className="flex justify-end items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleAction(job, 'run')}
-                      disabled={!canPerform(job, 'start') || controlLoading !== null}
-                      className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)] disabled:opacity-30"
-                      aria-label={t('backup.run')}
-                      title={t('backup.run')}
-                    >
-                      {controlLoading === `${job.id}:run` ? (
-                        <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <ArrowPathIcon className="size-4" aria-hidden="true" />
-                      )}
-                    </button>
-                    <PauseResumeIconButton
-                      toggleAction={toggleAction}
-                      loading={Boolean(controlLoading?.startsWith(`${job.id}:pause`) || controlLoading?.startsWith(`${job.id}:resume`))}
-                      disabled={controlLoading !== null}
-                      pauseLabel={t('backup.pause')}
-                      resumeLabel={t('backup.resume')}
-                      onClick={() => { if (toggleAction) void handleAction(job, toggleAction); }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(job)}
-                      disabled={controlLoading !== null || job.status === 'DELETING'}
-                      className="ui-button-secondary p-2 text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] disabled:opacity-30"
-                      aria-label={t('backup.deleteRepository')}
-                      title={t('backup.deleteRepository')}
-                    >
-                      {controlLoading === `${job.id}:delete` ? (
-                        <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <TrashIcon className="size-4" aria-hidden="true" />
-                      )}
-                    </button>
-                    {job.source_profile_id && onOpenFileManager && (
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onOpenFileManager(job.source_profile_id!, commonParentPath(job.selected_paths));
-                        }}
-                        className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                        aria-label={t('files.openSource')}
-                        title={t('files.openSource')}
-                      >
-                        <CloudArrowDownIcon className="size-4" aria-hidden="true" />
-                      </button>
-                    )}
-                    {job.target_profile_id && onOpenFileManager && (
-                      <button
-                        type="button"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onOpenFileManager(job.target_profile_id!, job.target_dir || '/');
-                        }}
-                        className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                        aria-label={t('files.openTarget')}
-                        title={t('files.openTarget')}
-                      >
-                        <CloudArrowUpIcon className="size-4" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-

@@ -5,6 +5,7 @@ import i18n from '../../i18n';
 import {
   getFileCapabilities,
   listFileEntries,
+  resolveFilePath,
   type FileCapabilities,
   type FileEntry,
 } from '../../api/files';
@@ -21,6 +22,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('../../api/files', () => ({
   getFileCapabilities: vi.fn(),
   listFileEntries: vi.fn(),
+  resolveFilePath: vi.fn(),
 }));
 
 vi.mock('../../api/profiles', () => ({
@@ -212,19 +214,35 @@ describe('useFileManagerBrowsing', () => {
     expect(latest.entries.map((entry) => entry.name)).toEqual(['Documents', 'archive.zip', 'notes.txt']);
   });
 
-  it('handles initialBreadcrumbs and resets state when no profile is selected', async () => {
-    await renderBrowsing({
-      initialBreadcrumbs: [
-        { ref: '', name: 'Google Drive' },
-        { ref: 'ref-dir-docs', name: 'Documents' },
-      ],
+  it('resolves initialPath into breadcrumbs, exposes pathFallback, and resets state when no profile is selected', async () => {
+    vi.mocked(resolveFilePath).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        ref: 'ref-dir-docs',
+        breadcrumbs: [
+          { ref: '', name: 'Google Drive' },
+          { ref: 'ref-dir-docs', name: 'Documents' },
+        ],
+        fallback: true,
+      },
     });
 
+    await renderBrowsing({
+      initialPath: '/Documents',
+    });
+
+    expect(resolveFilePath).toHaveBeenCalledWith(
+      'profile-1',
+      '/Documents',
+      expect.any(AbortSignal),
+    );
     expect(latest.breadcrumbs).toEqual([
       { ref: null, name: 'Google Drive' },
       { ref: 'ref-dir-docs', name: 'Documents' },
     ]);
     expect(latest.currentRef).toBe('ref-dir-docs');
+    expect(latest.pathFallback).toBe(true);
     expect(listFileEntries).toHaveBeenCalledWith(
       'profile-1',
       'ref-dir-docs',
@@ -236,8 +254,65 @@ describe('useFileManagerBrowsing', () => {
     expect(latest.selectedProfile).toBeNull();
     expect(latest.capabilities.browse).toBe(false);
     expect(latest.breadcrumbs).toEqual([]);
+    expect(latest.pathFallback).toBe(false);
     expect(latest.entries).toEqual([]);
     expect(latest.hasMore).toBe(false);
+  });
+
+  it('falls back to root listing when initialPath resolution fails and ignores late aborted resolutions', async () => {
+    vi.mocked(resolveFilePath).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      errorCode: 'INTERNAL_ERROR',
+      networkError: false,
+    });
+
+    await renderBrowsing({ initialPath: '/Missing' });
+    expect(latest.breadcrumbs).toEqual([{ ref: null, name: 'Google Drive' }]);
+    expect(latest.pathFallback).toBe(false);
+    expect(listFileEntries).toHaveBeenCalledWith('profile-1', null, undefined, expect.any(AbortSignal));
+
+    const slowResolve = deferred<Awaited<ReturnType<typeof resolveFilePath>>>();
+    let abortedSignal: AbortSignal | undefined;
+    vi.mocked(resolveFilePath).mockImplementationOnce((_profileId, _path, signal) => {
+      abortedSignal = signal;
+      return slowResolve.promise;
+    });
+    vi.mocked(resolveFilePath).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        ref: 'ref-dir-projects',
+        breadcrumbs: [
+          { ref: '', name: 'Dropbox' },
+          { ref: 'ref-dir-projects', name: 'Projects' },
+        ],
+        fallback: false,
+      },
+    });
+
+    await renderBrowsing({ profileId: 'profile-1', initialPath: '/Slow' });
+    await renderBrowsing({ profileId: 'profile-2', initialPath: '/Projects' });
+
+    expect(abortedSignal?.aborted).toBe(true);
+    expect(latest.currentRef).toBe('ref-dir-projects');
+
+    slowResolve.resolve({
+      ok: true,
+      status: 200,
+      data: {
+        ref: 'ref-dir-docs',
+        breadcrumbs: [
+          { ref: '', name: 'Google Drive' },
+          { ref: 'ref-dir-docs', name: 'Documents' },
+        ],
+        fallback: true,
+      },
+    });
+    await flushAsync();
+
+    expect(latest.currentRef).toBe('ref-dir-projects');
+    expect(latest.pathFallback).toBe(false);
   });
 
   it('surfaces translated errors for profile, capability, and listing failures', async () => {
@@ -441,8 +516,9 @@ describe('useFileManagerBrowsing', () => {
       data: { entries: [notesFile], next_cursor: null },
     });
 
-    await renderBrowsing({ profileId: 'profile-1', initialBreadcrumbs: [] });
-    await renderBrowsing({ profileId: 'profile-2', initialBreadcrumbs: [] });
+    await renderBrowsing({ profileId: '' });
+    await renderBrowsing({ profileId: 'profile-1' });
+    await renderBrowsing({ profileId: 'profile-2' });
 
     profile2CapDeferred.resolve({
       ok: true,
