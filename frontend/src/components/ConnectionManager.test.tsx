@@ -908,5 +908,109 @@ describe('ConnectionManager workflows', () => {
       expect(findButton(container, 'Reconnect with calendars & contacts')).toBeUndefined();
       openSpy.mockRestore();
     });
+
+    it('creates a SharePoint profile via OAuth, site search on Enter, and library selection', async () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(popup);
+
+      installDefaultFetchMock((url, method) => {
+        if (url.endsWith('/api/sharepoint/sites') && method === 'POST') {
+          return Promise.resolve(new Response(JSON.stringify({
+            success: true,
+            sites: [
+              {
+                id: 'contoso.sharepoint.com,fin-1,web-1',
+                display_name: 'Finance',
+                name: 'finance',
+                web_url: 'https://contoso.sharepoint.com/sites/finance',
+              },
+            ],
+          }), { status: 200 }));
+        }
+        if (url.endsWith('/api/sharepoint/libraries') && method === 'POST') {
+          return Promise.resolve(new Response(JSON.stringify({
+            success: true,
+            libraries: [
+              {
+                id: 'b!fin-docs',
+                name: 'Quarterly Reports',
+                web_url: 'https://contoso.sharepoint.com/sites/finance/Reports',
+                drive_type: 'documentLibrary',
+                connection_url: 'oauth://sharepoint/b!fin-docs',
+              },
+            ],
+          }), { status: 200 }));
+        }
+        return null;
+      });
+
+      await renderManager({ oauthProviders: { sharepoint: true } });
+      await openNewProfileModal();
+
+      const dialog = container.querySelector('[role="dialog"]')!;
+      await act(async () => {
+        selectProvider(dialog, 'SharePoint');
+      });
+
+      const nameInput = dialog.querySelector<HTMLInputElement>('input[type="text"]')!;
+      await act(async () => {
+        setInputValue(nameInput, 'Finance Reports');
+      });
+
+      await act(async () => {
+        findButton(dialog, 'Connect with SharePoint')!.click();
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(new URL(String(openSpy.mock.calls[0][0])).searchParams.get('provider')).toBe('sharepoint');
+
+      await act(async () => {
+        dispatchOAuthSuccess(popup, 'sharepoint', {
+          username: 'ada@contoso.test',
+          token: 'sp-token',
+          refreshToken: 'sp-refresh',
+        });
+      });
+
+      const searchInput = dialog.querySelector<HTMLInputElement>('#profile-editor-sharepoint-site-search')!;
+      expect(searchInput).not.toBeNull();
+      await act(async () => {
+        setInputValue(searchInput, 'Finance');
+      });
+      await act(async () => {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await Promise.resolve();
+      });
+      await flushAsync();
+
+      // Pressing Enter searches sites without prematurely submitting the profile form.
+      expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith('/api/profiles') && init?.method === 'POST')).toBe(false);
+
+      await act(async () => {
+        findButton(dialog, 'Finance')!.click();
+        await Promise.resolve();
+      });
+      await flushAsync();
+
+      await act(async () => {
+        findButton(dialog, 'Quarterly Reports')!.click();
+      });
+
+      await submitProfileForm();
+      await flushAsync();
+
+      const postCall = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/api/profiles') && init?.method === 'POST');
+      expect(postCall).toBeDefined();
+      expect(JSON.parse(String(postCall![1]?.body))).toMatchObject({
+        name: 'Finance Reports',
+        provider: 'sharepoint',
+        url: 'oauth://sharepoint/b!fin-docs',
+        username: 'ada@contoso.test',
+        password: 'sp-token',
+        refresh_token: 'sp-refresh',
+        oauth_user: 'ada@contoso.test',
+      });
+
+      openSpy.mockRestore();
+    });
   });
 });

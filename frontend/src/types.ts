@@ -18,6 +18,7 @@ export type Provider =
   | 'koofr'
   | 'google'
   | 'onedrive'
+  | 'sharepoint'
   | 'hidrive'
   | 'smb'
   | 's3'
@@ -31,7 +32,7 @@ export type Provider =
 
 export type ProviderId = Provider;
 
-export const OAUTH_PROVIDERS = ['dropbox', 'google', 'onedrive', 'hidrive', 'box'] as const satisfies readonly Provider[];
+export const OAUTH_PROVIDERS = ['dropbox', 'google', 'onedrive', 'sharepoint', 'hidrive', 'box'] as const satisfies readonly Provider[];
 
 export const RESTORE_TARGET_PROVIDERS = [
   'nextcloud',
@@ -40,6 +41,7 @@ export const RESTORE_TARGET_PROVIDERS = [
   'dropbox',
   'google',
   'onedrive',
+  'sharepoint',
   'hidrive',
   'box',
   's3',

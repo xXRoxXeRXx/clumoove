@@ -151,6 +151,7 @@
     "providerName": {
       "google": "Google",
       "onedrive": "OneDrive",
+      "sharepoint": "SharePoint",
       "dropbox": "Dropbox",
       "hidrive": "HiDrive",
       "box": "Box"
@@ -160,6 +161,19 @@
     "outlookOptIn": "Include Outlook calendars and contacts (read-only)",
     "outlookOptInHint": "Requests read-only calendar and contact permissions (Calendars.Read, Contacts.Read). Leave unchecked for file transfers only.",
     "reconnectWithOutlook": "Reconnect with calendars & contacts",
+    "sharepoint": {
+      "siteSearchLabel": "SharePoint site",
+      "siteSearchPlaceholder": "Search site by name...",
+      "searchSites": "Search sites",
+      "searchingSites": "Searching sites...",
+      "noSitesFound": "No SharePoint sites found. Try a different search term.",
+      "sitesHeading": "Matching sites",
+      "librariesHeading": "Document libraries in {{site}}",
+      "librariesListLabel": "SharePoint document libraries",
+      "loadingLibraries": "Loading document libraries...",
+      "noLibrariesFound": "No document libraries found for this site.",
+      "selectedLibrary": "Selected library"
+    },
     "s3Bucket": "Name of Bucket",
     "s3Region": "Region",
     "s3Endpoint": "Custom server address (Optional)",
@@ -199,12 +213,14 @@
     "localInfo": "Reads and writes files directly on the server inside the configured LOCAL_STORAGE_ROOT directory. No credentials are required — only enter a relative path within that sandbox (no absolute paths or \"..\" traversal).",
     "googleConnect": "Google Connection",
     "onedriveConnect": "OneDrive Connection",
+    "sharepointConnect": "SharePoint Connection",
     "dropboxConnect": "Dropbox Connection",
     "hidriveConnect": "HiDrive Connection",
     "boxConnect": "Box Connection",
     "googleAccount": "Google Account",
 
     "onedriveAccount": "OneDrive Account",
+    "sharepointAccount": "SharePoint Account",
     "dropboxAccount": "Dropbox Account",
     "hidriveAccount": "HiDrive Account",
     "boxAccount": "Box Account",

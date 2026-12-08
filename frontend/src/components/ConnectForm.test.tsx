@@ -1089,4 +1089,277 @@ describe('ConnectForm workflows', () => {
       openSpy.mockRestore();
     });
   });
+
+  describe('SharePoint site search and library picker', () => {
+    it('selects SharePoint, runs OAuth, searches sites, picks a site and library, and saves a connection pointing at that library', async () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(popup);
+
+      installDefaultApiMock((url, init) => {
+        if (url.endsWith('/api/sharepoint/sites') && init?.method === 'POST') {
+          return Promise.resolve(new Response(JSON.stringify({
+            success: true,
+            sites: [
+              {
+                id: 'contoso.sharepoint.com,site-1,web-1',
+                display_name: 'Engineering Team',
+                name: 'engineering',
+                web_url: 'https://contoso.sharepoint.com/sites/engineering',
+              },
+              {
+                id: 'contoso.sharepoint.com,site-2,web-2',
+                display_name: 'Marketing Hub',
+                name: 'marketing',
+                web_url: 'https://contoso.sharepoint.com/sites/marketing',
+              },
+            ],
+          }), { status: 200 }));
+        }
+        if (url.endsWith('/api/sharepoint/libraries') && init?.method === 'POST') {
+          return Promise.resolve(new Response(JSON.stringify({
+            success: true,
+            libraries: [
+              {
+                id: 'b!lib-eng-docs',
+                name: 'Project Documents',
+                web_url: 'https://contoso.sharepoint.com/sites/engineering/Shared%20Documents',
+                drive_type: 'documentLibrary',
+                connection_url: 'oauth://sharepoint/b!lib-eng-docs',
+              },
+              {
+                id: 'b!lib-eng-specs',
+                name: 'Architecture Specs',
+                web_url: 'https://contoso.sharepoint.com/sites/engineering/Specs',
+                drive_type: 'documentLibrary',
+                connection_url: 'oauth://sharepoint/b!lib-eng-specs',
+              },
+            ],
+          }), { status: 200 }));
+        }
+        return null;
+      });
+
+      await renderForm({ oauthProviders: { sharepoint: true } });
+
+      await act(async () => {
+        selectProviderRadio(container, 'SharePoint');
+      });
+
+      await act(async () => {
+        findButton(container, 'Connect with SharePoint')!.click();
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      const authUrl = new URL(String(openSpy.mock.calls[0][0]));
+      expect(authUrl.searchParams.get('provider')).toBe('sharepoint');
+
+      await act(async () => {
+        dispatchOAuthSuccess(popup, 'sharepoint', {
+          username: 'ada@contoso.test',
+          token: 'sp-access-token',
+          refreshToken: 'sp-refresh-token',
+        });
+      });
+
+      // Continuing before selecting a library fails with the translated typed error.
+      await clickVerifyAndAdvance();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Select a valid SharePoint document library before continuing.',
+      );
+      expect(vi.mocked(apiFetch).mock.calls.some(([url]) => String(url).endsWith('/api/migration/connect/test'))).toBe(false);
+
+      // Search for a site by name.
+      const searchInput = container.querySelector<HTMLInputElement>('#source-sharepoint-site-search');
+      expect(searchInput).not.toBeNull();
+      await act(async () => {
+        setInputValue(searchInput!, 'Engineering');
+      });
+      await act(async () => {
+        findButton(container, 'Search sites')!.click();
+        await Promise.resolve();
+      });
+      await flushAsync();
+
+      const sitesCall = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith('/api/sharepoint/sites'));
+      expect(sitesCall).toBeDefined();
+      expect(getBearerHeader(sitesCall![1])).toBe('Bearer jwt-token');
+      expect(JSON.parse(String(sitesCall![1]?.body))).toEqual({
+        access_token: 'sp-access-token',
+        query: 'Engineering',
+      });
+
+      // Matching sites are displayed; selecting one loads its libraries.
+      const siteBtn = findButton(container, 'Engineering Team');
+      expect(siteBtn).toBeDefined();
+      await act(async () => {
+        siteBtn!.click();
+        await Promise.resolve();
+      });
+      await flushAsync();
+
+      const libsCall = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith('/api/sharepoint/libraries'));
+      expect(libsCall).toBeDefined();
+      expect(JSON.parse(String(libsCall![1]?.body))).toEqual({
+        access_token: 'sp-access-token',
+        site_id: 'contoso.sharepoint.com,site-1,web-1',
+      });
+
+      // Pick a document library.
+      const libBtn = findButton(container, 'Project Documents');
+      expect(libBtn).toBeDefined();
+      await act(async () => {
+        libBtn!.click();
+      });
+      expect(libBtn!.getAttribute('aria-pressed')).toBe('true');
+
+      // Opt in to save profile and verify + connect.
+      await act(async () => {
+        container.querySelector<HTMLInputElement>('#saveProfile-source')!.click();
+      });
+      await act(async () => {
+        setInputValue(container.querySelector<HTMLInputElement>('#profileName-source')!, 'Eng Docs');
+      });
+
+      await clickVerifyAndAdvance();
+      const testCall = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith('/api/migration/connect/test'));
+      expect(testCall).toBeDefined();
+      expect(JSON.parse(String(testCall![1]?.body))).toMatchObject({
+        source_provider: 'sharepoint',
+        source_url: 'oauth://sharepoint/b!lib-eng-docs',
+        source_username: 'ada@contoso.test',
+        source_password: 'sp-access-token',
+      });
+
+      await act(async () => {
+        setInputValue(container.querySelector<HTMLInputElement>('#target-url')!, 'https://dst.example.com');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-username')!, 'bob');
+        setInputValue(container.querySelector<HTMLInputElement>('#target-password')!, 'dst-pw');
+      });
+      await submitConnectForm();
+
+      const connectCall = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith('/api/migration/connect'));
+      expect(connectCall).toBeDefined();
+      expect(JSON.parse(String(connectCall![1]?.body))).toMatchObject({
+        source_provider: 'sharepoint',
+        source_url: 'oauth://sharepoint/b!lib-eng-docs',
+      });
+
+      const profileCall = vi.mocked(apiFetch).mock.calls.find(
+        ([url, init]) => String(url).endsWith('/api/profiles') && init?.method === 'POST',
+      );
+      expect(profileCall).toBeDefined();
+      expect(JSON.parse(String(profileCall![1]?.body))).toMatchObject({
+        name: 'Eng Docs',
+        provider: 'sharepoint',
+        url: 'oauth://sharepoint/b!lib-eng-docs',
+        refresh_token: 'sp-refresh-token',
+      });
+
+      openSpy.mockRestore();
+    });
+
+    it('handles loading, empty, and translated error states during SharePoint site search and library loading', async () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(popup);
+
+      let resolveSearch: ((res: Response) => void) | null = null;
+      let searchAttempt = 0;
+      let libAttempt = 0;
+
+      installDefaultApiMock((url, init) => {
+        if (url.endsWith('/api/sharepoint/sites') && init?.method === 'POST') {
+          searchAttempt += 1;
+          if (searchAttempt === 1) {
+            return new Promise<Response>((resolve) => {
+              resolveSearch = resolve;
+            });
+          }
+          if (searchAttempt === 2) {
+            return Promise.resolve(new Response(JSON.stringify({ error_code: 'SHAREPOINT_PERMISSION_DENIED' }), { status: 403 }));
+          }
+          return Promise.resolve(new Response(JSON.stringify({
+            success: true,
+            sites: [
+              {
+                id: 'contoso.sharepoint.com,site-1,web-1',
+                display_name: 'Empty Site',
+                name: 'empty',
+                web_url: 'https://contoso.sharepoint.com/sites/empty',
+              },
+            ],
+          }), { status: 200 }));
+        }
+        if (url.endsWith('/api/sharepoint/libraries') && init?.method === 'POST') {
+          libAttempt += 1;
+          if (libAttempt === 1) {
+            return Promise.resolve(new Response(JSON.stringify({ success: true, libraries: [] }), { status: 200 }));
+          }
+          return Promise.resolve(new Response(JSON.stringify({ error_code: 'SHAREPOINT_LIBRARIES_FAILED' }), { status: 502 }));
+        }
+        return null;
+      });
+
+      await renderForm({ oauthProviders: { sharepoint: true } });
+      await act(async () => {
+        selectProviderRadio(container, 'SharePoint');
+      });
+      await act(async () => {
+        findButton(container, 'Connect with SharePoint')!.click();
+      });
+      await act(async () => {
+        dispatchOAuthSuccess(popup, 'sharepoint', { username: 'ada@contoso.test', token: 'sp-tok' });
+      });
+
+      // 1. Loading state, then empty sites state.
+      const searchInput = container.querySelector<HTMLInputElement>('#source-sharepoint-site-search')!;
+      await act(async () => {
+        setInputValue(searchInput, 'Nothing');
+      });
+      await act(async () => {
+        findButton(container, 'Search sites')!.click();
+      });
+      expect(container.textContent).toContain('Searching sites...');
+
+      await act(async () => {
+        resolveSearch!(new Response(JSON.stringify({ success: true, sites: [] }), { status: 200 }));
+        await Promise.resolve();
+      });
+      await flushAsync();
+      expect(container.textContent).toContain('No SharePoint sites found');
+
+      // 2. Site search error state (translated typed error).
+      await act(async () => {
+        findButton(container, 'Search sites')!.click();
+        await Promise.resolve();
+      });
+      await flushAsync();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Access to SharePoint was denied. Check your site permissions or administrator consent.',
+      );
+
+      // 3. Site found, but library list is empty.
+      await act(async () => {
+        findButton(container, 'Search sites')!.click();
+        await Promise.resolve();
+      });
+      await flushAsync();
+      await act(async () => {
+        findButton(container, 'Empty Site')!.click();
+        await Promise.resolve();
+      });
+      await flushAsync();
+      expect(container.textContent).toContain('No document libraries found for this site.');
+
+      // 4. Library loading error state (translated typed error).
+      await act(async () => {
+        findButton(container, 'Empty Site')!.click();
+        await Promise.resolve();
+      });
+      await flushAsync();
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not load document libraries for this SharePoint site. Please try again.',
+      );
+
+      openSpy.mockRestore();
+    });
+  });
 });

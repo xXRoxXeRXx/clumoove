@@ -53,6 +53,20 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({ provider, className 
     case 'onedrive':
       return <ImOnedrive className={iconCls} aria-hidden="true" />;
 
+    case 'sharepoint':
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" className={iconCls} aria-hidden="true">
+          <circle cx="14.5" cy="7.5" r="4.5" opacity="0.55" />
+          <circle cx="16.5" cy="14" r="3.5" opacity="0.75" />
+          <circle cx="11.5" cy="17.5" r="3" opacity="0.45" />
+          <rect x="2.5" y="6.5" width="11" height="11" rx="2" />
+          <path
+            d="M8.1 14.9c-1.15 0-2.05-.34-2.58-.84l.65-1.1c.46.4 1.13.68 1.86.68.78 0 1.24-.3 1.24-.78 0-.49-.42-.72-1.41-.98-1.35-.35-2.16-.87-2.16-2.01 0-1.18.96-1.99 2.45-1.99.96 0 1.72.26 2.26.67l-.6 1.09c-.46-.34-1.02-.52-1.6-.52-.69 0-1.1.29-1.1.73 0 .45.38.68 1.4.95 1.37.36 2.17.91 2.17 2.02 0 1.26-.98 2.08-2.58 2.08Z"
+            fill="var(--color-bg-primary, #ffffff)"
+          />
+        </svg>
+      );
+
     case 's3':
       return <BiLogoAws className={iconCls} aria-hidden="true" />;
 
