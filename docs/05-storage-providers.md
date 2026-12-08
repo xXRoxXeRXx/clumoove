@@ -76,7 +76,7 @@ time, description, tags, etc.) after a successful upload.
 | `webdav` | `webdav.go` (+ `propfind.go`) | generic WebDAV | user/pass | files |
 | `dropbox` | `dropbox.go` | Dropbox API v2 | OAuth2 (access token in `password` field) | files |
 | `google` | `google.go` | Drive API v3 / Calendar / People | OAuth2 | files, calendars, contacts |
-| `onedrive` | `onedrive.go` | Microsoft Graph (personal OneDrive & OneDrive for Business) | OAuth2 (access token in `password` field) | files only |
+| `onedrive` | `onedrive.go` (+ `onedrive_calendar.go`) | Microsoft Graph (personal OneDrive, OneDrive for Business & Outlook calendars) | OAuth2 (access token in `password` field) | files; calendars (source only, one-time migration) |
 | `sharepoint` | `sharepoint.go` | Microsoft Graph (SharePoint document libraries, `/v1.0/drives/{id}`) | OAuth2 (reuses `onedrive` app credentials, `oauth://sharepoint/<library-id>` URL) | files only |
 | `hidrive` | `hidrive.go` | Strato HiDrive REST API v2.1 | OAuth2 | files only |
 | `s3` | `s3.go` | S3 (Wasabi, MinIO, B2, …) | access key / secret key | files |
@@ -134,7 +134,39 @@ OneDrive and SharePoint document libraries enforce centralized provider-side ski
 - **OneNote notebooks (`package.type == "oneNote"`):** Microsoft Graph `package` items of type `oneNote`. Ordinary `.one` files or `OneNote` folders without the `package` facet are not skipped.
 - **Personal Vault (`specialFolder.name == "vault"`):** Excluded from transfers, indexing, sync, backup, and the Cloud File Manager.
 
-All OneDrive Microsoft Graph calls (listing, pagination, download, ranged download, simple and chunked upload, rename, delete, metadata updates, shared-shortcut resolution, and File Manager operations) route through a single retrying request path (`graph_retry.go`). Throttling responses (HTTP `429 Too Many Requests` and `503 Service Unavailable`) are retried up to 5 times, honouring `Retry-After` (integer seconds or HTTP-date) or falling back to bounded exponential backoff with jitter when absent. Individual and cumulative retry waits per request are capped at 60 seconds (preventing enormous `Retry-After` headers from stalling a job), and any wait aborts immediately when the job context is cancelled. Async copy monitor polling reuses the same capped `Retry-After` handling.
+All OneDrive Microsoft Graph calls (listing, pagination, download, ranged download, simple and chunked upload, rename, delete, metadata updates, shared-shortcut resolution, Outlook calendar listing/download, and File Manager operations) route through a single retrying request path (`graph_retry.go`). Throttling responses (HTTP `429 Too Many Requests` and `503 Service Unavailable`) are retried up to 5 times, honouring `Retry-After` (integer seconds or HTTP-date) or falling back to bounded exponential backoff with jitter when absent. Individual and cumulative retry waits per request are capped at 60 seconds (preventing enormous `Retry-After` headers from stalling a job), and any wait aborts immediately when the job context is cancelled. Async copy monitor polling reuses the same capped `Retry-After` handling.
+
+### Outlook Calendar Migration (Source Only)
+
+When a OneDrive connection has been granted the opt-in `Calendars.Read` permission, the user can migrate their **own** Outlook calendars one-time to any calendar-capable target (such as Nextcloud or Google Calendar). Shared, delegated, group, and resource/room calendars are excluded by filtering `/v1.0/me/calendars` against the signed-in user's own email/UPN from `/v1.0/me`. Outlook calendars are strictly source-only and one-time migration only (no write permissions, no sync, no backup or restore). Existing target events are always overwritten on conflict.
+
+Microsoft Graph events are converted to standard RFC 5545 iCalendar (`.ics`) at the provider boundary (`onedrive_calendar.go`) according to the following mapping table:
+
+| Microsoft Graph field | iCalendar (`VEVENT`) property | Mapping & notes |
+| :-------------------- | :---------------------------- | :-------------- |
+| `iCalUId` (fallback: `id`) | `UID` | Prefers Graph `iCalUId` for cross-system identity; falls back to Graph `id`. |
+| `lastModifiedDateTime` / `createdDateTime` | `DTSTAMP`, `LAST-MODIFIED`, `CREATED` | Formatted in UTC (`YYYYMMDDTHHMMSSZ`). |
+| `start`, `end`, `isAllDay` | `DTSTART`, `DTEND` | All-day events emit `VALUE=DATE:YYYYMMDD`. Timed events emit UTC (`Z`) for UTC/GMT, or `TZID=<IANA>` after translating Windows timezone names (e.g. `W. Europe Standard Time` → `Europe/Berlin`). Unrecognized non-IANA timezones fall back to floating local time and are logged. |
+| `subject` | `SUMMARY` | RFC 5545 text-escaped. |
+| `body` (`contentType`, `content`) | `DESCRIPTION` | `text` bodies map directly; `html` bodies are stripped to plain text (preserving line breaks and decoding HTML entities) and recorded in the job log (`body.html`). |
+| `location` (`displayName`, `address`) | `LOCATION` | Uses `displayName` and appends non-duplicate address parts (`street`, `city`, `state`, `postalCode`, `countryOrRegion`). |
+| `recurrence` (`pattern`, `range`) | `RRULE` | Maps `daily`, `weekly`, `absoluteMonthly`, `relativeMonthly`, `absoluteYearly`, `relativeYearly`, `interval`, `daysOfWeek`, `firstDayOfWeek` (`WKST`), `index` (`first`..`fourth`, `last`), and ranges `noEnd`, `numbered` (`COUNT`), `endDate` (`UNTIL`). Unsupported patterns/ranges are dropped and logged. |
+| `isReminderOn`, `reminderMinutesBeforeStart` | `BEGIN:VALARM` … `END:VALARM` | Emits `ACTION:DISPLAY`, `TRIGGER:-PT{N}M`, `DESCRIPTION:Reminder` when `isReminderOn` is `true`. |
+| `organizer.emailAddress` | `ORGANIZER` | `ORGANIZER;CN="...":mailto:...`. |
+| `attendees[]` | `ATTENDEE` | Maps `emailAddress` (`CN` + `mailto:`), `type` (`required`→`REQ-PARTICIPANT`, `optional`→`OPT-PARTICIPANT`, `resource`→`CUTYPE=RESOURCE;ROLE=NON-PARTICIPANT`), and `status.response` (`accepted`, `declined`, `tentativelyAccepted`→`TENTATIVE`, `none`/`notResponded`→`NEEDS-ACTION`). |
+| `isCancelled` | `STATUS` | `CANCELLED` when `true`, otherwise `CONFIRMED`. |
+| `showAs` | `TRANSP` | `free`→`TRANSPARENT`; `busy`/`tentative`→`OPAQUE`. Outlook-specific states (`oof`, `workingElsewhere`) are dropped and logged. |
+| `sensitivity` | `CLASS` | `normal`→`PUBLIC`, `personal`/`private`→`PRIVATE`, `confidential`→`CONFIDENTIAL`. |
+| `importance` | `PRIORITY` | `high`→`1`, `normal`→`5`, `low`→`9`. |
+| `categories[]` | `CATEGORIES` | Comma-separated RFC 5545 text-escaped values. |
+
+Properties with no standard RFC 5545 representation are never silently altered; they are dropped and recorded in the migration job log (`[CONVERSION_DROPPED]`):
+- `onlineMeeting` / `onlineMeetingUrl` / `isOnlineMeeting` (Teams/Skype meeting metadata)
+- `hasAttachments` (Outlook binary event attachments)
+- `responseRequested=false` (Outlook "do not request responses" flag)
+- `showAs` values outside RFC 5545 `TRANSP` (`oof`, `workingElsewhere`)
+- `body.html` (notes that HTML formatting was stripped to plain text)
+- Unrecognized Windows timezone identifiers or unsupported recurrence patterns/ranges
 
 ---
 

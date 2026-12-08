@@ -51,6 +51,10 @@ type OneDriveProvider struct {
 	// short-lived provider. It avoids a Graph GET for every parent component of
 	// every upload without retaining paths beyond the task lifetime.
 	confirmedDirectories sync.Map
+	// ownerEmails caches the signed-in user's lowercased email addresses
+	// (mail and userPrincipalName) for own-mailbox Outlook calendar filtering.
+	ownerEmailsMu sync.Mutex
+	ownerEmails   map[string]struct{}
 }
 
 // sharedShortcutResolutionCache shares only the resolved remote Graph item URL
@@ -452,6 +456,9 @@ func (p *OneDriveProvider) Connect(ctx context.Context) (bool, error) {
 }
 
 func (p *OneDriveProvider) GetDirectoryListing(ctx context.Context, resourceType, dirPath string) ([]CloudResource, error) {
+	if resourceType == "calendars" {
+		return p.getOutlookCalendarListing(ctx, dirPath)
+	}
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return nil, err
 	}
@@ -505,6 +512,9 @@ func (p *OneDriveProvider) GetDirectoryListing(ctx context.Context, resourceType
 }
 
 func (p *OneDriveProvider) InspectResource(ctx context.Context, resourceType, filePath string) (CloudResource, error) {
+	if resourceType == "calendars" {
+		return p.inspectOutlookCalendarResource(ctx, filePath)
+	}
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return CloudResource{}, err
 	}
@@ -541,6 +551,9 @@ func (p *OneDriveProvider) InspectResource(ctx context.Context, resourceType, fi
 }
 
 func (p *OneDriveProvider) StreamDownload(ctx context.Context, resourceType, filePath string) (io.ReadCloser, error) {
+	if resourceType == "calendars" {
+		return p.downloadOutlookCalendarEvent(ctx, filePath)
+	}
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return nil, err
 	}

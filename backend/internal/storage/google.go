@@ -1084,7 +1084,7 @@ func parseICS(r io.Reader) (*calendar.Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	var inEvent bool
+	var inEvent, inAlarm bool
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "BEGIN:VEVENT" {
@@ -1093,9 +1093,21 @@ func parseICS(r io.Reader) (*calendar.Event, error) {
 		}
 		if line == "END:VEVENT" {
 			inEvent = false
+			inAlarm = false
 			continue
 		}
 		if !inEvent {
+			continue
+		}
+		if line == "BEGIN:VALARM" {
+			inAlarm = true
+			continue
+		}
+		if line == "END:VALARM" {
+			inAlarm = false
+			continue
+		}
+		if inAlarm {
 			continue
 		}
 

@@ -136,6 +136,10 @@ type transferResult struct {
 	// MetadataErr is a metadata application failure the request's policy did
 	// not treat as fatal.
 	MetadataErr error
+	// ConversionWarnings lists any provider-specific properties that were
+	// dropped or simplified when converting the source record to an interchange
+	// format (such as iCalendar or vCard).
+	ConversionWarnings []string
 }
 
 // transferSourceHasher picks the hash streamed over the source bytes and the
@@ -185,6 +189,10 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 		return transferResult{}, fmt.Errorf("failed to download from source: %w", err)
 	}
 	defer stream.Close()
+	var conversionWarnings []string
+	if wp, ok := stream.(storage.ConversionWarningProvider); ok {
+		conversionWarnings = wp.ConversionWarnings()
+	}
 
 	sourceAlgo, expectedHash, sourceHasher := transferSourceHasher(req.SourceProvider, req.SourceHash)
 	targetAlgo, targetHasher := transferTargetHasher(req.TargetProvider)
@@ -254,12 +262,13 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 		return transferResult{}, metadataErr
 	}
 	return transferResult{
-		SourceAlgorithm: sourceAlgo,
-		SourceHasher:    sourceHasher,
-		TargetAlgorithm: targetAlgo,
-		TargetHasher:    targetHasher,
-		UploadReceipt:   uploadResult.Receipt,
-		MetadataErr:     metadataErr,
+		SourceAlgorithm:    sourceAlgo,
+		SourceHasher:       sourceHasher,
+		TargetAlgorithm:    targetAlgo,
+		TargetHasher:       targetHasher,
+		UploadReceipt:      uploadResult.Receipt,
+		MetadataErr:        metadataErr,
+		ConversionWarnings: conversionWarnings,
 	}, nil
 }
 
