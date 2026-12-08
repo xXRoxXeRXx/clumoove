@@ -126,6 +126,8 @@ Immich provider constraints: Immich is strictly a files-only, one-time migration
 
 OneDrive (`onedrive`) supports both personal Microsoft accounts and Microsoft 365 work/school accounts (OneDrive for Business) through the `/common` OAuth2 authority using the same administrator-managed Microsoft client ID and secret. The account type (`personal` vs `business`) is detected at runtime from Microsoft Graph (`driveType`), and existing personal connections continue to work without reconnecting. Shared-folder shortcuts are resolved to their owning remote drive, Personal Vault items are excluded, and traffic remains pinned to `login.microsoftonline.com` and `graph.microsoft.com` (sovereign clouds are unsupported). Operators must configure their Microsoft Entra app registration for multitenant + personal accounts; tenants that block user consent require administrator approval (no narrower-scope fallback).
 
+All OneDrive Microsoft Graph calls (listing, pagination, download, ranged download, simple and chunked upload, rename, delete, metadata updates, shared-shortcut resolution, and File Manager operations) route through a single retrying request path (`graph_retry.go`). Throttling responses (HTTP `429 Too Many Requests` and `503 Service Unavailable`) are retried up to 5 times, honouring `Retry-After` (integer seconds or HTTP-date) or falling back to bounded exponential backoff with jitter when absent. Individual and cumulative retry waits per request are capped at 60 seconds (preventing enormous `Retry-After` headers from stalling a job), and any wait aborts immediately when the job context is cancelled. Async copy monitor polling reuses the same capped `Retry-After` handling.
+
 ---
 
 ### SFTP host identity

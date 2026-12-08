@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"strconv"
@@ -112,11 +114,20 @@ func parseRetryAfterHeader(value string, now time.Time) (time.Duration, bool) {
 	if value == "" {
 		return 0, false
 	}
-	if seconds, err := strconv.Atoi(value); err == nil {
+	const maxRetryAfterSeconds = math.MaxInt64 / int64(time.Second)
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
 		if seconds <= 0 {
 			return 0, true
 		}
+		if seconds >= maxRetryAfterSeconds {
+			return time.Duration(math.MaxInt64), true
+		}
 		return time.Duration(seconds) * time.Second, true
+	} else if errors.Is(err, strconv.ErrRange) {
+		if strings.HasPrefix(value, "-") {
+			return 0, true
+		}
+		return time.Duration(math.MaxInt64), true
 	}
 	if retryAt, err := http.ParseTime(value); err == nil {
 		d := retryAt.Sub(now)
