@@ -170,6 +170,92 @@ func TestCreateProfileMapsStoreErrors(t *testing.T) {
 	assertAPIError(t, rec, http.StatusInternalServerError, ErrInternalError)
 }
 
+func TestProfileHandlersPersistAndExposeOAuthScopes(t *testing.T) {
+	store := newFakeProfileStore()
+	api := newFakeStoreProfileAPI(store)
+
+	t.Run("create stores normalized oauth_scopes", func(t *testing.T) {
+		body := `{"name":"Work OneDrive","provider":"onedrive","url":"oauth://onedrive","username":"ada@contoso.test","password":"tok","refresh_token":"ref","oauth_user":"ada@contoso.test","oauth_scopes":["User.Read","Files.ReadWrite.All","Calendars.Read","Contacts.Read"]}`
+		rec := servePostAsUser(t, api.registerRoutesWithHandler, "/api/profiles", "user-1", body)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		if len(store.created) != 1 {
+			t.Fatalf("created = %d, want 1", len(store.created))
+		}
+		got := strings.Join(store.created[0].OAuthScopes, " ")
+		want := "User.Read Files.ReadWrite.All Calendars.Read Contacts.Read"
+		if got != want {
+			t.Fatalf("created OAuthScopes = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("get and list expose oauth_scopes", func(t *testing.T) {
+		store.add(db.ConnectionProfile{
+			ID:          "od-1",
+			UserID:      "user-1",
+			Name:        "OneDrive Outlook",
+			Provider:    "onedrive",
+			URL:         "oauth://onedrive",
+			OAuthUser:   "ada@contoso.test",
+			OAuthScopes: []string{"User.Read", "Files.ReadWrite.All", "Calendars.Read", "Contacts.Read"},
+		})
+		rec := serveProfile(t, api, http.MethodGet, "/api/profiles/od-1", "user-1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"oauth_scopes":["User.Read","Files.ReadWrite.All","Calendars.Read","Contacts.Read"]`) {
+			t.Fatalf("GET /api/profiles/od-1 missing oauth_scopes: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("update sets oauth_scopes when provided and leaves nil when omitted", func(t *testing.T) {
+		store.add(db.ConnectionProfile{
+			ID:          "od-2",
+			UserID:      "user-1",
+			Name:        "OneDrive Files",
+			Provider:    "onedrive",
+			URL:         "oauth://onedrive",
+			OAuthUser:   "ada@contoso.test",
+			OAuthScopes: []string{"User.Read", "Files.ReadWrite.All"},
+		})
+
+		mux := http.NewServeMux()
+		api.registerRoutesWithHandler(mux, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"})))
+			})
+		}, nil)
+
+		// Rename only: oauth_scopes omitted -> Input.OAuthScopes must be nil.
+		renameReq := httptest.NewRequest(http.MethodPut, "/api/profiles/od-2", strings.NewReader(`{"name":"OneDrive Renamed"}`))
+		renameReq.Header.Set("Content-Type", "application/json")
+		renameRec := httptest.NewRecorder()
+		mux.ServeHTTP(renameRec, renameReq)
+		if renameRec.Code != http.StatusOK {
+			t.Fatalf("rename status = %d: %s", renameRec.Code, renameRec.Body.String())
+		}
+		if store.updated["od-2"].OAuthScopes != nil {
+			t.Fatalf("rename unexpectedly modified OAuthScopes: %v", *store.updated["od-2"].OAuthScopes)
+		}
+
+		// Reauthorize with Outlook scopes: Input.OAuthScopes must be populated.
+		reauthReq := httptest.NewRequest(http.MethodPut, "/api/profiles/od-2", strings.NewReader(`{"password":"new-tok","refresh_token":"new-ref","oauth_user":"ada@contoso.test","oauth_scopes":["User.Read","Files.ReadWrite.All","Calendars.Read","Contacts.Read"]}`))
+		reauthReq.Header.Set("Content-Type", "application/json")
+		reauthRec := httptest.NewRecorder()
+		mux.ServeHTTP(reauthRec, reauthReq)
+		if reauthRec.Code != http.StatusOK {
+			t.Fatalf("reauth status = %d: %s", reauthRec.Code, reauthRec.Body.String())
+		}
+		if store.updated["od-2"].OAuthScopes == nil {
+			t.Fatal("reauth did not set OAuthScopes")
+		}
+		if got := strings.Join(*store.updated["od-2"].OAuthScopes, " "); got != "User.Read Files.ReadWrite.All Calendars.Read Contacts.Read" {
+			t.Fatalf("updated OAuthScopes = %q", got)
+		}
+	})
+}
+
 func servePostAsUser(t *testing.T, register authenticatedRegistrar, path, userID, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	mux := http.NewServeMux()

@@ -7,7 +7,8 @@ import { listConnectionProfiles, type ConnectionProfilePublic } from '../api/pro
 import { MessageBanner, type MessageState } from './MessageBanner';
 import { LoadingIndicator } from './LoadingIndicator';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { useOAuthPopup } from '../hooks/useOAuthPopup';
+import { useOAuthPopup, type OAuthPopupOptions } from '../hooks/useOAuthPopup';
+import { hasOutlookPermissions } from '../utils/oauth';
 import { LinkIcon as Plug } from './icons';
 import {
   hydrateConnectionDraft,
@@ -244,6 +245,17 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
                     <ReauthorizeButton
                       apiUrl={apiUrl}
                       profile={p}
+                      includeOutlook={p.provider === 'onedrive' && hasOutlookPermissions(p.oauth_scopes)}
+                      onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
+                      onError={(msg) => setMessage({ text: msg, type: 'error' })}
+                    />
+                  )}
+                  {p.provider === 'onedrive' && !hasOutlookPermissions(p.oauth_scopes) && (
+                    <ReauthorizeButton
+                      apiUrl={apiUrl}
+                      profile={p}
+                      includeOutlook
+                      label={t('connect.reconnectWithOutlook')}
                       onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
                       onError={(msg) => setMessage({ text: msg, type: 'error' })}
                     />
@@ -278,8 +290,9 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
 
 // ReauthorizeButton opens the provider OAuth popup and, on success, writes the
 // new refresh token to the existing profile via PUT.
-function ReauthorizeButton({ apiUrl, profile, onReauthorized, onError }: {
+function ReauthorizeButton({ apiUrl, profile, includeOutlook = false, label, onReauthorized, onError }: {
   apiUrl: string; profile: ConnectionProfilePublic;
+  includeOutlook?: boolean; label?: string;
   onReauthorized: () => void; onError: (msg: string) => void;
 }) {
   const { t } = useTranslation();
@@ -306,6 +319,7 @@ function ReauthorizeButton({ apiUrl, profile, onReauthorized, onError }: {
             refresh_token: refreshToken,
             refresh_token_expires_in: msg.expiresIn,
             oauth_user: msg.username || provider,
+            ...(msg.scopes !== undefined ? { oauth_scopes: msg.scopes } : {}),
           } })
           .then((result) => {
             if (controller.signal.aborted) return;
@@ -326,12 +340,12 @@ function ReauthorizeButton({ apiUrl, profile, onReauthorized, onError }: {
         setBusy(false);
         onError(translateApiError(code));
       },
-    });
+    }, includeOutlook ? { includeOutlook: true } : undefined);
   };
 
   return (
     <button type="button" onClick={openReauth} disabled={busy} className={secondaryBtnCls}>
-      {t('settings.connections.reauthorize')}
+      {label ?? t('settings.connections.reauthorize')}
     </button>
   );
 }
@@ -364,6 +378,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
     hydrateConnectionDraft((editing?.provider as ProviderId) || 'nextcloud', editing?.url || '', {
       username: editing?.username || '',
       oauthUser: editing?.oauth_user || '',
+      oauthScopes: editing?.oauth_scopes ?? [],
     }),
   );
   const [saving, setSaving] = useState<boolean>(false);
@@ -385,20 +400,23 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
     }));
   };
 
-  const openOAuthPopup = () => {
+  const openOAuthPopup = (options?: OAuthPopupOptions) => {
     triggerOAuthPopup(draft.provider, 'connect', {
       onSuccess: (msg) => {
+        const scopes = msg.scopes ?? [];
         patchDraft({
           oauthUser: msg.username || draft.provider,
           password: msg.token || '',
           refreshToken: msg.refreshToken || '',
           tokenExpiresIn: msg.expiresIn || 0,
+          oauthScopes: scopes,
+          includeOutlook: hasOutlookPermissions(scopes),
         });
       },
       onError: (code) => {
         onError(translateApiError(code));
       },
-    });
+    }, options);
   };
 
   const handleSave = async (e: React.FormEvent) => {

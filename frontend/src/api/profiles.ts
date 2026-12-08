@@ -9,6 +9,7 @@ export interface ConnectionProfilePublic {
   has_password: boolean;
   token_expires_at?: string | null;
   oauth_user?: string;
+  oauth_scopes?: string[];
   created_at: string;
   updated_at: string;
 }

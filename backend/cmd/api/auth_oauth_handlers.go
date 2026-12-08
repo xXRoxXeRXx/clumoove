@@ -79,7 +79,9 @@ func (api *accountAPI) handleOAuthAuth(w http.ResponseWriter, r *http.Request) {
 	stateParam := fmt.Sprintf("%s:%s:%s:%s", stateToken, provider, purpose, origin)
 
 	redirectURI := api.getRedirectURI(r)
-	authURL, err := api.oauthCredentials.GetAuthURL(provider, redirectURI, stateParam)
+	includeOutlookParam := r.URL.Query().Get("include_outlook")
+	includeOutlook := includeOutlookParam == "1" || strings.EqualFold(includeOutlookParam, "true")
+	authURL, err := api.oauthCredentials.GetAuthURL(provider, redirectURI, stateParam, oauth.WithOutlookScopes(includeOutlook))
 	if err != nil {
 		logger.ErrorContext(r.Context(), "oauth_authorization_failed", slog.String("operation", "authorize"), slog.String("provider", provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		writeError(w, http.StatusInternalServerError, ErrOauthGenerationFailed)
@@ -99,14 +101,14 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 
 	if state == "" {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", nil, ErrOauthGenerationFailed)
 		return
 	}
 
 	parts := strings.SplitN(state, ":", 4)
 	if len(parts) < 3 {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", nil, ErrOauthGenerationFailed)
 		return
 	}
 	stateToken := parts[0]
@@ -121,14 +123,14 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "authorization"))
 		// Never reflect an untrusted origin into the callback document. Besides not
 		// being a valid postMessage target, it would be embedded in an inline script.
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", ErrOauthOriginUntrusted)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", nil, ErrOauthOriginUntrusted)
 		return
 	}
 
 	cookie, err := r.Cookie("oauth_state")
 	if err != nil || cookie.Value == "" || cookie.Value != stateToken {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "authorization"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, ErrOauthGenerationFailed)
 		return
 	}
 
@@ -157,13 +159,13 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 			apiCode = ErrOauthCancelled
 		}
 		logger.WarnContext(r.Context(), "oauth_callback_provider_error", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_code", string(apiCode)))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, apiCode)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, apiCode)
 		return
 	}
 
 	if code == "" {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, ErrOauthGenerationFailed)
 		return
 	}
 
@@ -175,7 +177,7 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		apiCode := oauthExchangeErrorCode(err)
 		logger.ErrorContext(r.Context(), "oauth_exchange_failed", slog.String("operation", "exchange_code"), slog.String("provider", provider), slog.String("error_code", string(apiCode)), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, apiCode)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, apiCode)
 		return
 	}
 
@@ -186,7 +188,7 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 	}
 
 	logger.InfoContext(r.Context(), "oauth_callback_completed", slog.String("operation", "callback"), slog.String("provider", provider))
-	api.renderOAuthResultHTML(w, provider, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, username, purpose, origin)
+	api.renderOAuthResultHTML(w, provider, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, username, purpose, origin, tokenResp.GrantedScopes())
 }
 
 func oauthExchangeErrorCode(err error) APIErrorCode {
@@ -200,7 +202,7 @@ func oauthExchangeErrorCode(err error) APIErrorCode {
 	}
 }
 
-func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, token, refreshToken string, expiresIn int, username, purpose, targetOrigin string, errorCode ...APIErrorCode) {
+func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, token, refreshToken string, expiresIn int, username, purpose, targetOrigin string, scopes []string, errorCode ...APIErrorCode) {
 	// targetOrigin is embedded in the callback's inline script. Keep this
 	// sink-level guard even though callback callers validate the state origin,
 	// so future call paths cannot reflect an untrusted value into JavaScript.
@@ -226,15 +228,16 @@ func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, to
 	// reads this inert JSON element from a fixed script template below.
 	// json.Marshal escapes '<', so data cannot terminate the script element.
 	oauthResultData := struct {
-		ErrorCode    string `json:"errorCode"`
-		TargetOrigin string `json:"targetOrigin"`
-		Provider     string `json:"provider"`
-		Purpose      string `json:"purpose"`
-		Token        string `json:"token"`
-		RefreshToken string `json:"refreshToken"`
-		ExpiresIn    int    `json:"expiresIn"`
-		Username     string `json:"username"`
-	}{errCode, targetOrigin, provider, purpose, token, refreshToken, expiresIn, username}
+		ErrorCode    string   `json:"errorCode"`
+		TargetOrigin string   `json:"targetOrigin"`
+		Provider     string   `json:"provider"`
+		Purpose      string   `json:"purpose"`
+		Token        string   `json:"token"`
+		RefreshToken string   `json:"refreshToken"`
+		ExpiresIn    int      `json:"expiresIn"`
+		Username     string   `json:"username"`
+		Scopes       []string `json:"scopes,omitempty"`
+	}{errCode, targetOrigin, provider, purpose, token, refreshToken, expiresIn, username, scopes}
 	encodedData, err := json.Marshal(oauthResultData)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
@@ -305,7 +308,8 @@ func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, to
 								token: oauthResult.token,
 								refreshToken: oauthResult.refreshToken,
 								expiresIn: oauthResult.expiresIn,
-								username: oauthResult.username
+								username: oauthResult.username,
+								scopes: oauthResult.scopes || []
 							}, oauthResult.targetOrigin);
 							window.close();
 						}

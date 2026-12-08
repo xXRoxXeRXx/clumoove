@@ -291,6 +291,7 @@ CREATE TABLE IF NOT EXISTS connection_profiles (
     refresh_token_encrypted TEXT NOT NULL DEFAULT '',
     token_expires_at TIMESTAMP WITH TIME ZONE,
     oauth_user TEXT NOT NULL DEFAULT '',
+    oauth_scopes TEXT NOT NULL DEFAULT '',
 	    mega_session_id_encrypted TEXT,
 	    mega_master_key_encrypted TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,

@@ -629,6 +629,7 @@ $$ language 'plpgsql'`)
 				refresh_token_encrypted TEXT NOT NULL DEFAULT '',
 				token_expires_at TIMESTAMP WITH TIME ZONE,
 				oauth_user VARCHAR(255) NOT NULL DEFAULT '',
+				oauth_scopes TEXT NOT NULL DEFAULT '',
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 				updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 				UNIQUE (user_id, name)
@@ -657,6 +658,10 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`ALTER TABLE connection_profiles ADD COLUMN IF NOT EXISTS mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS mega_master_key_encrypted TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (connection_profiles MEGA sessions): %v\n", err)
+			}
+			_, err = db.Exec(`ALTER TABLE connection_profiles ADD COLUMN IF NOT EXISTS oauth_scopes TEXT NOT NULL DEFAULT ''`)
+			if err != nil {
+				log.Printf("Failed schema migration (connection_profiles oauth_scopes): %v\n", err)
 			}
 			// connection_profiles is initialized after migrations. Keep these foreign
 			// keys here so fresh bootstraps and legacy upgrades both see the referenced

@@ -478,7 +478,7 @@ func (r *e2eRows) Next(dest []driver.Value) error {
 
 var e2eProfileColumns = []string{
 	"id", "user_id", "name", "provider", "url", "username", "password_encrypted", "refresh_token_encrypted",
-	"token_expires_at", "oauth_user", "mega_session_id_encrypted", "mega_master_key_encrypted", "created_at", "updated_at",
+	"token_expires_at", "oauth_user", "oauth_scopes", "mega_session_id_encrypted", "mega_master_key_encrypted", "created_at", "updated_at",
 }
 
 var e2eUserColumns = []string{

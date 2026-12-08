@@ -6,6 +6,8 @@ import {
   QuestionMarkCircleIcon as HelpCircle,
 } from '../icons';
 import { isOAuthProvider } from '../../types';
+import type { OAuthPopupOptions } from '../../hooks/useOAuthPopup';
+import { hasOutlookPermissions } from '../../utils/oauth';
 import type { FtpTlsMode } from '../../utils/providerUrls';
 import type { ConnectionDraft } from './connectionWorkflow';
 import { FixedCredentialsFields as SharedFixedCredentialsFields } from './FixedCredentialsFields';
@@ -19,7 +21,7 @@ export interface ProviderFieldsProps {
   onChange: (patch: Partial<ConnectionDraft>) => void;
   idPrefix: string;
   editing?: boolean;
-  onOpenOAuthPopup: () => void;
+  onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
   onToggleHelp?: () => void;
 }
 
@@ -28,7 +30,7 @@ interface InternalFieldsProps {
   onChange: (patch: Partial<ConnectionDraft>) => void;
   idPrefix: string;
   editing: boolean;
-  onOpenOAuthPopup: () => void;
+  onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
   onToggleHelp?: () => void;
 }
 
@@ -99,42 +101,80 @@ function LocalFields() {
   );
 }
 
-function OAuthFields({ draft, editing, onChange, onOpenOAuthPopup }: InternalFieldsProps) {
+function OAuthFields({ draft, editing, onChange, onOpenOAuthPopup, idPrefix }: InternalFieldsProps) {
   const { t } = useTranslation();
-  const { provider, oauthUser, refreshToken, password } = draft;
+  const { provider, oauthUser, refreshToken, password, oauthScopes, includeOutlook } = draft;
   const providerName = t(`connect.providerName.${provider}`, { defaultValue: provider });
   const connectLabel = t(`connect.${provider}Connect`, {
     defaultValue: t('connect.oauthConnection', { provider: providerName }),
   });
   const connected = Boolean(refreshToken || oauthUser || password);
+  const isOneDrive = provider === 'onedrive';
+  const showOutlookReconnect = isOneDrive && connected && !hasOutlookPermissions(oauthScopes);
 
   return (
     <div className="space-y-3">
       <p className={labelCls}>{connectLabel}</p>
       {connected ? (
-        <div className="border border-[var(--color-success-border)] bg-[var(--color-success-bg)] p-4 text-[var(--color-success-text)] flex items-center justify-between">
-          <div className="truncate pr-2">
-            <p className="font-bold text-[9px] uppercase tracking-wider text-[var(--color-success-text)] font-mono">
-              {t('settings.connections.oauthConnectedAs', { user: oauthUser || provider })}
-            </p>
+        <div className="space-y-2.5">
+          <div className="border border-[var(--color-success-border)] bg-[var(--color-success-bg)] p-4 text-[var(--color-success-text)] flex items-center justify-between">
+            <div className="truncate pr-2">
+              <p className="font-bold text-[9px] uppercase tracking-wider text-[var(--color-success-text)] font-mono">
+                {t('settings.connections.oauthConnectedAs', { user: oauthUser || provider })}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChange({ password: '', refreshToken: '', tokenExpiresIn: 0, oauthUser: '', oauthScopes: [] })}
+              className="ui-button-secondary px-3 py-1.5 text-[10px] font-mono font-bold"
+            >
+              {t('connect.disconnect')}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onChange({ password: '', refreshToken: '', tokenExpiresIn: 0, oauthUser: '' })}
-            className="ui-button-secondary px-3 py-1.5 text-[10px] font-mono font-bold"
-          >
-            {t('connect.disconnect')}
-          </button>
+          {showOutlookReconnect && (
+            <button
+              type="button"
+              onClick={() => onOpenOAuthPopup({ includeOutlook: true })}
+              className="ui-button-secondary w-full py-2 px-3 text-[11px] font-mono font-bold flex items-center justify-center gap-2"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {t('connect.reconnectWithOutlook')}
+            </button>
+          )}
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={onOpenOAuthPopup}
-          className="ui-button-primary w-full py-3 px-4 font-mono font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-2"
-        >
-          <RefreshCw className="w-4 h-4" />
-          {t('connect.oauthConnect', { provider: providerName })}
-        </button>
+        <>
+          {isOneDrive && (
+            <label
+              htmlFor={fieldId(idPrefix, 'outlook-opt-in')}
+              className="flex items-start gap-2.5 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-tertiary)] p-3 cursor-pointer"
+            >
+              <input
+                id={fieldId(idPrefix, 'outlook-opt-in')}
+                type="checkbox"
+                checked={includeOutlook}
+                onChange={(e) => onChange({ includeOutlook: e.target.checked })}
+                className="mt-0.5 h-4 w-4 accent-[var(--color-bg-inverse)] cursor-pointer"
+              />
+              <span className="space-y-0.5">
+                <span className="block text-xs font-semibold text-[var(--color-text-primary)] font-sans">
+                  {t('connect.outlookOptIn')}
+                </span>
+                <span className="block text-[10px] text-[var(--color-text-muted)] font-sans leading-relaxed">
+                  {t('connect.outlookOptInHint')}
+                </span>
+              </span>
+            </label>
+          )}
+          <button
+            type="button"
+            onClick={() => onOpenOAuthPopup(isOneDrive && includeOutlook ? { includeOutlook: true } : undefined)}
+            className="ui-button-primary w-full py-3 px-4 font-mono font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-2"
+          >
+            <RefreshCw className="w-4 h-4" />
+            {t('connect.oauthConnect', { provider: providerName })}
+          </button>
+        </>
       )}
       {editing && !refreshToken && (
         <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('settings.connections.reauthorizeHint')}</p>

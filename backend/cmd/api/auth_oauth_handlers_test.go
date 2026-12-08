@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/internal/crypto"
 	"backend/internal/oauth"
 )
 
@@ -237,5 +238,79 @@ func TestOAuthExchangeErrorCodeMapping(t *testing.T) {
 	}
 	if got := oauthExchangeErrorCode(errors.New("token exchange failed with status: 400")); got != ErrOauthExchangeFailed {
 		t.Fatalf("oauthExchangeErrorCode(generic) = %q, want %q", got, ErrOauthExchangeFailed)
+	}
+}
+
+func TestOAuthAuthIncludeOutlookQueryParam(t *testing.T) {
+	origAllowed := allowedOrigins
+	allowedOrigins = map[string]bool{"http://localhost:5173": true}
+	t.Cleanup(func() { allowedOrigins = origAllowed })
+
+	const key = "0123456789abcdef0123456789abcdef"
+	encSecret, err := crypto.EncryptWithDomain("secret", key, crypto.DomainOAuthClientSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := oauth.NewCredentialSource(func() (map[string]oauth.Credentials, error) {
+		return map[string]oauth.Credentials{
+			"onedrive": {ClientID: "ms-client-id", ClientSecretEnc: encSecret},
+		}, nil
+	}, key)
+	server := &APIServer{oauthCredentials: creds}
+
+	t.Run("without include_outlook requests only base scopes", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/oauth/auth?provider=onedrive&purpose=connect&origin=http://localhost:5173", nil)
+		rec := httptest.NewRecorder()
+		server.accounts().handleOAuthAuth(rec, req)
+
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusTemporaryRedirect, rec.Body.String())
+		}
+		loc, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "openid profile offline_access User.Read Files.ReadWrite.All"
+		if got := loc.Query().Get("scope"); got != want {
+			t.Fatalf("scope = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("with include_outlook=1 adds read-only calendar and contact scopes", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/oauth/auth?provider=onedrive&purpose=connect&origin=http://localhost:5173&include_outlook=1", nil)
+		rec := httptest.NewRecorder()
+		server.accounts().handleOAuthAuth(rec, req)
+
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusTemporaryRedirect, rec.Body.String())
+		}
+		loc, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "openid profile offline_access User.Read Files.ReadWrite.All Calendars.Read Contacts.Read"
+		if got := loc.Query().Get("scope"); got != want {
+			t.Fatalf("scope = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRenderOAuthResultHTMLIncludesScopes(t *testing.T) {
+	origAllowed := allowedOrigins
+	allowedOrigins = map[string]bool{"http://localhost:5173": true}
+	t.Cleanup(func() { allowedOrigins = origAllowed })
+
+	server := &APIServer{}
+	rec := httptest.NewRecorder()
+	scopes := []string{"User.Read", "Files.ReadWrite.All", "Calendars.Read", "Contacts.Read"}
+	server.accounts().renderOAuthResultHTML(rec, "onedrive", "tok", "ref", 3600, "ada@contoso.test", "connect", "http://localhost:5173", scopes)
+
+	body := rec.Body.String()
+	wantJSON := `"scopes":["User.Read","Files.ReadWrite.All","Calendars.Read","Contacts.Read"]`
+	if !strings.Contains(body, wantJSON) {
+		t.Fatalf("callback HTML missing %s; got:\n%s", wantJSON, body)
+	}
+	if !strings.Contains(body, "scopes: oauthResult.scopes") {
+		t.Fatalf("callback postMessage missing scopes field")
 	}
 }

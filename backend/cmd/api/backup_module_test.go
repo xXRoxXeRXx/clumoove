@@ -1458,9 +1458,9 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "FROM connection_profiles WHERE id"):
 		row, ok := s.profiles[asString(args[0].Value)]
 		if !ok {
-			return &backupProfileConnectionRows{columns: 14}, nil
+			return &backupProfileConnectionRows{columns: 15}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 15}, nil
 
 	case strings.Contains(query, "INSERT INTO backup_jobs"):
 		now := time.Now().UTC()
