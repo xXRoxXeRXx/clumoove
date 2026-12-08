@@ -74,6 +74,7 @@ export interface MigrationConfig {
   target_provider: Provider;
   source_profile_id?: string;
   target_profile_id?: string;
+  source_oauth_scopes?: string[];
 }
 
 export type UserRole = 'USER' | 'ADMIN';

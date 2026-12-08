@@ -19,30 +19,6 @@ type graphContactFolder struct {
 	DisplayName string `json:"displayName"`
 }
 
-type graphEmailAddress struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
-}
-
-type graphPhysicalAddress struct {
-	Street          string `json:"street"`
-	City            string `json:"city"`
-	State           string `json:"state"`
-	CountryOrRegion string `json:"countryOrRegion"`
-	PostalCode      string `json:"postalCode"`
-}
-
-func (a *graphPhysicalAddress) isEmpty() bool {
-	if a == nil {
-		return true
-	}
-	return strings.TrimSpace(a.Street) == "" &&
-		strings.TrimSpace(a.City) == "" &&
-		strings.TrimSpace(a.State) == "" &&
-		strings.TrimSpace(a.PostalCode) == "" &&
-		strings.TrimSpace(a.CountryOrRegion) == ""
-}
-
 // graphContact mirrors the Microsoft Graph v1.0 contact resource.
 // Mapped fields are converted to RFC 2426 vCard 3.0; Outlook-specific fields
 // with no standard vCard equivalent are explicitly detected, dropped, and
@@ -88,16 +64,6 @@ type graphContact struct {
 	FileAs          string   `json:"fileAs"`
 }
 
-// graphMeBase returns the Microsoft Graph /v1.0/me root derived from the
-// provider's pinned apiBase, scoping all Outlook requests strictly to the
-// signed-in user's own mailbox.
-func (p *OneDriveProvider) graphMeBase() string {
-	if strings.HasSuffix(p.apiBase, "/me/drive") {
-		return strings.TrimSuffix(p.apiBase, "/drive")
-	}
-	return strings.TrimRight(p.apiBase, "/") + "/me"
-}
-
 func (p *OneDriveProvider) listOutlookContacts(ctx context.Context, dirPath string) ([]CloudResource, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -118,9 +84,9 @@ func (p *OneDriveProvider) listOutlookContacts(ctx context.Context, dirPath stri
 
 	var nextURL string
 	if folderID == outlookDefaultContactsFolderID {
-		nextURL = p.graphMeBase() + "/contacts"
+		nextURL = p.graphMeRoot() + "/contacts"
 	} else {
-		nextURL = p.graphMeBase() + "/contactFolders/" + url.PathEscape(folderID) + "/contacts"
+		nextURL = p.graphMeRoot() + "/contactFolders/" + url.PathEscape(folderID) + "/contacts"
 	}
 
 	var result []CloudResource
@@ -165,7 +131,7 @@ func (p *OneDriveProvider) listOutlookContacts(ctx context.Context, dirPath stri
 }
 
 func (p *OneDriveProvider) listOutlookContactFolders(ctx context.Context) ([]CloudResource, error) {
-	nextURL := p.graphMeBase() + "/contactFolders?$select=id,displayName"
+	nextURL := p.graphMeRoot() + "/contactFolders?$select=id,displayName"
 	var customFolders []CloudResource
 	for nextURL != "" {
 		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
@@ -246,7 +212,7 @@ func (p *OneDriveProvider) inspectOutlookContact(ctx context.Context, filePath s
 		}
 		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 			method:    http.MethodGet,
-			url:       p.graphMeBase() + "/contactFolders/" + url.PathEscape(folderID) + "?$select=id,displayName",
+			url:       p.graphMeRoot() + "/contactFolders/" + url.PathEscape(folderID) + "?$select=id,displayName",
 			authorize: true,
 		})
 		if err != nil {
@@ -297,7 +263,7 @@ func (p *OneDriveProvider) downloadOutlookContact(ctx context.Context, filePath 
 	}
 	vcf, dropped := formatGraphContactToVCF(contact)
 	if len(dropped) > 0 {
-		slog.WarnContext(ctx, "outlook_contact_properties_dropped",
+		slog.DebugContext(ctx, "outlook_contact_properties_dropped",
 			slog.String("component", "storage"),
 			slog.String("provider", "onedrive"),
 			slog.String("path", clean),
@@ -310,9 +276,9 @@ func (p *OneDriveProvider) downloadOutlookContact(ctx context.Context, filePath 
 func (p *OneDriveProvider) fetchGraphContact(ctx context.Context, folderID, contactID string) (graphContact, error) {
 	var endpoint string
 	if folderID == outlookDefaultContactsFolderID {
-		endpoint = p.graphMeBase() + "/contacts/" + url.PathEscape(contactID)
+		endpoint = p.graphMeRoot() + "/contacts/" + url.PathEscape(contactID)
 	} else {
-		endpoint = p.graphMeBase() + "/contactFolders/" + url.PathEscape(folderID) + "/contacts/" + url.PathEscape(contactID)
+		endpoint = p.graphMeRoot() + "/contactFolders/" + url.PathEscape(folderID) + "/contacts/" + url.PathEscape(contactID)
 	}
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 		method:    http.MethodGet,

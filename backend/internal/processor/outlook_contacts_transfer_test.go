@@ -110,7 +110,10 @@ func TestOutlookContactsMigrationTransfersVCardOverwritesOnConflictAndLogsDroppe
 
 	// Verify job log recorded the dropped unmappable property.
 	logOutput := logBuf.String()
-	if !strings.Contains(logOutput, "outlook_contact_properties_dropped") || !strings.Contains(logOutput, "manager") {
+	if !strings.Contains(logOutput, "[OUTLOOK_MAPPING]") || !strings.Contains(logOutput, "manager") {
 		t.Errorf("expected dropped property job-log entry for manager, got:\n%s", logOutput)
+	}
+	if strings.Contains(logOutput, "outlook_contact_properties_dropped") {
+		t.Errorf("storage debug log with contact path should not be emitted above DEBUG, got:\n%s", logOutput)
 	}
 }

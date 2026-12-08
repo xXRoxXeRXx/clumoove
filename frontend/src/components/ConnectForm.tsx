@@ -87,7 +87,13 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     const p = profiles.find((x) => x.id === id);
     if (!p) return;
     if (role === 'source') {
-      patchSource({ provider: p.provider as ProviderId, profileId: id });
+      const scopes = p.oauth_scopes ?? [];
+      patchSource({
+        provider: p.provider as ProviderId,
+        profileId: id,
+        oauthScopes: scopes,
+        includeOutlook: hasOutlookPermissions(scopes),
+      });
       setSourceSaveProfile(false);
       setSourceProfileName('');
     } else {
@@ -147,6 +153,12 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
           if (result.ok === false) {
             setError(translateApiError(result.errorCode));
             return;
+          }
+          if (sourceDraft.profileId === profile.id && msg.scopes !== undefined) {
+            patchSource({
+              oauthScopes: msg.scopes,
+              includeOutlook: hasOutlookPermissions(msg.scopes),
+            });
           }
           void reloadProfiles();
         });
@@ -256,7 +268,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                   profiles={profiles}
                   selectedId={sourceDraft.profileId}
                   onSelect={(id) => applyProfile('source', id)}
-                  onClear={() => { patchSource({ profileId: '' }); setSourceSaveProfile(false); setSourceProfileName(''); }}
+                  onClear={() => { patchSource({ profileId: '', oauthScopes: [], includeOutlook: false }); setSourceSaveProfile(false); setSourceProfileName(''); }}
                 />
 
                 <ProviderSelector

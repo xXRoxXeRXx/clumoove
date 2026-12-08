@@ -25,7 +25,7 @@ Self-hosted via Docker Compose (Go backend, React frontend, PostgreSQL, Redis, n
 ## Capabilities and Constraints
 
 - Migration Engine, Sync Engine (one-way and two-way), Backup Engine (deduplicated snapshots, two-phase restore), scheduler (one-shot, cron, interval), Connection Profiles, Cloud File Manager, central instance mailer, audit log.
-- 19 whitelisted storage providers; resource types beyond files (calendars, contacts) only for Nextcloud and Google Drive; Mega and Immich are files-only (Immich one-time).
+- 19 whitelisted storage providers; resource types beyond files (calendars, contacts) for Nextcloud, Google Drive, and Microsoft OneDrive (source-only Outlook calendars and contacts); Mega, SharePoint, and Immich are files-only (Immich one-time).
 - Frontend: React 19, Tailwind 4, `@heroicons/react` for UI icons, `react-icons` only for provider brand logos, semantic `ui-*` tokens in `frontend/src/index.css`.
 - All API errors are machine-readable codes translated client-side; `de` and `en` locale keys must stay in strict parity; locale-aware formatting only via `src/utils/format.ts`.
 - Credentials are never exposed in URLs or to the client; remote paths are not exposed in file-manager URLs.

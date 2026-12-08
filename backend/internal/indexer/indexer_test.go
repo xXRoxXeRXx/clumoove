@@ -1144,3 +1144,64 @@ func TestIndexFolderRecordsOutlookContactDroppedProperties(t *testing.T) {
 	}
 }
 
+func TestIndexFolderRecordsOutlookCalendarDroppedProperties(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/me":
+			_, _ = io.WriteString(w, `{"id":"u1","mail":"ada@contoso.test"}`)
+		case "/v1.0/me/calendars/cal-1":
+			_, _ = io.WriteString(w, `{"id":"cal-1","name":"Calendar","isDefaultCalendar":true,"owner":{"name":"Ada","address":"ada@contoso.test"}}`)
+		case "/v1.0/me/calendars/cal-1/events":
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{
+						"id": "evt-1",
+						"subject": "Teams Sync",
+						"start": {"dateTime": "2026-06-01T14:00:00.0000000", "timeZone": "UTC"},
+						"end": {"dateTime": "2026-06-01T15:00:00.0000000", "timeZone": "UTC"},
+						"isOnlineMeeting": true,
+						"hasAttachments": true,
+						"lastModifiedDateTime": "2026-05-03T09:00:00Z"
+					},
+					{
+						"id": "evt-2",
+						"subject": "Simple Meeting",
+						"start": {"dateTime": "2026-06-02T14:00:00.0000000", "timeZone": "UTC"},
+						"end": {"dateTime": "2026-06-02T15:00:00.0000000", "timeZone": "UTC"},
+						"lastModifiedDateTime": "2026-05-03T09:00:00Z"
+					}
+				]
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	odClient, err := storage.NewOneDriveTestProvider("graph-token", srv.URL+"/v1.0/me/drive", srv.Client())
+	if err != nil {
+		t.Fatalf("NewOneDriveTestProvider: %v", err)
+	}
+	defer odClient.Close()
+
+	database, state := newBatchTestDB(t, false)
+	files, dirs, totalBytes := 0, 0, int64(0)
+	var indexErrors []db.IndexingErrorInput
+	if err := indexFolder(context.Background(), db.NewMigrationStore(database), odClient, "calendars", "/cal-1", "mig-od-cals", "onedrive", "nextcloud", &files, &dirs, &totalBytes, map[string]bool{}, &indexErrors); err != nil {
+		t.Fatalf("indexFolder() error = %v", err)
+	}
+
+	if len(state.tasks) != 2 {
+		t.Fatalf("got %d tasks, want 2: %+v", len(state.tasks), state.tasks)
+	}
+	if len(indexErrors) != 1 {
+		t.Fatalf("indexErrors = %+v, want 1 dropped-property job-log entry", indexErrors)
+	}
+	if indexErrors[0].Path != "/cal-1/evt-1.ics" || indexErrors[0].ResourceType != "calendars" {
+		t.Errorf("indexErrors[0] = %+v, want /cal-1/evt-1.ics calendars", indexErrors[0])
+	}
+	if !strings.Contains(indexErrors[0].ErrorMessage, "onlineMeeting") || !strings.Contains(indexErrors[0].ErrorMessage, "attachments") {
+		t.Errorf("indexErrors[0].ErrorMessage = %q, want onlineMeeting and attachments", indexErrors[0].ErrorMessage)
+	}
+}
+

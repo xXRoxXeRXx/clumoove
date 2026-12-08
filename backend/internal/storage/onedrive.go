@@ -306,6 +306,37 @@ func (p *OneDriveProvider) graphAPIRoot() string {
 	return strings.TrimSuffix(p.apiBase, "/me/drive")
 }
 
+// graphMeRoot returns the Microsoft Graph /v1.0/me root derived from the
+// provider's pinned apiBase, scoping all Outlook requests strictly to the
+// signed-in user's own mailbox.
+func (p *OneDriveProvider) graphMeRoot() string {
+	return strings.TrimRight(p.graphAPIRoot(), "/") + "/me"
+}
+
+type graphEmailAddress struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+type graphPhysicalAddress struct {
+	Street          string `json:"street"`
+	City            string `json:"city"`
+	State           string `json:"state"`
+	CountryOrRegion string `json:"countryOrRegion"`
+	PostalCode      string `json:"postalCode"`
+}
+
+func (a *graphPhysicalAddress) isEmpty() bool {
+	if a == nil {
+		return true
+	}
+	return strings.TrimSpace(a.Street) == "" &&
+		strings.TrimSpace(a.City) == "" &&
+		strings.TrimSpace(a.State) == "" &&
+		strings.TrimSpace(a.PostalCode) == "" &&
+		strings.TrimSpace(a.CountryOrRegion) == ""
+}
+
 func (p *OneDriveProvider) doGraphRequest(ctx context.Context, opts graphRequestOptions) (*http.Response, error) {
 	return doGraphRequest(ctx, p.httpClient, p.accessToken, p.retryConfig, opts)
 }

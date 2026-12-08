@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -211,6 +212,34 @@ func (p *SharePointProvider) SupportsAtomicRename() bool {
 		return defaultProviderCatalogue.supportsAtomicRename("sharepoint")
 	}
 	return p.catalogueTraits.supportsAtomicRename("sharepoint")
+}
+
+func sharePointFilesOnly(resourceType string) error {
+	if resourceType != "" && resourceType != "files" {
+		return ErrUnsupportedResourceType
+	}
+	return nil
+}
+
+func (p *SharePointProvider) GetDirectoryListing(ctx context.Context, resourceType, dirPath string) ([]CloudResource, error) {
+	if err := sharePointFilesOnly(resourceType); err != nil {
+		return nil, err
+	}
+	return p.OneDriveProvider.GetDirectoryListing(ctx, resourceType, dirPath)
+}
+
+func (p *SharePointProvider) InspectResource(ctx context.Context, resourceType, filePath string) (CloudResource, error) {
+	if err := sharePointFilesOnly(resourceType); err != nil {
+		return CloudResource{}, err
+	}
+	return p.OneDriveProvider.InspectResource(ctx, resourceType, filePath)
+}
+
+func (p *SharePointProvider) StreamDownload(ctx context.Context, resourceType, filePath string) (io.ReadCloser, error) {
+	if err := sharePointFilesOnly(resourceType); err != nil {
+		return nil, err
+	}
+	return p.OneDriveProvider.StreamDownload(ctx, resourceType, filePath)
 }
 
 // SharePointDiscoveryClient queries Microsoft Graph for SharePoint sites and
