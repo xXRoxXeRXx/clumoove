@@ -73,7 +73,8 @@ type providerRegistration struct {
 	RequiresEgressValidation  bool
 	RejectsURLUserinfo        bool
 	IsVirtual                 bool
-	SupportedResourceTypes    map[string]bool
+	SupportedResourceTypes       map[string]bool
+	SupportedSourceResourceTypes map[string]bool
 	SupportsAtomicRename      bool
 	VerificationMode          VerificationMode
 	NativeHash                *NativeHash
@@ -149,6 +150,16 @@ func (c *providerCatalogue) isValidProvider(providerType string) bool {
 }
 
 func (c *providerCatalogue) providerSupportsResourceType(providerType, resourceType string) bool {
+	entry, ok := c.entries[providerType]
+	return ok && entry.SupportedResourceTypes[resourceType]
+}
+
+func (c *providerCatalogue) providerSupportsSourceResourceType(providerType, resourceType string) bool {
+	entry, ok := c.entries[providerType]
+	return ok && (entry.SupportedResourceTypes[resourceType] || entry.SupportedSourceResourceTypes[resourceType])
+}
+
+func (c *providerCatalogue) providerSupportsTargetResourceType(providerType, resourceType string) bool {
 	entry, ok := c.entries[providerType]
 	return ok && entry.SupportedResourceTypes[resourceType]
 }
@@ -443,10 +454,11 @@ var providerCatalogueEntries = []providerRegistration{
 		},
 	},
 	{
-		Type:                   "onedrive",
-		NativeHash:             &nativeHashQuickXor,
-		SupportedResourceTypes: map[string]bool{"files": true},
-		SupportsAtomicRename:   true,
+		Type:                         "onedrive",
+		NativeHash:                   &nativeHashQuickXor,
+		SupportedResourceTypes:       map[string]bool{"files": true},
+		SupportedSourceResourceTypes: map[string]bool{"calendars": true},
+		SupportsAtomicRename:         true,
 		VerificationMode:       VerificationCryptographicHash,
 		ManagerCapabilities:    ManagerCapabilities{Browse: true, NativePagination: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
 		ManagerPathMutation:    true,
@@ -652,9 +664,22 @@ func ManagerCapabilitiesFor(providerType string) ManagerCapabilities {
 	return defaultProviderCatalogue.managerCapabilitiesFor(providerType)
 }
 
-// ProviderSupportsResourceType reports whether providerType supports the given resourceType.
+// ProviderSupportsResourceType reports whether providerType supports the given resourceType
+// as both source and target.
 func ProviderSupportsResourceType(providerType, resourceType string) bool {
 	return defaultProviderCatalogue.providerSupportsResourceType(providerType, resourceType)
+}
+
+// ProviderSupportsSourceResourceType reports whether providerType supports reading
+// the given resourceType as a migration source.
+func ProviderSupportsSourceResourceType(providerType, resourceType string) bool {
+	return defaultProviderCatalogue.providerSupportsSourceResourceType(providerType, resourceType)
+}
+
+// ProviderSupportsTargetResourceType reports whether providerType supports writing
+// the given resourceType as a migration target.
+func ProviderSupportsTargetResourceType(providerType, resourceType string) bool {
+	return defaultProviderCatalogue.providerSupportsTargetResourceType(providerType, resourceType)
 }
 
 // IsVirtualProvider reports whether providerType uses virtual item references rather than filesystem paths.

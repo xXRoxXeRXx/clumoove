@@ -390,4 +390,58 @@ describe("FileBrowser hierarchical file selection", () => {
     expect(row("private.txt").getAttribute("aria-selected")).toBe("false");
     expect(row("public.txt").getAttribute("aria-selected")).toBe("false");
   });
+
+  it("shows calendars tab for onedrive source to calendar-capable target only in one-time migration", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(jsonResponse({
+      success: true,
+      items: [{ path: "/cal-primary", name: "Calendar", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z" }],
+    }));
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={initialFiles}
+          credentials={{ ...credentials, source_provider: "onedrive", target_provider: "nextcloud" }}
+          onBack={vi.fn()}
+          onStartSuccess={vi.fn()}
+        />,
+      );
+      await flush();
+    });
+
+    expect(container.querySelector("#calendars-tab")).not.toBeNull();
+
+    const syncButton = Array.from(container.querySelectorAll("button"))
+      .find((item) => item.textContent?.trim() === "Continuous Sync") as HTMLButtonElement;
+    await act(async () => {
+      syncButton.click();
+      await flush();
+    });
+
+    expect(container.querySelector("#calendars-tab")).toBeNull();
+  });
+
+  it("hides calendars tab when onedrive is the target provider", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(jsonResponse({ success: true, items: [] }));
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={initialFiles}
+          credentials={{ ...credentials, source_provider: "nextcloud", target_provider: "onedrive" }}
+          onBack={vi.fn()}
+          onStartSuccess={vi.fn()}
+        />,
+      );
+      await flush();
+    });
+
+    expect(container.querySelector("#calendars-tab")).toBeNull();
+  });
 });

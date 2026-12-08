@@ -294,6 +294,10 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 	}
 
 	logNonFatalMetadataError(task.ID, mig.TargetProvider, transfer.MetadataErr)
+	if len(transfer.ConversionWarnings) > 0 {
+		processorLogf("[Worker %s] [CONVERSION_DROPPED] migration %s task %s (%s %s): dropped unmappable properties: %s\n",
+			p.workerID, mig.ID, task.ID, task.ResourceType, task.FilePath, strings.Join(transfer.ConversionWarnings, "; "))
+	}
 
 	// File-manager moves reuse the transfer pipeline but must never remove the
 	// source until the destination stream has completed successfully. Directory

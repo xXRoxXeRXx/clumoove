@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Outlook Calendar Migration (Source Only)**:
+  - Added source-only, one-time migration support for Outlook calendars on `onedrive` connections with the opt-in `Calendars.Read` permission, enabling migration to calendar-capable targets (such as Nextcloud and Google Calendar).
+  - Restricted discovery to the signed-in user's own mailbox calendars (`/v1.0/me/calendars` filtered by `/v1.0/me` ownership), excluding shared, delegated, group, and resource calendars, with all Graph requests routed through the central retry path.
+  - Implemented deterministic Microsoft Graph event → RFC 5545 iCalendar (`.ics`) conversion at the provider boundary covering recurrence (`RRULE`), reminders (`VALARM`), location, description, attendees/organizer, all-day events, Windows→IANA timezones, status, sensitivity, priority, and categories; unmappable properties (`onlineMeeting`, `attachments`, `responseRequested=false`, Outlook-specific `showAs`, HTML body stripping) are dropped and recorded in the job log.
+  - Added directional source-vs-target resource-type capabilities (`ProviderSupportsSourceResourceType` / `ProviderSupportsTargetResourceType`) so `onedrive` is accepted only as a calendar source for one-time migrations (never as a target, sync, backup, or restore), while preserving overwrite-on-conflict semantics.
 - **OneDrive for Business (Work & School Accounts)**:
   - Switched Microsoft OAuth2 sign-in and token endpoints to the `/common` authority (`login.microsoftonline.com/common/oauth2/v2.0/...`) so both personal Microsoft accounts and Microsoft 365 work/school accounts connect through the existing administrator-managed `onedrive` client ID without new environment variables.
   - Added runtime account-type detection (`personal` vs `business`) from Microsoft Graph `driveType`; existing personal OneDrive connections continue working without reconnecting, while hosts remain pinned to `login.microsoftonline.com` and `graph.microsoft.com` (sovereign clouds remain unsupported).

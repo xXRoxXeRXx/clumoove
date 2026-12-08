@@ -120,6 +120,13 @@ type RangeDownloader interface {
 	StreamDownloadRange(ctx context.Context, resourceType, filePath string, offset, length int64) (io.ReadCloser, error)
 }
 
+// ConversionWarningProvider is an optional interface implemented by download
+// streams that convert provider-native records (such as Outlook calendar events
+// or contacts) into standard interchange formats and drop unmappable properties.
+type ConversionWarningProvider interface {
+	ConversionWarnings() []string
+}
+
 // IsPersonalVault reports whether a resource is OneDrive's special Personal
 // Vault. Its contents require an interactive unlock and cannot be transferred
 // by the background Microsoft Graph OAuth flow.
