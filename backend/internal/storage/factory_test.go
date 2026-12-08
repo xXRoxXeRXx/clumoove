@@ -63,6 +63,28 @@ func TestProviderSupportsResourceType(t *testing.T) {
 	}
 }
 
+func TestProviderSupportsSourceAndTargetResourceType(t *testing.T) {
+	if !ProviderSupportsSourceResourceType("onedrive", "calendars") {
+		t.Errorf("expected onedrive to support calendars as source")
+	}
+	if ProviderSupportsTargetResourceType("onedrive", "calendars") {
+		t.Errorf("expected onedrive NOT to support calendars as target")
+	}
+	if !ProviderSupportsSourceResourceType("onedrive", "files") || !ProviderSupportsTargetResourceType("onedrive", "files") {
+		t.Errorf("expected onedrive to support files as both source and target")
+	}
+	for _, p := range []string{"nextcloud", "google"} {
+		if !ProviderSupportsSourceResourceType(p, "calendars") || !ProviderSupportsTargetResourceType(p, "calendars") {
+			t.Errorf("expected %s to support calendars as both source and target", p)
+		}
+	}
+	for _, p := range []string{"local", "webdav", "s3", "sftp", "ftp", "smb", "dropbox", "hidrive", "immich", "magentacloud", "koofr", "box"} {
+		if ProviderSupportsSourceResourceType(p, "calendars") || ProviderSupportsTargetResourceType(p, "calendars") {
+			t.Errorf("expected %s NOT to support calendars as source or target", p)
+		}
+	}
+}
+
 func TestNewProviderRejectsUnsupported(t *testing.T) {
 	_, err := NewProvider(context.Background(), "unsupported-type", "https://example.com", "u", "p")
 	if err == nil {

@@ -758,13 +758,13 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(req.Calendars) > 0 {
-		if !storage.ProviderSupportsResourceType(src.Provider, "calendars") || !storage.ProviderSupportsResourceType(tgt.Provider, "calendars") {
+		if !storage.ProviderSupportsSourceResourceType(src.Provider, "calendars") || !storage.ProviderSupportsTargetResourceType(tgt.Provider, "calendars") {
 			writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
 			return
 		}
 	}
 	if len(req.Contacts) > 0 {
-		if !storage.ProviderSupportsResourceType(src.Provider, "contacts") || !storage.ProviderSupportsResourceType(tgt.Provider, "contacts") {
+		if !storage.ProviderSupportsSourceResourceType(src.Provider, "contacts") || !storage.ProviderSupportsTargetResourceType(tgt.Provider, "contacts") {
 			writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
 			return
 		}
