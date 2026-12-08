@@ -2,6 +2,10 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,5 +140,102 @@ func TestOAuthRotationInvalidGrantBailoutDecision(t *testing.T) {
 	freshRefreshEncSame := "stale-worker-token-v1"
 	if isOAuthRotationAlreadyResolved(currentRefreshEnc, freshRefreshEncSame) {
 		t.Fatal("expected rotation NOT to be recognized as resolved when token in DB is unchanged")
+	}
+}
+
+func TestOAuthCallbackMapsMicrosoftErrorsWithoutLeakingRawText(t *testing.T) {
+	origAllowed := allowedOrigins
+	allowedOrigins = map[string]bool{"http://localhost:5173": true}
+	t.Cleanup(func() { allowedOrigins = origAllowed })
+
+	server := &APIServer{}
+	state := "csrf-token-123:onedrive:connect:http://localhost:5173"
+
+	cases := []struct {
+		name           string
+		query          url.Values
+		cookieValue    string
+		wantCode       APIErrorCode
+		forbiddenTexts []string
+	}{
+		{
+			name: "registration mismatch maps to dedicated typed error",
+			query: url.Values{
+				"error":             {"unauthorized_client"},
+				"error_description": {"AADSTS50194: Application is not configured as a multi-tenant application for secret-tenant"},
+				"state":             {state},
+			},
+			cookieValue:    "csrf-token-123",
+			wantCode:       ErrOauthAccountTypeNotAllowed,
+			forbiddenTexts: []string{"AADSTS50194", "secret-tenant", "multi-tenant"},
+		},
+		{
+			name: "admin consent required maps to dedicated typed error",
+			query: url.Values{
+				"error":             {"access_denied"},
+				"error_description": {"AADSTS90094: An administrator of Contoso Corp has set a policy"},
+				"state":             {state},
+			},
+			cookieValue:    "csrf-token-123",
+			wantCode:       ErrOauthAdminConsentRequired,
+			forbiddenTexts: []string{"AADSTS90094", "Contoso Corp"},
+		},
+		{
+			name: "generic user cancel maps to cancelled without leaking description",
+			query: url.Values{
+				"error":             {"access_denied"},
+				"error_description": {"User clicked cancel on provider dialog"},
+				"state":             {state},
+			},
+			cookieValue:    "csrf-token-123",
+			wantCode:       ErrOauthCancelled,
+			forbiddenTexts: []string{"User clicked cancel"},
+		},
+		{
+			name: "invalid csrf cookie rejects error callback as generation failed",
+			query: url.Values{
+				"error":             {"access_denied"},
+				"error_description": {"AADSTS90094: Admin consent required"},
+				"state":             {state},
+			},
+			cookieValue:    "wrong-cookie",
+			wantCode:       ErrOauthGenerationFailed,
+			forbiddenTexts: []string{"AADSTS90094"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/oauth/callback?"+tc.query.Encode(), nil)
+			if tc.cookieValue != "" {
+				req.AddCookie(&http.Cookie{Name: "oauth_state", Value: tc.cookieValue})
+			}
+			rec := httptest.NewRecorder()
+
+			server.accounts().handleOAuthCallback(rec, req)
+
+			body := rec.Body.String()
+			wantJSON := `"errorCode":"` + string(tc.wantCode) + `"`
+			if !strings.Contains(body, wantJSON) {
+				t.Fatalf("callback body missing %s; got: %s", wantJSON, body)
+			}
+			for _, forbidden := range tc.forbiddenTexts {
+				if strings.Contains(body, forbidden) {
+					t.Fatalf("callback body leaked raw provider text %q", forbidden)
+				}
+			}
+		})
+	}
+}
+
+func TestOAuthExchangeErrorCodeMapping(t *testing.T) {
+	if got := oauthExchangeErrorCode(oauth.ErrAccountTypeNotAllowed); got != ErrOauthAccountTypeNotAllowed {
+		t.Fatalf("oauthExchangeErrorCode(ErrAccountTypeNotAllowed) = %q, want %q", got, ErrOauthAccountTypeNotAllowed)
+	}
+	if got := oauthExchangeErrorCode(oauth.ErrAdminConsentRequired); got != ErrOauthAdminConsentRequired {
+		t.Fatalf("oauthExchangeErrorCode(ErrAdminConsentRequired) = %q, want %q", got, ErrOauthAdminConsentRequired)
+	}
+	if got := oauthExchangeErrorCode(errors.New("token exchange failed with status: 400")); got != ErrOauthExchangeFailed {
+		t.Fatalf("oauthExchangeErrorCode(generic) = %q, want %q", got, ErrOauthExchangeFailed)
 	}
 }

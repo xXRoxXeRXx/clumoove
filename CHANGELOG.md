@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **OneDrive for Business (Work & School Accounts)**:
+  - Switched Microsoft OAuth2 sign-in and token endpoints to the `/common` authority (`login.microsoftonline.com/common/oauth2/v2.0/...`) so both personal Microsoft accounts and Microsoft 365 work/school accounts connect through the existing administrator-managed `onedrive` client ID without new environment variables.
+  - Added runtime account-type detection (`personal` vs `business`) from Microsoft Graph `driveType`; existing personal OneDrive connections continue working without reconnecting, while hosts remain pinned to `login.microsoftonline.com` and `graph.microsoft.com` (sovereign clouds remain unsupported).
+  - Added typed machine-readable OAuth error codes (`OAUTH_ACCOUNT_TYPE_NOT_ALLOWED`, `OAUTH_ADMIN_CONSENT_REQUIRED`) with German and English translations so registration mismatches and tenant admin-consent blocks never leak raw Azure error text.
+  - **Operator upgrade note**: To allow work/school accounts, update your existing Microsoft Entra app registration once to **Accounts in any organizational directory and personal Microsoft accounts** (applies to Docker Compose, Umbrel, TrueNAS, and CasaOS deployments; credentials remain managed in **Administration → System**). Tenants that restrict user consent require administrator approval for `Files.ReadWrite.All`.
 - **Box Storage Provider (`box`)**:
   - Added Box as the 18th storage provider across migrations, sync jobs, backup/restore, and the Cloud File Manager using the Box Content API v2.
   - Integrated Box OAuth2 (`account.box.com` / `api.box.com`) with administrator-managed client credentials, single-use rotating refresh-token locking, and UI connection/re-authorization support.

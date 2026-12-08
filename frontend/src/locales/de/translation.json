@@ -811,6 +811,8 @@
     "OAUTH_ORIGIN_UNTRUSTED": "Diese Website-Adresse ist nicht freigegeben.",
     "OAUTH_GENERATION_FAILED": "Verbindung konnte nicht vorbereitet werden.",
     "OAUTH_EXCHANGE_FAILED": "Die Autorisierung konnte nicht abgeschlossen werden.",
+    "OAUTH_ACCOUNT_TYPE_NOT_ALLOWED": "Dieser Microsoft-Kontotyp ist in der App-Registrierung nicht freigegeben. Bitte deinen Clumoove-Administrator, sowohl Geschäfts-/Schulkonten als auch persönliche Microsoft-Konten zuzulassen.",
+    "OAUTH_ADMIN_CONSENT_REQUIRED": "Deine Organisation erfordert die Zustimmung eines Administrators für diese App, bevor eine Verbindung hergestellt werden kann.",
     "OAUTH_POPUP_BLOCKED": "Dein Browser hat das Autorisierungsfenster blockiert. Erlaube Pop-ups für diese Website und versuche es erneut.",
     "OAUTH_CANCELLED": "Die Autorisierung wurde abgebrochen.",
     "SYNC_DIRECTION_INVALID": "Die gewählte Synchronisierungsrichtung ist ungültig.",

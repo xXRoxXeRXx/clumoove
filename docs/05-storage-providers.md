@@ -76,7 +76,7 @@ time, description, tags, etc.) after a successful upload.
 | `webdav` | `webdav.go` (+ `propfind.go`) | generic WebDAV | user/pass | files |
 | `dropbox` | `dropbox.go` | Dropbox API v2 | OAuth2 (access token in `password` field) | files |
 | `google` | `google.go` | Drive API v3 / Calendar / People | OAuth2 | files, calendars, contacts |
-| `onedrive` | `onedrive.go` | Microsoft Graph personal OneDrive | OAuth2 (access token in `password` field) | files only |
+| `onedrive` | `onedrive.go` | Microsoft Graph (personal OneDrive & OneDrive for Business) | OAuth2 (access token in `password` field) | files only |
 | `hidrive` | `hidrive.go` | Strato HiDrive REST API v2.1 | OAuth2 | files only |
 | `s3` | `s3.go` | S3 (Wasabi, MinIO, B2, …) | access key / secret key | files |
 | `smb` | `smb.go` | SMB2/SMB3 (`go-smb2`) | user/pass | files |
@@ -123,6 +123,8 @@ Box (`box`) is a files-only OAuth2 provider (`account.box.com` / `api.box.com` /
 - **Downloads & Thumbnails:** Download `302` redirects to `dl.boxcloud.com` are SSRF-validated and strip the `Authorization` header. The Cloud File Manager uses native folder/file IDs (root `"0"`) with marker pagination, native server-side copy, and `.png`/`.jpg` thumbnails (mapping `202 Accepted` / `Retry-After` to HTTP `429`).
 
 Immich provider constraints: Immich is strictly a files-only, one-time migration target or source. It cannot be used as a sync source or target, nor as a backup source/target or restore destination.
+
+OneDrive (`onedrive`) supports both personal Microsoft accounts and Microsoft 365 work/school accounts (OneDrive for Business) through the `/common` OAuth2 authority using the same administrator-managed Microsoft client ID and secret. The account type (`personal` vs `business`) is detected at runtime from Microsoft Graph (`driveType`), and existing personal connections continue to work without reconnecting. Shared-folder shortcuts are resolved to their owning remote drive, Personal Vault items are excluded, and traffic remains pinned to `login.microsoftonline.com` and `graph.microsoft.com` (sovereign clouds are unsupported). Operators must configure their Microsoft Entra app registration for multitenant + personal accounts; tenants that block user consent require administrator approval (no narrower-scope fallback).
 
 ---
 

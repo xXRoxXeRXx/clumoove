@@ -38,3 +38,9 @@ This directory contains the ready-to-use package manifests for publishing **Clum
 
 5. **Open Pull Request**:
    Create a Pull Request against `getumbrel/umbrel-apps:master`. Update the `submission` field in `umbrel-app.yml` with your PR URL.
+
+---
+
+## OAuth Provider Notes (OneDrive Personal & Business)
+
+OAuth client credentials are configured in the Clumoove UI under **Administration → System** (no extra container environment variables are required). To allow Microsoft 365 work/school accounts alongside personal OneDrive accounts, configure your Microsoft Entra app registration once for **Accounts in any organizational directory and personal Microsoft accounts** (multitenant + personal). Organizations that restrict user consent require a tenant administrator to approve the app (`Files.ReadWrite.All`); sovereign clouds are unsupported.

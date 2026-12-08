@@ -86,3 +86,9 @@ python3 .github/scripts/ci.py --train community --app clumoove
 2. Open a Pull Request against `truenas/apps:master`.
 3. In the PR description, attach `icon.png` and screenshots so TrueNAS maintainers can publish them to `media.sys.truenas.net`.
 4. Once merged, Clumoove will automatically appear in TrueNAS SCALE's **Discover Apps** list.
+
+---
+
+## OAuth Provider Notes (OneDrive Personal & Business)
+
+OAuth client credentials are managed inside the Clumoove UI under **Administration → System** (no extra TrueNAS environment variables are needed). To support both personal OneDrive and Microsoft 365 work/school accounts, set your Microsoft Entra app registration once to **Accounts in any organizational directory and personal Microsoft accounts** (multitenant + personal). Tenants that block user consent require administrator approval for `Files.ReadWrite.All`; sovereign clouds are unsupported.

@@ -378,3 +378,179 @@ func TestDropboxAuthURLOfflineAccess(t *testing.T) {
 		t.Errorf("Google access_type = %q, want %q", got, "offline")
 	}
 }
+
+func TestOneDriveOAuthProductionConfig(t *testing.T) {
+	t.Parallel()
+	creds := newTestCredentialSource(t, nil, nil, "onedrive")
+
+	authURL, err := creds.GetAuthURL("onedrive", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	if err != nil {
+		t.Fatalf("GetAuthURL(onedrive): %v", err)
+	}
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "https" || u.Host != "login.microsoftonline.com" || u.Path != "/common/oauth2/v2.0/authorize" {
+		t.Fatalf("OneDrive AuthURL = %s, want https://login.microsoftonline.com/common/oauth2/v2.0/authorize", authURL)
+	}
+	q := u.Query()
+	if got := q.Get("client_id"); got != "client-id" {
+		t.Errorf("OneDrive client_id = %q, want %q", got, "client-id")
+	}
+	if got := q.Get("scope"); got != "openid profile offline_access User.Read Files.ReadWrite.All" {
+		t.Errorf("OneDrive scope = %q, want %q", got, "openid profile offline_access User.Read Files.ReadWrite.All")
+	}
+
+	cfg, ok := providerConfigs["onedrive"]
+	if !ok {
+		t.Fatal("onedrive missing from providerConfigs")
+	}
+	if cfg.TokenURL != "https://login.microsoftonline.com/common/oauth2/v2.0/token" {
+		t.Errorf("OneDrive TokenURL = %q, want common v2.0 token endpoint", cfg.TokenURL)
+	}
+	userInfoURL, err := url.Parse(cfg.UserInfoURL)
+	if err != nil || userInfoURL.Scheme != "https" || userInfoURL.Host != "graph.microsoft.com" {
+		t.Errorf("OneDrive UserInfoURL = %q, want https://graph.microsoft.com/...", cfg.UserInfoURL)
+	}
+}
+
+func TestClassifyMicrosoftOAuthErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name        string
+		provider    string
+		errCode     string
+		subError    string
+		description string
+		errorCodes  []int
+		want        error
+	}{
+		{
+			name:        "personal-only registration AADSTS50194",
+			provider:    "onedrive",
+			errCode:     "unauthorized_client",
+			description: "AADSTS50194: Application is not configured as a multi-tenant application.",
+			want:        ErrAccountTypeNotAllowed,
+		},
+		{
+			name:        "personal-only registration AADSTS9002331",
+			provider:    "onedrive",
+			errCode:     "invalid_request",
+			description: "AADSTS9002331: Application is configured for use by Microsoft Account users only.",
+			want:        ErrAccountTypeNotAllowed,
+		},
+		{
+			name:       "account type mismatch by numeric error code",
+			provider:   "onedrive",
+			errCode:    "invalid_grant",
+			errorCodes: []int{50020},
+			want:       ErrAccountTypeNotAllowed,
+		},
+		{
+			name:        "account type mismatch unauthorized_client",
+			provider:    "onedrive",
+			errCode:     "unauthorized_client",
+			description: "The client does not exist or is not enabled for consumers.",
+			want:        ErrAccountTypeNotAllowed,
+		},
+		{
+			name:        "admin consent required AADSTS90094",
+			provider:    "onedrive",
+			errCode:     "access_denied",
+			description: "AADSTS90094: An administrator of Contoso has set a policy that prevents you from granting Clumoove the permissions it is requesting.",
+			want:        ErrAdminConsentRequired,
+		},
+		{
+			name:        "admin consent required AADSTS65001",
+			provider:    "onedrive",
+			errCode:     "invalid_grant",
+			description: "AADSTS65001: The user or administrator has not consented to use the application.",
+			want:        ErrAdminConsentRequired,
+		},
+		{
+			name:       "admin consent required via suberror",
+			provider:   "onedrive",
+			errCode:    "interaction_required",
+			subError:   "consent_required",
+			errorCodes: []int{65001},
+			want:       ErrAdminConsentRequired,
+		},
+		{
+			name:     "admin consent required via error code",
+			provider: "onedrive",
+			errCode:  "consent_required",
+			want:     ErrAdminConsentRequired,
+		},
+		{
+			name:        "generic user cancellation is not misclassified",
+			provider:    "onedrive",
+			errCode:     "access_denied",
+			description: "User cancelled the sign-in.",
+			want:        nil,
+		},
+		{
+			name:        "non-microsoft provider is not classified as microsoft error",
+			provider:    "google",
+			errCode:     "unauthorized_client",
+			description: "AADSTS50194",
+			want:        nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ClassifyProviderError(tc.provider, tc.errCode, tc.subError, tc.description, tc.errorCodes)
+			if !errors.Is(got, tc.want) {
+				t.Fatalf("ClassifyProviderError() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExchangeCodeClassifiesMicrosoftErrorsWithoutLeakingDescription(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		response string
+		wantErr  error
+	}{
+		{
+			name:     "registration mismatch",
+			response: `{"error":"unauthorized_client","error_description":"AADSTS50194: secret tenant details","error_codes":[50194]}`,
+			wantErr:  ErrAccountTypeNotAllowed,
+		},
+		{
+			name:     "admin consent required",
+			response: `{"error":"invalid_grant","suberror":"consent_required","error_description":"AADSTS90094: secret org policy","error_codes":[90094]}`,
+			wantErr:  ErrAdminConsentRequired,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, tc.response)
+			}))
+			defer server.Close()
+
+			client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{"onedrive": {TokenURL: server.URL}}, "onedrive")
+			_, err := client.ExchangeCode(context.Background(), "onedrive", "code", "https://clumoove.example/api/oauth/callback")
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("errors.Is(%v, %v) = false", err, tc.wantErr)
+			}
+			if err.Error() != "token exchange failed with status: 400" {
+				t.Fatalf("ExchangeCode error = %q, want redacted status error", err.Error())
+			}
+			if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "AADSTS") {
+				t.Fatalf("ExchangeCode leaked raw Azure description: %v", err)
+			}
+		})
+	}
+}

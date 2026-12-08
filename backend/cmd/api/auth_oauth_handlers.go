@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/oauth"
 	"backend/internal/observability"
 )
 
@@ -91,10 +93,11 @@ func (api *accountAPI) handleOAuthAuth(w http.ResponseWriter, r *http.Request) {
 func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
+	oauthErr := r.URL.Query().Get("error")
 
 	logger := observability.Logger(r.Context()).With(slog.String("component", "oauth"))
 
-	if code == "" || state == "" {
+	if state == "" {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("error_kind", "validation"))
 		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", ErrOauthGenerationFailed)
 		return
@@ -141,14 +144,38 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 	}
 	http.SetCookie(w, clearCookie)
 
+	if oauthErr != "" {
+		classified := oauth.ClassifyProviderError(
+			provider,
+			oauthErr,
+			r.URL.Query().Get("error_subcode"),
+			r.URL.Query().Get("error_description"),
+			nil,
+		)
+		apiCode := oauthExchangeErrorCode(classified)
+		if classified == nil && strings.EqualFold(oauthErr, "access_denied") {
+			apiCode = ErrOauthCancelled
+		}
+		logger.WarnContext(r.Context(), "oauth_callback_provider_error", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_code", string(apiCode)))
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, apiCode)
+		return
+	}
+
+	if code == "" {
+		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "validation"))
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, ErrOauthGenerationFailed)
+		return
+	}
+
 	redirectURI := api.getRedirectURI(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	tokenResp, err := api.oauthCredentials.ExchangeCode(ctx, provider, code, redirectURI)
 	if err != nil {
-		logger.ErrorContext(r.Context(), "oauth_exchange_failed", slog.String("operation", "exchange_code"), slog.String("provider", provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, ErrOauthExchangeFailed)
+		apiCode := oauthExchangeErrorCode(err)
+		logger.ErrorContext(r.Context(), "oauth_exchange_failed", slog.String("operation", "exchange_code"), slog.String("provider", provider), slog.String("error_code", string(apiCode)), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, apiCode)
 		return
 	}
 
@@ -160,6 +187,17 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 
 	logger.InfoContext(r.Context(), "oauth_callback_completed", slog.String("operation", "callback"), slog.String("provider", provider))
 	api.renderOAuthResultHTML(w, provider, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, username, purpose, origin)
+}
+
+func oauthExchangeErrorCode(err error) APIErrorCode {
+	switch {
+	case errors.Is(err, oauth.ErrAccountTypeNotAllowed):
+		return ErrOauthAccountTypeNotAllowed
+	case errors.Is(err, oauth.ErrAdminConsentRequired):
+		return ErrOauthAdminConsentRequired
+	default:
+		return ErrOauthExchangeFailed
+	}
 }
 
 func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, token, refreshToken string, expiresIn int, username, purpose, targetOrigin string, errorCode ...APIErrorCode) {
