@@ -54,7 +54,7 @@ func (p *OneDriveProvider) ListManager(ctx context.Context, locator ManagerLocat
 		if err != nil {
 			return ManagerPage{}, err
 		}
-		reqURL = itemURL + "/children?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file&$top=" + strconv.Itoa(limit)
+		reqURL = itemURL + "/children?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,package,file&$top=" + strconv.Itoa(limit)
 	}
 
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
@@ -82,6 +82,9 @@ func (p *OneDriveProvider) ListManager(ctx context.Context, locator ManagerLocat
 			SpecialFolder        *struct {
 				Name string `json:"name"`
 			} `json:"specialFolder"`
+			Package *struct {
+				Type string `json:"type"`
+			} `json:"package"`
 			File *struct {
 				MimeType string `json:"mimeType"`
 				Hashes   struct {
@@ -99,6 +102,13 @@ func (p *OneDriveProvider) ListManager(ctx context.Context, locator ManagerLocat
 	items := make([]ManagerItem, 0, len(page.Value))
 	for _, item := range page.Value {
 		if item.SpecialFolder != nil && strings.EqualFold(item.SpecialFolder.Name, "vault") {
+			continue
+		}
+		if graphSkipKind(oneDriveItem{
+			Name:    item.Name,
+			Folder:  item.Folder,
+			Package: item.Package,
+		}, clean) != "" {
 			continue
 		}
 		childPath := managerChildPath(locator.Path, item.Name)

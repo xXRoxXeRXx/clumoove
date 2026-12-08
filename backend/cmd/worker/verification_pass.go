@@ -305,7 +305,7 @@ func (v *checksumVerifier) verifyTask(
 		msg := strings.ToLower(err.Error())
 		return strings.Contains(msg, "is a directory") || strings.Contains(msg, "is a folder")
 	}
-	verifySizeAndMark := func(hash string) bool {
+	verifySizeAndMark := func(hash string, logSizeOnlyFallback bool) bool {
 		if isDirErr(errHash) {
 			workerLogf("verifier", "[VERIFIER] [DIRECTORY_VERIFIED] %s — target directory confirmed [PASSED]\n", targetPath)
 			return markVerified(task, hash)
@@ -322,14 +322,21 @@ func (v *checksumVerifier) verifyTask(
 		if !exists || (targetSize != task.FileSize && !(task.FileSize == 0 && task.IsDirectory())) {
 			workerLogf("verifier", "[VERIFIER] [SIZE_MISMATCH] %s | Got: %d | Expected: %d\n", targetPath, targetSize, task.FileSize)
 			markMismatch(task, fmt.Sprintf("target size mismatch: got %d bytes, expected %d", targetSize, task.FileSize), hash)
+			return true
+		}
+		if !markVerified(task, hash) {
 			return false
 		}
-		return markVerified(task, hash)
+		if logSizeOnlyFallback {
+			workerLogf("verifier", "[VERIFIER] [SIZE_ONLY_FALLBACK] %s %s: %s verified by size only (%d bytes)\n",
+				cfg.EntityType, cfg.EntityID, targetPath, task.FileSize)
+		}
+		return true
 	}
 
 	if verificationMode == storage.VerificationSizeOnly {
 		workerLogf("verifier", "[VERIFIER] [SIZE_ONLY] %s | Target does not expose a comparable cryptographic hash — verifying size (%d bytes)\n", targetPath, task.FileSize)
-		return verifySizeAndMark("")
+		return verifySizeAndMark("", false)
 	}
 	if verificationMode == storage.VerificationNone {
 		workerLogf("verifier", "[VERIFIER] [NO_INDEPENDENT_VERIFICATION] %s | Target does not support verification\n", targetPath)
@@ -369,15 +376,15 @@ func (v *checksumVerifier) verifyTask(
 			} else if cmp.SourceAlgo == "ETAG" || cmp.TargetAlgo == "ETAG" {
 				workerLogf("verifier", "[VERIFIER] [SIZE_VERIFIED] %s | Source (%s): %s | Target: No cryptographic hash on target (returned ETag: %s) — size (%d bytes) verified [PASSED]\n",
 					targetPath, cmp.SourceAlgo, cmp.SourceValue, cmp.TargetValue, task.FileSize)
-				_ = verifySizeAndMark(targetHash)
+				_ = verifySizeAndMark(targetHash, false)
 			} else {
 				workerLogf("verifier", "[VERIFIER] [ALGO_DIFF] %s | Source (%s): %s | Target (%s): %s — size (%d bytes) verified\n",
 					targetPath, cmp.SourceAlgo, cmp.SourceValue, cmp.TargetAlgo, cmp.TargetValue, task.FileSize)
-				_ = verifySizeAndMark(targetHash)
+				_ = verifySizeAndMark(targetHash, false)
 			}
 		} else {
 			workerLogf("verifier", "[VERIFIER] [NO_SOURCE_HASH] %s | Target (%s): %s — registered target hash\n", targetPath, cmp.TargetAlgo, cmp.TargetValue)
-			_ = verifySizeAndMark(targetHash)
+			_ = verifySizeAndMark(targetHash, false)
 		}
 		return true
 	}
@@ -393,7 +400,7 @@ func (v *checksumVerifier) verifyTask(
 		workerLogf("verifier", "[VERIFIER] [NO_TARGET_HASH] %s | Reason: %s — falling back to size verification (%d bytes)\n",
 			targetPath, reason, task.FileSize)
 	}
-	return verifySizeAndMark("")
+	return verifySizeAndMark("", true)
 }
 
 func isNonRetryableHashError(err error) bool {

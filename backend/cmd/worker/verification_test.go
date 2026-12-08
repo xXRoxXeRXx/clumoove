@@ -7,8 +7,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -792,4 +795,132 @@ func (m *minimalResourceVerifierTarget) GetFileHashByResourceID(_ context.Contex
 		return "", storage.ErrChecksumNotAvailable
 	}
 	return m.byIDHash, nil
+}
+
+func TestVerificationPassOneDriveMissingHashFallbackAndLogging(t *testing.T) {
+	okHasher := storage.NewQuickXorHasher()
+	_, _ = okHasher.Write([]byte("verified-business-file"))
+	okQuickXor := base64.StdEncoding.EncodeToString(okHasher.Sum(nil))
+
+	wrongHasher := storage.NewQuickXorHasher()
+	_, _ = wrongHasher.Write([]byte("corrupted-business-fil"))
+	wrongQuickXor := base64.StdEncoding.EncodeToString(wrongHasher.Sum(nil))
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/me/drive/root:/coauthored-mismatch.docx:":
+			_, _ = io.WriteString(w, `{"id":"f-mismatch","name":"coauthored-mismatch.docx","size":99,"file":{}}`)
+		case "/v1.0/me/drive/root:/coauthored-ok.docx:":
+			_, _ = io.WriteString(w, `{"id":"f-ok","name":"coauthored-ok.docx","size":128,"file":{}}`)
+		case "/v1.0/me/drive/root:/hashed-ok.txt:":
+			_, _ = io.WriteString(w, `{"id":"f-hashed-ok","name":"hashed-ok.txt","size":22,"file":{"hashes":{"quickXorHash":"`+okQuickXor+`"}}}`)
+		case "/v1.0/me/drive/root:/hashed-corrupt.txt:":
+			_, _ = io.WriteString(w, `{"id":"f-hashed-bad","name":"hashed-corrupt.txt","size":22,"file":{"hashes":{"quickXorHash":"`+wrongQuickXor+`"}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	var provider storage.StorageProvider
+	provider, err := storage.NewOneDriveTestProvider("biz-token", server.URL+"/v1.0/me/drive", server.Client())
+	if err != nil {
+		t.Fatalf("NewOneDriveTestProvider() error = %v", err)
+	}
+	defer provider.Close()
+
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	tasks := []*db.Task{
+		{
+			ID:           "task-mismatch",
+			ResourceType: "files",
+			FilePath:     "/coauthored-mismatch.docx",
+			FileSize:     128,
+			WorkerHash:   sql.NullString{String: "QUICKXOR:" + okQuickXor, Valid: true},
+		},
+		{
+			ID:           "task-ok-fallback",
+			ResourceType: "files",
+			FilePath:     "/coauthored-ok.docx",
+			FileSize:     128,
+			WorkerHash:   sql.NullString{String: "QUICKXOR:" + okQuickXor, Valid: true},
+		},
+		{
+			ID:           "task-hashed-ok",
+			ResourceType: "files",
+			FilePath:     "/hashed-ok.txt",
+			FileSize:     22,
+			WorkerHash:   sql.NullString{String: "QUICKXOR:" + okQuickXor, Valid: true},
+		},
+		{
+			ID:           "task-hashed-corrupt",
+			ResourceType: "files",
+			FilePath:     "/hashed-corrupt.txt",
+			FileSize:     22,
+			WorkerHash:   sql.NullString{String: "QUICKXOR:" + okQuickXor, Valid: true},
+		},
+	}
+
+	verifiedHashes := make(map[string]string)
+	mismatchErrors := make(map[string]string)
+
+	(&checksumVerifier{}).runPass(context.Background(), verificationPassConfig{
+		EntityType:        "Migration",
+		EntityID:          "mig-onedrive-fallback",
+		TargetProvider:    "onedrive",
+		Threads:           1,
+		TargetClient:      provider,
+		GetTasks:          func(context.Context) ([]*db.Task, error) { return tasks, nil },
+		ReconcileProgress: func() error { return nil },
+		MarkVerified: func(_ context.Context, task *db.Task, targetHash string) (bool, error) {
+			verifiedHashes[task.ID] = targetHash
+			return true, nil
+		},
+		MarkMismatch: func(_ context.Context, task *db.Task) (bool, error) {
+			mismatchErrors[task.ID] = task.ErrorMessage.String
+			return true, nil
+		},
+	})
+
+	if _, ok := verifiedHashes["task-ok-fallback"]; !ok {
+		t.Fatalf("task-ok-fallback was not verified; verified=%v mismatched=%v", verifiedHashes, mismatchErrors)
+	}
+	if _, ok := mismatchErrors["task-ok-fallback"]; ok {
+		t.Fatalf("task-ok-fallback should not be marked mismatched: %v", mismatchErrors["task-ok-fallback"])
+	}
+
+	if _, ok := verifiedHashes["task-mismatch"]; ok {
+		t.Fatal("task-mismatch must not be verified when target size differs")
+	}
+	if msg, ok := mismatchErrors["task-mismatch"]; !ok || !strings.Contains(msg, "target size mismatch") {
+		t.Fatalf("task-mismatch error = (%q, %v), want target size mismatch", msg, ok)
+	}
+
+	if gotHash, ok := verifiedHashes["task-hashed-ok"]; !ok || gotHash != "QUICKXOR:"+okQuickXor {
+		t.Fatalf("task-hashed-ok verified hash = (%q, %v), want %q", gotHash, ok, "QUICKXOR:"+okQuickXor)
+	}
+
+	if _, ok := verifiedHashes["task-hashed-corrupt"]; ok {
+		t.Fatal("task-hashed-corrupt must not be verified when cryptographic hash mismatches")
+	}
+	if msg, ok := mismatchErrors["task-hashed-corrupt"]; !ok || !strings.Contains(msg, "checksum mismatch") {
+		t.Fatalf("task-hashed-corrupt error = (%q, %v), want checksum mismatch", msg, ok)
+	}
+
+	var fallbackLogLines []string
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if strings.Contains(strings.ToLower(line), "verified by size only") {
+			fallbackLogLines = append(fallbackLogLines, line)
+		}
+	}
+	if len(fallbackLogLines) != 1 {
+		t.Fatalf("expected exactly 1 'verified by size only' log entry, got %d:\n%s", len(fallbackLogLines), logBuf.String())
+	}
+	if !strings.Contains(fallbackLogLines[0], "/coauthored-ok.docx") || !strings.Contains(fallbackLogLines[0], "mig-onedrive-fallback") {
+		t.Fatalf("fallback log entry = %s, want path /coauthored-ok.docx and entity mig-onedrive-fallback", fallbackLogLines[0])
+	}
 }
