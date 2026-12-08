@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { listenForOAuthMessage } from './oauth';
+import { hasOutlookPermissions, listenForOAuthMessage } from './oauth';
 import type { OAuthSuccessMessage } from './oauth';
 
 const API_ORIGIN = 'https://api.example.com';
@@ -136,5 +136,47 @@ describe('listenForOAuthMessage', () => {
     );
 
     expect(src.close).toHaveBeenCalled();
+  });
+
+  it('preserves granted scopes on oauth-success messages', () => {
+    const onSuccess = vi.fn();
+    listenForOAuthMessage(API_ORIGIN, { onSuccess, onError: () => {} });
+
+    const listener = addSpy.mock.calls[0][1] as EventListener;
+    const msg: OAuthSuccessMessage = {
+      type: 'oauth-success',
+      provider: 'onedrive',
+      purpose: 'connect',
+      token: 'access',
+      refreshToken: 'refresh',
+      expiresIn: 3600,
+      username: 'ada@contoso.test',
+      scopes: ['User.Read', 'Files.ReadWrite.All', 'Calendars.Read', 'Contacts.Read'],
+    };
+    const src = { close: vi.fn() } as unknown as Window;
+    listener(makeEvent(API_ORIGIN, msg, src));
+
+    expect(onSuccess).toHaveBeenCalledWith(msg);
+  });
+});
+
+describe('hasOutlookPermissions', () => {
+  it('returns false when scopes are missing or only include file permissions', () => {
+    expect(hasOutlookPermissions(undefined)).toBe(false);
+    expect(hasOutlookPermissions([])).toBe(false);
+    expect(hasOutlookPermissions(['User.Read', 'Files.ReadWrite.All'])).toBe(false);
+    expect(hasOutlookPermissions(['User.Read', 'Calendars.Read'])).toBe(false);
+    expect(hasOutlookPermissions(['User.Read', 'Contacts.Read'])).toBe(false);
+  });
+
+  it('returns true when both read-only calendar and contact scopes are granted', () => {
+    expect(hasOutlookPermissions(['User.Read', 'Files.ReadWrite.All', 'Calendars.Read', 'Contacts.Read'])).toBe(true);
+    expect(hasOutlookPermissions(['calendars.read', 'contacts.read'])).toBe(true);
+    expect(
+      hasOutlookPermissions([
+        'https://graph.microsoft.com/Calendars.Read',
+        'https://graph.microsoft.com/Contacts.Read',
+      ]),
+    ).toBe(true);
   });
 });

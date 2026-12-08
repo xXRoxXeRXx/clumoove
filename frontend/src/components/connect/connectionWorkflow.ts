@@ -12,6 +12,7 @@
 import { isOAuthProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../../types';
 import { connectMigration, testMigrationConnection } from '../../api/migrations';
 import { createConnectionProfile, listConnectionProfiles } from '../../api/profiles';
+import { hasOutlookPermissions } from '../../utils/oauth';
 import {
   buildFtpUrl,
   buildS3Url,
@@ -37,6 +38,8 @@ export interface ConnectionDraft {
   refreshToken: string;
   tokenExpiresIn: number;
   oauthUser: string;
+  oauthScopes: string[];
+  includeOutlook: boolean;
   smb: { host: string; port: string; share: string; domain: string };
   s3: { endpoint: string; region: string; bucket: string };
   sftp: { host: string; port: string; hostKey: string; authMode: 'password' | 'key'; privateKey: string };
@@ -53,6 +56,7 @@ export interface SavedProfileSummary {
   id: string;
   name: string;
   provider: string;
+  oauth_scopes?: string[];
 }
 
 export type WorkflowFailure =
@@ -83,6 +87,8 @@ export function createConnectionDraft(): ConnectionDraft {
     refreshToken: '',
     tokenExpiresIn: 0,
     oauthUser: '',
+    oauthScopes: [],
+    includeOutlook: false,
     smb: { host: '', port: '445', share: '', domain: '' },
     s3: { endpoint: '', region: 'us-east-1', bucket: '' },
     sftp: { host: '', port: '22', hostKey: '', authMode: 'password', privateKey: '' },
@@ -93,19 +99,22 @@ export function createConnectionDraft(): ConnectionDraft {
 export function hydrateConnectionDraft(
   provider: ProviderId,
   url: string,
-  fields: Partial<Pick<ConnectionDraft, 'username' | 'oauthUser'>> = {},
+  fields: Partial<Pick<ConnectionDraft, 'username' | 'oauthUser' | 'oauthScopes'>> = {},
 ): ConnectionDraft {
   const base = createConnectionDraft();
   const smb = parseSmbUrl(provider === 'smb' ? url : '');
   const s3 = parseS3Url(provider === 's3' ? url : '');
   const sftp = parseSftpUrl(provider === 'sftp' ? url : '');
   const ftp = parseFtpUrl(provider === 'ftp' ? url : '');
+  const oauthScopes = fields.oauthScopes ?? [];
   return {
     ...base,
     provider,
     url,
     username: fields.username ?? '',
     oauthUser: fields.oauthUser ?? '',
+    oauthScopes,
+    includeOutlook: hasOutlookPermissions(oauthScopes),
     smb: { host: smb.host, port: smb.port || '445', share: smb.share, domain: smb.domain },
     s3: { bucket: s3.bucket, region: s3.region || 'us-east-1', endpoint: s3.endpoint },
     sftp: { ...base.sftp, host: sftp.host, port: sftp.port || '22', hostKey: sftp.hostKey },
@@ -184,6 +193,9 @@ export function prepareProfilePayload(draft: ConnectionDraft, name: string): Pre
     payload.refresh_token = draft.refreshToken;
     payload.refresh_token_expires_in = draft.tokenExpiresIn;
     payload.oauth_user = draft.oauthUser || provider;
+    if (draft.oauthScopes.length > 0) {
+      payload.oauth_scopes = draft.oauthScopes;
+    }
   } else if (provider !== 'local' && resolved.password) {
     payload.password = resolved.password;
   }
@@ -349,6 +361,9 @@ export function createConnectionWorkflow(): ConnectionWorkflow {
       if (oauth && draft.refreshToken) {
         payload.refresh_token = draft.refreshToken;
         payload.oauth_user = oauthUser;
+        if (draft.oauthScopes.length > 0) {
+          payload.oauth_scopes = draft.oauthScopes;
+        }
       }
       const result = await createConnectionProfile({ payload });
       return result.ok;

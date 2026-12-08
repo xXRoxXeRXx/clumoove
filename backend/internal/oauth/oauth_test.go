@@ -415,6 +415,108 @@ func TestOneDriveOAuthProductionConfig(t *testing.T) {
 	}
 }
 
+func TestOneDriveOAuthOutlookOptInScopes(t *testing.T) {
+	t.Parallel()
+	creds := newTestCredentialSource(t, nil, nil, "onedrive", "google", "dropbox")
+
+	const wantBase = "openid profile offline_access User.Read Files.ReadWrite.All"
+	const wantWithOutlook = "openid profile offline_access User.Read Files.ReadWrite.All Calendars.Read Contacts.Read"
+
+	t.Run("default without opt-in matches base scopes", func(t *testing.T) {
+		authURL, err := creds.GetAuthURL("onedrive", "https://clumoove.example/api/oauth/callback", "csrf-state")
+		if err != nil {
+			t.Fatalf("GetAuthURL(onedrive): %v", err)
+		}
+		u, err := url.Parse(authURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("scope"); got != wantBase {
+			t.Fatalf("scope = %q, want %q", got, wantBase)
+		}
+	})
+
+	t.Run("explicit opt-in false matches base scopes", func(t *testing.T) {
+		authURL, err := creds.GetAuthURL("onedrive", "https://clumoove.example/api/oauth/callback", "csrf-state", WithOutlookScopes(false))
+		if err != nil {
+			t.Fatalf("GetAuthURL(onedrive, false): %v", err)
+		}
+		u, err := url.Parse(authURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("scope"); got != wantBase {
+			t.Fatalf("scope = %q, want %q", got, wantBase)
+		}
+	})
+
+	t.Run("opt-in adds only read-only calendar and contact scopes", func(t *testing.T) {
+		authURL, err := creds.GetAuthURL("onedrive", "https://clumoove.example/api/oauth/callback", "csrf-state", WithOutlookScopes(true))
+		if err != nil {
+			t.Fatalf("GetAuthURL(onedrive, true): %v", err)
+		}
+		u, err := url.Parse(authURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := u.Query().Get("scope")
+		if got != wantWithOutlook {
+			t.Fatalf("scope = %q, want %q", got, wantWithOutlook)
+		}
+		if strings.Contains(got, "Calendars.ReadWrite") || strings.Contains(got, "Contacts.ReadWrite") {
+			t.Fatalf("scope unexpectedly contains write permissions: %q", got)
+		}
+	})
+
+	t.Run("non-onedrive providers ignore outlook opt-in", func(t *testing.T) {
+		dropboxURL, err := creds.GetAuthURL("dropbox", "https://clumoove.example/api/oauth/callback", "csrf-state", WithOutlookScopes(true))
+		if err != nil {
+			t.Fatalf("GetAuthURL(dropbox, true): %v", err)
+		}
+		du, err := url.Parse(dropboxURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := du.Query().Get("scope"); got != "" {
+			t.Fatalf("dropbox scope = %q, want empty", got)
+		}
+
+		googleURL, err := creds.GetAuthURL("google", "https://clumoove.example/api/oauth/callback", "csrf-state", WithOutlookScopes(true))
+		if err != nil {
+			t.Fatalf("GetAuthURL(google, true): %v", err)
+		}
+		gu, err := url.Parse(googleURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(gu.Query().Get("scope"), "Calendars.Read") || strings.Contains(gu.Query().Get("scope"), "Contacts.Read") {
+			t.Fatalf("google scope unexpectedly includes Microsoft Graph scopes: %q", gu.Query().Get("scope"))
+		}
+	})
+}
+
+func TestExchangeCodeCapturesGrantedScopes(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"access_token":"access-token","refresh_token":"refresh-token","expires_in":3600,"scope":"User.Read Files.ReadWrite.All Calendars.Read Contacts.Read"}`)
+	}))
+	defer server.Close()
+
+	client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{
+		"onedrive": {TokenURL: server.URL},
+	}, "onedrive")
+
+	token, err := client.ExchangeCode(context.Background(), "onedrive", "code", "https://clumoove.example/api/oauth/callback")
+	if err != nil {
+		t.Fatalf("ExchangeCode: %v", err)
+	}
+	wantScopes := []string{"User.Read", "Files.ReadWrite.All", "Calendars.Read", "Contacts.Read"}
+	gotScopes := token.GrantedScopes()
+	if strings.Join(gotScopes, " ") != strings.Join(wantScopes, " ") {
+		t.Fatalf("GrantedScopes() = %v, want %v", gotScopes, wantScopes)
+	}
+}
+
 func TestClassifyMicrosoftOAuthErrors(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

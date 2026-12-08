@@ -139,6 +139,66 @@ describe('ProviderFields', () => {
       b.textContent?.includes('Disconnect'),
     );
     await act(async () => { disconnectBtn!.click(); });
-    expect(onChange).toHaveBeenCalledWith({ password: '', refreshToken: '', tokenExpiresIn: 0, oauthUser: '' });
+    expect(onChange).toHaveBeenCalledWith({
+      password: '',
+      refreshToken: '',
+      tokenExpiresIn: 0,
+      oauthUser: '',
+      oauthScopes: [],
+    });
+  });
+
+  it('shows Outlook calendar/contact opt-in only for OneDrive and toggles includeOutlook', async () => {
+    await renderFields({ provider: 'google' });
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+
+    const { onChange } = await renderFields({ provider: 'onedrive' }, { idPrefix: 'source' });
+    const checkbox = container.querySelector<HTMLInputElement>('#source-outlook-opt-in');
+    expect(checkbox).not.toBeNull();
+    expect(checkbox!.checked).toBe(false);
+    expect(container.textContent).toContain('Include Outlook calendars and contacts (read-only)');
+
+    await act(async () => {
+      checkbox!.click();
+    });
+    expect(onChange).toHaveBeenCalledWith({ includeOutlook: true });
+  });
+
+  it('shows reconnect with calendars/contacts for connected OneDrive lacking scopes and hides it when granted', async () => {
+    const onOpenOAuthPopup = vi.fn();
+    await renderFields(
+      {
+        provider: 'onedrive',
+        oauthUser: 'ada@contoso.test',
+        password: 'tok',
+        refreshToken: 'ref',
+        oauthScopes: ['User.Read', 'Files.ReadWrite.All'],
+      },
+      { onOpenOAuthPopup },
+    );
+
+    const reconnectBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Reconnect with calendars & contacts'),
+    );
+    expect(reconnectBtn).toBeDefined();
+    await act(async () => {
+      reconnectBtn!.click();
+    });
+    expect(onOpenOAuthPopup).toHaveBeenCalledWith({ includeOutlook: true });
+
+    await renderFields(
+      {
+        provider: 'onedrive',
+        oauthUser: 'ada@contoso.test',
+        password: 'tok',
+        refreshToken: 'ref',
+        oauthScopes: ['User.Read', 'Files.ReadWrite.All', 'Calendars.Read', 'Contacts.Read'],
+      },
+      { onOpenOAuthPopup },
+    );
+    const reconnectBtnAfter = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('Reconnect with calendars & contacts'),
+    );
+    expect(reconnectBtnAfter).toBeUndefined();
   });
 });

@@ -21,6 +21,7 @@ type ConnectionProfile struct {
 	MegaMasterKeyEncrypted string       `json:"-"`
 	TokenExpiresAt         sql.NullTime `json:"token_expires_at,omitempty"`
 	OAuthUser              string       `json:"oauth_user,omitempty"`
+	OAuthScopes            []string     `json:"oauth_scopes,omitempty"`
 	CreatedAt              time.Time    `json:"created_at"`
 	UpdatedAt              time.Time    `json:"updated_at"`
 }
@@ -34,6 +35,7 @@ type ConnectionProfilePublic struct {
 	HasPassword    bool         `json:"has_password"`
 	TokenExpiresAt sql.NullTime `json:"token_expires_at,omitempty"`
 	OAuthUser      string       `json:"oauth_user,omitempty"`
+	OAuthScopes    []string     `json:"oauth_scopes,omitempty"`
 	CreatedAt      time.Time    `json:"created_at"`
 	UpdatedAt      time.Time    `json:"updated_at"`
 }
@@ -48,23 +50,56 @@ func (p *ConnectionProfile) ToPublic() ConnectionProfilePublic {
 		HasPassword:    p.PasswordEncrypted != "",
 		TokenExpiresAt: p.TokenExpiresAt,
 		OAuthUser:      p.OAuthUser,
+		OAuthScopes:    normalizeOAuthScopes(p.OAuthScopes),
 		CreatedAt:      p.CreatedAt,
 		UpdatedAt:      p.UpdatedAt,
 	}
+}
+
+func normalizeOAuthScopes(scopes []string) []string {
+	if len(scopes) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(scopes))
+	out := make([]string, 0, len(scopes))
+	for _, raw := range scopes {
+		for _, field := range strings.Fields(raw) {
+			if _, dup := seen[field]; dup {
+				continue
+			}
+			seen[field] = struct{}{}
+			out = append(out, field)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func formatOAuthScopes(scopes []string) string {
+	return strings.Join(normalizeOAuthScopes(scopes), " ")
+}
+
+func parseOAuthScopes(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return normalizeOAuthScopes(strings.Fields(raw))
 }
 
 func createConnectionProfile(ctx context.Context, database *sql.DB, p *ConnectionProfile) (string, error) {
 	query := `
 		INSERT INTO connection_profiles (
 			user_id, name, provider, url, username,
-			password_encrypted, refresh_token_encrypted, token_expires_at, oauth_user, mega_session_id_encrypted, mega_master_key_encrypted
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			password_encrypted, refresh_token_encrypted, token_expires_at, oauth_user, oauth_scopes, mega_session_id_encrypted, mega_master_key_encrypted
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING id, created_at, updated_at
 	`
 	err := database.QueryRowContext(ctx,
 		query,
 		p.UserID, p.Name, p.Provider, p.URL, p.Username,
-		p.PasswordEncrypted, p.RefreshTokenEncrypted, p.TokenExpiresAt, p.OAuthUser, p.MegaSessionIDEncrypted, p.MegaMasterKeyEncrypted,
+		p.PasswordEncrypted, p.RefreshTokenEncrypted, p.TokenExpiresAt, p.OAuthUser, formatOAuthScopes(p.OAuthScopes), p.MegaSessionIDEncrypted, p.MegaMasterKeyEncrypted,
 	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return "", err
@@ -75,19 +110,21 @@ func createConnectionProfile(ctx context.Context, database *sql.DB, p *Connectio
 func getConnectionProfile(ctx context.Context, database *sql.DB, id string) (*ConnectionProfile, error) {
 	query := `
 		SELECT id, user_id, name, provider, url, username,
-		       password_encrypted, refresh_token_encrypted, token_expires_at, oauth_user, COALESCE(mega_session_id_encrypted, ''), COALESCE(mega_master_key_encrypted, ''),
+		       password_encrypted, refresh_token_encrypted, token_expires_at, oauth_user, COALESCE(oauth_scopes, ''), COALESCE(mega_session_id_encrypted, ''), COALESCE(mega_master_key_encrypted, ''),
 		       created_at, updated_at
 		FROM connection_profiles WHERE id = $1
 	`
 	var p ConnectionProfile
+	var rawScopes string
 	err := database.QueryRowContext(ctx, query, id).Scan(
 		&p.ID, &p.UserID, &p.Name, &p.Provider, &p.URL, &p.Username,
-		&p.PasswordEncrypted, &p.RefreshTokenEncrypted, &p.TokenExpiresAt, &p.OAuthUser, &p.MegaSessionIDEncrypted, &p.MegaMasterKeyEncrypted,
+		&p.PasswordEncrypted, &p.RefreshTokenEncrypted, &p.TokenExpiresAt, &p.OAuthUser, &rawScopes, &p.MegaSessionIDEncrypted, &p.MegaMasterKeyEncrypted,
 		&p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	p.OAuthScopes = parseOAuthScopes(rawScopes)
 	return &p, nil
 }
 
@@ -96,7 +133,7 @@ func listConnectionProfiles(ctx context.Context, database *sql.DB, userID string
 	args := []interface{}{userID}
 	query := `
 		SELECT id, user_id, name, provider, url, username,
-		       password_encrypted, refresh_token_encrypted, token_expires_at, oauth_user, COALESCE(mega_session_id_encrypted, ''), COALESCE(mega_master_key_encrypted, ''),
+		       password_encrypted, refresh_token_encrypted, token_expires_at, oauth_user, COALESCE(oauth_scopes, ''), COALESCE(mega_session_id_encrypted, ''), COALESCE(mega_master_key_encrypted, ''),
 		       created_at, updated_at
 		FROM connection_profiles
 		WHERE user_id = $1
@@ -111,13 +148,15 @@ func listConnectionProfiles(ctx context.Context, database *sql.DB, userID string
 	var profiles []ConnectionProfile
 	for rows.Next() {
 		var p ConnectionProfile
+		var rawScopes string
 		if err := rows.Scan(
 			&p.ID, &p.UserID, &p.Name, &p.Provider, &p.URL, &p.Username,
-			&p.PasswordEncrypted, &p.RefreshTokenEncrypted, &p.TokenExpiresAt, &p.OAuthUser, &p.MegaSessionIDEncrypted, &p.MegaMasterKeyEncrypted,
+			&p.PasswordEncrypted, &p.RefreshTokenEncrypted, &p.TokenExpiresAt, &p.OAuthUser, &rawScopes, &p.MegaSessionIDEncrypted, &p.MegaMasterKeyEncrypted,
 			&p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
+		p.OAuthScopes = parseOAuthScopes(rawScopes)
 		profiles = append(profiles, p)
 	}
 	return profiles, rows.Err()
@@ -132,6 +171,7 @@ type UpdateConnectionProfileInput struct {
 	RefreshTokenEncrypted  *string
 	TokenExpiresAt         *time.Time
 	OAuthUser              *string
+	OAuthScopes            *[]string
 	MegaSessionIDEncrypted *string
 	MegaMasterKeyEncrypted *string
 }
@@ -180,6 +220,11 @@ func updateConnectionProfile(ctx context.Context, database *sql.DB, id string, i
 		idx++
 		setClauses = append(setClauses, fmt.Sprintf("oauth_user = $%d", idx))
 		args = append(args, *in.OAuthUser)
+	}
+	if in.OAuthScopes != nil {
+		idx++
+		setClauses = append(setClauses, fmt.Sprintf("oauth_scopes = $%d", idx))
+		args = append(args, formatOAuthScopes(*in.OAuthScopes))
 	}
 	if in.MegaSessionIDEncrypted != nil {
 		idx++

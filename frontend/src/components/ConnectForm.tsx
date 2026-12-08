@@ -11,7 +11,9 @@ import { useTranslation } from 'react-i18next';
 import type { CloudFile, MigrationConfig, ProviderId } from '../types';
 
 import { useApiError } from '../utils/apiError';
-import { useOAuthPopup } from '../hooks/useOAuthPopup';
+import { useOAuthPopup, type OAuthPopupOptions } from '../hooks/useOAuthPopup';
+import { hasOutlookPermissions } from '../utils/oauth';
+import { updateConnectionProfile } from '../api/profiles';
 import { ProfileSelect } from './connect/ProfileSelect';
 import { SaveProfileRow } from './connect/SaveProfileRow';
 import { ProviderSelector } from './connect/ProviderSelector';
@@ -101,9 +103,10 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     return t('connect.errors.networkError');
   };
 
-  const startOAuth = (provider: ProviderId, role: 'source' | 'target') => {
+  const startOAuth = (provider: ProviderId, role: 'source' | 'target', options?: OAuthPopupOptions) => {
     openOAuthPopup(provider, 'connect', {
       onSuccess: (msg) => {
+        const scopes = msg.scopes ?? [];
         const patch: Partial<ConnectionDraft> = {
           oauthUser: msg.username || provider,
           url: provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`,
@@ -111,6 +114,8 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
           password: msg.token,
           refreshToken: msg.refreshToken || '',
           tokenExpiresIn: msg.expiresIn || 3600,
+          oauthScopes: scopes,
+          includeOutlook: hasOutlookPermissions(scopes),
         };
         if (role === 'source') patchSource(patch);
         else patchTarget(patch);
@@ -118,7 +123,38 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
       onError: (err) => {
         setError(translateApiError(err));
       },
-    });
+    }, options);
+  };
+
+  const reconnectProfileWithOutlook = (profile: SavedProfileSummary) => {
+    setError(null);
+    openOAuthPopup(profile.provider, 'connect', {
+      onSuccess: (msg) => {
+        if (!msg.refreshToken || !msg.token) {
+          setError(t('settings.connections.testFailed'));
+          return;
+        }
+        void updateConnectionProfile({
+          profileId: profile.id,
+          payload: {
+            password: msg.token,
+            refresh_token: msg.refreshToken,
+            refresh_token_expires_in: msg.expiresIn,
+            oauth_user: msg.username || profile.provider,
+            ...(msg.scopes !== undefined ? { oauth_scopes: msg.scopes } : {}),
+          },
+        }).then((result) => {
+          if (result.ok === false) {
+            setError(translateApiError(result.errorCode));
+            return;
+          }
+          void reloadProfiles();
+        });
+      },
+      onError: (err) => {
+        setError(translateApiError(err));
+      },
+    }, { includeOutlook: true });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -281,13 +317,29 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                         </p>
                       </div>
                     </div>
+                    {(() => {
+                      const selectedProfile = getProfile(sourceDraft.profileId);
+                      if (!selectedProfile || selectedProfile.provider !== 'onedrive' || hasOutlookPermissions(selectedProfile.oauth_scopes)) {
+                        return null;
+                      }
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => reconnectProfileWithOutlook(selectedProfile)}
+                          className="ui-button-secondary w-full py-2 px-3 text-[11px] font-mono font-bold flex items-center justify-center gap-2"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          {t('connect.reconnectWithOutlook')}
+                        </button>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <ProviderFields
                     draft={sourceDraft}
                     onChange={patchSource}
                     idPrefix="source"
-                    onOpenOAuthPopup={() => startOAuth(sourceDraft.provider, 'source')}
+                    onOpenOAuthPopup={(options) => startOAuth(sourceDraft.provider, 'source', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />
                 )}
@@ -376,7 +428,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                     draft={targetDraft}
                     onChange={patchTarget}
                     idPrefix="target"
-                    onOpenOAuthPopup={() => startOAuth(targetDraft.provider, 'target')}
+                    onOpenOAuthPopup={(options) => startOAuth(targetDraft.provider, 'target', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />
                 )}

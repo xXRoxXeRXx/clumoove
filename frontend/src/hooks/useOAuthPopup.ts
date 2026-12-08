@@ -6,6 +6,10 @@ export type OAuthPopupHandlers = {
   onError: (errorCode: OAuthErrorMessage['error_code']) => void;
 };
 
+export type OAuthPopupOptions = {
+  includeOutlook?: boolean;
+};
+
 /**
  * Opens a centered OAuth popup and listens for a purpose-scoped postMessage
  * from the API origin (confused-deputy safe via listenForOAuthMessage).
@@ -21,7 +25,7 @@ export function useOAuthPopup(apiUrl: string) {
   }, []);
 
   const openOAuthPopup = useCallback(
-    (provider: string, purpose: string, handlers: OAuthPopupHandlers) => {
+    (provider: string, purpose: string, handlers: OAuthPopupHandlers, options?: OAuthPopupOptions) => {
       cleanupRef.current?.();
       cleanupRef.current = null;
 
@@ -36,6 +40,9 @@ export function useOAuthPopup(apiUrl: string) {
       authorizationUrl.searchParams.set('provider', provider);
       authorizationUrl.searchParams.set('purpose', purpose);
       authorizationUrl.searchParams.set('origin', window.location.origin);
+      if (options?.includeOutlook) {
+        authorizationUrl.searchParams.set('include_outlook', '1');
+      }
 
       const popup = window.open(
         authorizationUrl.toString(),
