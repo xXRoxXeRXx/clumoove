@@ -135,6 +135,12 @@ const (
 	ErrOauthExchangeFailed          APIErrorCode = "OAUTH_EXCHANGE_FAILED"
 	ErrOauthAccountTypeNotAllowed   APIErrorCode = "OAUTH_ACCOUNT_TYPE_NOT_ALLOWED"
 	ErrOauthAdminConsentRequired    APIErrorCode = "OAUTH_ADMIN_CONSENT_REQUIRED"
+	ErrSharePointSiteIDInvalid      APIErrorCode = "SHAREPOINT_SITE_ID_INVALID"
+	ErrSharePointLibraryInvalid     APIErrorCode = "SHAREPOINT_LIBRARY_INVALID"
+	ErrSharePointAuthRequired       APIErrorCode = "SHAREPOINT_AUTH_REQUIRED"
+	ErrSharePointPermissionDenied   APIErrorCode = "SHAREPOINT_PERMISSION_DENIED"
+	ErrSharePointSitesFailed        APIErrorCode = "SHAREPOINT_SITES_FAILED"
+	ErrSharePointLibrariesFailed    APIErrorCode = "SHAREPOINT_LIBRARIES_FAILED"
 	ErrOauthPopupBlocked            APIErrorCode = "OAUTH_POPUP_BLOCKED" // Frontend-emitted OAuth flow outcome.
 	ErrOauthCancelled               APIErrorCode = "OAUTH_CANCELLED"     // Frontend-emitted OAuth flow outcome.
 	ErrSyncDirectionInvalid         APIErrorCode = "SYNC_DIRECTION_INVALID"

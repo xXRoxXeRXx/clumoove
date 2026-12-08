@@ -52,6 +52,14 @@ var providerConfigs = map[string]ProviderConfig{
 		// Files.ReadWrite alone is insufficient for remote OneDrive items.
 		Scopes: []string{"openid", "profile", "offline_access", "User.Read", "Files.ReadWrite.All"},
 	},
+	"sharepoint": {
+		AuthURL:     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+		TokenURL:    "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+		UserInfoURL: "https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName,id",
+		// Sites.ReadWrite.All is required to search SharePoint sites, list document
+		// libraries, and read/write files inside a chosen library.
+		Scopes: []string{"openid", "profile", "offline_access", "User.Read", "Files.ReadWrite.All", "Sites.ReadWrite.All"},
+	},
 	// HiDrive treats "admin,rw" as one comma-separated scope string.
 	"hidrive": {
 		AuthURL:     "https://my.hidrive.com/client/authorize",
@@ -102,11 +110,12 @@ func wrapOAuthHTTPClient(httpClient *http.Client) *http.Client {
 }
 
 var providerNames = map[string]struct{}{
-	"dropbox":  {},
-	"google":   {},
-	"onedrive": {},
-	"hidrive":  {},
-	"box":      {},
+	"dropbox":    {},
+	"google":     {},
+	"onedrive":   {},
+	"sharepoint": {},
+	"hidrive":    {},
+	"box":        {},
 }
 
 // IsProvider reports whether provider uses the shared OAuth credential lifecycle.
@@ -332,7 +341,7 @@ func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token stri
 			return info.Account, nil
 		}
 		return "HiDrive User", nil
-	case "onedrive":
+	case "onedrive", "sharepoint":
 		req, err := http.NewRequestWithContext(ctx, "GET", config.UserInfoURL, nil)
 		if err != nil {
 			return "", err
@@ -344,7 +353,7 @@ func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token stri
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("failed to fetch onedrive user info: status %d", resp.StatusCode)
+			return "", fmt.Errorf("failed to fetch %s user info: status %d", provider, resp.StatusCode)
 		}
 		var info struct {
 			DisplayName       string `json:"displayName"`
@@ -359,6 +368,9 @@ func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token stri
 			if value != "" {
 				return value, nil
 			}
+		}
+		if provider == "sharepoint" {
+			return "SharePoint User", nil
 		}
 		return "OneDrive User", nil
 	case "box":

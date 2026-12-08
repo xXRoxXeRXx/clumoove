@@ -123,6 +123,15 @@ func (s *CredentialSource) reload() cacheEntry {
 	return entry
 }
 
+// credentialProviderKey maps OAuth providers that share an app registration to
+// their stored credential key in instance_oauth_providers.
+func credentialProviderKey(provider string) string {
+	if provider == "sharepoint" {
+		return "onedrive"
+	}
+	return provider
+}
+
 // clientID returns the configured client ID, or an error if the provider is not
 // configured or the loader failed.
 func (s *CredentialSource) clientID(provider string) (string, error) {
@@ -133,7 +142,7 @@ func (s *CredentialSource) clientID(provider string) (string, error) {
 	if entry.err != nil {
 		return "", fmt.Errorf("oauth credentials are not configured")
 	}
-	c, ok := entry.data[provider]
+	c, ok := entry.data[credentialProviderKey(provider)]
 	if !ok {
 		return "", fmt.Errorf("oauth provider %s is not configured", provider)
 	}
@@ -150,7 +159,7 @@ func (s *CredentialSource) clientSecret(provider string) (string, error) {
 	if entry.err != nil {
 		return "", fmt.Errorf("oauth credentials are not configured")
 	}
-	c, ok := entry.data[provider]
+	c, ok := entry.data[credentialProviderKey(provider)]
 	if !ok || c.ClientSecretEnc == "" {
 		return "", fmt.Errorf("oauth provider %s is not configured", provider)
 	}
@@ -165,7 +174,7 @@ func (s *CredentialSource) ConfiguredProviders() map[string]bool {
 	result := make(map[string]bool, len(providerNames))
 	for name := range providerNames {
 		// A nil snapshot map is safe to read and yields zero-value Credentials.
-		c := entry.data[name]
+		c := entry.data[credentialProviderKey(name)]
 		result[name] = c.ClientID != "" && c.ClientSecretEnc != ""
 	}
 	return result

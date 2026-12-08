@@ -77,6 +77,7 @@ time, description, tags, etc.) after a successful upload.
 | `dropbox` | `dropbox.go` | Dropbox API v2 | OAuth2 (access token in `password` field) | files |
 | `google` | `google.go` | Drive API v3 / Calendar / People | OAuth2 | files, calendars, contacts |
 | `onedrive` | `onedrive.go` | Microsoft Graph (personal OneDrive & OneDrive for Business) | OAuth2 (access token in `password` field) | files only |
+| `sharepoint` | `sharepoint.go` | Microsoft Graph (SharePoint document libraries, `/v1.0/drives/{id}`) | OAuth2 (reuses `onedrive` app credentials, `oauth://sharepoint/<library-id>` URL) | files only |
 | `hidrive` | `hidrive.go` | Strato HiDrive REST API v2.1 | OAuth2 | files only |
 | `s3` | `s3.go` | S3 (Wasabi, MinIO, B2, …) | access key / secret key | files |
 | `smb` | `smb.go` | SMB2/SMB3 (`go-smb2`) | user/pass | files |
@@ -102,7 +103,7 @@ For Seafile username/password connections, workers share an in-memory account-to
 | Dropbox | `cryptographic_hash` | Dropbox content hash |
 | Google Drive | `cryptographic_hash` | MD5 |
 | Koofr | `cryptographic_hash` | API `hash`, normalized as `MD5:<lowercase-hex>` |
-| OneDrive | `cryptographic_hash` | QuickXor (per-file fallback to size verification when Microsoft Graph omits a hash, e.g. co-authored Office documents; logged as verified by size only) |
+| OneDrive, SharePoint | `cryptographic_hash` | QuickXor (per-file fallback to size verification when Microsoft Graph omits a hash, e.g. co-authored Office documents; logged as verified by size only) |
 | HiDrive | `cryptographic_hash` | HiDrive `chash` |
 | Box | `cryptographic_hash` | SHA-1 (`SHA1:<lowercase-hex>`) |
 | Local | `cryptographic_hash` | SHA-1 |
@@ -198,7 +199,7 @@ is intentionally unsupported because data channels are pinned to the validated c
 
 ## 3. Range-Read & Pack Retrieval Requirements (Backup & Restore)
 
-Storage providers serving as backup targets (where pack files `.clumoove-backup/<repo-id>/packs/*.pack` are stored) must support efficient reading of stored pack blocks. Providers that implement `storage.RangeDownloader` fetch individual 4 MiB blocks directly without downloading the entire 64 MiB pack. The current implementations are S3, WebDAV (including Nextcloud and OpenCloud), HiDrive, Dropbox, Google, Box, Koofr, Local, OneDrive, Seafile, SFTP, and SMB. Providers without `RangeDownloader` use bounded in-memory pack readers (`MAX_RESTORE_PACK_READERS`) to cache and slice blocks locally during restore runs.
+Storage providers serving as backup targets (where pack files `.clumoove-backup/<repo-id>/packs/*.pack` are stored) must support efficient reading of stored pack blocks. Providers that implement `storage.RangeDownloader` fetch individual 4 MiB blocks directly without downloading the entire 64 MiB pack. The current implementations are S3, WebDAV (including Nextcloud and OpenCloud), HiDrive, Dropbox, Google, Box, Koofr, Local, OneDrive, SharePoint, Seafile, SFTP, and SMB. Providers without `RangeDownloader` use bounded in-memory pack readers (`MAX_RESTORE_PACK_READERS`) to cache and slice blocks locally during restore runs.
 
 ---
 

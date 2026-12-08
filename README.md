@@ -22,7 +22,7 @@ scheduler engine for deferred and recurring migrations, and a security-first des
 
 ## Features
 
-- **Eighteen storage providers** as any source/target combination: Nextcloud, OpenCloud, Seafile, MagentaCLOUD, Koofr, generic WebDAV, Dropbox, Google Drive, Microsoft OneDrive, Strato HiDrive, Box, S3-compatible, SMB/CIFS, SFTP, FTPS, Local server sandbox, Mega (files-only), and Immich (files-only one-time migrations).
+- **Nineteen storage providers** as any source/target combination: Nextcloud, OpenCloud, Seafile, MagentaCLOUD, Koofr, generic WebDAV, Dropbox, Google Drive, Microsoft OneDrive, Microsoft SharePoint, Strato HiDrive, Box, S3-compatible, SMB/CIFS, SFTP, FTPS, Local server sandbox, Mega (files-only), and Immich (files-only one-time migrations).
 - **Sync Engine, Migration Engine & Backup Engine** — full support for one-shot/scheduled migrations, recurring one-way and two-way folder synchronizations, and point-in-time snapshot backups with block deduplication and two-phase restore.
 - **Connection Profiles** — save and reuse encrypted source/target connection profiles across migrations, sync jobs, and backup repositories.
 - **Cloud File Manager** — browse saved connection profiles and stream ticketed downloads, capability-gated uploads, directory creation, and thumbnails without exposing remote paths or credentials in URLs.
@@ -69,6 +69,7 @@ sync. Consult the [rclone usage documentation](https://rclone.org/docs/), [GUI d
 | **Dropbox** | Dropbox API v2 | OAuth2 | Files |
 | **Google Drive** | Google Drive API v3 | OAuth2 | Files, calendars, contacts |
 | **Microsoft OneDrive** | Microsoft Graph API | OAuth2 | Files |
+| **Microsoft SharePoint** | Microsoft Graph API (document libraries) | OAuth2 | Files |
 | **Strato HiDrive** | REST API v2.1 | OAuth2 | Files |
 | **Box** | Box Content API v2 | OAuth2 | Files |
 | **S3-compatible** | S3 (Wasabi, MinIO, B2…) | Access / secret key | Files |

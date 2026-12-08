@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Microsoft SharePoint Storage Provider (`sharepoint`)**:
+  - Added `sharepoint` as the 19th whitelisted storage provider across migrations, sync jobs, backup/restore, and the Cloud File Manager, targeting a chosen SharePoint document library via Microsoft Graph (`/v1.0/drives/{library-id}`).
+  - Reuses the existing administrator-managed `onedrive` Microsoft Entra app registration credentials with the additional `Sites.ReadWrite.All` delegated scope, centralized Graph retry (`429`/`503`), per-file size-only verification fallback, and SharePoint/business skip rules (`/Forms`, `_vti_*`, `~$*`, OneNote packages).
+  - Added authenticated Graph-based site search (`POST /api/sharepoint/sites`) and site document library listing (`POST /api/sharepoint/libraries`) endpoints using only Graph-issued identifiers (no user-typed URLs), storing the selected library in the connection URL as `oauth://sharepoint/<library-id>` with strict identifier validation and typed `SHAREPOINT_*` error codes in German and English.
 - **OneDrive for Business (Work & School Accounts)**:
   - Switched Microsoft OAuth2 sign-in and token endpoints to the `/common` authority (`login.microsoftonline.com/common/oauth2/v2.0/...`) so both personal Microsoft accounts and Microsoft 365 work/school accounts connect through the existing administrator-managed `onedrive` client ID without new environment variables.
   - Added runtime account-type detection (`personal` vs `business`) from Microsoft Graph `driveType`; existing personal OneDrive connections continue working without reconnecting, while hosts remain pinned to `login.microsoftonline.com` and `graph.microsoft.com` (sovereign clouds remain unsupported).
