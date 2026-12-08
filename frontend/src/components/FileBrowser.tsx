@@ -26,6 +26,7 @@ import type { CloudFile, MigrationConfig } from "../types";
 import { useTranslation } from "react-i18next";
 import { useFormat } from "../utils/format";
 import { useApiError } from "../utils/apiError";
+import { hasOutlookPermissions } from "../utils/oauth";
 import { createMigrationTargetDirectory, browseMigrationSource, browseMigrationTarget } from '../api/migrations';
 import { buildJobRequest, submitJob } from './fileBrowser/jobWorkflow';
 import {
@@ -244,20 +245,22 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const supportsCalendars = useMemo(() => {
     const src = credentials.source_provider || "nextcloud";
     const tgt = credentials.target_provider || "nextcloud";
-    return (
-      (src === "nextcloud" || src === "google" || src === "onedrive") &&
-      (tgt === "nextcloud" || tgt === "google")
-    );
-  }, [credentials.source_provider, credentials.target_provider]);
+    const srcSupported =
+      src === "nextcloud" ||
+      src === "google" ||
+      (src === "onedrive" && hasOutlookPermissions(credentials.source_oauth_scopes));
+    return srcSupported && (tgt === "nextcloud" || tgt === "google");
+  }, [credentials.source_provider, credentials.source_oauth_scopes, credentials.target_provider]);
 
   const supportsContacts = useMemo(() => {
     const src = credentials.source_provider || "nextcloud";
     const tgt = credentials.target_provider || "nextcloud";
-    return (
-      (src === "nextcloud" || src === "google" || src === "onedrive") &&
-      (tgt === "nextcloud" || tgt === "google")
-    );
-  }, [credentials.source_provider, credentials.target_provider]);
+    const srcSupported =
+      src === "nextcloud" ||
+      src === "google" ||
+      (src === "onedrive" && hasOutlookPermissions(credentials.source_oauth_scopes));
+    return srcSupported && (tgt === "nextcloud" || tgt === "google");
+  }, [credentials.source_provider, credentials.source_oauth_scopes, credentials.target_provider]);
 
   const [activeTab, setActiveTab] = useState<
     "files" | "calendars" | "contacts"

@@ -49,7 +49,7 @@ durable, multi-user jobs.
 | **Durable execution** | A PostgreSQL task queue persists individual transfer tasks, progress, errors, schedules, and reports. Multiple workers can claim work atomically; liveness, retry, orphan recovery, and connection-loss recovery are built in. | Commands and RC jobs run in a process. The RC documentation describes finished asynchronous jobs as retained for 60 seconds; longer-running automation is normally composed around rclone. |
 | **Scheduling and operations** | Deferred and recurring migrations, interval-based syncs, and cron-scheduled backups are first-class persisted jobs, with overlap protection, distributed schedule locks, live authenticated progress, downloadable CSV reports, and durable completion notifications. | rclone supports the transfer commands and `bisync`; its `bisync` guide recommends configuring cron for recurring runs. |
 | **Migration & Backup semantics** | Purpose-built conflict choices (`SKIP`, `OVERWRITE`, `RENAME`), pre-transfer inventory, case-collision handling, selected-path workflows, provider-aware three-way hash checks, deduplicated snapshot repositories, and two-phase restore previews. | Flexible commands and flags support copy, sync, bisync, checksums, filters, metadata, and backend-specific behaviour; verification depends on command options and the capabilities shared by the chosen backends. |
-| **Supported data** | Eighteen selected source/target providers, with files plus calendars and contacts for Nextcloud and Google Drive, and an Immich-specific files migration flow. | Far broader storage-backend coverage, primarily exposed through its unified file/object interface. |
+| **Supported data** | Nineteen selected source/target providers, with files plus calendars and contacts for Nextcloud, Google Drive, and Microsoft OneDrive (source-only Outlook calendars and contacts), and an Immich-specific files migration flow. | Far broader storage-backend coverage, primarily exposed through its unified file/object interface. |
 
 This comparison describes product scope rather than claiming that rclone lacks a GUI, API, checksums, or bidirectional
 sync. Consult the [rclone usage documentation](https://rclone.org/docs/), [GUI documentation](https://rclone.org/gui/),
@@ -68,7 +68,7 @@ sync. Consult the [rclone usage documentation](https://rclone.org/docs/), [GUI d
 | **Generic WebDAV** | WebDAV | User / password | Files |
 | **Dropbox** | Dropbox API v2 | OAuth2 | Files |
 | **Google Drive** | Google Drive API v3 | OAuth2 | Files, calendars, contacts |
-| **Microsoft OneDrive** | Microsoft Graph API | OAuth2 | Files |
+| **Microsoft OneDrive** | Microsoft Graph API | OAuth2 | Files; calendars, contacts (source-only via Outlook) |
 | **Microsoft SharePoint** | Microsoft Graph API (document libraries) | OAuth2 | Files |
 | **Strato HiDrive** | REST API v2.1 | OAuth2 | Files |
 | **Box** | Box Content API v2 | OAuth2 | Files |

@@ -322,3 +322,33 @@ func TestSharePointSiteSearchAndLibraryListing(t *testing.T) {
 		}
 	}
 }
+
+func TestSharePointProviderRejectsNonFilesResourceTypes(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	sp, err := NewSharePointTestProvider("oauth://sharepoint/b!siteDrive123", "sp-token", server.URL+"/v1.0", server.Client())
+	if err != nil {
+		t.Fatalf("NewSharePointTestProvider() error = %v", err)
+	}
+	defer sp.Close()
+
+	for _, resourceType := range []string{"calendars", "contacts"} {
+		if _, err := sp.GetDirectoryListing(context.Background(), resourceType, "/"); !errors.Is(err, ErrUnsupportedResourceType) {
+			t.Errorf("GetDirectoryListing(%q) = %v, want ErrUnsupportedResourceType", resourceType, err)
+		}
+		if _, err := sp.InspectResource(context.Background(), resourceType, "/item"); !errors.Is(err, ErrUnsupportedResourceType) {
+			t.Errorf("InspectResource(%q) = %v, want ErrUnsupportedResourceType", resourceType, err)
+		}
+		if _, err := sp.StreamDownload(context.Background(), resourceType, "/item.ics"); !errors.Is(err, ErrUnsupportedResourceType) {
+			t.Errorf("StreamDownload(%q) = %v, want ErrUnsupportedResourceType", resourceType, err)
+		}
+	}
+	if got := requests.Load(); got != 0 {
+		t.Errorf("expected 0 HTTP requests for unsupported SharePoint resource types, got %d", got)
+	}
+}

@@ -337,6 +337,18 @@ func TestOneDriveCalendarsEventMappingAndWarnings(t *testing.T) {
 	if items[0].Size <= 0 {
 		t.Errorf("expected deterministic positive ICS size in listing, got %d", items[0].Size)
 	}
+	if dropped := items[0].DroppedProperties(); len(dropped) != 0 {
+		t.Errorf("expected no dropped properties for evt-full, got %v", dropped)
+	}
+	unmapNote, hasDropped := items[2].DroppedPropertiesNote()
+	if !hasDropped {
+		t.Errorf("expected evt-unmappable to expose DroppedPropertiesNote during listing")
+	}
+	for _, wantProp := range []string{"body.html", "onlineMeeting", "attachments", "responseRequested", "showAs"} {
+		if !strings.Contains(unmapNote, wantProp) {
+			t.Errorf("expected DroppedPropertiesNote to contain %q, got %q", wantProp, unmapNote)
+		}
+	}
 
 	// Download full event (also verifies 429 retry via doGraphRequest).
 	stream, err := provider.StreamDownload(context.Background(), "calendars", "/cal-primary/evt-full.ics")

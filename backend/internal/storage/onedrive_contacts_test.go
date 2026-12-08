@@ -378,7 +378,7 @@ func TestOneDriveOutlookContactsUnmappablePropertiesDroppedAndLogged(t *testing.
 
 	var logBuf bytes.Buffer
 	prevLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
 	var sp StorageProvider = p
@@ -427,8 +427,11 @@ func TestOneDriveOutlookContactsUnmappablePropertiesDroppedAndLogged(t *testing.
 		}
 	}
 
-	// Structured warning must have been logged for the dropped properties.
+	// Structured debug entry must have been logged for the dropped properties (never above DEBUG since it includes path).
 	logOutput := logBuf.String()
+	if !strings.Contains(logOutput, `"level":"DEBUG"`) {
+		t.Errorf("expected DEBUG level log entry so contact path is not logged above DEBUG, got: %s", logOutput)
+	}
 	if !strings.Contains(logOutput, "outlook_contact_properties_dropped") {
 		t.Errorf("expected outlook_contact_properties_dropped log entry, got: %s", logOutput)
 	}

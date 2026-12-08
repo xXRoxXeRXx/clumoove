@@ -357,6 +357,7 @@ export function createConnectionWorkflow(): ConnectionWorkflow {
           target_provider: target.provider,
           source_profile_id: source.profileId,
           target_profile_id: target.profileId,
+          ...(source.oauthScopes.length > 0 ? { source_oauth_scopes: source.oauthScopes } : {}),
         },
       };
     },

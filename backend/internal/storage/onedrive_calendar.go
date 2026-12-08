@@ -14,17 +14,12 @@ import (
 
 const outlookEventSelectFields = "id,iCalUId,subject,body,start,end,isAllDay,location,attendees,organizer,recurrence,isReminderOn,reminderMinutesBeforeStart,createdDateTime,lastModifiedDateTime,isCancelled,showAs,sensitivity,importance,categories,hasAttachments,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,responseRequested,changeKey"
 
-type outlookEmailAddress struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
-}
-
 type outlookCalendar struct {
-	ID                string               `json:"id"`
-	Name              string               `json:"name"`
-	IsDefaultCalendar bool                 `json:"isDefaultCalendar"`
-	ChangeKey         string               `json:"changeKey"`
-	Owner             *outlookEmailAddress `json:"owner"`
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	IsDefaultCalendar bool               `json:"isDefaultCalendar"`
+	ChangeKey         string             `json:"changeKey"`
+	Owner             *graphEmailAddress `json:"owner"`
 }
 
 type outlookDateTimeTimeZone struct {
@@ -32,17 +27,9 @@ type outlookDateTimeTimeZone struct {
 	TimeZone string `json:"timeZone"`
 }
 
-type outlookPhysicalAddress struct {
-	Street          string `json:"street"`
-	City            string `json:"city"`
-	State           string `json:"state"`
-	PostalCode      string `json:"postalCode"`
-	CountryOrRegion string `json:"countryOrRegion"`
-}
-
 type outlookLocation struct {
-	DisplayName string                  `json:"displayName"`
-	Address     *outlookPhysicalAddress `json:"address"`
+	DisplayName string                `json:"displayName"`
+	Address     *graphPhysicalAddress `json:"address"`
 }
 
 type outlookBody struct {
@@ -51,15 +38,15 @@ type outlookBody struct {
 }
 
 type outlookAttendee struct {
-	Type         string              `json:"type"`
-	EmailAddress outlookEmailAddress `json:"emailAddress"`
+	Type         string            `json:"type"`
+	EmailAddress graphEmailAddress `json:"emailAddress"`
 	Status       struct {
 		Response string `json:"response"`
 	} `json:"status"`
 }
 
 type outlookOrganizer struct {
-	EmailAddress outlookEmailAddress `json:"emailAddress"`
+	EmailAddress graphEmailAddress `json:"emailAddress"`
 }
 
 type outlookRecurrencePattern struct {
@@ -133,10 +120,6 @@ func (c *conversionReadCloser) ConversionWarnings() []string {
 	return out
 }
 
-func (p *OneDriveProvider) graphBase() string {
-	return strings.TrimSuffix(p.apiBase, "/me/drive")
-}
-
 func (p *OneDriveProvider) resolveOwnerEmails(ctx context.Context) (map[string]struct{}, error) {
 	p.ownerEmailsMu.Lock()
 	if p.ownerEmails != nil {
@@ -148,7 +131,7 @@ func (p *OneDriveProvider) resolveOwnerEmails(ctx context.Context) (map[string]s
 
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 		method:    http.MethodGet,
-		url:       p.graphBase() + "/me?$select=id,mail,userPrincipalName",
+		url:       p.graphMeRoot() + "?$select=id,mail,userPrincipalName",
 		authorize: true,
 	})
 	if err != nil {
@@ -196,7 +179,7 @@ func (p *OneDriveProvider) fetchOwnOutlookCalendar(ctx context.Context, calendar
 	}
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 		method:    http.MethodGet,
-		url:       p.graphBase() + "/me/calendars/" + url.PathEscape(calendarID) + "?$select=id,name,owner,isDefaultCalendar,changeKey",
+		url:       p.graphMeRoot() + "/calendars/" + url.PathEscape(calendarID) + "?$select=id,name,owner,isDefaultCalendar,changeKey",
 		authorize: true,
 	})
 	if err != nil {
@@ -242,7 +225,7 @@ func (p *OneDriveProvider) listOwnOutlookCalendars(ctx context.Context) ([]Cloud
 	if err != nil {
 		return nil, err
 	}
-	nextURL := p.graphBase() + "/me/calendars?$select=id,name,owner,isDefaultCalendar,changeKey"
+	nextURL := p.graphMeRoot() + "/calendars?$select=id,name,owner,isDefaultCalendar,changeKey"
 	var result []CloudResource
 	for nextURL != "" {
 		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
@@ -295,7 +278,7 @@ func (p *OneDriveProvider) listOwnOutlookCalendars(ctx context.Context) ([]Cloud
 }
 
 func (p *OneDriveProvider) listOutlookCalendarEvents(ctx context.Context, calendarID string) ([]CloudResource, error) {
-	nextURL := p.graphBase() + "/me/calendars/" + url.PathEscape(calendarID) + "/events?$select=" + outlookEventSelectFields
+	nextURL := p.graphMeRoot() + "/calendars/" + url.PathEscape(calendarID) + "/events?$select=" + outlookEventSelectFields
 	var result []CloudResource
 	for nextURL != "" {
 		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
@@ -338,11 +321,17 @@ func (p *OneDriveProvider) listOutlookCalendarEvents(ctx context.Context, calend
 }
 
 func outlookEventResource(calendarID string, ev outlookEvent) CloudResource {
-	ics, _ := formatOutlookEventToICS(ev)
+	ics, warnings := formatOutlookEventToICS(ev)
 	modTime, _ := time.Parse(time.RFC3339, ev.LastModifiedDateTime)
 	name := strings.TrimSpace(ev.Subject)
 	if name == "" {
 		name = ev.ID
+	}
+	var customProps map[string]string
+	if len(warnings) > 0 {
+		customProps = map[string]string{
+			outlookDroppedPropertiesPropKey: strings.Join(warnings, ","),
+		}
 	}
 	return CloudResource{
 		Path:         "/" + calendarID + "/" + ev.ID + ".ics",
@@ -351,6 +340,10 @@ func outlookEventResource(calendarID string, ev outlookEvent) CloudResource {
 		IsDir:        false,
 		ETag:         ev.ChangeKey,
 		LastModified: modTime,
+		Metadata: FileMetadata{
+			ModifiedTime: modTime,
+			CustomProps:  customProps,
+		},
 	}
 }
 
@@ -394,7 +387,7 @@ func (p *OneDriveProvider) fetchOutlookEvent(ctx context.Context, calendarID, ev
 	}
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 		method:    http.MethodGet,
-		url:       p.graphBase() + "/me/calendars/" + url.PathEscape(calendarID) + "/events/" + url.PathEscape(eventID) + "?$select=" + outlookEventSelectFields,
+		url:       p.graphMeRoot() + "/calendars/" + url.PathEscape(calendarID) + "/events/" + url.PathEscape(eventID) + "?$select=" + outlookEventSelectFields,
 		authorize: true,
 	})
 	if err != nil {
@@ -855,7 +848,7 @@ func escapeICSParamValue(s string) string {
 	return s
 }
 
-func formatICSOrganizer(addr outlookEmailAddress) string {
+func formatICSOrganizer(addr graphEmailAddress) string {
 	email := strings.TrimSpace(addr.Address)
 	name := strings.TrimSpace(addr.Name)
 	if name != "" {
