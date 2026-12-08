@@ -53,7 +53,7 @@ func TestProviderSupportsResourceType(t *testing.T) {
 	if !ProviderSupportsResourceType("google", "calendars") || !ProviderSupportsResourceType("google", "contacts") {
 		t.Errorf("expected google to support calendars and contacts")
 	}
-	for _, p := range []string{"local", "webdav", "s3", "sftp", "ftp", "smb", "dropbox", "onedrive", "hidrive", "immich", "magentacloud", "koofr", "box"} {
+	for _, p := range []string{"local", "webdav", "s3", "sftp", "ftp", "smb", "dropbox", "onedrive", "sharepoint", "hidrive", "immich", "magentacloud", "koofr", "box"} {
 		if !ProviderSupportsResourceType(p, "files") {
 			t.Errorf("expected %s to support files", p)
 		}
@@ -219,6 +219,7 @@ func TestProviderRegistryCapabilitiesMatchRuntime(t *testing.T) {
 		"dropbox":      &DropboxProvider{},
 		"google":       &GoogleProvider{},
 		"onedrive":     &OneDriveProvider{},
+		"sharepoint":   &SharePointProvider{OneDriveProvider: &OneDriveProvider{}},
 		"hidrive":      &HiDriveProvider{},
 		"smb":          &SMBProvider{},
 		"s3":           &S3Provider{},
@@ -518,6 +519,7 @@ func TestPublicFactoryConstructsEveryProvider(t *testing.T) {
 		"dropbox":      {"", "", "token", &DropboxProvider{}},
 		"google":       {"", "", "token", &GoogleProvider{}},
 		"onedrive":     {"", "", "token", &OneDriveProvider{}},
+		"sharepoint":   {"oauth://sharepoint/b!lib123", "", "token", &SharePointProvider{}},
 		"hidrive":      {"", "", "token", &HiDriveProvider{}},
 		"smb":          {"smb://1.1.1.1/share", "user", "secret", &SMBProvider{}},
 		"s3":           {"s3://bucket", "key", "secret", &S3Provider{}},
@@ -804,6 +806,10 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 						t.Errorf("ValidateProviderURL(%q, https) unexpected error: %v", p, err)
 					}
 				}
+			} else if entry.ValidateURL != nil {
+				if err := ValidateProviderURL(p, ""); err == nil {
+					t.Errorf("ValidateProviderURL(%q, empty) expected error", p)
+				}
 			} else if err := ValidateProviderURL(p, ""); err != nil {
 				t.Errorf("ValidateProviderURL(%q, empty) unexpected error: %v", p, err)
 			}
@@ -985,6 +991,7 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 		"dropbox":      {"", "", "token"},
 		"google":       {"", "", "token"},
 		"onedrive":     {"", "", "token"},
+		"sharepoint":   {"oauth://sharepoint/b!lib123", "", "token"},
 		"hidrive":      {"", "", "token"},
 		"smb":          {"smb://1.1.1.1/share", "user", "secret"},
 		"s3":           {"s3://bucket", "key", "secret"},
@@ -1141,6 +1148,7 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 			"dropbox":      (*DropboxProvider)(nil),
 			"google":       (*GoogleProvider)(nil),
 			"onedrive":     (*OneDriveProvider)(nil),
+			"sharepoint":   (*SharePointProvider)(nil),
 			"hidrive":      (*HiDriveProvider)(nil),
 			"smb":          (*SMBProvider)(nil),
 			"s3":           (*S3Provider)(nil),

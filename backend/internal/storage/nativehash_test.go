@@ -22,6 +22,7 @@ func TestNativeHashDeclarations(t *testing.T) {
 		"dropbox":      {algorithm: "DROPBOX", hasherType: "DropboxHasher", fixedOnSource: true},
 		"google":       {algorithm: "MD5", hasherType: "md5", fixedOnSource: true},
 		"onedrive":     {algorithm: "QUICKXOR", hasherType: "QuickXorHasher", fixedOnSource: true},
+		"sharepoint":   {algorithm: "QUICKXOR", hasherType: "QuickXorHasher", fixedOnSource: true},
 		"hidrive":      {algorithm: "HIDRIVE", hasherType: "HiDriveHasher"},
 		"smb":          {algorithm: "SHA1", hasherType: "sha1"},
 		"s3":           {algorithm: "SHA256", hasherType: "sha256"},

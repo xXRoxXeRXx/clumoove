@@ -289,10 +289,17 @@ func (p *OneDriveProvider) inspectSharedShortcut(ctx context.Context, rootFolder
 		if root.RemoteItem == nil || root.RemoteItem.ID == "" || root.RemoteItem.ParentReference.DriveID == "" {
 			return "", nil
 		}
-		graphBase := strings.TrimSuffix(p.apiBase, "/me/drive")
+		graphBase := p.graphAPIRoot()
 		return graphBase + "/drives/" + url.PathEscape(root.RemoteItem.ParentReference.DriveID) + "/items/" + url.PathEscape(root.RemoteItem.ID), nil
 	}
 	return "", oneDriveError("inspect shared root", resp.StatusCode)
+}
+
+func (p *OneDriveProvider) graphAPIRoot() string {
+	if idx := strings.LastIndex(p.apiBase, "/drives/"); idx >= 0 {
+		return p.apiBase[:idx]
+	}
+	return strings.TrimSuffix(p.apiBase, "/me/drive")
 }
 
 func (p *OneDriveProvider) doGraphRequest(ctx context.Context, opts graphRequestOptions) (*http.Response, error) {
@@ -333,7 +340,7 @@ func (p *OneDriveProvider) validPaginationURL(rawURL string) (string, error) {
 	}
 	// Production instances are fixed to Graph. The configurable base only exists
 	// for package-local TLS fixtures and must still retain its exact host.
-	if p.apiBase == defaultOneDriveAPIBase && next.Host != "graph.microsoft.com" {
+	if !isLocalTestingEndpoint(p.apiBase) && next.Host != "graph.microsoft.com" {
 		return "", errors.New("invalid onedrive pagination URL")
 	}
 	return next.String(), nil

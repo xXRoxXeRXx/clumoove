@@ -49,14 +49,16 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 
 > **OAuth providers** (Google, OneDrive, Dropbox, HiDrive, Box) are configured by an administrator under **Administration → System**, not via environment variables. No `*_CLIENT_ID` / `*_CLIENT_SECRET` variables are read. The OAuth redirect URI is always `<scheme>://<host>/api/oauth/callback` and is shown read-only in the admin UI.
 
-For OneDrive (personal accounts and OneDrive for Business), register a confidential Microsoft Entra application configured for **Accounts in any organizational directory (Any Microsoft Entra ID tenant – Multitenant) and personal Microsoft accounts**. Operators upgrading from an earlier release must make this one-time change on their existing app registration; the same client ID and client secret continue to be managed under **Administration → System** with no new environment variable (including on Docker Compose, Umbrel, TrueNAS, and CasaOS deployments). Add the exact callback URL shown in the admin UI (**Administration → System**, auto-derived from the server host as `<scheme>://<host>/api/oauth/callback`) as a web redirect URI.
+For OneDrive (personal accounts and OneDrive for Business) and SharePoint, register a confidential Microsoft Entra application configured for **Accounts in any organizational directory (Any Microsoft Entra ID tenant – Multitenant) and personal Microsoft accounts**. Operators upgrading from an earlier release must make this one-time change on their existing app registration; the same client ID and client secret continue to be managed under **Administration → System** (`onedrive`) and are shared automatically by SharePoint with no new environment variable (including on Docker Compose, Umbrel, TrueNAS, and CasaOS deployments). Add the exact callback URL shown in the admin UI (**Administration → System**, auto-derived from the server host as `<scheme>://<host>/api/oauth/callback`) as a web redirect URI.
 
-OneDrive requests the following delegated Microsoft Graph permissions:
-- **Required for all OneDrive connections:**
+OneDrive and SharePoint request the following delegated Microsoft Graph permissions:
+- **Required for all OneDrive and SharePoint connections:**
   - `openid`, `profile`, `User.Read` — sign-in identity and display name for the connected account.
   - `offline_access` — refresh tokens for background migrations, sync jobs, and backups.
   - `Files.ReadWrite.All` — read/write access to the user's OneDrive and shared-folder shortcuts (required because `Files.ReadWrite` alone cannot access remote shared items).
-- **Optional opt-in for Outlook calendars and contacts (read-only):**
+- **Required for SharePoint connections only:**
+  - `Sites.ReadWrite.All` — search SharePoint sites, list site document libraries, and read/write files inside the selected library.
+- **Optional opt-in for Outlook calendars and contacts (read-only, OneDrive only):**
   - `Calendars.Read` — read-only access to the signed-in user's own Outlook calendars (used when migrating calendars out of Microsoft 365).
   - `Contacts.Read` — read-only access to the signed-in user's own Outlook contact folders (used when migrating contacts out of Microsoft 365).
 

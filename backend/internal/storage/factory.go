@@ -72,6 +72,7 @@ type providerRegistration struct {
 	RequiresHTTPS             bool
 	RequiresEgressValidation  bool
 	RejectsURLUserinfo        bool
+	ValidateURL                  func(urlStr string) error
 	IsVirtual                    bool
 	SupportedResourceTypes       map[string]bool
 	SupportedSourceResourceTypes map[string]bool
@@ -171,7 +172,13 @@ func (c *providerCatalogue) isVirtualProvider(providerType string) bool {
 
 func (c *providerCatalogue) validateProviderURL(providerType, urlStr string) error {
 	entry, ok := c.entries[providerType]
-	if !ok || !entry.RequiresHost {
+	if !ok {
+		return nil
+	}
+	if entry.ValidateURL != nil {
+		return entry.ValidateURL(urlStr)
+	}
+	if !entry.RequiresHost {
 		return nil
 	}
 	parsed, err := url.Parse(urlStr)
@@ -464,6 +471,19 @@ var providerCatalogueEntries = []providerRegistration{
 		ManagerPathMutation:    true,
 		Construct: func(_ context.Context, _, _, password string) (StorageProvider, error) {
 			return NewOneDriveProvider(password)
+		},
+	},
+	{
+		Type:                   "sharepoint",
+		NativeHash:             &nativeHashQuickXor,
+		ValidateURL:            ValidateSharePointConnectionURL,
+		SupportedResourceTypes: map[string]bool{"files": true},
+		SupportsAtomicRename:   true,
+		VerificationMode:       VerificationCryptographicHash,
+		ManagerCapabilities:    ManagerCapabilities{Browse: true, NativePagination: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
+		ManagerPathMutation:    true,
+		Construct: func(_ context.Context, urlStr, _, password string) (StorageProvider, error) {
+			return NewSharePointProvider(urlStr, password)
 		},
 	},
 	{
