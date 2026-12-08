@@ -53,6 +53,16 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({ provider, className 
     case 'onedrive':
       return <ImOnedrive className={iconCls} aria-hidden="true" />;
 
+    case 'microsoft365':
+      return (
+        <svg viewBox="0 0 24 24" fill="currentColor" className={iconCls} aria-hidden="true">
+          <rect x="3" y="3" width="8.25" height="8.25" rx="1" />
+          <rect x="12.75" y="3" width="8.25" height="8.25" rx="1" opacity="0.8" />
+          <rect x="3" y="12.75" width="8.25" height="8.25" rx="1" opacity="0.65" />
+          <rect x="12.75" y="12.75" width="8.25" height="8.25" rx="1" opacity="0.9" />
+        </svg>
+      );
+
     case 'sharepoint':
       return (
         <svg viewBox="0 0 24 24" fill="currentColor" className={iconCls} aria-hidden="true">

@@ -21,6 +21,7 @@ export interface ProviderFieldsProps {
   draft: ConnectionDraft;
   onChange: (patch: Partial<ConnectionDraft>) => void;
   idPrefix: string;
+  providerChoice?: string;
   editing?: boolean;
   editingProfileId?: string;
   onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
@@ -31,6 +32,7 @@ interface InternalFieldsProps {
   draft: ConnectionDraft;
   onChange: (patch: Partial<ConnectionDraft>) => void;
   idPrefix: string;
+  providerChoice?: string;
   editing: boolean;
   editingProfileId?: string;
   onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
@@ -43,13 +45,14 @@ export function ProviderFields({
   draft,
   onChange,
   idPrefix,
+  providerChoice,
   editing = false,
   editingProfileId,
   onOpenOAuthPopup,
   onToggleHelp,
 }: ProviderFieldsProps) {
   const { provider } = draft;
-  const props: InternalFieldsProps = { draft, onChange, idPrefix, editing, editingProfileId, onOpenOAuthPopup, onToggleHelp };
+  const props: InternalFieldsProps = { draft, onChange, idPrefix, providerChoice, editing, editingProfileId, onOpenOAuthPopup, onToggleHelp };
 
   if (provider === 'local') {
     return <LocalFields />;
@@ -105,13 +108,18 @@ function LocalFields() {
   );
 }
 
-function OAuthFields({ draft, editing, editingProfileId, onChange, onOpenOAuthPopup, idPrefix }: InternalFieldsProps) {
+function OAuthFields({ draft, providerChoice, editing, editingProfileId, onChange, onOpenOAuthPopup, idPrefix }: InternalFieldsProps) {
   const { t } = useTranslation();
   const { provider, oauthUser, refreshToken, password, oauthScopes, includeOutlook } = draft;
-  const providerName = t(`connect.providerName.${provider}`, { defaultValue: provider });
-  const connectLabel = t(`connect.${provider}Connect`, {
-    defaultValue: t('connect.oauthConnection', { provider: providerName }),
-  });
+  const isMicrosoft365 = provider === 'onedrive' && providerChoice === 'microsoft365';
+  const providerName = isMicrosoft365
+    ? 'Microsoft 365'
+    : t(`connect.providerName.${provider}`, { defaultValue: provider });
+  const connectLabel = isMicrosoft365
+    ? t('connect.microsoft365Connect')
+    : t(`connect.${provider}Connect`, {
+        defaultValue: t('connect.oauthConnection', { provider: providerName }),
+      });
   const connected = Boolean(refreshToken || oauthUser || password);
   const isOneDrive = provider === 'onedrive';
   const isSharePoint = provider === 'sharepoint';

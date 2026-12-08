@@ -29,6 +29,12 @@ export interface ConnectionManagerProps {
 const primaryBtnCls = 'ui-button-primary py-2 text-sm font-medium disabled:opacity-50';
 const secondaryBtnCls = 'ui-button-secondary px-3 py-2 text-sm hover:bg-[var(--color-bg-tertiary)]';
 
+type ProviderChoiceId = ProviderId | 'microsoft365';
+
+function toBackendProvider(choice: ProviderChoiceId): ProviderId {
+  return choice === 'microsoft365' ? 'onedrive' : choice;
+}
+
 const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
 
 function useRequestAbortController() {
@@ -141,7 +147,7 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
   };
 
   const providerOptions = useMemo(
-    (): { id: ProviderId; name: string }[] => [
+    (): { id: ProviderChoiceId; name: string }[] => [
       { id: 'nextcloud', name: 'Nextcloud' },
       { id: 'opencloud', name: 'OpenCloud' },
       { id: 'seafile', name: 'Seafile' },
@@ -156,7 +162,10 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
       ...(localStorageEnabled ? [{ id: 'immich' as const, name: 'Immich' }] : []),
       ...(oauthProviders.dropbox ? [{ id: 'dropbox' as const, name: 'Dropbox' }] : []),
 	...(oauthProviders.google ? [{ id: 'google' as const, name: 'Google' }] : []),
-	...(oauthProviders.onedrive ? [{ id: 'onedrive' as const, name: 'OneDrive' }] : []),
+      ...(oauthProviders.onedrive ? [
+        { id: 'onedrive' as const, name: 'OneDrive Personal' },
+        { id: 'microsoft365' as const, name: 'Microsoft 365' },
+      ] : []),
       ...(oauthProviders.sharepoint ? [{ id: 'sharepoint' as const, name: 'SharePoint' }] : []),
       ...(oauthProviders.hidrive ? [{ id: 'hidrive' as const, name: 'HiDrive' }] : []),
       ...(oauthProviders.box ? [{ id: 'box' as const, name: 'Box' }] : []),
@@ -198,7 +207,9 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
         <div className="grid gap-4">
           {profiles.map((p) => {
             const exp = formatExpiry(p.token_expires_at);
-            const provName = providerOptions.find((o) => o.id === p.provider)?.name || p.provider;
+            const provName = p.provider === 'onedrive'
+              ? 'OneDrive / M365'
+              : (providerOptions.find((o) => o.id === p.provider)?.name || p.provider);
             return (
               <div key={p.id} className="ui-card p-5 space-y-3">
                 <div className="flex items-start justify-between gap-3">
@@ -357,7 +368,7 @@ function ReauthorizeButton({ apiUrl, profile, includeOutlook = false, label, onR
 
 interface ProfileEditorProps {
   apiUrl: string;
-  providerOptions: { id: ProviderId; name: string }[];
+  providerOptions: { id: ProviderChoiceId; name: string }[];
   editing: ConnectionProfilePublic | null;
   onClose: () => void;
   onSaved: () => void;
@@ -375,6 +386,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
   const { openOAuthPopup: triggerOAuthPopup } = useOAuthPopup(apiUrl);
 
   const [name, setName] = useState<string>(() => editing?.name || '');
+  const [selectedChoice, setSelectedChoice] = useState<ProviderChoiceId>(() => (editing?.provider as ProviderId) || 'nextcloud');
   const [draft, setDraft] = useState<ConnectionDraft>(() =>
     hydrateConnectionDraft((editing?.provider as ProviderId) || 'nextcloud', editing?.url || '', {
       username: editing?.username || '',
@@ -469,12 +481,13 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
             <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border-light)] md:pr-4">
-              <ProviderSelector
+              <ProviderSelector<ProviderChoiceId>
                 providers={providerOptions}
-                selectedProvider={draft.provider}
+                selectedProvider={selectedChoice}
                 onSelectProvider={(val) => {
                   if (!editing) {
-                    handleProviderSelect(val as ProviderId);
+                    setSelectedChoice(val);
+                    handleProviderSelect(toBackendProvider(val));
                   }
                 }}
                 label={t('settings.connections.providerLabel')}
@@ -491,6 +504,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
                 draft={draft}
                 onChange={patchDraft}
                 idPrefix="profile-editor"
+                providerChoice={selectedChoice}
                 editing={!!editing}
                 editingProfileId={editing?.id}
                 onOpenOAuthPopup={openOAuthPopup}

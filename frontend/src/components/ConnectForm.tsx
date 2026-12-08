@@ -34,6 +34,12 @@ interface ConnectFormProps {
   onBack?: () => void;
 }
 
+type ProviderChoiceId = ProviderId | 'microsoft365';
+
+function toBackendProvider(choice: ProviderChoiceId): ProviderId {
+  return choice === 'microsoft365' ? 'onedrive' : choice;
+}
+
 function resetDraftForProvider(provider: ProviderId): ConnectionDraft {
   return { ...createConnectionDraft(), provider };
 }
@@ -47,6 +53,8 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
 }) => {
   const [sourceDraft, setSourceDraft] = useState<ConnectionDraft>(() => createConnectionDraft());
   const [targetDraft, setTargetDraft] = useState<ConnectionDraft>(() => createConnectionDraft());
+  const [sourceChoice, setSourceChoice] = useState<ProviderChoiceId>('nextcloud');
+  const [targetChoice, setTargetChoice] = useState<ProviderChoiceId>('nextcloud');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,8 +96,10 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     if (!p) return;
     if (role === 'source') {
       const scopes = p.oauth_scopes ?? [];
+      const backendProvider = p.provider as ProviderId;
+      setSourceChoice(backendProvider);
       patchSource({
-        provider: p.provider as ProviderId,
+        provider: backendProvider,
         profileId: id,
         oauthScopes: scopes,
         includeOutlook: hasOutlookPermissions(scopes),
@@ -97,7 +107,9 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
       setSourceSaveProfile(false);
       setSourceProfileName('');
     } else {
-      patchTarget({ provider: p.provider as ProviderId, profileId: id });
+      const backendProvider = p.provider as ProviderId;
+      setTargetChoice(backendProvider);
+      patchTarget({ provider: backendProvider, profileId: id });
       setTargetSaveProfile(false);
       setTargetProfileName('');
     }
@@ -212,7 +224,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     }
   };
 
-  const providerOptions = useMemo<{ id: ProviderId; name: string }[]>(() => [
+  const providerOptions = useMemo<{ id: ProviderChoiceId; name: string }[]>(() => [
     { id: 'nextcloud', name: 'Nextcloud' },
     { id: 'opencloud', name: 'OpenCloud' },
     { id: 'seafile', name: 'Seafile' },
@@ -227,7 +239,10 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     ...(localStorageEnabled ? [{ id: 'immich' as const, name: 'Immich' }] : []),
     ...(oauthProviders.dropbox ? [{ id: 'dropbox' as const, name: 'Dropbox' }] : []),
     ...(oauthProviders.google ? [{ id: 'google' as const, name: 'Google' }] : []),
-    ...(oauthProviders.onedrive ? [{ id: 'onedrive' as const, name: 'OneDrive' }] : []),
+    ...(oauthProviders.onedrive ? [
+      { id: 'onedrive' as const, name: 'OneDrive Personal' },
+      { id: 'microsoft365' as const, name: 'Microsoft 365' },
+    ] : []),
     ...(oauthProviders.sharepoint ? [{ id: 'sharepoint' as const, name: 'SharePoint' }] : []),
     ...(oauthProviders.hidrive ? [{ id: 'hidrive' as const, name: 'HiDrive' }] : []),
     ...(oauthProviders.box ? [{ id: 'box' as const, name: 'Box' }] : []),
@@ -271,11 +286,12 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                   onClear={() => { patchSource({ profileId: '', oauthScopes: [], includeOutlook: false }); setSourceSaveProfile(false); setSourceProfileName(''); }}
                 />
 
-                <ProviderSelector
+                <ProviderSelector<ProviderChoiceId>
                   providers={providerOptions}
-                  selectedProvider={sourceDraft.provider}
+                  selectedProvider={sourceChoice}
                   onSelectProvider={(val) => {
-                    setSourceDraft(resetDraftForProvider(val));
+                    setSourceChoice(val);
+                    setSourceDraft(resetDraftForProvider(toBackendProvider(val)));
                     setSourceSaveProfile(false);
                     setSourceProfileName('');
                   }}
@@ -352,6 +368,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                     draft={sourceDraft}
                     onChange={patchSource}
                     idPrefix="source"
+                    providerChoice={sourceChoice}
                     onOpenOAuthPopup={(options) => startOAuth(sourceDraft.provider, 'source', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />
@@ -385,11 +402,12 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                   onClear={() => { patchTarget({ profileId: '' }); setTargetSaveProfile(false); setTargetProfileName(''); }}
                 />
 
-                <ProviderSelector
+                <ProviderSelector<ProviderChoiceId>
                   providers={providerOptions}
-                  selectedProvider={targetDraft.provider}
+                  selectedProvider={targetChoice}
                   onSelectProvider={(val) => {
-                    setTargetDraft(resetDraftForProvider(val));
+                    setTargetChoice(val);
+                    setTargetDraft(resetDraftForProvider(toBackendProvider(val)));
                     setTargetSaveProfile(false);
                     setTargetProfileName('');
                   }}
@@ -441,6 +459,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                     draft={targetDraft}
                     onChange={patchTarget}
                     idPrefix="target"
+                    providerChoice={targetChoice}
                     onOpenOAuthPopup={(options) => startOAuth(targetDraft.provider, 'target', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />

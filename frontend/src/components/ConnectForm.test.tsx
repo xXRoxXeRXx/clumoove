@@ -287,7 +287,8 @@ describe('ConnectForm workflows', () => {
       expect(enabledLabels).toContain('Immich');
       expect(enabledLabels).toContain('Local');
       expect(enabledLabels).toContain('Google');
-      expect(enabledLabels).toContain('OneDrive');
+      expect(enabledLabels).toContain('OneDrive Personal');
+      expect(enabledLabels).toContain('Microsoft 365');
       expect(enabledLabels).not.toContain('Dropbox');
       expect(enabledLabels).not.toContain('Box');
     });
@@ -677,7 +678,7 @@ describe('ConnectForm workflows', () => {
       });
       await clickVerifyAndAdvance();
 
-      await act(async () => { selectProviderRadio(container, 'OneDrive'); });
+      await act(async () => { selectProviderRadio(container, 'OneDrive Personal'); });
       await act(async () => { findButton(container, 'Connect with OneDrive')!.click(); });
       await act(async () => {
         dispatchOAuthSuccess(popup, 'onedrive', {
@@ -755,7 +756,8 @@ describe('ConnectForm workflows', () => {
       const specs = [
         { radio: 'Dropbox', connectHeading: 'Dropbox Connection', button: 'Connect with Dropbox' },
         { radio: 'Google', connectHeading: 'Google Connection', button: 'Connect with Google' },
-        { radio: 'OneDrive', connectHeading: 'OneDrive Connection', button: 'Connect with OneDrive' },
+        { radio: 'OneDrive Personal', connectHeading: 'OneDrive Connection', button: 'Connect with OneDrive' },
+        { radio: 'Microsoft 365', connectHeading: 'Microsoft 365 (OneDrive & Outlook)', button: 'Connect with Microsoft 365' },
         { radio: 'HiDrive', connectHeading: 'HiDrive Connection', button: 'Connect with HiDrive' },
         { radio: 'Box', connectHeading: 'Box Connection', button: 'Connect with Box' },
       ];
@@ -940,7 +942,7 @@ describe('ConnectForm workflows', () => {
 
       await renderForm({ oauthProviders: { onedrive: true } });
       await act(async () => {
-        selectProviderRadio(container, 'OneDrive');
+        selectProviderRadio(container, 'OneDrive Personal');
       });
 
       const checkbox = container.querySelector<HTMLInputElement>('#source-outlook-opt-in');
@@ -989,7 +991,7 @@ describe('ConnectForm workflows', () => {
 
       await renderForm({ oauthProviders: { onedrive: true } });
       await act(async () => {
-        selectProviderRadio(container, 'OneDrive');
+        selectProviderRadio(container, 'OneDrive Personal');
       });
       await act(async () => {
         container.querySelector<HTMLInputElement>('#source-outlook-opt-in')!.click();

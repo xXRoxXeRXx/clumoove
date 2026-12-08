@@ -213,6 +213,7 @@
     "localInfo": "Liest und schreibt Dateien direkt auf dem Server innerhalb des konfigurierten LOCAL_STORAGE_ROOT-Verzeichnisses. Es werden keine Anmeldedaten benötigt — geben Sie nur einen relativen Pfad innerhalb dieses Sandboxes ein (keine absoluten Pfade oder \"..\"-Navigation).",
     "googleConnect": "Google Verbindung",
     "onedriveConnect": "OneDrive Verbindung",
+    "microsoft365Connect": "Microsoft 365 (OneDrive & Outlook)",
     "sharepointConnect": "SharePoint Verbindung",
     "dropboxConnect": "Dropbox Verbindung",
     "hidriveConnect": "HiDrive Verbindung",
@@ -987,7 +988,7 @@
         "removed": "OAuth-Anbieter entfernt.",
         "providers": {
           "google": "Google",
-          "onedrive": "OneDrive",
+          "onedrive": "Microsoft (OneDrive & Microsoft 365)",
           "dropbox": "Dropbox",
           "hidrive": "HiDrive",
           "box": "Box"
