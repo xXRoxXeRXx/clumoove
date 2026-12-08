@@ -52,7 +52,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 	// Existing jobs may have been indexed before non-transferable item exclusion
 	// was introduced, or queued manually. Inspect once and reuse LastModified.
 	var inspectedSource *storage.CloudResource
-	if task.ResourceType == "files" && (mig.SourceProvider == "onedrive" || mig.SourceProvider == "box") {
+	if task.ResourceType == "files" && (mig.SourceProvider == "onedrive" || mig.SourceProvider == "sharepoint" || mig.SourceProvider == "box") {
 		if resource, inspectErr := sourceClient.InspectResource(ctx, task.ResourceType, task.FilePath); inspectErr == nil {
 			inspectedSource = &resource
 			if reason, skip := resource.NonTransferableReason(); skip {
