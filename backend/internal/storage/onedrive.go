@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -30,6 +29,7 @@ type OneDriveProvider struct {
 	accessToken string
 	apiBase     string
 	httpClient  *http.Client
+	retryConfig graphRetryConfig
 	// shortcutCache maps a top-level folder name to its remote-drive item URL.
 	// An empty string is cached for ordinary folders, preventing one Graph
 	// shortcut probe per indexed/downloaded file.
@@ -66,7 +66,6 @@ func NewOneDriveProvider(token string) (*OneDriveProvider, error) {
 	client := newFixedEndpointClient(providerHTTPOptions{
 		BaseTransport: compactProviderTransport(),
 		WrapTransport: newUserAgentTransport,
-		Retry:         true,
 	})
 	return newOneDriveProvider(token, defaultOneDriveAPIBase, client), nil
 }
@@ -74,7 +73,12 @@ func NewOneDriveProvider(token string) (*OneDriveProvider, error) {
 // newOneDriveProvider is intentionally package-private so HTTP behavior can be
 // tested against a local Graph fixture without making the endpoint configurable.
 func newOneDriveProvider(token, apiBase string, client *http.Client) *OneDriveProvider {
-	return &OneDriveProvider{accessToken: token, apiBase: strings.TrimRight(apiBase, "/"), httpClient: client}
+	return &OneDriveProvider{
+		accessToken: token,
+		apiBase:     strings.TrimRight(apiBase, "/"),
+		httpClient:  client,
+		retryConfig: defaultGraphRetryConfig(),
+	}
 }
 
 func (p *OneDriveProvider) Close() error {
@@ -230,11 +234,11 @@ func (p *OneDriveProvider) inspectSharedShortcut(ctx context.Context, rootFolder
 	if err != nil {
 		return "", err
 	}
-	req, err := p.request(ctx, http.MethodGet, rootURL+"?$select=id,remoteItem", nil, true)
-	if err != nil {
-		return "", err
-	}
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodGet,
+		url:       rootURL + "?$select=id,remoteItem",
+		authorize: true,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -253,15 +257,18 @@ func (p *OneDriveProvider) inspectSharedShortcut(ctx context.Context, rootFolder
 	return "", oneDriveError("inspect shared root", resp.StatusCode)
 }
 
-func (p *OneDriveProvider) request(ctx context.Context, method, rawURL string, body io.Reader, authorize bool) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
-	if err != nil {
-		return nil, err
+func (p *OneDriveProvider) doGraphRequest(ctx context.Context, opts graphRequestOptions) (*http.Response, error) {
+	return doGraphRequest(ctx, p.httpClient, p.accessToken, p.retryConfig, opts)
+}
+
+func (p *OneDriveProvider) downloadCheckRedirect(req *http.Request, _ []*http.Request) error {
+	if !isLocalTestingEndpoint(p.apiBase) {
+		if err := ValidateEgressHostContext(req.Context(), req.URL.Hostname()); err != nil {
+			return fmt.Errorf("onedrive redirect host rejected: %w", err)
+		}
 	}
-	if authorize {
-		req.Header.Set("Authorization", "Bearer "+p.accessToken)
-	}
-	return req, nil
+	req.Header.Del("Authorization")
+	return nil
 }
 
 func oneDriveError(operation string, status int) error {
@@ -341,11 +348,11 @@ func oneDriveResource(item oneDriveItem, parentPath string) CloudResource {
 func (p *OneDriveProvider) Connect(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := p.request(ctx, http.MethodGet, p.apiBase+"/root?$select=id", nil, true)
-	if err != nil {
-		return false, err
-	}
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodGet,
+		url:       p.apiBase + "/root?$select=id",
+		authorize: true,
+	})
 	if err != nil {
 		return false, err
 	}
@@ -373,11 +380,11 @@ func (p *OneDriveProvider) GetDirectoryListing(ctx context.Context, resourceType
 	nextURL := itemURL + "/children?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file"
 	var result []CloudResource
 	for nextURL != "" {
-		req, err := p.request(ctx, http.MethodGet, nextURL, nil, true)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := p.httpClient.Do(req)
+		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+			method:    http.MethodGet,
+			url:       nextURL,
+			authorize: true,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -423,11 +430,11 @@ func (p *OneDriveProvider) InspectResource(ctx context.Context, resourceType, fi
 	if err != nil {
 		return CloudResource{}, err
 	}
-	req, err := p.request(ctx, http.MethodGet, itemURL+"?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file", nil, true)
-	if err != nil {
-		return CloudResource{}, err
-	}
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodGet,
+		url:       itemURL + "?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file",
+		authorize: true,
+	})
 	if err != nil {
 		return CloudResource{}, err
 	}
@@ -454,21 +461,12 @@ func (p *OneDriveProvider) StreamDownload(ctx context.Context, resourceType, fil
 		return nil, err
 	}
 	// Graph redirects to a pre-authorized host. Validate the egress host and do not forward the bearer token.
-	client := *p.httpClient
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !isLocalTestingEndpoint(p.apiBase) {
-			if err := ValidateEgressHostContext(req.Context(), req.URL.Hostname()); err != nil {
-				return fmt.Errorf("onedrive redirect host rejected: %w", err)
-			}
-		}
-		req.Header.Del("Authorization")
-		return nil
-	}
-	req, err := p.request(ctx, http.MethodGet, itemURL+"/content", nil, true)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:        http.MethodGet,
+		url:           itemURL + "/content",
+		authorize:     true,
+		checkRedirect: p.downloadCheckRedirect,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -492,22 +490,13 @@ func (p *OneDriveProvider) StreamDownloadRange(ctx context.Context, resourceType
 	if err != nil {
 		return nil, err
 	}
-	client := *p.httpClient
-	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !isLocalTestingEndpoint(p.apiBase) {
-			if err := ValidateEgressHostContext(req.Context(), req.URL.Hostname()); err != nil {
-				return fmt.Errorf("onedrive redirect host rejected: %w", err)
-			}
-		}
-		req.Header.Del("Authorization")
-		return nil
-	}
-	req, err := p.request(ctx, http.MethodGet, itemURL+"/content", nil, true)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Range", rangeHeader)
-	resp, err := client.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:        http.MethodGet,
+		url:           itemURL + "/content",
+		headers:       map[string]string{"Range": rangeHeader},
+		authorize:     true,
+		checkRedirect: p.downloadCheckRedirect,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -540,25 +529,29 @@ func (p *OneDriveProvider) simpleUpload(ctx context.Context, filePath string, st
 	if err != nil {
 		return err
 	}
-	var body io.Reader = stream
-	if progressChan != nil {
-		body = &ProgressReader{Reader: stream, ProgressChan: progressChan}
-	}
-	req, err := p.request(ctx, http.MethodPut, itemURL+"/content", body, true)
+	payload, err := io.ReadAll(io.LimitReader(stream, oneDriveSimpleUploadLimit+1))
 	if err != nil {
-		return err
+		return fmt.Errorf("read onedrive upload payload: %w", err)
 	}
-	if size >= 0 {
-		req.ContentLength = size
+	if int64(len(payload)) > oneDriveSimpleUploadLimit {
+		return fmt.Errorf("onedrive simple upload payload exceeds %d bytes", oneDriveSimpleUploadLimit)
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodPut,
+		url:       itemURL + "/content",
+		body:      payload,
+		headers:   map[string]string{"Content-Type": "application/octet-stream"},
+		authorize: true,
+	})
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return oneDriveError("upload", resp.StatusCode)
+	}
+	if progressChan != nil && len(payload) > 0 {
+		progressChan <- int64(len(payload))
 	}
 	return nil
 }
@@ -568,12 +561,13 @@ func (p *OneDriveProvider) sessionUpload(ctx context.Context, filePath string, s
 	if err != nil {
 		return err
 	}
-	req, err := p.request(ctx, http.MethodPost, itemURL+"/createUploadSession", strings.NewReader(`{"item":{"@microsoft.graph.conflictBehavior":"replace"}}`), true)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodPost,
+		url:       itemURL + "/createUploadSession",
+		body:      []byte(`{"item":{"@microsoft.graph.conflictBehavior":"replace"}}`),
+		headers:   map[string]string{"Content-Type": "application/json"},
+		authorize: true,
+	})
 	if err != nil {
 		return err
 	}
@@ -626,13 +620,16 @@ func (p *OneDriveProvider) sessionUpload(ctx context.Context, filePath string, s
 }
 
 func (p *OneDriveProvider) uploadChunk(ctx context.Context, uploadURL string, chunk []byte, offset, total int64) error {
-	req, err := p.request(ctx, http.MethodPut, uploadURL, bytes.NewReader(chunk), false)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+int64(len(chunk))-1, total))
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method: http.MethodPut,
+		url:    uploadURL,
+		body:   chunk,
+		headers: map[string]string{
+			"Content-Type":  "application/octet-stream",
+			"Content-Range": fmt.Sprintf("bytes %d-%d/%d", offset, offset+int64(len(chunk))-1, total),
+		},
+		authorize: false,
+	})
 	if err != nil {
 		return err
 	}
@@ -665,11 +662,11 @@ func (p *OneDriveProvider) DeleteFile(ctx context.Context, resourceType, filePat
 	if err != nil {
 		return err
 	}
-	req, err := p.request(ctx, http.MethodDelete, itemURL, nil, true)
-	if err != nil {
-		return err
-	}
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodDelete,
+		url:       itemURL,
+		authorize: true,
+	})
 	if err != nil {
 		return err
 	}
@@ -736,12 +733,13 @@ func (p *OneDriveProvider) CreateDirectory(ctx context.Context, resourceType, di
 		if err != nil {
 			return err
 		}
-		req, err := p.request(ctx, http.MethodPost, parentURL+"/children", bytes.NewReader(body), true)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := p.httpClient.Do(req)
+		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+			method:    http.MethodPost,
+			url:       parentURL + "/children",
+			body:      body,
+			headers:   map[string]string{"Content-Type": "application/json"},
+			authorize: true,
+		})
 		if err != nil {
 			return err
 		}
@@ -800,12 +798,13 @@ func (p *OneDriveProvider) RenameFile(ctx context.Context, resourceType, oldPath
 	if err != nil {
 		return err
 	}
-	req, err := p.request(ctx, http.MethodPatch, oldURL, bytes.NewReader(body), true)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodPatch,
+		url:       oldURL,
+		body:      body,
+		headers:   map[string]string{"Content-Type": "application/json"},
+		authorize: true,
+	})
 	if err != nil {
 		return err
 	}
@@ -839,12 +838,13 @@ func (p *OneDriveProvider) ApplyMetadata(ctx context.Context, resourceType, file
 	if err != nil {
 		return err
 	}
-	req, err := p.request(ctx, http.MethodPatch, itemURL, bytes.NewReader(body), true)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodPatch,
+		url:       itemURL,
+		body:      body,
+		headers:   map[string]string{"Content-Type": "application/json"},
+		authorize: true,
+	})
 	if err != nil {
 		return err
 	}
@@ -860,11 +860,11 @@ func (p *OneDriveProvider) itemID(ctx context.Context, filePath string) (string,
 	if err != nil {
 		return "", err
 	}
-	req, err := p.request(ctx, http.MethodGet, itemURL+"?$select=id", nil, true)
-	if err != nil {
-		return "", err
-	}
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodGet,
+		url:       itemURL + "?$select=id",
+		authorize: true,
+	})
 	if err != nil {
 		return "", err
 	}

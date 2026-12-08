@@ -124,6 +124,8 @@ Box (`box`) is a files-only OAuth2 provider (`account.box.com` / `api.box.com` /
 
 Immich provider constraints: Immich is strictly a files-only, one-time migration target or source. It cannot be used as a sync source or target, nor as a backup source/target or restore destination.
 
+OneDrive (`onedrive`) routes all Microsoft Graph calls (listing, pagination, download, ranged download, simple and chunked upload, rename, delete, metadata updates, shared-shortcut resolution, and File Manager operations) through a single retrying request path (`graph_retry.go`). Throttling responses (HTTP `429 Too Many Requests` and `503 Service Unavailable`) are retried up to 5 times, honouring `Retry-After` (integer seconds or HTTP-date) or falling back to bounded exponential backoff with jitter when absent. Individual and cumulative retry waits per request are capped at 60 seconds (preventing enormous `Retry-After` headers from stalling a job), and any wait aborts immediately when the job context is cancelled. Async copy monitor polling reuses the same capped `Retry-After` handling.
+
 ---
 
 ### SFTP host identity

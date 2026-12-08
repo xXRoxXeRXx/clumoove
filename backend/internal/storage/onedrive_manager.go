@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,12 +57,11 @@ func (p *OneDriveProvider) ListManager(ctx context.Context, locator ManagerLocat
 		reqURL = itemURL + "/children?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file&$top=" + strconv.Itoa(limit)
 	}
 
-	req, err := p.request(ctx, http.MethodGet, reqURL, nil, true)
-	if err != nil {
-		return ManagerPage{}, err
-	}
-
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodGet,
+		url:       reqURL,
+		authorize: true,
+	})
 	if err != nil {
 		return ManagerPage{}, err
 	}
@@ -359,12 +357,11 @@ func (p *OneDriveProvider) ThumbnailManager(ctx context.Context, locator Manager
 	}
 
 	thumbnailURL := fmt.Sprintf("%s/thumbnails/0/c%dx%d/content", itemURL, width, height)
-	req, err := p.request(ctx, http.MethodGet, thumbnailURL, nil, true)
-	if err != nil {
-		return nil, "", err
-	}
-
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodGet,
+		url:       thumbnailURL,
+		authorize: true,
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -448,13 +445,13 @@ func (p *OneDriveProvider) executeOneDriveCopy(ctx context.Context, sourceURL, p
 	if err != nil {
 		return err
 	}
-	req, err := p.request(ctx, http.MethodPost, sourceURL+"/copy", bytes.NewReader(body), true)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := p.httpClient.Do(req)
+	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+		method:    http.MethodPost,
+		url:       sourceURL + "/copy",
+		body:      body,
+		headers:   map[string]string{"Content-Type": "application/json"},
+		authorize: true,
+	})
 	if err != nil {
 		return err
 	}
@@ -520,11 +517,11 @@ func (p *OneDriveProvider) pollOneDriveMonitor(ctx context.Context, monitorURL s
 		default:
 		}
 
-		req, err := p.request(ctx, http.MethodGet, monitorURL, nil, true)
-		if err != nil {
-			return err
-		}
-		resp, err := p.httpClient.Do(req)
+		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
+			method:    http.MethodGet,
+			url:       monitorURL,
+			authorize: true,
+		})
 		if err != nil {
 			return err
 		}
@@ -573,10 +570,7 @@ func (p *OneDriveProvider) pollOneDriveMonitor(ctx context.Context, monitorURL s
 			// unknown status, continue polling until terminal or context deadline
 		}
 
-		retryWait := waitInterval
-		if d, ok := parseRetryAfterHeader(resp.Header.Get("Retry-After"), time.Now()); ok && d > 0 {
-			retryWait = d
-		}
+		retryWait := p.retryConfig.cappedRetryAfter(resp.Header.Get("Retry-After"), waitInterval)
 
 		if err := sleepWithContext(ctx, retryWait); err != nil {
 			return err
