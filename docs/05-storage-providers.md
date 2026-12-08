@@ -102,7 +102,7 @@ For Seafile username/password connections, workers share an in-memory account-to
 | Dropbox | `cryptographic_hash` | Dropbox content hash |
 | Google Drive | `cryptographic_hash` | MD5 |
 | Koofr | `cryptographic_hash` | API `hash`, normalized as `MD5:<lowercase-hex>` |
-| OneDrive | `cryptographic_hash` | QuickXor |
+| OneDrive | `cryptographic_hash` | QuickXor (per-file fallback to size verification when Microsoft Graph omits a hash, e.g. co-authored Office documents; logged as verified by size only) |
 | HiDrive | `cryptographic_hash` | HiDrive `chash` |
 | Box | `cryptographic_hash` | SHA-1 (`SHA1:<lowercase-hex>`) |
 | Local | `cryptographic_hash` | SHA-1 |

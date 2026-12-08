@@ -636,3 +636,102 @@ func TestOneDriveProviderPreservesPersonalAccountBehavior(t *testing.T) {
 		t.Fatalf("unexpected personal listing: %#v", entries)
 	}
 }
+
+func TestOneDriveProviderMissingHashReturnsChecksumNotAvailableAndKeepsSizeAndHashForOthers(t *testing.T) {
+	hasher := NewQuickXorHasher()
+	hashedPayload := []byte("verified-business-file")
+	_, _ = hasher.Write(hashedPayload)
+	wantQuickXor := base64.StdEncoding.EncodeToString(hasher.Sum(nil))
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive":
+			_, _ = io.WriteString(w, `{"id":"biz-drive-1","driveType":"business"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/root/children":
+			_, _ = io.WriteString(w, `{"value":[
+				{"id":"f-no-hashes","name":"coauthored.docx","size":128,"file":{}},
+				{"id":"f-empty-hash","name":"emptyhash.xlsx","size":64,"file":{"hashes":{"quickXorHash":""}}},
+				{"id":"f-ws-hash","name":"wshash.pptx","size":32,"file":{"hashes":{"quickXorHash":"   "}}},
+				{"id":"f-hashed","name":"normal.txt","size":22,"file":{"hashes":{"quickXorHash":"`+wantQuickXor+`"}}}
+			]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/root:/coauthored.docx:":
+			_, _ = io.WriteString(w, `{"id":"f-no-hashes","name":"coauthored.docx","size":128,"file":{}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/root:/emptyhash.xlsx:":
+			_, _ = io.WriteString(w, `{"id":"f-empty-hash","name":"emptyhash.xlsx","size":64,"file":{"hashes":{"quickXorHash":""}}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/root:/wshash.pptx:":
+			_, _ = io.WriteString(w, `{"id":"f-ws-hash","name":"wshash.pptx","size":32,"file":{"hashes":{"quickXorHash":"   "}}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/root:/normal.txt:":
+			_, _ = io.WriteString(w, `{"id":"f-hashed","name":"normal.txt","size":22,"file":{"hashes":{"quickXorHash":"`+wantQuickXor+`"}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	var p StorageProvider
+	p, err := NewOneDriveTestProvider("biz-token", server.URL+"/v1.0/me/drive", server.Client())
+	if err != nil {
+		t.Fatalf("NewOneDriveTestProvider() error = %v", err)
+	}
+	defer p.Close()
+
+	if ok, err := p.Connect(context.Background()); err != nil || !ok {
+		t.Fatalf("Connect() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if mode := p.VerificationMode(); mode != VerificationCryptographicHash {
+		t.Fatalf("VerificationMode() = %q, want %q", mode, VerificationCryptographicHash)
+	}
+
+	entries, err := p.GetDirectoryListing(context.Background(), "files", "/")
+	if err != nil {
+		t.Fatalf("GetDirectoryListing(/) error = %v", err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("len(entries) = %d, want 4", len(entries))
+	}
+	if entries[0].Hash != "" || entries[0].Size != 128 {
+		t.Fatalf("entries[0] = %#v, want empty hash and size 128", entries[0])
+	}
+	if entries[1].Hash != "" || entries[1].Size != 64 {
+		t.Fatalf("entries[1] = %#v, want empty hash and size 64", entries[1])
+	}
+	if entries[2].Hash != "" || entries[2].Size != 32 {
+		t.Fatalf("entries[2] = %#v, want empty hash and size 32", entries[2])
+	}
+	if entries[3].Hash != "QUICKXOR:"+wantQuickXor || entries[3].Size != 22 {
+		t.Fatalf("entries[3] = %#v, want QUICKXOR:%s and size 22", entries[3], wantQuickXor)
+	}
+
+	for _, tc := range []struct {
+		path string
+		size int64
+	}{
+		{path: "/coauthored.docx", size: 128},
+		{path: "/emptyhash.xlsx", size: 64},
+		{path: "/wshash.pptx", size: 32},
+	} {
+		if _, err := p.GetFileHash(context.Background(), "files", tc.path); !errors.Is(err, ErrChecksumNotAvailable) {
+			t.Fatalf("GetFileHash(%q) error = %v, want ErrChecksumNotAvailable", tc.path, err)
+		}
+		exists, size, err := p.FileExists(context.Background(), "files", tc.path)
+		if err != nil || !exists || size != tc.size {
+			t.Fatalf("FileExists(%q) = (%v, %d, %v), want (true, %d, nil)", tc.path, exists, size, err, tc.size)
+		}
+	}
+
+	gotHash, err := p.GetFileHash(context.Background(), "files", "/normal.txt")
+	if err != nil || gotHash != "QUICKXOR:"+wantQuickXor {
+		t.Fatalf("GetFileHash(/normal.txt) = (%q, %v), want (%q, nil)", gotHash, err, "QUICKXOR:"+wantQuickXor)
+	}
+}
+
+func TestNewOneDriveTestProviderValidatesTokenAndLoopback(t *testing.T) {
+	if _, err := NewOneDriveTestProvider("", "http://127.0.0.1:8080/v1.0/me/drive", nil); !errors.Is(err, ErrAuth) {
+		t.Fatalf("NewOneDriveTestProvider(empty token) = %v, want ErrAuth", err)
+	}
+	for _, bad := range []string{"https://graph.microsoft.com/v1.0/me/drive", "https://example.com/drive", "not-a-url"} {
+		if _, err := NewOneDriveTestProvider("token", bad, nil); err == nil {
+			t.Fatalf("NewOneDriveTestProvider(%q) succeeded, want rejection", bad)
+		}
+	}
+}

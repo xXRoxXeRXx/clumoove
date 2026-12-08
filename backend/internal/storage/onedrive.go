@@ -83,6 +83,31 @@ func NewOneDriveProvider(token string) (*OneDriveProvider, error) {
 	return newOneDriveProvider(token, defaultOneDriveAPIBase, client), nil
 }
 
+// NewOneDriveTestProvider constructs a OneDriveProvider targeting a local
+// loopback httptest Graph endpoint for cross-package integration tests.
+// Non-local endpoints are rejected so production endpoints stay pinned.
+func NewOneDriveTestProvider(token, apiBase string, client *http.Client) (*OneDriveProvider, error) {
+	if token == "" {
+		return nil, fmt.Errorf("onedrive provider requires an oauth token: %w", ErrAuth)
+	}
+	if !isOneDriveLocalTestingURL(apiBase) {
+		return nil, fmt.Errorf("onedrive test provider requires a local loopback endpoint")
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	return newOneDriveProvider(token, apiBase, client), nil
+}
+
+func isOneDriveLocalTestingURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := u.Hostname()
+	return host == "127.0.0.1" || host == "::1" || host == "localhost"
+}
+
 // newOneDriveProvider is intentionally package-private so HTTP behavior can be
 // tested against a local Graph fixture without making the endpoint configurable.
 func newOneDriveProvider(token, apiBase string, client *http.Client) *OneDriveProvider {
@@ -352,8 +377,10 @@ func oneDriveResource(item oneDriveItem, parentPath string) CloudResource {
 		metadata.CustomProps = map[string]string{"onedrive_special_folder": item.SpecialFolder.Name}
 	}
 	hash := ""
-	if item.File != nil && item.File.Hashes.QuickXorHash != "" {
-		hash = "QUICKXOR:" + item.File.Hashes.QuickXorHash
+	if item.File != nil {
+		if qx := strings.TrimSpace(item.File.Hashes.QuickXorHash); qx != "" {
+			hash = "QUICKXOR:" + qx
+		}
 	}
 	return CloudResource{Path: resourcePath, Name: item.Name, Size: item.Size, IsDir: item.Folder != nil, Hash: hash, ETag: item.ETag, LastModified: modified, Metadata: metadata}
 }
