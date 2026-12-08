@@ -68,6 +68,7 @@ function dispatchOAuthSuccess(
     refreshToken: string;
     expiresIn: number;
     username: string;
+    scopes: string[];
   }> = {},
 ): void {
   window.dispatchEvent(new MessageEvent('message', {
@@ -81,6 +82,7 @@ function dispatchOAuthSuccess(
       refreshToken: overrides.refreshToken ?? `${provider}-refresh-token`,
       expiresIn: overrides.expiresIn ?? 3600,
       username: overrides.username ?? `user@${provider}.test`,
+      ...(overrides.scopes !== undefined ? { scopes: overrides.scopes } : {}),
     },
   }));
 }
@@ -851,6 +853,60 @@ describe('ConnectionManager workflows', () => {
       expect(getBearerHeader(deleteCall![1])).toBe('Bearer jwt-token');
       expect(container.textContent).toContain('Connection deleted!');
       expect(container.textContent).toContain('No saved connections yet.');
+    });
+
+    it('shows reconnect with calendars/contacts for OneDrive profiles lacking scopes and hides it once granted', async () => {
+      const popup = { closed: false, close: vi.fn() } as unknown as Window;
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(popup);
+
+      profilesState = [
+        makeProfile({
+          id: 'od-1',
+          name: 'Work OneDrive',
+          provider: 'onedrive',
+          url: 'oauth://onedrive',
+          oauth_user: 'ada@contoso.test',
+          oauth_scopes: ['User.Read', 'Files.ReadWrite.All'],
+        }),
+      ];
+      installDefaultFetchMock((url, method, init) => {
+        if (url.endsWith('/api/profiles/od-1') && method === 'PUT') {
+          const payload = JSON.parse(String(init?.body ?? '{}')) as { oauth_scopes?: string[] };
+          profilesState = profilesState.map((p) =>
+            p.id === 'od-1' ? { ...p, oauth_scopes: payload.oauth_scopes ?? p.oauth_scopes } : p,
+          );
+          return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }));
+        }
+        return null;
+      });
+
+      await renderManager({ oauthProviders: { onedrive: true } });
+
+      const reconnectBtn = findButton(container, 'Reconnect with calendars & contacts');
+      expect(reconnectBtn).toBeDefined();
+
+      await act(async () => {
+        reconnectBtn!.click();
+      });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      const authUrl = new URL(String(openSpy.mock.calls[0][0]));
+      expect(authUrl.searchParams.get('include_outlook')).toBe('1');
+
+      await act(async () => {
+        dispatchOAuthSuccess(popup, 'onedrive', {
+          username: 'ada@contoso.test',
+          scopes: ['User.Read', 'Files.ReadWrite.All', 'Calendars.Read', 'Contacts.Read'],
+        });
+      });
+      await flushAsync();
+
+      const putCall = fetchMock.mock.calls.find(([url, init]) => String(url).endsWith('/api/profiles/od-1') && init?.method === 'PUT');
+      expect(putCall).toBeDefined();
+      expect(JSON.parse(String(putCall![1]?.body))).toMatchObject({
+        oauth_scopes: ['User.Read', 'Files.ReadWrite.All', 'Calendars.Read', 'Contacts.Read'],
+      });
+      expect(findButton(container, 'Reconnect with calendars & contacts')).toBeUndefined();
+      openSpy.mockRestore();
     });
   });
 });

@@ -118,7 +118,7 @@ func TestCreateSyncUsesProfileResolvedCredentials(t *testing.T) {
 
 func profileTestRow(id, userID, provider, url, username, password string) []driver.Value {
 	now := time.Now().UTC()
-	return []driver.Value{id, userID, "profile", provider, url, username, password, "", nil, "", "", "", now, now}
+	return []driver.Value{id, userID, "profile", provider, url, username, password, "", nil, "", "", "", "", now, now}
 }
 
 var backupProfileConnectionDriverID atomic.Uint64
@@ -194,7 +194,7 @@ func (c backupProfileConnectionConn) query(query string, args []driver.NamedValu
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{ok}}, columns: 1}, nil
 	}
 	if strings.Contains(query, "FROM connection_profiles WHERE id") {
-		return &backupProfileConnectionRows{rows: [][]driver.Value{c.state.profiles[args[0].Value.(string)]}, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{c.state.profiles[args[0].Value.(string)]}, columns: 15}, nil
 	}
 	return nil, driver.ErrSkip
 }

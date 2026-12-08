@@ -751,9 +751,9 @@ func (c fileModuleTestConn) QueryContext(_ context.Context, query string, args [
 	if strings.Contains(query, "FROM connection_profiles WHERE id") {
 		row, ok := c.state.profiles[args[0].Value.(string)]
 		if !ok {
-			return &backupProfileConnectionRows{columns: 14}, nil
+			return &backupProfileConnectionRows{columns: 15}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 15}, nil
 	}
 	if strings.Contains(query, "INSERT INTO migrations") {
 		c.state.mu.Lock()

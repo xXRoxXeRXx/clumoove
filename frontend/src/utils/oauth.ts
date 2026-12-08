@@ -15,6 +15,7 @@ export interface OAuthSuccessMessage {
   refreshToken: string;
   expiresIn: number;
   username: string;
+  scopes?: string[];
 }
 
 export interface OAuthErrorMessage {
@@ -23,6 +24,24 @@ export interface OAuthErrorMessage {
 }
 
 export type OAuthMessage = OAuthSuccessMessage | OAuthErrorMessage;
+
+function hasGraphScope(scopes: string[], target: string): boolean {
+  const lowerTarget = target.toLowerCase();
+  const suffix = `/${lowerTarget}`;
+  return scopes.some((raw) => {
+    const normalized = raw.trim().toLowerCase();
+    return normalized === lowerTarget || normalized.endsWith(suffix);
+  });
+}
+
+/**
+ * Reports whether a Microsoft OAuth connection has been granted both read-only
+ * Outlook calendar and contact permissions (Calendars.Read and Contacts.Read).
+ */
+export function hasOutlookPermissions(scopes?: string[]): boolean {
+  if (!scopes || scopes.length === 0) return false;
+  return hasGraphScope(scopes, 'Calendars.Read') && hasGraphScope(scopes, 'Contacts.Read');
+}
 
 /**
  * Registers a window 'message' listener for OAuth results. Only messages whose

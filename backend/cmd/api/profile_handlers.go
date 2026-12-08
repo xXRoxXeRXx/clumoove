@@ -13,14 +13,15 @@ import (
 const profileRateLimit = 60
 
 type ConnectionProfileRequest struct {
-	Name                  string `json:"name"`
-	Provider              string `json:"provider"`
-	URL                   string `json:"url"`
-	Username              string `json:"username"`
-	Password              string `json:"password"`
-	RefreshToken          string `json:"refresh_token"`
-	RefreshTokenExpiresIn int    `json:"refresh_token_expires_in"`
-	OAuthUser             string `json:"oauth_user"`
+	Name                  string   `json:"name"`
+	Provider              string   `json:"provider"`
+	URL                   string   `json:"url"`
+	Username              string   `json:"username"`
+	Password              string   `json:"password"`
+	RefreshToken          string   `json:"refresh_token"`
+	RefreshTokenExpiresIn int      `json:"refresh_token_expires_in"`
+	OAuthUser             string   `json:"oauth_user"`
+	OAuthScopes           []string `json:"oauth_scopes"`
 }
 
 func (api *profileAPI) handleListProfiles(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +109,7 @@ func (api *profileAPI) handleCreateProfile(w http.ResponseWriter, r *http.Reques
 		RefreshTokenEncrypted: refreshEnc.String,
 		TokenExpiresAt:        tokenExpiresAt,
 		OAuthUser:             req.OAuthUser,
+		OAuthScopes:           req.OAuthScopes,
 	}
 	if !refreshEnc.Valid {
 		p.RefreshTokenEncrypted = ""
@@ -226,6 +228,9 @@ func (api *profileAPI) handleUpdateConnectionProfile(w http.ResponseWriter, r *h
 	}
 	if req.OAuthUser != "" {
 		in.OAuthUser = &req.OAuthUser
+	}
+	if req.OAuthScopes != nil {
+		in.OAuthScopes = &req.OAuthScopes
 	}
 
 	mergedProvider := existing.Provider

@@ -883,9 +883,9 @@ func (c syncModuleTestConn) QueryContext(_ context.Context, query string, args [
 		id := args[0].Value.(string)
 		row, ok := c.state.profiles[id]
 		if !ok {
-			return &backupProfileConnectionRows{columns: 14}, nil
+			return &backupProfileConnectionRows{columns: 15}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 15}, nil
 
 	case strings.Contains(query, "INSERT INTO sync_jobs"):
 		c.state.nextID++

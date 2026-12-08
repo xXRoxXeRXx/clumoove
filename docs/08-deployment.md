@@ -52,10 +52,17 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 For OneDrive (personal accounts and OneDrive for Business) and SharePoint, register a confidential Microsoft Entra application configured for **Accounts in any organizational directory (Any Microsoft Entra ID tenant – Multitenant) and personal Microsoft accounts**. Operators upgrading from an earlier release must make this one-time change on their existing app registration; the same client ID and client secret continue to be managed under **Administration → System** (`onedrive`) and are shared automatically by SharePoint with no new environment variable (including on Docker Compose, Umbrel, TrueNAS, and CasaOS deployments). Add the exact callback URL shown in the admin UI (**Administration → System**, auto-derived from the server host as `<scheme>://<host>/api/oauth/callback`) as a web redirect URI.
 
 OneDrive and SharePoint request the following delegated Microsoft Graph permissions:
-- `openid`, `profile`, `User.Read` — sign-in identity and display name for the connected account.
-- `offline_access` — refresh tokens for background migrations, sync jobs, and backups.
-- `Files.ReadWrite.All` — read/write access to the user's OneDrive and shared-folder shortcuts (required because `Files.ReadWrite` alone cannot access remote shared items).
-- `Sites.ReadWrite.All` *(SharePoint connections only)* — search SharePoint sites, list site document libraries, and read/write files inside the selected library.
+- **Required for all OneDrive and SharePoint connections:**
+  - `openid`, `profile`, `User.Read` — sign-in identity and display name for the connected account.
+  - `offline_access` — refresh tokens for background migrations, sync jobs, and backups.
+  - `Files.ReadWrite.All` — read/write access to the user's OneDrive and shared-folder shortcuts (required because `Files.ReadWrite` alone cannot access remote shared items).
+- **Required for SharePoint connections only:**
+  - `Sites.ReadWrite.All` — search SharePoint sites, list site document libraries, and read/write files inside the selected library.
+- **Optional opt-in for Outlook calendars and contacts (read-only, OneDrive only):**
+  - `Calendars.Read` — read-only access to the signed-in user's own Outlook calendars (used when migrating calendars out of Microsoft 365).
+  - `Contacts.Read` — read-only access to the signed-in user's own Outlook contact folders (used when migrating contacts out of Microsoft 365).
+
+These optional permissions are **never** requested unless the user explicitly enables the calendar/contact opt-in when connecting (or uses **Reconnect with calendars & contacts** on an existing OneDrive connection). File-only users never trigger additional admin consent, and Clumoove never requests calendar or contact write scopes (`Calendars.ReadWrite` / `Contacts.ReadWrite`). Granted scopes are stored per connection profile (`connection_profiles.oauth_scopes`) so existing connections continue working without any migration action.
 
 **Limitations for Microsoft 365 tenants:**
 - **Admin consent:** Organizations that block user consent require a tenant administrator to approve the app and its delegated permissions before users can connect. There is no narrower-scope fallback; blocked sign-ins fail with a dedicated translated error (`OAUTH_ADMIN_CONSENT_REQUIRED`). If the app registration still allows only personal accounts, work/school sign-ins fail with `OAUTH_ACCOUNT_TYPE_NOT_ALLOWED`.

@@ -400,7 +400,7 @@ func (c profileSpyConn) QueryContext(_ context.Context, query string, args []dri
 	}
 	if strings.Contains(query, "FROM connection_profiles WHERE id") {
 		row := append([]driver.Value(nil), c.state.profiles[args[0].Value.(string)]...)
-		return &profileSpyRows{rows: [][]driver.Value{row}, columns: 14}, nil
+		return &profileSpyRows{rows: [][]driver.Value{row}, columns: 15}, nil
 	}
 	return nil, driver.ErrSkip
 }
@@ -747,7 +747,7 @@ func TestOwnedProfileAccessSecretFailurePolicies(t *testing.T) {
 
 	megaBadRow := profileTestRow("mega-bad", "user-1", "mega", "", "user@example.test", "bad-cipher")
 	megaBadRow[9] = "bad-session"
-	megaBadRow[10] = "bad-key"
+	megaBadRow[11] = "bad-key"
 
 	nextcloudBadRow := profileTestRow("nc-bad", "user-1", "nextcloud", "https://cloud.example.test", "alice", "bad-cipher")
 
