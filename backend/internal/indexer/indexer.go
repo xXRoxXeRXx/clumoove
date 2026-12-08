@@ -382,7 +382,7 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	}
 
 	// 2. Index calendars
-	if len(calendars) > 0 && storage.ProviderSupportsResourceType(mig.SourceProvider, "calendars") && storage.ProviderSupportsResourceType(mig.TargetProvider, "calendars") {
+	if len(calendars) > 0 && storage.ProviderSupportsResourceTypeAsSource(mig.SourceProvider, "calendars") && storage.ProviderSupportsResourceTypeAsTarget(mig.TargetProvider, "calendars") {
 		for _, p := range calendars {
 			err = indexFolderClaim(ctx, idx.migrations, sourceClient, "calendars", p, migID, mig.SourceProvider, mig.TargetProvider, &totalFiles, &totalDirs, &totalBytes, indexedPaths, &indexErrors, discoveryGeneration)
 			if err != nil {
@@ -406,7 +406,7 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	}
 
 	// 3. Index contacts
-	if len(contacts) > 0 && storage.ProviderSupportsResourceType(mig.SourceProvider, "contacts") && storage.ProviderSupportsResourceType(mig.TargetProvider, "contacts") {
+	if len(contacts) > 0 && storage.ProviderSupportsResourceTypeAsSource(mig.SourceProvider, "contacts") && storage.ProviderSupportsResourceTypeAsTarget(mig.TargetProvider, "contacts") {
 		for _, p := range contacts {
 			err = indexFolderClaim(ctx, idx.migrations, sourceClient, "contacts", p, migID, mig.SourceProvider, mig.TargetProvider, &totalFiles, &totalDirs, &totalBytes, indexedPaths, &indexErrors, discoveryGeneration)
 			if err != nil {
@@ -856,6 +856,13 @@ func indexFolderWithClaim(ctx context.Context, migrations MigrationStore, client
 					*indexErrors = append(*indexErrors, db.IndexingErrorInput{Path: file.Path, ResourceType: resourceType, ErrorMessage: "Unable to determine file size."})
 					observability.Logger(ctx).Debug("indexing_file_size_skipped", slog.String("component", "indexer"), slog.String("path", file.Path), observability.ErrorAttr(err, true), slog.String("error_kind", observability.ErrorKind(err)))
 					continue
+				}
+				if note, hasDropped := file.DroppedPropertiesNote(); hasDropped {
+					*indexErrors = append(*indexErrors, db.IndexingErrorInput{
+						Path:         file.Path,
+						ResourceType: resourceType,
+						ErrorMessage: note,
+					})
 				}
 				if err := enqueueTask(&db.Task{
 					MigrationID:  migID,

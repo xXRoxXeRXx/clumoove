@@ -142,7 +142,40 @@ const (
 	graphNonTransferableVersionControl = "version_control_folder"
 	graphNonTransferableOfficeLock     = "office_lock_file"
 	graphNonTransferableOneNote        = "onenote_notebook"
+
+	outlookDroppedPropertiesPropKey = "outlook_dropped_properties"
 )
+
+// DroppedProperties returns the unmappable provider-specific property names
+// that were dropped when converting this resource (for example Outlook contact
+// or calendar fields with no standard vCard/iCalendar representation).
+func (r CloudResource) DroppedProperties() []string {
+	if r.Metadata.CustomProps == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(r.Metadata.CustomProps[outlookDroppedPropertiesPropKey])
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// DroppedPropertiesNote returns a user-visible job-log message summarizing any
+// unmappable properties dropped during conversion, or ("", false) if none.
+func (r CloudResource) DroppedPropertiesNote() (string, bool) {
+	dropped := r.DroppedProperties()
+	if len(dropped) == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("Dropped unmappable Outlook properties: %s", strings.Join(dropped, ", ")), true
+}
 
 // GraphSkipReason reports whether a Microsoft Graph resource (OneDrive for
 // Business or SharePoint) is system or non-transferable content (reserved Forms

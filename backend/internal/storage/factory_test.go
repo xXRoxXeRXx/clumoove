@@ -63,6 +63,28 @@ func TestProviderSupportsResourceType(t *testing.T) {
 	}
 }
 
+func TestProviderSupportsResourceTypeDirectional(t *testing.T) {
+	if !ProviderSupportsResourceTypeAsSource("onedrive", "contacts") {
+		t.Errorf("expected onedrive to support contacts as source")
+	}
+	if ProviderSupportsResourceTypeAsTarget("onedrive", "contacts") {
+		t.Errorf("expected onedrive NOT to support contacts as target")
+	}
+	if ProviderSupportsResourceType("onedrive", "contacts") {
+		t.Errorf("expected onedrive NOT to report bidirectional support for contacts")
+	}
+	for _, p := range []string{"nextcloud", "google"} {
+		if !ProviderSupportsResourceTypeAsSource(p, "contacts") || !ProviderSupportsResourceTypeAsTarget(p, "contacts") {
+			t.Errorf("expected %s to support contacts as both source and target", p)
+		}
+	}
+	for _, p := range []string{"dropbox", "s3", "box", "local"} {
+		if ProviderSupportsResourceTypeAsSource(p, "contacts") || ProviderSupportsResourceTypeAsTarget(p, "contacts") {
+			t.Errorf("expected %s NOT to support contacts as source or target", p)
+		}
+	}
+}
+
 func TestNewProviderRejectsUnsupported(t *testing.T) {
 	_, err := NewProvider(context.Background(), "unsupported-type", "https://example.com", "u", "p")
 	if err == nil {

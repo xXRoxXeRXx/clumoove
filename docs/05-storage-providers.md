@@ -76,7 +76,7 @@ time, description, tags, etc.) after a successful upload.
 | `webdav` | `webdav.go` (+ `propfind.go`) | generic WebDAV | user/pass | files |
 | `dropbox` | `dropbox.go` | Dropbox API v2 | OAuth2 (access token in `password` field) | files |
 | `google` | `google.go` | Drive API v3 / Calendar / People | OAuth2 | files, calendars, contacts |
-| `onedrive` | `onedrive.go` | Microsoft Graph (personal OneDrive & OneDrive for Business) | OAuth2 (access token in `password` field) | files only |
+| `onedrive` | `onedrive.go` (+ `onedrive_contacts.go`) | Microsoft Graph (personal OneDrive, OneDrive for Business & Outlook contacts source-only) | OAuth2 (access token in `password` field) | files; contacts (source-only, one-time migration) |
 | `hidrive` | `hidrive.go` | Strato HiDrive REST API v2.1 | OAuth2 | files only |
 | `s3` | `s3.go` | S3 (Wasabi, MinIO, B2, …) | access key / secret key | files |
 | `smb` | `smb.go` | SMB2/SMB3 (`go-smb2`) | user/pass | files |
@@ -133,7 +133,34 @@ OneDrive and SharePoint document libraries enforce centralized provider-side ski
 - **OneNote notebooks (`package.type == "oneNote"`):** Microsoft Graph `package` items of type `oneNote`. Ordinary `.one` files or `OneNote` folders without the `package` facet are not skipped.
 - **Personal Vault (`specialFolder.name == "vault"`):** Excluded from transfers, indexing, sync, backup, and the Cloud File Manager.
 
-All OneDrive Microsoft Graph calls (listing, pagination, download, ranged download, simple and chunked upload, rename, delete, metadata updates, shared-shortcut resolution, and File Manager operations) route through a single retrying request path (`graph_retry.go`). Throttling responses (HTTP `429 Too Many Requests` and `503 Service Unavailable`) are retried up to 5 times, honouring `Retry-After` (integer seconds or HTTP-date) or falling back to bounded exponential backoff with jitter when absent. Individual and cumulative retry waits per request are capped at 60 seconds (preventing enormous `Retry-After` headers from stalling a job), and any wait aborts immediately when the job context is cancelled. Async copy monitor polling reuses the same capped `Retry-After` handling.
+All OneDrive Microsoft Graph calls (listing, pagination, download, ranged download, simple and chunked upload, rename, delete, metadata updates, shared-shortcut resolution, Outlook contact listing/fetching, and File Manager operations) route through a single retrying request path (`graph_retry.go`). Throttling responses (HTTP `429 Too Many Requests` and `503 Service Unavailable`) are retried up to 5 times, honouring `Retry-After` (integer seconds or HTTP-date) or falling back to bounded exponential backoff with jitter when absent. Individual and cumulative retry waits per request are capped at 60 seconds (preventing enormous `Retry-After` headers from stalling a job), and any wait aborts immediately when the job context is cancelled. Async copy monitor polling reuses the same capped `Retry-After` handling.
+
+#### Outlook Contacts (Source-Only vCard Mapping)
+
+When a OneDrive connection has the opt-in `Contacts.Read` scope, Clumoove can list the signed-in user's own Outlook contact folders (`/v1.0/me/contactFolders` plus the default Contacts folder at `/v1.0/me/contacts`) and migrate them one-time to a contact-capable target (such as Nextcloud CardDAV or Google Contacts) as RFC 2426 vCard 3.0 (`.vcf`). Shared/delegated mailboxes are never queried, `onedrive` cannot be used as a contacts target (source-only, no write permissions), contacts are not offered for sync, backup, or restore, and existing target contacts are always overwritten on conflict.
+
+| Microsoft Graph Contact Field | vCard 3.0 Property | Notes |
+| :---------------------------- | :----------------- | :---- |
+| `id` | `UID` | Stable identifier for CardDAV / overwrite matching |
+| `displayName` | `FN` | Falls back to `givenName` + `surname`, first email address, or `Unknown` |
+| `surname`, `givenName`, `middleName`, `title`, `generation` | `N` | Structured `Family;Given;Additional;Prefixes;Suffixes` |
+| `nickName` | `NICKNAME` | Escaped text value |
+| `emailAddresses[].address` | `EMAIL;TYPE=INTERNET` | One line per non-empty address |
+| `mobilePhone` | `TEL;TYPE=CELL` | Mobile number |
+| `homePhones[]` | `TEL;TYPE=HOME,VOICE` | One line per non-empty entry |
+| `businessPhones[]` | `TEL;TYPE=WORK,VOICE` | One line per non-empty entry |
+| `homeAddress` (`street`, `city`, `state`, `postalCode`, `countryOrRegion`) | `ADR;TYPE=HOME` | Omitted when all components are empty |
+| `businessAddress` | `ADR;TYPE=WORK` | Omitted when all components are empty |
+| `otherAddress` | `ADR;TYPE=OTHER` | Omitted when all components are empty |
+| `companyName`, `department` | `ORG` | `Company;Department` (or `Company` when department is empty) |
+| `jobTitle` | `TITLE` | Job title |
+| `birthday` | `BDAY` | Normalized to `YYYY-MM-DD` |
+| `businessHomePage` | `URL` | Website URL |
+| `categories[]` | `CATEGORIES` | Comma-separated escaped categories |
+| `personalNotes` | `NOTE` | Newlines escaped as `\n` |
+| `lastModifiedDateTime` | `REV` | UTC `YYYYMMDDTHHMMSSZ` |
+
+Unmappable Outlook-specific properties (`imAddresses`, `manager`, `assistantName`, `spouseName`, `children`, `officeLocation`, `profession`, `yomiGivenName`, `yomiSurname`, `yomiCompanyName`, `initials`, `fileAs`) are dropped rather than silently altered and are recorded in the job log (both during indexing and on download/transfer).
 
 ---
 

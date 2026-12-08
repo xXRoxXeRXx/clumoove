@@ -254,7 +254,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     const src = credentials.source_provider || "nextcloud";
     const tgt = credentials.target_provider || "nextcloud";
     return (
-      (src === "nextcloud" || src === "google") &&
+      (src === "nextcloud" || src === "google" || src === "onedrive") &&
       (tgt === "nextcloud" || tgt === "google")
     );
   }, [credentials.source_provider, credentials.target_provider]);
