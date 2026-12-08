@@ -1082,3 +1082,65 @@ func TestIndexFolderRecordsGraphSkippedContentWithReason(t *testing.T) {
 	}
 }
 
+func TestIndexFolderRecordsOutlookContactDroppedProperties(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/me/contactFolders/work-1/contacts":
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{
+						"id": "contact-1",
+						"displayName": "Ada Lovelace",
+						"givenName": "Ada",
+						"surname": "Lovelace",
+						"manager": "Charles Babbage",
+						"officeLocation": "Lab 1"
+					},
+					{
+						"id": "contact-2",
+						"displayName": "Grace Hopper"
+					}
+				]
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	odClient, err := storage.NewOneDriveTestProvider("graph-token", srv.URL+"/v1.0/me/drive", srv.Client())
+	if err != nil {
+		t.Fatalf("NewOneDriveTestProvider: %v", err)
+	}
+	defer odClient.Close()
+
+	database, state := newBatchTestDB(t, false)
+	files, dirs, totalBytes := 0, 0, int64(0)
+	var indexErrors []db.IndexingErrorInput
+	if err := indexFolder(context.Background(), db.NewMigrationStore(database), odClient, "contacts", "/work-1", "mig-od-contacts", "onedrive", "nextcloud", &files, &dirs, &totalBytes, map[string]bool{}, &indexErrors); err != nil {
+		t.Fatalf("indexFolder() error = %v", err)
+	}
+
+	if len(state.tasks) != 2 {
+		t.Fatalf("got %d tasks, want 2: %+v", len(state.tasks), state.tasks)
+	}
+	for _, task := range state.tasks {
+		if task.Status != "PENDING" {
+			t.Errorf("task %s status = %q, want PENDING", task.FilePath, task.Status)
+		}
+	}
+	if totalBytes <= 0 {
+		t.Errorf("totalBytes = %d, want positive vCard byte total", totalBytes)
+	}
+
+	if len(indexErrors) != 1 {
+		t.Fatalf("indexErrors = %+v, want 1 dropped-property job-log entry", indexErrors)
+	}
+	if indexErrors[0].Path != "/work-1/contact-1.vcf" || indexErrors[0].ResourceType != "contacts" {
+		t.Errorf("indexErrors[0] = %+v, want /work-1/contact-1.vcf contacts", indexErrors[0])
+	}
+	if !strings.Contains(indexErrors[0].ErrorMessage, "manager") || !strings.Contains(indexErrors[0].ErrorMessage, "officeLocation") {
+		t.Errorf("indexErrors[0].ErrorMessage = %q, want manager and officeLocation", indexErrors[0].ErrorMessage)
+	}
+}
+

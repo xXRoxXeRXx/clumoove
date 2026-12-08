@@ -324,6 +324,9 @@ func oneDriveError(operation string, status int) error {
 	if status == http.StatusUnauthorized {
 		return fmt.Errorf("onedrive %s: %w", operation, ErrAuth)
 	}
+	if status == http.StatusForbidden {
+		return fmt.Errorf("onedrive %s: %w", operation, ErrPermission)
+	}
 	if status == http.StatusNotFound {
 		return fmt.Errorf("onedrive %s: %w", operation, ErrNotFound)
 	}
@@ -459,6 +462,9 @@ func (p *OneDriveProvider) GetDirectoryListing(ctx context.Context, resourceType
 	if resourceType == "calendars" {
 		return p.getOutlookCalendarListing(ctx, dirPath)
 	}
+	if resourceType == "contacts" {
+		return p.listOutlookContacts(ctx, dirPath)
+	}
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return nil, err
 	}
@@ -515,6 +521,9 @@ func (p *OneDriveProvider) InspectResource(ctx context.Context, resourceType, fi
 	if resourceType == "calendars" {
 		return p.inspectOutlookCalendarResource(ctx, filePath)
 	}
+	if resourceType == "contacts" {
+		return p.inspectOutlookContact(ctx, filePath)
+	}
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return CloudResource{}, err
 	}
@@ -553,6 +562,9 @@ func (p *OneDriveProvider) InspectResource(ctx context.Context, resourceType, fi
 func (p *OneDriveProvider) StreamDownload(ctx context.Context, resourceType, filePath string) (io.ReadCloser, error) {
 	if resourceType == "calendars" {
 		return p.downloadOutlookCalendarEvent(ctx, filePath)
+	}
+	if resourceType == "contacts" {
+		return p.downloadOutlookContact(ctx, filePath)
 	}
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return nil, err

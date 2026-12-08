@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Outlook Contacts Migration (Source-Only vCard)**:
+  - Added source-only one-time migration of the signed-in user's own Outlook contact folders (`/v1.0/me/contactFolders` and default `/v1.0/me/contacts`) to contact-capable targets (Nextcloud CardDAV, Google Contacts) as RFC 2426 vCard 3.0 (`.vcf`).
+  - Added directional source-vs-target resource-type capabilities in the storage provider catalogue so `onedrive` can act as a contacts source without exposing write permissions, target support, or sync/backup/restore.
+  - Mapped names, emails, phones, postal addresses, organisation, job title, birthday, URL, categories, notes, and revision timestamps at the provider boundary; unmappable Outlook-specific properties are dropped and recorded in the job log, and overwrite-on-conflict applies.
 - **Outlook Calendar Migration (Source Only)**:
   - Added source-only, one-time migration support for Outlook calendars on `onedrive` connections with the opt-in `Calendars.Read` permission, enabling migration to calendar-capable targets (such as Nextcloud and Google Calendar).
   - Restricted discovery to the signed-in user's own mailbox calendars (`/v1.0/me/calendars` filtered by `/v1.0/me` ownership), excluding shared, delegated, group, and resource calendars, with all Graph requests routed through the central retry path.

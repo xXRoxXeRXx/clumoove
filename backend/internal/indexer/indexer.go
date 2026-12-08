@@ -857,6 +857,13 @@ func indexFolderWithClaim(ctx context.Context, migrations MigrationStore, client
 					observability.Logger(ctx).Debug("indexing_file_size_skipped", slog.String("component", "indexer"), slog.String("path", file.Path), observability.ErrorAttr(err, true), slog.String("error_kind", observability.ErrorKind(err)))
 					continue
 				}
+				if note, hasDropped := file.DroppedPropertiesNote(); hasDropped {
+					*indexErrors = append(*indexErrors, db.IndexingErrorInput{
+						Path:         file.Path,
+						ResourceType: resourceType,
+						ErrorMessage: note,
+					})
+				}
 				if err := enqueueTask(&db.Task{
 					MigrationID:  migID,
 					ResourceType: resourceType,

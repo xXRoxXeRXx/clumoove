@@ -72,11 +72,11 @@ type providerRegistration struct {
 	RequiresHTTPS             bool
 	RequiresEgressValidation  bool
 	RejectsURLUserinfo        bool
-	ValidateURL               func(urlStr string) error
-	IsVirtual                 bool
+	ValidateURL                  func(urlStr string) error
+	IsVirtual                    bool
 	SupportedResourceTypes       map[string]bool
 	SupportedSourceResourceTypes map[string]bool
-	SupportsAtomicRename      bool
+	SupportsAtomicRename         bool
 	VerificationMode          VerificationMode
 	NativeHash                *NativeHash
 	IgnoresListedSourceHash   bool
@@ -464,7 +464,7 @@ var providerCatalogueEntries = []providerRegistration{
 		Type:                         "onedrive",
 		NativeHash:                   &nativeHashQuickXor,
 		SupportedResourceTypes:       map[string]bool{"files": true},
-		SupportedSourceResourceTypes: map[string]bool{"calendars": true},
+		SupportedSourceResourceTypes: map[string]bool{"calendars": true, "contacts": true},
 		SupportsAtomicRename:         true,
 		VerificationMode:       VerificationCryptographicHash,
 		ManagerCapabilities:    ManagerCapabilities{Browse: true, NativePagination: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
@@ -685,7 +685,7 @@ func ManagerCapabilitiesFor(providerType string) ManagerCapabilities {
 }
 
 // ProviderSupportsResourceType reports whether providerType supports the given resourceType
-// as both source and target.
+// bidirectionally (as both source and target).
 func ProviderSupportsResourceType(providerType, resourceType string) bool {
 	return defaultProviderCatalogue.providerSupportsResourceType(providerType, resourceType)
 }

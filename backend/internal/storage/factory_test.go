@@ -64,23 +64,32 @@ func TestProviderSupportsResourceType(t *testing.T) {
 }
 
 func TestProviderSupportsSourceAndTargetResourceType(t *testing.T) {
-	if !ProviderSupportsSourceResourceType("onedrive", "calendars") {
-		t.Errorf("expected onedrive to support calendars as source")
-	}
-	if ProviderSupportsTargetResourceType("onedrive", "calendars") {
-		t.Errorf("expected onedrive NOT to support calendars as target")
+	for _, rt := range []string{"calendars", "contacts"} {
+		if !ProviderSupportsSourceResourceType("onedrive", rt) {
+			t.Errorf("expected onedrive to support %s as source", rt)
+		}
+		if ProviderSupportsTargetResourceType("onedrive", rt) {
+			t.Errorf("expected onedrive NOT to support %s as target", rt)
+		}
+		if ProviderSupportsResourceType("onedrive", rt) {
+			t.Errorf("expected onedrive NOT to report bidirectional support for %s", rt)
+		}
 	}
 	if !ProviderSupportsSourceResourceType("onedrive", "files") || !ProviderSupportsTargetResourceType("onedrive", "files") {
 		t.Errorf("expected onedrive to support files as both source and target")
 	}
 	for _, p := range []string{"nextcloud", "google"} {
-		if !ProviderSupportsSourceResourceType(p, "calendars") || !ProviderSupportsTargetResourceType(p, "calendars") {
-			t.Errorf("expected %s to support calendars as both source and target", p)
+		for _, rt := range []string{"calendars", "contacts"} {
+			if !ProviderSupportsSourceResourceType(p, rt) || !ProviderSupportsTargetResourceType(p, rt) {
+				t.Errorf("expected %s to support %s as both source and target", p, rt)
+			}
 		}
 	}
-	for _, p := range []string{"local", "webdav", "s3", "sftp", "ftp", "smb", "dropbox", "hidrive", "immich", "magentacloud", "koofr", "box"} {
-		if ProviderSupportsSourceResourceType(p, "calendars") || ProviderSupportsTargetResourceType(p, "calendars") {
-			t.Errorf("expected %s NOT to support calendars as source or target", p)
+	for _, p := range []string{"local", "webdav", "s3", "sftp", "ftp", "smb", "dropbox", "sharepoint", "hidrive", "immich", "magentacloud", "koofr", "box"} {
+		for _, rt := range []string{"calendars", "contacts"} {
+			if ProviderSupportsSourceResourceType(p, rt) || ProviderSupportsTargetResourceType(p, rt) {
+				t.Errorf("expected %s NOT to support %s as source or target", p, rt)
+			}
 		}
 	}
 }

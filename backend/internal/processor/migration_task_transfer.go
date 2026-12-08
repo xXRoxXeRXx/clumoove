@@ -253,6 +253,11 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 			transferMeta.ModifiedTime = srcInfo.LastModified
 		}
 	}
+	if task.ResourceType != "files" && transferMeta.CustomProps != nil {
+		if dropped := transferMeta.CustomProps["outlook_dropped_properties"]; dropped != "" {
+			processorLogf("[OUTLOOK_MAPPING] %s %s: dropped unmappable properties: %s", task.ResourceType, task.FilePath, dropped)
+		}
+	}
 	req := withStagedOverwrite(transferRequest{
 		Context:        ctx,
 		Source:         sourceClient,

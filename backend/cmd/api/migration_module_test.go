@@ -1224,3 +1224,43 @@ func (tx migrationModuleTestTx) ExecContext(ctx context.Context, query string, a
 func (tx migrationModuleTestTx) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	return migrationModuleTestConn{state: tx.state}.QueryContext(ctx, query, args)
 }
+
+func TestMigrationStartOutlookContactsSourceOnly(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	encSecret, err := crypto.EncryptWithDomain("secret-token", key, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt secret: %v", err)
+	}
+	database, _ := newMigrationModuleTestDB(t, map[string][]driver.Value{
+		"p-nc": profileTestRow("p-nc", "user-1", "nextcloud", "https://nc.example.test", "alice", encSecret),
+	})
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+
+	api := newMigrationAPI(migrationDependencies{
+		db:            database,
+		encryptionKey: key,
+		backgroundCtx: bgCtx,
+		rateLimiter:   &scopedRateLimiter{blocked: map[string]bool{}},
+		profiles:      &ownedProfileAccess{db: database, encryptionKey: key},
+		startIndexer:  func(context.Context, string) {},
+		requestEnv: requestEnv{
+			writeAudit: func(*http.Request, db.AuditAction, string, string, map[string]interface{}) {},
+		},
+	})
+	mux := http.NewServeMux()
+	api.registerRoutes(mux, headerAuthMiddleware)
+
+	// OneDrive as source -> Nextcloud as target for contacts must be accepted.
+	recAllow := performMigrationModuleRequest(mux, http.MethodPost, "/api/migration/start", "user-1",
+		`{"source_provider":"onedrive","source_password":"tok","source_refresh_token":"rt","target_profile_id":"p-nc","contacts":["/default"]}`)
+	if recAllow.Code != http.StatusAccepted {
+		t.Fatalf("onedrive->nextcloud contacts start = %d %s, want 202", recAllow.Code, recAllow.Body.String())
+	}
+
+	// Nextcloud as source -> OneDrive as target for contacts must be rejected (source-only).
+	recReject := performMigrationModuleRequest(mux, http.MethodPost, "/api/migration/start", "user-1",
+		`{"source_profile_id":"p-nc","target_provider":"onedrive","target_password":"tok","target_refresh_token":"rt","contacts":["/default"]}`)
+	assertAPIResponseError(t, recReject, http.StatusBadRequest, ErrInvalidResourceType, "nextcloud->onedrive contacts rejected")
+}
