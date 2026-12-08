@@ -124,7 +124,9 @@ x-casaos:
     en_US: |
       Clumoove is a modern, self-hosted cloud data migration and synchronization platform for files, calendars, and contacts.
 
-      Easily connect, transfer, and synchronize data between cloud storage providers including Nextcloud, Google Drive, Dropbox, OneDrive, HiDrive, S3, WebDAV, SMB, SFTP, FTP, Immich, Seafile, Koofr, MEGA, and local storage.
+      Easily connect, transfer, and synchronize data between cloud storage providers including Nextcloud, Google Drive, Dropbox, OneDrive (Personal & Business), HiDrive, S3, WebDAV, SMB, SFTP, FTP, Immich, Seafile, Koofr, MEGA, and local storage.
+
+      Note: OAuth providers are configured under Administration -> System (no extra environment variables). For OneDrive for Business, set your Microsoft app registration to multitenant + personal accounts; tenants restricting user consent require administrator approval.
 
       Key Features:
       - Zero-disk streaming transfers (no local temporary storage retention during migration)
@@ -136,7 +138,9 @@ x-casaos:
     de_DE: |
       Clumoove ist eine moderne, selbstgehostete Plattform zur Migration und Synchronisation von Cloud-Daten für Dateien, Kalender und Kontakte.
 
-      Verbinden, übertragen und synchronisieren Sie Ihre Daten mühelos zwischen Anbietern wie Nextcloud, Google Drive, Dropbox, OneDrive, HiDrive, S3, WebDAV, SMB, SFTP, FTP, Immich, Seafile, Koofr, MEGA und lokalem Speicher.
+      Verbinden, übertragen und synchronisieren Sie Ihre Daten mühelos zwischen Anbietern wie Nextcloud, Google Drive, Dropbox, OneDrive (Privat & Business), HiDrive, S3, WebDAV, SMB, SFTP, FTP, Immich, Seafile, Koofr, MEGA und lokalem Speicher.
+
+      Hinweis: OAuth-Anbieter werden unter Administration -> System konfiguriert (keine zusätzlichen Umgebungsvariablen). Für OneDrive for Business muss die Microsoft-App-Registrierung auf mandantenfähig + persönliche Konten eingestellt sein; Mandanten mit eingeschränkter Benutzerzustimmung erfordern eine Administratorzustimmung.
 
       Hauptfunktionen:
       - Streaming-Übertragungen im RAM ohne Zwischenspeichern auf der Festplatte

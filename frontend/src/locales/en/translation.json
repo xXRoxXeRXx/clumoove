@@ -811,6 +811,8 @@
     "OAUTH_ORIGIN_UNTRUSTED": "This website address is not authorized.",
     "OAUTH_GENERATION_FAILED": "Could not prepare the connection.",
     "OAUTH_EXCHANGE_FAILED": "Authorization could not be completed.",
+    "OAUTH_ACCOUNT_TYPE_NOT_ALLOWED": "This Microsoft account type is not enabled in the app registration. Ask your Clumoove administrator to allow both organizational and personal Microsoft accounts.",
+    "OAUTH_ADMIN_CONSENT_REQUIRED": "Your organization requires an administrator to approve this app before you can connect.",
     "OAUTH_POPUP_BLOCKED": "Your browser blocked the authorization popup. Allow popups for this site and try again.",
     "OAUTH_CANCELLED": "Authorization was cancelled.",
     "SYNC_DIRECTION_INVALID": "The selected sync direction is invalid.",

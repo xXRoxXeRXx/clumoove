@@ -133,6 +133,8 @@ const (
 	ErrOauthOriginUntrusted         APIErrorCode = "OAUTH_ORIGIN_UNTRUSTED"
 	ErrOauthGenerationFailed        APIErrorCode = "OAUTH_GENERATION_FAILED"
 	ErrOauthExchangeFailed          APIErrorCode = "OAUTH_EXCHANGE_FAILED"
+	ErrOauthAccountTypeNotAllowed   APIErrorCode = "OAUTH_ACCOUNT_TYPE_NOT_ALLOWED"
+	ErrOauthAdminConsentRequired    APIErrorCode = "OAUTH_ADMIN_CONSENT_REQUIRED"
 	ErrOauthPopupBlocked            APIErrorCode = "OAUTH_POPUP_BLOCKED" // Frontend-emitted OAuth flow outcome.
 	ErrOauthCancelled               APIErrorCode = "OAUTH_CANCELLED"     // Frontend-emitted OAuth flow outcome.
 	ErrSyncDirectionInvalid         APIErrorCode = "SYNC_DIRECTION_INVALID"

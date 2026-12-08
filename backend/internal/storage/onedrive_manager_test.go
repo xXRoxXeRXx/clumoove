@@ -98,8 +98,8 @@ func TestOneDriveManagerList(t *testing.T) {
 
 func TestOneDriveManagerConnect(t *testing.T) {
 	provider := newOneDriveManagerTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/root") {
-			_, _ = io.WriteString(w, `{"id":"root-id"}`)
+		if strings.HasSuffix(r.URL.Path, "/drive") {
+			_, _ = io.WriteString(w, `{"id":"drive-id","driveType":"business"}`)
 			return
 		}
 		http.NotFound(w, r)
@@ -108,6 +108,9 @@ func TestOneDriveManagerConnect(t *testing.T) {
 	ok, err := provider.ConnectManager(context.Background())
 	if err != nil || !ok {
 		t.Fatalf("ConnectManager() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if got := provider.AccountType(); got != OneDriveAccountBusiness {
+		t.Fatalf("AccountType() = %q, want %q", got, OneDriveAccountBusiness)
 	}
 }
 

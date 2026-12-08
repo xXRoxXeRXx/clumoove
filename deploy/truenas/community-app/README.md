@@ -15,3 +15,7 @@ Clumoove is a self-hosted cloud data migration and synchronization platform for 
 ## Default Port
 
 - Web UI: `8380`
+
+## OAuth Notes (OneDrive)
+
+OAuth credentials are configured under **Administration → System** (no environment variables required). For OneDrive for Business as well as personal accounts, configure your Microsoft Entra app registration for multitenant + personal accounts; tenants restricting user consent require administrator approval.

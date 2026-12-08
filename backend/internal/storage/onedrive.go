@@ -12,6 +12,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,12 +24,24 @@ const (
 	sharedShortcutErrorTTL          = 15 * time.Second
 )
 
-// OneDriveProvider accesses a personal OneDrive through Microsoft Graph.
+// OneDriveAccountType identifies whether a connected Microsoft Graph drive
+// belongs to a personal Microsoft account or a work/school (business) account.
+type OneDriveAccountType string
+
+const (
+	OneDriveAccountUnknown  OneDriveAccountType = ""
+	OneDriveAccountPersonal OneDriveAccountType = "personal"
+	OneDriveAccountBusiness OneDriveAccountType = "business"
+)
+
+// OneDriveProvider accesses personal OneDrive and OneDrive for Business through
+// Microsoft Graph.
 type OneDriveProvider struct {
 	catalogueTraits
 	accessToken string
 	apiBase     string
 	httpClient  *http.Client
+	accountType atomic.Value // stores OneDriveAccountType
 	retryConfig graphRetryConfig
 	// shortcutCache maps a top-level folder name to its remote-drive item URL.
 	// An empty string is cached for ordinary folders, preventing one Graph
@@ -345,12 +358,33 @@ func oneDriveResource(item oneDriveItem, parentPath string) CloudResource {
 	return CloudResource{Path: resourcePath, Name: item.Name, Size: item.Size, IsDir: item.Folder != nil, Hash: hash, ETag: item.ETag, LastModified: modified, Metadata: metadata}
 }
 
+// AccountType returns the Microsoft account type detected at runtime during Connect.
+func (p *OneDriveProvider) AccountType() OneDriveAccountType {
+	if v := p.accountType.Load(); v != nil {
+		if t, ok := v.(OneDriveAccountType); ok {
+			return t
+		}
+	}
+	return OneDriveAccountUnknown
+}
+
+func classifyOneDriveDriveType(driveType string) OneDriveAccountType {
+	switch strings.ToLower(strings.TrimSpace(driveType)) {
+	case "personal":
+		return OneDriveAccountPersonal
+	case "business", "documentlibrary":
+		return OneDriveAccountBusiness
+	default:
+		return OneDriveAccountUnknown
+	}
+}
+
 func (p *OneDriveProvider) Connect(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 		method:    http.MethodGet,
-		url:       p.apiBase + "/root?$select=id",
+		url:       p.apiBase + "?$select=id,driveType",
 		authorize: true,
 	})
 	if err != nil {
@@ -358,6 +392,15 @@ func (p *OneDriveProvider) Connect(ctx context.Context) (bool, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		var drive struct {
+			ID        string `json:"id"`
+			DriveType string `json:"driveType"`
+		}
+		if decodeErr := json.NewDecoder(resp.Body).Decode(&drive); decodeErr == nil {
+			if detected := classifyOneDriveDriveType(drive.DriveType); detected != OneDriveAccountUnknown {
+				p.accountType.Store(detected)
+			}
+		}
 		return true, nil
 	}
 	return false, oneDriveError("connect", resp.StatusCode)

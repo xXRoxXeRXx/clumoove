@@ -518,3 +518,121 @@ func TestOneDriveApplyMetadata(t *testing.T) {
 		t.Errorf("Body = %q, want to contain %q", gotBody, wantFormatted)
 	}
 }
+
+func TestOneDriveProviderDetectsBusinessAccountAndMigrates(t *testing.T) {
+	var mu sync.Mutex
+	uploaded := make(map[string]string)
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer biz-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive":
+			_, _ = io.WriteString(w, `{"id":"b!biz-drive-1","driveType":"business"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/root/children":
+			_, _ = io.WriteString(w, `{"value":[{"id":"dir-reports","name":"Reports","folder":{},"eTag":"etag-dir"},{"id":"shortcut-1","name":"Team Shared","folder":{},"eTag":"etag-sc"}]}`)
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/v1.0/me/drive/root:/Reports:":
+			_, _ = io.WriteString(w, `{"id":"dir-reports"}`)
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/v1.0/me/drive/root:/Reports/q1.txt:/content":
+			_, _ = io.WriteString(w, "quarterly-business-data")
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/v1.0/me/drive/root:/Team%20Shared:":
+			_, _ = io.WriteString(w, `{"id":"shortcut-1","remoteItem":{"id":"remote-team-id","parentReference":{"driveId":"b!remote-team-drive"}}}`)
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/v1.0/drives/b%21remote-team-drive/items/remote-team-id:/notes.txt:/content",
+			r.Method == http.MethodGet && r.URL.EscapedPath() == "/v1.0/drives/b!remote-team-drive/items/remote-team-id:/notes.txt:/content":
+			_, _ = io.WriteString(w, "business-shared-notes")
+		case r.Method == http.MethodGet && r.URL.EscapedPath() == "/v1.0/me/drive/root:/Archive:":
+			_, _ = io.WriteString(w, `{"id":"dir-archive","folder":{}}`)
+		case r.Method == http.MethodPut && r.URL.EscapedPath() == "/v1.0/me/drive/root:/Archive/q1.txt:/content":
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			uploaded["/Archive/q1.txt"] = string(body)
+			mu.Unlock()
+			_, _ = io.WriteString(w, `{"id":"uploaded-q1","name":"q1.txt","size":23}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	p := newOneDriveProvider("biz-token", server.URL+"/v1.0/me/drive", server.Client())
+	ok, err := p.Connect(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Connect() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if got := p.AccountType(); got != OneDriveAccountBusiness {
+		t.Fatalf("AccountType() = %q, want %q", got, OneDriveAccountBusiness)
+	}
+
+	entries, err := p.GetDirectoryListing(context.Background(), "files", "/")
+	if err != nil {
+		t.Fatalf("GetDirectoryListing(/) error = %v", err)
+	}
+	if len(entries) != 2 || entries[0].Name != "Reports" || entries[1].Name != "Team Shared" {
+		t.Fatalf("unexpected root listing: %#v", entries)
+	}
+
+	// Download from business drive and upload to destination path (migration round-trip).
+	src, err := p.StreamDownload(context.Background(), "files", "/Reports/q1.txt")
+	if err != nil {
+		t.Fatalf("StreamDownload(/Reports/q1.txt) error = %v", err)
+	}
+	data, err := io.ReadAll(src)
+	src.Close()
+	if err != nil || string(data) != "quarterly-business-data" {
+		t.Fatalf("downloaded = %q, %v", data, err)
+	}
+
+	if err := p.StreamUpload(context.Background(), "files", "/Archive/q1.txt", bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatalf("StreamUpload(/Archive/q1.txt) error = %v", err)
+	}
+	mu.Lock()
+	gotUploaded := uploaded["/Archive/q1.txt"]
+	mu.Unlock()
+	if gotUploaded != "quarterly-business-data" {
+		t.Fatalf("uploaded content = %q, want %q", gotUploaded, "quarterly-business-data")
+	}
+
+	// Shared-folder shortcut in business OneDrive.
+	shared, err := p.StreamDownload(context.Background(), "files", "/Team Shared/notes.txt")
+	if err != nil {
+		t.Fatalf("StreamDownload(/Team Shared/notes.txt) error = %v", err)
+	}
+	sharedData, err := io.ReadAll(shared)
+	shared.Close()
+	if err != nil || string(sharedData) != "business-shared-notes" {
+		t.Fatalf("shared download = %q, %v", sharedData, err)
+	}
+}
+
+func TestOneDriveProviderPreservesPersonalAccountBehavior(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive":
+			_, _ = io.WriteString(w, `{"id":"personal-drive-1","driveType":"personal"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.0/me/drive/root/children":
+			_, _ = io.WriteString(w, `{"value":[{"id":"vault-1","name":"Personal Vault","folder":{},"specialFolder":{"name":"vault"}},{"id":"doc-1","name":"readme.txt","size":5,"file":{"hashes":{"quickXorHash":"abc123=="}}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	p := newOneDriveProvider("personal-token", server.URL+"/v1.0/me/drive", server.Client())
+	ok, err := p.Connect(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Connect() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if got := p.AccountType(); got != OneDriveAccountPersonal {
+		t.Fatalf("AccountType() = %q, want %q", got, OneDriveAccountPersonal)
+	}
+
+	entries, err := p.GetDirectoryListing(context.Background(), "files", "/")
+	if err != nil {
+		t.Fatalf("GetDirectoryListing(/) error = %v", err)
+	}
+	if len(entries) != 2 || !entries[0].IsPersonalVault() || entries[1].Hash != "QUICKXOR:abc123==" {
+		t.Fatalf("unexpected personal listing: %#v", entries)
+	}
+}

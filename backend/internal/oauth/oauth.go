@@ -45,8 +45,8 @@ var providerConfigs = map[string]ProviderConfig{
 		},
 	},
 	"onedrive": {
-		AuthURL:     "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
-		TokenURL:    "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+		AuthURL:     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+		TokenURL:    "https://login.microsoftonline.com/common/oauth2/v2.0/token",
 		UserInfoURL: "https://graph.microsoft.com/v1.0/me?$select=displayName,mail,userPrincipalName,id",
 		// Files.ReadWrite.All is required to access files shared with the user;
 		// Files.ReadWrite alone is insufficient for remote OneDrive items.
@@ -211,7 +211,15 @@ func (s *CredentialSource) ExchangeCode(ctx context.Context, provider, code, red
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token exchange failed with status: %d", resp.StatusCode)
+		var errResp struct {
+			Error            string `json:"error"`
+			SubError         string `json:"suberror"`
+			ErrorDescription string `json:"error_description"`
+			ErrorCodes       []int  `json:"error_codes"`
+		}
+		_ = decodeOAuthResponse(resp.Body, &errResp)
+		classified := ClassifyProviderError(provider, errResp.Error, errResp.SubError, errResp.ErrorDescription, errResp.ErrorCodes)
+		return nil, &exchangeError{status: resp.StatusCode, sentinel: classified}
 	}
 
 	var tr TokenResponse
@@ -393,6 +401,103 @@ func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token stri
 // ErrRefreshTokenInvalid indicates that the OAuth provider rejected credentials
 // needed to refresh a token. Callers must treat it as permanent, not retryable.
 var ErrRefreshTokenInvalid = errors.New("oauth: refresh token invalid or revoked")
+
+// ErrAdminConsentRequired indicates that a Microsoft 365 tenant requires an
+// administrator to grant consent before the user can connect.
+var ErrAdminConsentRequired = errors.New("oauth: administrator consent required")
+
+// ErrAccountTypeNotAllowed indicates that the operator's Microsoft app
+// registration does not allow the account type (for example, personal-only
+// registration when signing in with a work or school account).
+var ErrAccountTypeNotAllowed = errors.New("oauth: account type not allowed by app registration")
+
+// exchangeError intentionally keeps provider error details out of Error(), so
+// callers may log it safely without leaking raw provider text.
+type exchangeError struct {
+	status   int
+	sentinel error
+}
+
+func (e *exchangeError) Error() string {
+	return fmt.Sprintf("token exchange failed with status: %d", e.status)
+}
+
+func (e *exchangeError) Unwrap() error {
+	return e.sentinel
+}
+
+func (e *exchangeError) HTTPStatus() int { return e.status }
+
+// ClassifyProviderError inspects OAuth error parameters returned by a provider
+// during authorization callback or token exchange and maps known Microsoft
+// registration or admin-consent failures to typed sentinel errors. Raw provider
+// text is only inspected here and never returned.
+func ClassifyProviderError(provider, errCode, subError, errDescription string, errorCodes []int) error {
+	if provider != "onedrive" && provider != "sharepoint" {
+		return nil
+	}
+
+	// Check numeric Microsoft AADSTS error codes first (from token responses).
+	for _, code := range errorCodes {
+		if sentinel := classifyMicrosoftAADCode(code); sentinel != nil {
+			return sentinel
+		}
+	}
+
+	// Check AADSTS codes embedded in error_description (from authorization callbacks
+	// or token responses).
+	descUpper := strings.ToUpper(errDescription)
+	if sentinel := classifyMicrosoftDescription(descUpper); sentinel != nil {
+		return sentinel
+	}
+
+	lowerCode := strings.ToLower(strings.TrimSpace(errCode))
+	lowerSub := strings.ToLower(strings.TrimSpace(subError))
+
+	switch lowerCode {
+	case "consent_required", "admin_consent_required":
+		return ErrAdminConsentRequired
+	case "unauthorized_client":
+		return ErrAccountTypeNotAllowed
+	}
+
+	switch lowerSub {
+	case "consent_required", "admin_consent_required":
+		return ErrAdminConsentRequired
+	}
+
+	return nil
+}
+
+func classifyMicrosoftAADCode(code int) error {
+	switch code {
+	case 65001, 90094, 900941:
+		return ErrAdminConsentRequired
+	case 50020, 500200, 500207, 50194, 700016, 9002331:
+		return ErrAccountTypeNotAllowed
+	default:
+		return nil
+	}
+}
+
+func classifyMicrosoftDescription(descUpper string) error {
+	for _, code := range []string{"AADSTS65001", "AADSTS90094", "AADSTS900941"} {
+		if strings.Contains(descUpper, code) {
+			return ErrAdminConsentRequired
+		}
+	}
+	for _, code := range []string{"AADSTS50194", "AADSTS9002331", "AADSTS50020", "AADSTS500200", "AADSTS500207", "AADSTS700016"} {
+		if strings.Contains(descUpper, code) {
+			return ErrAccountTypeNotAllowed
+		}
+	}
+	if strings.Contains(descUpper, "ADMIN CONSENT") ||
+		strings.Contains(descUpper, "NEED ADMIN APPROVAL") ||
+		strings.Contains(descUpper, "ADMINISTRATOR HAS NOT CONSENTED") {
+		return ErrAdminConsentRequired
+	}
+	return nil
+}
 
 // refreshError intentionally keeps provider error details out of Error(), so
 // callers may log it safely. Its internal code is used only for classification.
