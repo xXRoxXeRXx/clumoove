@@ -801,7 +801,7 @@ func indexFolderWithClaim(ctx context.Context, migrations MigrationStore, client
 				// reported above, so ordinary root migrations stay clean.
 				continue
 			}
-			if reason, skip := file.BoxSkipReason(); skip {
+			if reason, skip := file.NonTransferableReason(); skip {
 				key := resourceIndexKey(resourceType, file.Path)
 				if indexedPaths[key] {
 					continue

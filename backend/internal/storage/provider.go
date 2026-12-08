@@ -124,7 +124,7 @@ type RangeDownloader interface {
 // Vault. Its contents require an interactive unlock and cannot be transferred
 // by the background Microsoft Graph OAuth flow.
 func (r CloudResource) IsPersonalVault() bool {
-	return r.Metadata.CustomProps != nil && r.Metadata.CustomProps["onedrive_special_folder"] == "vault"
+	return r.Metadata.CustomProps != nil && strings.EqualFold(r.Metadata.CustomProps["onedrive_special_folder"], "vault")
 }
 
 const (
@@ -136,7 +136,24 @@ const (
 	boxNonTransferableNote    = "box_note"
 	boxNonTransferableCanvas  = "box_canvas"
 	boxNonTransferableWebLink = "web_link"
+
+	graphNonTransferablePropKey        = "graph_non_transferable_kind"
+	graphNonTransferableFormsFolder    = "forms_folder"
+	graphNonTransferableVersionControl = "version_control_folder"
+	graphNonTransferableOfficeLock     = "office_lock_file"
+	graphNonTransferableOneNote        = "onenote_notebook"
 )
+
+// GraphSkipReason reports whether a Microsoft Graph resource (OneDrive for
+// Business or SharePoint) is system or non-transferable content (reserved Forms
+// root folder, version-control folders, Office lock files, or OneNote notebook
+// packages) that must be skipped, returning a user-visible skip reason when true.
+func (r CloudResource) GraphSkipReason() (string, bool) {
+	if r.Metadata.CustomProps == nil {
+		return "", false
+	}
+	return graphSkipReasonForKind(r.Metadata.CustomProps[graphNonTransferablePropKey])
+}
 
 // BoxSkipReason reports whether a Box resource is a non-file or proprietary
 // format item (Box Note, Box Canvas, or web link) that cannot be transferred
@@ -158,11 +175,14 @@ func (r CloudResource) BoxSkipReason() (string, bool) {
 }
 
 // NonTransferableReason reports whether a resource cannot be transferred by
-// background API jobs (OneDrive Personal Vault or proprietary Box items) and
-// returns a user-visible skip reason when true.
+// background API jobs (OneDrive Personal Vault, Microsoft Graph system content,
+// or proprietary Box items) and returns a user-visible skip reason when true.
 func (r CloudResource) NonTransferableReason() (string, bool) {
 	if r.IsPersonalVault() {
 		return "OneDrive Personal Vault cannot be migrated through the API", true
+	}
+	if reason, skip := r.GraphSkipReason(); skip {
+		return reason, true
 	}
 	return r.BoxSkipReason()
 }

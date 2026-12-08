@@ -988,3 +988,97 @@ func TestIndexerStartExplicitBoxSkippedItemRecordsIndexingError(t *testing.T) {
 		})
 	}
 }
+
+func TestIndexFolderRecordsGraphSkippedContentWithReason(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer graph-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1.0/me/drive/root/children":
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{"id": "forms-1", "name": "Forms", "folder": {}},
+					{"id": "vti-1", "name": "_vti_cnf", "folder": {}},
+					{"id": "lock-1", "name": "~$Budget.xlsx", "size": 165, "file": {}},
+					{"id": "onenote-1", "name": "Team Notebook", "folder": {}, "package": {"type": "oneNote"}},
+					{"id": "vault-1", "name": "Personal Vault", "folder": {}, "specialFolder": {"name": "vault"}},
+					{"id": "docs-1", "name": "Docs", "folder": {}}
+				]
+			}`)
+		case "/v1.0/me/drive/root:/Docs:":
+			_, _ = io.WriteString(w, `{"id": "docs-1", "name": "Docs", "folder": {}}`)
+		case "/v1.0/me/drive/root:/Docs:/children":
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{"id": "nested-forms", "name": "Forms", "folder": {}},
+					{"id": "nested-vti", "name": "_vti_pvt", "folder": {}},
+					{"id": "report-1", "name": "report.docx", "size": 128, "file": {}}
+				]
+			}`)
+		case "/v1.0/me/drive/root:/Docs/Forms:":
+			_, _ = io.WriteString(w, `{"id": "nested-forms", "name": "Forms", "folder": {}}`)
+		case "/v1.0/me/drive/root:/Docs/Forms:/children":
+			_, _ = io.WriteString(w, `{"value": []}`)
+		case "/v1.0/me/drive/root:/Forms:/children", "/v1.0/me/drive/root:/_vti_cnf:/children", "/v1.0/me/drive/root:/Docs/_vti_pvt:/children", "/v1.0/me/drive/root:/Personal Vault:/children", "/v1.0/me/drive/root:/Team Notebook:/children":
+			t.Errorf("skipped folder/package was unexpectedly traversed: %s", r.URL.Path)
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	odClient, err := storage.NewOneDriveTestProvider("graph-token", srv.URL+"/v1.0/me/drive", srv.Client())
+	if err != nil {
+		t.Fatalf("NewOneDriveTestProvider: %v", err)
+	}
+	defer odClient.Close()
+
+	database, state := newBatchTestDB(t, false)
+	files, dirs, bytes := 0, 0, int64(0)
+	var indexErrors []db.IndexingErrorInput
+	if err := indexFolder(context.Background(), db.NewMigrationStore(database), odClient, "files", "/", "mig-od-1", "onedrive", "nextcloud", &files, &dirs, &bytes, map[string]bool{}, &indexErrors); err != nil {
+		t.Fatalf("indexFolder() error = %v", err)
+	}
+	if len(indexErrors) != 0 {
+		t.Fatalf("indexErrors = %#v, want none during parent traversal", indexErrors)
+	}
+
+	byPath := make(map[string]recordedBatchTask, len(state.tasks))
+	for _, task := range state.tasks {
+		byPath[task.FilePath] = task
+	}
+
+	// Each skipped category must produce a SKIPPED job-log entry with a non-empty reason.
+	for _, skippedPath := range []string{"/Forms", "/_vti_cnf", "/~$Budget.xlsx", "/Team Notebook", "/Docs/_vti_pvt"} {
+		task, ok := byPath[skippedPath]
+		if !ok {
+			t.Fatalf("missing SKIPPED job-log task for %s (got tasks: %+v)", skippedPath, state.tasks)
+		}
+		if task.Status != "SKIPPED" {
+			t.Fatalf("%s status = %q, want SKIPPED", skippedPath, task.Status)
+		}
+		if strings.TrimSpace(task.ErrorMessage) == "" {
+			t.Fatalf("%s error_message is empty, want visible skip reason", skippedPath)
+		}
+	}
+
+	// Personal Vault stays excluded without cluttering root migrations.
+	if _, exists := byPath["/Personal Vault"]; exists {
+		t.Fatalf("/Personal Vault must remain excluded from root traversal tasks")
+	}
+
+	// Ordinary nested Forms folder and ordinary file must be indexed as PENDING.
+	for _, pendingPath := range []string{"/Docs", "/Docs/Forms", "/Docs/report.docx"} {
+		task, ok := byPath[pendingPath]
+		if !ok || task.Status != "PENDING" {
+			t.Fatalf("%s task = %+v (ok=%v), want PENDING", pendingPath, task, ok)
+		}
+	}
+	if bytes != 128 {
+		t.Fatalf("bytes = %d, want 128", bytes)
+	}
+}
+

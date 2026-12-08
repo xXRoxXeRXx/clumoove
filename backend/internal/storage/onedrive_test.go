@@ -273,7 +273,7 @@ func TestOneDriveProviderReturnsQuickXorHash(t *testing.T) {
 			_, _ = io.WriteString(w, `{"id":"item"}`)
 			return
 		}
-		if selectFields != "id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file" {
+		if selectFields != "id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,package,file" {
 			t.Fatalf("unexpected select: %q", r.URL.Query().Get("$select"))
 		}
 		_, _ = io.WriteString(w, `{"id":"item","name":"file.txt","size":3,"file":{"hashes":{"quickXorHash":"AQID"}}}`)

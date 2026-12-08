@@ -83,6 +83,22 @@ func NewOneDriveProvider(token string) (*OneDriveProvider, error) {
 	return newOneDriveProvider(token, defaultOneDriveAPIBase, client), nil
 }
 
+// NewOneDriveTestProvider constructs an OneDriveProvider targeting a local
+// loopback httptest endpoint for cross-package integration tests. Non-local
+// endpoints are rejected.
+func NewOneDriveTestProvider(token, apiBase string, client *http.Client) (*OneDriveProvider, error) {
+	if token == "" {
+		return nil, fmt.Errorf("onedrive provider requires an oauth token: %w", ErrAuth)
+	}
+	if !isBoxLocalTestingURL(apiBase) {
+		return nil, fmt.Errorf("onedrive test provider requires a local loopback endpoint")
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	return newOneDriveProvider(token, apiBase, client), nil
+}
+
 // newOneDriveProvider is intentionally package-private so HTTP behavior can be
 // tested against a local Graph fixture without making the endpoint configurable.
 func newOneDriveProvider(token, apiBase string, client *http.Client) *OneDriveProvider {
@@ -334,6 +350,9 @@ type oneDriveItem struct {
 	SpecialFolder *struct {
 		Name string `json:"name"`
 	} `json:"specialFolder"`
+	Package *struct {
+		Type string `json:"type"`
+	} `json:"package"`
 	File *struct {
 		Hashes struct {
 			QuickXorHash string `json:"quickXorHash"`
@@ -347,15 +366,23 @@ func oneDriveResource(item oneDriveItem, parentPath string) CloudResource {
 		resourcePath = "/" + resourcePath
 	}
 	modified, _ := time.Parse(time.RFC3339, item.LastModifiedDateTime)
-	metadata := FileMetadata{}
+	var customProps map[string]string
 	if item.SpecialFolder != nil && item.SpecialFolder.Name != "" {
-		metadata.CustomProps = map[string]string{"onedrive_special_folder": item.SpecialFolder.Name}
+		customProps = map[string]string{"onedrive_special_folder": item.SpecialFolder.Name}
 	}
+	if kind := graphSkipKind(item, parentPath); kind != "" {
+		if customProps == nil {
+			customProps = make(map[string]string, 1)
+		}
+		customProps[graphNonTransferablePropKey] = kind
+	}
+	metadata := FileMetadata{CustomProps: customProps}
 	hash := ""
 	if item.File != nil && item.File.Hashes.QuickXorHash != "" {
 		hash = "QUICKXOR:" + item.File.Hashes.QuickXorHash
 	}
-	return CloudResource{Path: resourcePath, Name: item.Name, Size: item.Size, IsDir: item.Folder != nil, Hash: hash, ETag: item.ETag, LastModified: modified, Metadata: metadata}
+	isDir := item.Folder != nil && !isOneNotePackage(item)
+	return CloudResource{Path: resourcePath, Name: item.Name, Size: item.Size, IsDir: isDir, Hash: hash, ETag: item.ETag, LastModified: modified, Metadata: metadata}
 }
 
 // AccountType returns the Microsoft account type detected at runtime during Connect.
@@ -420,7 +447,7 @@ func (p *OneDriveProvider) GetDirectoryListing(ctx context.Context, resourceType
 	if err != nil {
 		return nil, err
 	}
-	nextURL := itemURL + "/children?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file"
+	nextURL := itemURL + "/children?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,package,file"
 	var result []CloudResource
 	for nextURL != "" {
 		resp, err := p.doGraphRequest(ctx, graphRequestOptions{
@@ -475,7 +502,7 @@ func (p *OneDriveProvider) InspectResource(ctx context.Context, resourceType, fi
 	}
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 		method:    http.MethodGet,
-		url:       itemURL + "?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,file",
+		url:       itemURL + "?$select=id,name,size,eTag,lastModifiedDateTime,folder,specialFolder,package,file",
 		authorize: true,
 	})
 	if err != nil {
@@ -499,7 +526,14 @@ func (p *OneDriveProvider) StreamDownload(ctx context.Context, resourceType, fil
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return nil, err
 	}
-	itemURL, err := p.resourceURL(ctx, filePath)
+	clean, err := oneDrivePath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if reason, skip := graphPathSkipReason(clean); skip {
+		return nil, fmt.Errorf("onedrive download: %w: %s", ErrPermanentTransfer, reason)
+	}
+	itemURL, err := p.resourceURL(ctx, clean)
 	if err != nil {
 		return nil, err
 	}
@@ -525,11 +559,18 @@ func (p *OneDriveProvider) StreamDownloadRange(ctx context.Context, resourceType
 	if err := oneDriveFilesOnly(resourceType); err != nil {
 		return nil, err
 	}
+	clean, err := oneDrivePath(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if reason, skip := graphPathSkipReason(clean); skip {
+		return nil, fmt.Errorf("onedrive download range: %w: %s", ErrPermanentTransfer, reason)
+	}
 	rangeHeader, err := FormatByteRangeHeader(offset, length)
 	if err != nil {
 		return nil, err
 	}
-	itemURL, err := p.resourceURL(ctx, filePath)
+	itemURL, err := p.resourceURL(ctx, clean)
 	if err != nil {
 		return nil, err
 	}

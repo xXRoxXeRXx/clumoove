@@ -553,3 +553,54 @@ func TestOneDriveManagerCopy(t *testing.T) {
 	})
 }
 
+func TestOneDriveManagerListSkipsSystemContent(t *testing.T) {
+	provider := newOneDriveManagerTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/me/drive/root/children":
+			if !strings.Contains(r.URL.Query().Get("$select"), "package") {
+				t.Errorf("ListManager missing package in $select=%q", r.URL.Query().Get("$select"))
+			}
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{"id": "forms-1", "name": "Forms", "folder": {}},
+					{"id": "vti-1", "name": "_vti_cnf", "folder": {}},
+					{"id": "lock-1", "name": "~$Budget.xlsx", "size": 165, "file": {}},
+					{"id": "onenote-1", "name": "Team Notebook", "folder": {}, "package": {"type": "oneNote"}},
+					{"id": "vault-1", "name": "Personal Vault", "folder": {}, "specialFolder": {"name": "vault"}},
+					{"id": "ok-1", "name": "Forms.docx", "size": 512, "file": {}},
+					{"id": "ok-2", "name": "Notes.one", "size": 200, "file": {}},
+					{"id": "ok-3", "name": "Docs", "folder": {}}
+				]
+			}`)
+		case "/v1.0/me/drive/root:/Docs:":
+			_, _ = io.WriteString(w, `{"id": "ok-3", "name": "Docs", "folder": {}}`)
+		case "/v1.0/me/drive/root:/Docs:/children":
+			_, _ = io.WriteString(w, `{
+				"value": [
+					{"id": "nested-forms", "name": "Forms", "folder": {}},
+					{"id": "nested-vti", "name": "_vti_pvt", "folder": {}}
+				]
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	rootPage, err := provider.ListManager(context.Background(), ManagerLocator{Path: "/"}, ManagerListOptions{Limit: 50})
+	if err != nil {
+		t.Fatalf("ListManager(/) error = %v", err)
+	}
+	if len(rootPage.Items) != 3 {
+		t.Fatalf("len(rootPage.Items) = %d (%#v), want 3 ordinary items", len(rootPage.Items), rootPage.Items)
+	}
+
+	docsPage, err := provider.ListManager(context.Background(), ManagerLocator{Path: "/Docs"}, ManagerListOptions{Limit: 50})
+	if err != nil {
+		t.Fatalf("ListManager(/Docs) error = %v", err)
+	}
+	if len(docsPage.Items) != 1 || docsPage.Items[0].Name != "Forms" {
+		t.Fatalf("docsPage.Items = %#v, want only nested ordinary Forms folder", docsPage.Items)
+	}
+}
+
+
