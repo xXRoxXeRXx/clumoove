@@ -5,17 +5,19 @@ import (
 	"net/http"
 
 	"backend/internal/db"
+	"backend/internal/storage"
 )
 
 // profileDependencies contains only the infrastructure required by the
 // connection-profile feature module. Cross-cutting request concerns stay owned
 // by the root server and are injected as narrow functions.
 type profileDependencies struct {
-	db            *sql.DB
-	store         db.ProfileStore
-	encryptionKey string
-	profiles      *ownedProfileAccess
-	rateLimiter   rateLimiter
+	db                  *sql.DB
+	store               db.ProfileStore
+	encryptionKey       string
+	profiles            *ownedProfileAccess
+	rateLimiter         rateLimiter
+	sharePointDiscovery *storage.SharePointDiscoveryClient
 	requestEnv
 }
 
@@ -31,6 +33,9 @@ func newProfileAPI(deps profileDependencies) *profileAPI {
 	if deps.profiles == nil {
 		deps.profiles = newOwnedProfileAccess(deps.db, deps.encryptionKey, nil, nil, nil)
 		deps.profiles.store = deps.store
+	}
+	if deps.sharePointDiscovery == nil {
+		deps.sharePointDiscovery = storage.NewSharePointDiscoveryClient()
 	}
 	return &profileAPI{profileDependencies: deps}
 }
@@ -55,6 +60,8 @@ func (api *profileAPI) routes() []routeSpec {
 		{pattern: "PUT /api/profiles/{id}", access: routeAuthenticated, handler: api.handleUpdateConnectionProfile},
 		{pattern: "DELETE /api/profiles/{id}", access: routeAuthenticated, handler: api.handleDeleteProfile},
 		{pattern: "POST /api/profiles/{id}/test", access: routeAuthenticated, handler: api.handleTestProfile},
+		{pattern: "POST /api/sharepoint/sites", access: routeAuthenticated, handler: api.handleSharePointSearchSites},
+		{pattern: "POST /api/sharepoint/libraries", access: routeAuthenticated, handler: api.handleSharePointListLibraries},
 	}
 }
 

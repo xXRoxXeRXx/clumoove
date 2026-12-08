@@ -248,6 +248,25 @@ func TestOneDriveLimitsAndCaseSensitivity(t *testing.T) {
 	}
 }
 
+func TestSharePointLimitsAndCaseSensitivity(t *testing.T) {
+	if GetMaxPathLength("sharepoint") != 400 {
+		t.Errorf("SharePoint path length = %d, want 400", GetMaxPathLength("sharepoint"))
+	}
+	if !IsPathTooLong(strings.Repeat("é", 401), "sharepoint") {
+		t.Error("expected 401 Unicode characters to exceed SharePoint's 400-character limit")
+	}
+	if IsPathTooLong(strings.Repeat("é", 300), "sharepoint") {
+		t.Error("expected 300 Unicode characters to fit in SharePoint's 400-character limit")
+	}
+	if !IsCaseInsensitive("sharepoint") {
+		t.Error("sharepoint should be case-insensitive")
+	}
+	res := SanitizeFilename("CON:file?.txt ", "sharepoint")
+	if res.SanitizedName != "_CON_file_.txt" {
+		t.Errorf("SanitizeFilename(sharepoint) = %q, want %q", res.SanitizedName, "_CON_file_.txt")
+	}
+}
+
 func TestSanitizeFilename_S3LongName(t *testing.T) {
 	longName := strings.Repeat("b", 1020) + ".txt"
 	result := SanitizeFilename(longName, "s3")

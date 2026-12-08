@@ -35,6 +35,7 @@ var reservedWindowsNames = map[string]bool{
 var providerForbiddenChars = map[string][]rune{
 	"smb":          {'\\', '/', ':', '*', '?', '"', '<', '>', '|'},
 	"onedrive":     {'\\', '/', ':', '*', '?', '"', '<', '>', '|'},
+	"sharepoint":   {'\\', '/', ':', '*', '?', '"', '<', '>', '|'},
 	"dropbox":      {'/'},
 	"google":       {'/'},
 	"nextcloud":    {'/'},
@@ -54,6 +55,7 @@ var providerForbiddenChars = map[string][]rune{
 var providerMaxLength = map[string]int{
 	"smb":          255,
 	"onedrive":     255,
+	"sharepoint":   255,
 	"dropbox":      255,
 	"google":       255,
 	"hidrive":      255,
@@ -68,8 +70,9 @@ var providerMaxLength = map[string]int{
 }
 
 var providerMaxPathLength = map[string]int{
-	"hidrive":  1020,
-	"onedrive": 400,
+	"hidrive":    1020,
+	"onedrive":   400,
+	"sharepoint": 400,
 }
 
 func GetMaxPathLength(provider string) int {
@@ -83,7 +86,7 @@ func GetMaxPathLength(provider string) int {
 // path length. OneDrive specifies its 400-character limit in Unicode
 // characters, while HiDrive's ext4-derived limit is measured in UTF-8 bytes.
 func IsPathTooLong(path string, targetProvider string) bool {
-	if targetProvider == "onedrive" {
+	if targetProvider == "onedrive" || targetProvider == "sharepoint" {
 		return utf8.RuneCountInString(path) > GetMaxPathLength(targetProvider)
 	}
 	return len(path) > GetMaxPathLength(targetProvider)
@@ -92,12 +95,13 @@ func IsPathTooLong(path string, targetProvider string) bool {
 // Case-insensitive providers. Note: HiDrive runs on ext4 (Linux) and is
 // case-sensitive, so it is intentionally omitted from caseInsensitiveProviders.
 var caseInsensitiveProviders = map[string]bool{
-	"dropbox":  true,
-	"google":   true,
-	"smb":      true,
-	"onedrive": true,
-	"koofr":    true,
-	"box":      true,
+	"dropbox":    true,
+	"google":     true,
+	"smb":        true,
+	"onedrive":   true,
+	"sharepoint": true,
+	"koofr":      true,
+	"box":        true,
 }
 
 func IsCaseInsensitive(provider string) bool {
@@ -124,7 +128,7 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 		return result
 	}
 
-	if targetProvider == "smb" || targetProvider == "onedrive" {
+	if targetProvider == "smb" || targetProvider == "onedrive" || targetProvider == "sharepoint" {
 		sanitized := sanitizeWindowsReserved(result.SanitizedName)
 		if sanitized != result.SanitizedName {
 			result.SanitizedName = sanitized
@@ -155,7 +159,7 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 		}
 	}
 
-	if targetProvider == "smb" || targetProvider == "onedrive" {
+	if targetProvider == "smb" || targetProvider == "onedrive" || targetProvider == "sharepoint" {
 		sanitized := trimWindowsTrailing(result.SanitizedName)
 		if sanitized != result.SanitizedName {
 			result.SanitizedName = sanitized

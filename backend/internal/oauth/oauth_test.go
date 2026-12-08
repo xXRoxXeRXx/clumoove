@@ -656,3 +656,38 @@ func TestExchangeCodeClassifiesMicrosoftErrorsWithoutLeakingDescription(t *testi
 		})
 	}
 }
+
+func TestSharePointOAuthReusesOneDriveCredentialsAndRequestsSitesScope(t *testing.T) {
+	t.Parallel()
+	if !IsProvider("sharepoint") {
+		t.Fatal("IsProvider(\"sharepoint\") = false, want true")
+	}
+
+	// Only configure "onedrive" credentials; SharePoint must reuse them.
+	creds := newTestCredentialSource(t, nil, nil, "onedrive")
+
+	configured := creds.ConfiguredProviders()
+	if !configured["sharepoint"] {
+		t.Fatalf("ConfiguredProviders()[sharepoint] = false, want true when onedrive is configured")
+	}
+
+	authURL, err := creds.GetAuthURL("sharepoint", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	if err != nil {
+		t.Fatalf("GetAuthURL(sharepoint): %v", err)
+	}
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "https" || u.Host != "login.microsoftonline.com" || u.Path != "/common/oauth2/v2.0/authorize" {
+		t.Fatalf("SharePoint AuthURL = %s, want common v2.0 authorize endpoint", authURL)
+	}
+	q := u.Query()
+	if got := q.Get("client_id"); got != "client-id" {
+		t.Errorf("SharePoint client_id = %q, want %q", got, "client-id")
+	}
+	wantScope := "openid profile offline_access User.Read Files.ReadWrite.All Sites.ReadWrite.All"
+	if got := q.Get("scope"); got != wantScope {
+		t.Errorf("SharePoint scope = %q, want %q", got, wantScope)
+	}
+}

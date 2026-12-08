@@ -986,6 +986,7 @@ func TestFileManagerDeleteMutateThumbnailAndProviderMatrix(t *testing.T) {
 			"dropbox":      &DropboxProvider{},
 			"google":       &GoogleProvider{},
 			"onedrive":     &OneDriveProvider{},
+			"sharepoint":   &SharePointProvider{OneDriveProvider: &OneDriveProvider{}},
 			"hidrive":      &HiDriveProvider{},
 			"smb":          &SMBProvider{},
 			"s3":           &S3Provider{},

@@ -260,6 +260,20 @@ func (a *ownedProfileAccess) OpenOwned(ctx context.Context, userID, profileID st
 	return a.openOwnedWithPolicy(ctx, userID, profileID, refreshOAuthWhenExpiring)
 }
 
+// ResolveOwnedOAuthToken loads an owned profile, verifies its provider, refreshes
+// its OAuth token if expiring, and returns the current access token.
+func (a *ownedProfileAccess) ResolveOwnedOAuthToken(ctx context.Context, userID, profileID, expectedProvider string) (string, error) {
+	creds, profile, err := a.resolveCredentials(ctx, userID, profileID, profileCreds{}, refreshOAuthWhenExpiring, failOnProfileSecretError)
+	if err != nil {
+		return "", err
+	}
+	defer creds.clear()
+	if expectedProvider != "" && profile.Provider != expectedProvider {
+		return "", errProfileInvalidProvider
+	}
+	return creds.Password, nil
+}
+
 func (a *ownedProfileAccess) TestOwned(ctx context.Context, userID, profileID string) (string, error) {
 	connection, err := a.openOwnedWithPolicy(ctx, userID, profileID, refreshOAuthAlways)
 	if err != nil {
