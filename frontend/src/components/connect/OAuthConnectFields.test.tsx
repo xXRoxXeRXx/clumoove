@@ -112,6 +112,15 @@ describe('OAuthConnectFields', () => {
       deButton: 'Mit Box verbinden',
       deAccount: 'Box-Konto',
     },
+    {
+      provider: 'sharepoint',
+      enConnect: 'SharePoint Connection',
+      enButton: 'Connect with SharePoint',
+      enAccount: 'SharePoint Account',
+      deConnect: 'SharePoint Verbindung',
+      deButton: 'Mit SharePoint verbinden',
+      deAccount: 'SharePoint-Konto',
+    },
   ])('renders unchanged labels for $provider in en and de', async (spec) => {
     await act(async () => {
       root.render(

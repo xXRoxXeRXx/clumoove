@@ -157,11 +157,12 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
       ...(oauthProviders.dropbox ? [{ id: 'dropbox' as const, name: 'Dropbox' }] : []),
 	...(oauthProviders.google ? [{ id: 'google' as const, name: 'Google' }] : []),
 	...(oauthProviders.onedrive ? [{ id: 'onedrive' as const, name: 'OneDrive' }] : []),
+      ...(oauthProviders.sharepoint ? [{ id: 'sharepoint' as const, name: 'SharePoint' }] : []),
       ...(oauthProviders.hidrive ? [{ id: 'hidrive' as const, name: 'HiDrive' }] : []),
       ...(oauthProviders.box ? [{ id: 'box' as const, name: 'Box' }] : []),
       ...(localStorageEnabled ? [{ id: 'local' as const, name: 'Local' }] : []),
     ],
-	[localStorageEnabled, oauthProviders.dropbox, oauthProviders.google, oauthProviders.onedrive, oauthProviders.hidrive, oauthProviders.box]
+	[localStorageEnabled, oauthProviders.dropbox, oauthProviders.google, oauthProviders.onedrive, oauthProviders.sharepoint, oauthProviders.hidrive, oauthProviders.box]
   );
 
   return (
@@ -393,6 +394,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
     setDraft((prev) => ({
       ...prev,
       provider: newProvider,
+      ...(newProvider === 'sharepoint' && prev.provider !== 'sharepoint' ? { url: '' } : {}),
       smb: { ...prev.smb, port: prev.smb.port || '445' },
       s3: { ...prev.s3, region: prev.s3.region || 'us-east-1' },
       sftp: { ...prev.sftp, port: prev.sftp.port || '22' },
@@ -490,6 +492,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
                 onChange={patchDraft}
                 idPrefix="profile-editor"
                 editing={!!editing}
+                editingProfileId={editing?.id}
                 onOpenOAuthPopup={openOAuthPopup}
               />
 

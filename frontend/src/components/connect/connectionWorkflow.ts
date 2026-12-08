@@ -123,6 +123,11 @@ export function hydrateConnectionDraft(
 }
 
 const FIXED_ENDPOINT_PROVIDERS: readonly ProviderId[] = ['magentacloud', 'koofr', 'local', 'mega'];
+const SHAREPOINT_LIBRARY_URL_PATTERN = /^oauth:\/\/sharepoint\/[A-Za-z0-9._!-]+$/;
+
+export function isValidSharePointLibraryUrl(url: string): boolean {
+  return SHAREPOINT_LIBRARY_URL_PATTERN.test(url.trim());
+}
 
 function resolveUrl(draft: ConnectionDraft): string {
   const { provider } = draft;
@@ -131,6 +136,7 @@ function resolveUrl(draft: ConnectionDraft): string {
   if (provider === 'sftp') return buildSftpUrl(draft.sftp.host, draft.sftp.port, draft.sftp.hostKey);
   if (provider === 'ftp') return buildFtpUrl(draft.ftp.host, draft.ftp.port, draft.ftp.tlsMode);
   if (FIXED_ENDPOINT_PROVIDERS.includes(provider)) return '';
+  if (provider === 'sharepoint') return draft.url.trim();
   if (isOAuthProvider(provider)) return provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`;
   return draft.url;
 }
@@ -176,11 +182,13 @@ export function prepareProfilePayload(draft: ConnectionDraft, name: string): Pre
   } else if (provider === 'ftp') {
     if (!draft.ftp.host.trim()) return { ok: false, messageKey: 'connect.errors.ftpHost' };
     if (!resolved.url) return { ok: false, messageKey: 'connect.errors.ftpPort' };
+  } else if (provider === 'sharepoint') {
+    if (!isValidSharePointLibraryUrl(draft.url)) return { ok: false, messageKey: 'errors.SHAREPOINT_LIBRARY_INVALID' };
   } else if (!FIXED_ENDPOINT_PROVIDERS.includes(provider) && !isOAuth) {
     if (!draft.url.trim()) return { ok: false, messageKey: 'common.required' };
   }
 
-  const finalUrl = isOAuth ? `oauth://${provider}` : resolved.url;
+  const finalUrl = provider === 'sharepoint' ? resolved.url : isOAuth ? `oauth://${provider}` : resolved.url;
   const payload: Record<string, unknown> = {
     name: trimmedName,
     provider,
@@ -246,7 +254,14 @@ const missingFieldsError: ValidationPhase = (_role, draft) => {
   return null;
 };
 
-const VALIDATION_PHASES: readonly ValidationPhase[] = [sftpFtpError, smbS3Error, missingFieldsError];
+const sharepointError: ValidationPhase = (_role, draft) => {
+  if (draft.provider === 'sharepoint' && draft.password && !isValidSharePointLibraryUrl(draft.url)) {
+    return 'errors.SHAREPOINT_LIBRARY_INVALID';
+  }
+  return null;
+};
+
+const VALIDATION_PHASES: readonly ValidationPhase[] = [sftpFtpError, smbS3Error, sharepointError, missingFieldsError];
 
 /** Runs one phase against a side; a saved profile supplies credentials server-side. */
 function phaseError(phase: ValidationPhase, role: ConnectionRole, draft: ConnectionDraft): string | null {

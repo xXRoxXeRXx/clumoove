@@ -11,6 +11,7 @@ import { hasOutlookPermissions } from '../../utils/oauth';
 import type { FtpTlsMode } from '../../utils/providerUrls';
 import type { ConnectionDraft } from './connectionWorkflow';
 import { FixedCredentialsFields as SharedFixedCredentialsFields } from './FixedCredentialsFields';
+import { SharePointLibraryPicker } from './SharePointLibraryPicker';
 
 const inputCls = 'ui-input w-full px-3 py-2 text-sm font-sans';
 const labelCls = 'block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono mb-2';
@@ -21,6 +22,7 @@ export interface ProviderFieldsProps {
   onChange: (patch: Partial<ConnectionDraft>) => void;
   idPrefix: string;
   editing?: boolean;
+  editingProfileId?: string;
   onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
   onToggleHelp?: () => void;
 }
@@ -30,6 +32,7 @@ interface InternalFieldsProps {
   onChange: (patch: Partial<ConnectionDraft>) => void;
   idPrefix: string;
   editing: boolean;
+  editingProfileId?: string;
   onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
   onToggleHelp?: () => void;
 }
@@ -41,11 +44,12 @@ export function ProviderFields({
   onChange,
   idPrefix,
   editing = false,
+  editingProfileId,
   onOpenOAuthPopup,
   onToggleHelp,
 }: ProviderFieldsProps) {
   const { provider } = draft;
-  const props: InternalFieldsProps = { draft, onChange, idPrefix, editing, onOpenOAuthPopup, onToggleHelp };
+  const props: InternalFieldsProps = { draft, onChange, idPrefix, editing, editingProfileId, onOpenOAuthPopup, onToggleHelp };
 
   if (provider === 'local') {
     return <LocalFields />;
@@ -101,7 +105,7 @@ function LocalFields() {
   );
 }
 
-function OAuthFields({ draft, editing, onChange, onOpenOAuthPopup, idPrefix }: InternalFieldsProps) {
+function OAuthFields({ draft, editing, editingProfileId, onChange, onOpenOAuthPopup, idPrefix }: InternalFieldsProps) {
   const { t } = useTranslation();
   const { provider, oauthUser, refreshToken, password, oauthScopes, includeOutlook } = draft;
   const providerName = t(`connect.providerName.${provider}`, { defaultValue: provider });
@@ -110,6 +114,7 @@ function OAuthFields({ draft, editing, onChange, onOpenOAuthPopup, idPrefix }: I
   });
   const connected = Boolean(refreshToken || oauthUser || password);
   const isOneDrive = provider === 'onedrive';
+  const isSharePoint = provider === 'sharepoint';
   const showOutlookReconnect = isOneDrive && connected && !hasOutlookPermissions(oauthScopes);
 
   return (
@@ -125,7 +130,14 @@ function OAuthFields({ draft, editing, onChange, onOpenOAuthPopup, idPrefix }: I
             </div>
             <button
               type="button"
-              onClick={() => onChange({ password: '', refreshToken: '', tokenExpiresIn: 0, oauthUser: '', oauthScopes: [] })}
+              onClick={() => onChange({
+                password: '',
+                refreshToken: '',
+                tokenExpiresIn: 0,
+                oauthUser: '',
+                oauthScopes: [],
+                ...(isSharePoint ? { url: '' } : {}),
+              })}
               className="ui-button-secondary px-3 py-1.5 text-[10px] font-mono font-bold"
             >
               {t('connect.disconnect')}
@@ -140,6 +152,15 @@ function OAuthFields({ draft, editing, onChange, onOpenOAuthPopup, idPrefix }: I
               <RefreshCw className="w-3.5 h-3.5" />
               {t('connect.reconnectWithOutlook')}
             </button>
+          )}
+          {isSharePoint && (
+            <SharePointLibraryPicker
+              idPrefix={idPrefix}
+              accessToken={password}
+              profileId={editingProfileId}
+              selectedUrl={draft.url}
+              onSelectUrl={(url) => onChange({ url })}
+            />
           )}
         </div>
       ) : (

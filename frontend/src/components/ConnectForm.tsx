@@ -109,7 +109,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
         const scopes = msg.scopes ?? [];
         const patch: Partial<ConnectionDraft> = {
           oauthUser: msg.username || provider,
-          url: provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`,
+          url: provider === 'sharepoint' ? '' : provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`,
           username: msg.username || provider,
           password: msg.token,
           refreshToken: msg.refreshToken || '',
@@ -216,6 +216,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     ...(oauthProviders.dropbox ? [{ id: 'dropbox' as const, name: 'Dropbox' }] : []),
     ...(oauthProviders.google ? [{ id: 'google' as const, name: 'Google' }] : []),
     ...(oauthProviders.onedrive ? [{ id: 'onedrive' as const, name: 'OneDrive' }] : []),
+    ...(oauthProviders.sharepoint ? [{ id: 'sharepoint' as const, name: 'SharePoint' }] : []),
     ...(oauthProviders.hidrive ? [{ id: 'hidrive' as const, name: 'HiDrive' }] : []),
     ...(oauthProviders.box ? [{ id: 'box' as const, name: 'Box' }] : []),
     ...(localStorageEnabled ? [{ id: 'local' as const, name: 'Local' }] : []),

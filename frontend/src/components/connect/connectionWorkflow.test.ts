@@ -53,6 +53,26 @@ describe('resolveConnection', () => {
       .toEqual({ url: 'https://api.box.com', username: 'ada@box.test', password: 'tok' });
     expect(resolveConnection(draft({ provider: 'onedrive', password: 'tok' })))
       .toEqual({ url: 'oauth://onedrive', username: 'onedrive', password: 'tok' });
+    expect(resolveConnection(draft({
+      provider: 'sharepoint',
+      url: 'oauth://sharepoint/b!drive-123',
+      password: 'tok',
+      oauthUser: 'ada@contoso.test',
+    }))).toEqual({
+      url: 'oauth://sharepoint/b!drive-123',
+      username: 'ada@contoso.test',
+      password: 'tok',
+    });
+    expect(resolveConnection(draft({
+      provider: 'sharepoint',
+      url: '',
+      password: 'tok',
+      oauthUser: 'ada@contoso.test',
+    }))).toEqual({
+      url: '',
+      username: 'ada@contoso.test',
+      password: 'tok',
+    });
   });
 
   it('omits URL for providers with a fixed endpoint and credentials for local storage', () => {
@@ -93,6 +113,29 @@ describe('validateConnection', () => {
     expect(validateConnection('target', draft({ provider: 'ftp', username: 'u', password: 'p', ftp: { host: 'h', port: '99999', tlsMode: 'explicit' } }))).toBe('connect.errors.ftpPort');
     expect(validateConnection('target', draft({ provider: 'smb', username: 'u', password: 'p', smb: { host: 'h', port: '445', share: ' ', domain: '' } }))).toBe('connect.errors.targetSmb');
     expect(validateConnection('source', draft({ provider: 's3', username: 'u', password: 'p', s3: { bucket: '', region: 'us-east-1', endpoint: '' } }))).toBe('connect.errors.sourceS3');
+  });
+
+  it('requires a selected SharePoint library URL after OAuth authentication', () => {
+    expect(validateConnection('source', draft({
+      provider: 'sharepoint',
+      password: 'tok',
+      oauthUser: 'ada@contoso.test',
+      url: '',
+    }))).toBe('errors.SHAREPOINT_LIBRARY_INVALID');
+
+    expect(validateConnection('target', draft({
+      provider: 'sharepoint',
+      password: 'tok',
+      oauthUser: 'ada@contoso.test',
+      url: 'oauth://sharepoint/',
+    }))).toBe('errors.SHAREPOINT_LIBRARY_INVALID');
+
+    expect(validateConnection('source', draft({
+      provider: 'sharepoint',
+      password: 'tok',
+      oauthUser: 'ada@contoso.test',
+      url: 'oauth://sharepoint/b!lib-42',
+    }))).toBeNull();
   });
 });
 
@@ -261,6 +304,25 @@ describe('connection workflow', () => {
       });
     });
 
+    it('stores SharePoint profiles pointing at the selected library URL', async () => {
+      respond({});
+      await workflow.saveProfile(draft({
+        provider: 'sharepoint',
+        url: 'oauth://sharepoint/b!drive-99',
+        password: 'access',
+        refreshToken: 'refresh',
+        oauthUser: 'ada@contoso.test',
+      }), 'Engineering Docs');
+      expect(lastCall().body).toEqual({
+        name: 'Engineering Docs',
+        provider: 'sharepoint',
+        url: 'oauth://sharepoint/b!drive-99',
+        username: 'ada@contoso.test',
+        refresh_token: 'refresh',
+        oauth_user: 'ada@contoso.test',
+      });
+    });
+
     it('refuses a blank name and reports failed saves without throwing', async () => {
       expect(await workflow.saveProfile(nextcloud(), '   ')).toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
@@ -327,6 +389,15 @@ describe('prepareProfilePayload', () => {
 
     expect(prepareProfilePayload(draft({ provider: 'ftp', ftp: { host: 'ftp.example.com', port: '0', tlsMode: 'implicit' } }), 'FTPS'))
       .toEqual({ ok: false, messageKey: 'connect.errors.ftpPort' });
+
+    expect(prepareProfilePayload(draft({
+      provider: 'sharepoint',
+      url: '',
+      password: 'access-tok',
+      refreshToken: 'refresh-tok',
+      oauthUser: 'ada@contoso.test',
+    }), 'Engineering Docs'))
+      .toEqual({ ok: false, messageKey: 'errors.SHAREPOINT_LIBRARY_INVALID' });
   });
 
   it('builds valid profile payloads and omits blank passwords when preserving existing credentials', () => {
@@ -362,6 +433,27 @@ describe('prepareProfilePayload', () => {
         refresh_token: 'refresh-tok',
         refresh_token_expires_in: 3600,
         oauth_user: 'user@gmail.com',
+      },
+    });
+
+    expect(prepareProfilePayload(draft({
+      provider: 'sharepoint',
+      url: 'oauth://sharepoint/b!lib-123',
+      oauthUser: 'ada@contoso.test',
+      password: 'access-tok',
+      refreshToken: 'refresh-tok',
+      tokenExpiresIn: 3600,
+    }), 'Engineering Docs')).toEqual({
+      ok: true,
+      payload: {
+        name: 'Engineering Docs',
+        provider: 'sharepoint',
+        url: 'oauth://sharepoint/b!lib-123',
+        username: 'ada@contoso.test',
+        password: 'access-tok',
+        refresh_token: 'refresh-tok',
+        refresh_token_expires_in: 3600,
+        oauth_user: 'ada@contoso.test',
       },
     });
 
