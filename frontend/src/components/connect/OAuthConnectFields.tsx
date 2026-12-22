@@ -1,5 +1,7 @@
 import { useTranslation } from 'react-i18next';
+import { Card } from '@astryxdesign/core/Card';
 import { ArrowPathIcon as RefreshCw } from '../icons';
+import { Button } from '../Button';
 
 export interface OAuthConnectFieldsProps {
   provider: string;
@@ -29,35 +31,30 @@ export function OAuthConnectFields({
 
   return (
     <div className="py-2 space-y-1">
-      <p className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono mb-2">
+      <p className="ui-field-label mb-2">
         {connectLabel}
       </p>
       {connected ? (
-        <div className="ui-alert ui-alert-success p-4 flex items-center justify-between">
-          <div className="truncate pr-2">
-            <p className="font-bold text-[9px] uppercase tracking-wider text-[var(--color-success-text)] font-mono">
-              {t('connect.connectedAs')}
-            </p>
-            <p className="text-xs font-bold text-[var(--color-text-secondary)] truncate">
-              {oauthUser || accountLabel}
-            </p>
+        <Card variant="green" padding={4}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="truncate pr-2">
+              <p className="font-semibold text-xs text-[var(--color-text-success)]">
+                {t('connect.connectedAs')}
+              </p>
+              <p className="text-xs font-medium text-[var(--color-text-primary)] truncate">
+                {oauthUser || accountLabel}
+              </p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={onDisconnect}>
+              {t('connect.disconnect')}
+            </Button>
           </div>
-          <button
-            type="button"
-            onClick={onDisconnect}
-            className="ui-button-secondary px-3 py-1.5 text-[10px] font-mono font-bold cursor-pointer"
-          >
-            {t('connect.disconnect')}
-          </button>
-        </div>
+        </Card>
       ) : (
-        <button
-          type="button"
-          onClick={onConnect}
-          className="ui-button-primary w-full py-3 px-4 font-mono font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-2"
-        >
-          <RefreshCw className="w-4 h-4" /> {t('connect.oauthConnect', { provider: providerName })}
-        </button>
+        <Button variant="primary" onClick={onConnect} className="w-full">
+          <RefreshCw className="w-4 h-4" />
+          <span>{t('connect.oauthConnect', { provider: providerName })}</span>
+        </Button>
       )}
     </div>
   );

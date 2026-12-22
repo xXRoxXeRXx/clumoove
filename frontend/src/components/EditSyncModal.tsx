@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback, useId, useRef } from "react";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Card } from "@astryxdesign/core/Card";
 import {
   ArrowPathIcon as RefreshCw,
   CheckIcon as Check,
   ChevronDownIcon as ChevronDown,
   ChevronRightIcon as ChevronRight,
-  ExclamationTriangleIcon as AlertTriangle,
   FileIcon,
   FolderIcon as Folder,
   FolderOpenIcon as FolderOpen,
@@ -516,37 +517,39 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="ui-card w-full max-w-5xl p-6 bg-[var(--color-bg-primary)] border-[var(--color-border)] relative max-h-[90vh] overflow-y-auto text-left space-y-6"
+        className="w-full max-w-5xl relative max-h-[90vh] flex flex-col"
       >
+        <Card padding={6} elevation="high" className="w-full max-h-[90vh] overflow-y-auto text-left">
+          <div className="space-y-6">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--color-border)]/50 pb-4">
           <h2 id={titleId} className="font-display text-xl font-semibold leading-none text-[var(--color-text-primary)]">
             {t("sync.editModalTitle")}
           </h2>
-          <button
+          <Button
             ref={closeButtonRef}
-            type="button"
+            variant="icon"
+            size="sm"
             onClick={onClose}
-            aria-label={t("common.close")}
-            title={t("common.close")}
-            className="p-2 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors rounded-lg"
+            ariaLabel={t("common.close")}
           >
             <X className="w-5 h-5" />
-          </button>
+          </Button>
         </div>
 
         {/* Source & Target Cards Grid */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {/* Source Card */}
-          <div className="ui-card space-y-4 p-5">
+          <Card padding={5}>
+            <div className="space-y-4">
             <div className="flex items-center justify-between border-b border-[var(--color-border-light)] pb-2.5">
               <div className="flex items-center gap-2">
                 <Folder className="w-4 h-4 text-[var(--color-text-secondary)] shrink-0" />
-                <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
+                <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
                   {t("migrations.source")}
                 </h3>
               </div>
-              <span className="ui-badge ui-badge-muted text-[10px] font-mono font-bold px-2.5 py-0.5">
+              <span className="ui-badge ui-badge-muted text-[10px] font-bold px-2.5 py-0.5">
               {isWholeRootSelected
                 ? t("sync.wholeRoot")
                 : t("fileBrowser.itemCount", { count: pathsToMigrate.length })}
@@ -557,19 +560,21 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
               <div className="font-extrabold text-sm text-[var(--color-text-primary)] capitalize">
                 {job.source_provider}
               </div>
-              <div className="text-xs text-[var(--color-text-muted)] font-mono break-all leading-normal">
+              <div className="text-xs text-[var(--color-text-muted)] break-all leading-normal">
                 {job.source_url || t("migrations.oauth")}
               </div>
               <SelectedPathsViewer paths={pathsToMigrate} maxVisible={3} />
             </div>
-          </div>
+            </div>
+          </Card>
 
           {/* Target Card */}
-          <div className="ui-card space-y-4 p-5">
+          <Card padding={5}>
+            <div className="space-y-4">
             <div className="flex items-center justify-between border-b border-[var(--color-border-light)] pb-2.5">
               <div className="flex items-center gap-2">
                 <Folder className="w-4 h-4 text-[var(--color-text-secondary)] shrink-0" />
-                <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
+                <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
                   {t("migrations.target")}
                 </h3>
               </div>
@@ -577,7 +582,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
                 <button
                   type="button"
                   onClick={openTargetBrowser}
-                  className="ui-link text-[10px] font-mono font-bold hover:text-[var(--color-text-secondary)] transition-colors cursor-pointer underline flex items-center gap-1"
+                  className="ui-link text-[10px] font-bold hover:text-[var(--color-text-secondary)] transition-colors cursor-pointer underline flex items-center gap-1"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   <span>{t("fileBrowser.selectFolder")}</span>
@@ -589,17 +594,18 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
               <div className="font-extrabold text-sm text-[var(--color-text-primary)] capitalize">
                 {job.target_provider}
               </div>
-              <div className="text-xs text-[var(--color-text-muted)] font-mono break-all leading-normal">
+              <div className="text-xs text-[var(--color-text-muted)] break-all leading-normal">
                 {job.target_url || t("migrations.oauth")}
               </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
-                <span className="ui-card inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-[var(--color-text-primary)] font-bold">
+                <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-background-muted)] px-3 py-1.5 text-xs text-[var(--color-text-primary)] font-bold">
                   <Folder className="w-3.5 h-3.5 text-[var(--color-text-secondary)] shrink-0" />
                   <span>{targetDir || "/"}</span>
                 </span>
               </div>
             </div>
-          </div>
+            </div>
+          </Card>
         </div>
 
         {/* Sync Options Form */}
@@ -631,8 +637,9 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
               aria-modal="true"
               aria-labelledby={targetDialogTitleId}
               tabIndex={-1}
-              className="ui-card max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden text-left"
+              className="max-w-lg w-full max-h-[85vh] flex flex-col"
             >
+              <Card padding={0} elevation="high" className="w-full max-h-[85vh] flex flex-col overflow-hidden text-left">
               {/* Modal Header */}
               <div className="p-5 border-b border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
                 <div>
@@ -642,28 +649,26 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
                   >
                     {t("fileBrowser.targetSelectTitle")}
                   </h3>
-                  <p className="text-xs text-[var(--color-text-muted)] mt-0.5 uppercase tracking-wider font-mono">
+                  <p className="text-xs text-[var(--color-text-muted)] mt-0.5 uppercase tracking-wider">
                     {t("fileBrowser.targetSelectSubtitle")}
                   </p>
                 </div>
-                <button
-                  type="button"
+                <Button
                   ref={targetCloseButtonRef}
+                  variant="icon"
+                  size="sm"
                   onClick={closeTargetBrowser}
-                  className="ui-button-secondary ui-touch-target p-1.5 hover:bg-[var(--color-bg-tertiary)]"
-                  aria-label={t("paths.close")}
-                  title={t("paths.close")}
+                  ariaLabel={t("paths.close")}
                 >
                   <X className="w-5 h-5" />
-                </button>
+                </Button>
               </div>
 
               {/* Modal Content - Directory Tree */}
               <div className="p-5 flex-grow overflow-y-auto min-h-[300px]">
                 {targetError && (
-                  <div className="ui-alert ui-alert-error mb-4 p-3 text-xs flex gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>{targetError}</span>
+                  <div className="mb-4" role="alert">
+                    <Banner status="error" title={targetError} />
                   </div>
                 )}
 
@@ -749,7 +754,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
                   className="p-4 border-t border-[var(--color-border-light)] bg-[var(--color-bg-tertiary)]/50 flex items-center gap-3 text-left"
                 >
                   <div className="flex-grow space-y-1">
-                    <label htmlFor="target-folder-name" className="block text-xs font-bold font-mono text-[var(--color-text-muted)] uppercase tracking-wider">
+                    <label htmlFor="target-folder-name" className="block text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider">
                       {t("fileBrowser.mkdirIn", { path: targetDir })}
                     </label>
                     <input
@@ -763,23 +768,25 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
                     />
                   </div>
                   <div className="flex items-end gap-1.5 pt-5">
-                    <button
+                    <Button
                       type="submit"
+                      variant="primary"
+                      size="sm"
+                      loading={creatingFolder}
                       disabled={!newFolderName.trim() || creatingFolder}
-                      className="ui-button-primary px-3.5 py-2 text-xs font-mono font-bold uppercase disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {t("common.create")}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => {
                         setIsCreatingFolder(false);
                         setNewFolderName("");
                       }}
-                      className="ui-button-secondary px-3.5 py-2 text-xs font-mono font-bold uppercase hover:bg-[var(--color-bg-tertiary)]"
                     >
                       {t("common.cancel")}
-                    </button>
+                    </Button>
                   </div>
                 </form>
               )}
@@ -787,67 +794,67 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
               {/* Modal Footer */}
               <div className="p-4 border-t border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
                 <div className="text-left max-w-[200px] md:max-w-[240px] space-y-0.5">
-                  <p className="text-xs text-[var(--color-text-muted)] font-bold font-mono uppercase tracking-wider">
+                  <p className="text-xs text-[var(--color-text-muted)] font-bold uppercase tracking-wider">
                     {t("fileBrowser.selectionLabel")}
                   </p>
-                  <p className="font-mono text-[11px] text-[var(--color-text-primary)] truncate font-semibold">
+                  <p className="text-[11px] text-[var(--color-text-primary)] truncate font-semibold">
                     {targetDir}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => setIsCreatingFolder(true)}
-                    className="ui-button-secondary px-3.5 py-2 text-[11px] font-mono font-bold uppercase hover:bg-[var(--color-bg-tertiary)] flex items-center gap-1.5"
                     title={t("fileBrowser.newFolderHint")}
                   >
-                    <FolderPlus className="w-4 h-4 text-[var(--color-text-primary)]" />
+                    <FolderPlus className="w-4 h-4" />
                     <span>{t("fileBrowser.newFolder")}</span>
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
                     onClick={closeTargetBrowser}
-                    className="ui-button-primary px-4 py-2 text-[11px] font-mono font-bold uppercase"
                   >
                     {t("common.select")}
-                  </button>
+                  </Button>
                 </div>
               </div>
+              </Card>
             </div>
           </div>
         )}
 
         {/* Source File Tree Card 1:1 matching FileBrowser.tsx */}
-        <div className="ui-card flex flex-col p-5">
+        <Card padding={5}>
+          <div className="flex flex-col">
           {/* Header Bar */}
           <div className="flex items-center justify-between border-b border-[var(--color-border-light)] pb-4 mb-4 gap-4">
             <div className="flex items-center gap-2">
-              <span className="font-mono text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)]">
+              <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)]">
                 {t("fileBrowser.files")} ({pathsToMigrate.length})
               </span>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={deselectAll}
-                className="ui-button-secondary p-2.5 hover:bg-[var(--color-bg-tertiary)] transition-all cursor-pointer flex items-center gap-1.5"
                 title={t("common.deselectAll")}
               >
                 <X className="w-4 h-4" />
-                <span className="text-[11px] font-mono font-bold uppercase tracking-wider">
-                  {t("common.deselectAll")}
-                </span>
-              </button>
+                <span>{t("common.deselectAll")}</span>
+              </Button>
 
-              <button
-                type="button"
+              <Button
+                variant="icon"
+                size="sm"
                 onClick={refreshFiles}
-                className="ui-button-secondary p-2.5 hover:bg-[var(--color-bg-tertiary)] transition-all cursor-pointer flex items-center gap-1.5"
-                title={t("common.refresh")}
+                ariaLabel={t("common.refresh")}
               >
                 <RefreshCw className={`w-4 h-4 ${loadingPaths["/"] ? "animate-spin" : ""}`} />
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -894,13 +901,14 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
             ) : (
               <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-2">
                 <Folder className="w-10 h-10 text-[var(--color-text-muted)]" />
-                <p className="font-mono text-xs italic text-[var(--color-text-muted)]">
+                <p className="text-xs italic text-[var(--color-text-muted)]">
                   {t("fileBrowser.noFiles")}
                 </p>
               </div>
             )}
           </div>
-        </div>
+          </div>
+        </Card>
 
         {/* Footer Actions */}
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-[var(--color-border)]">
@@ -921,6 +929,8 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
             )}
           </Button>
         </div>
+          </div>
+        </Card>
       </div>
     </div>
   );

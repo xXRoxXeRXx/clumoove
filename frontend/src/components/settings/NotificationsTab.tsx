@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Card } from '@astryxdesign/core/Card';
 import {
   EnvelopeIcon as Mail,
   LinkIcon as Plug,
@@ -7,13 +8,11 @@ import {
 import { useApiError } from '../../utils/apiError';
 import { apiErrorMessage } from '../../utils/apiClient';
 import { getNotificationSettings, testNotificationSetting, updateNotificationSetting } from '../../api/settings';
+import { Button } from '../Button';
 import { MessageBanner, type MessageState } from '../MessageBanner';
 import { Toggle } from '../Toggle';
 import {
-  cardCls,
   inputCls,
-  primaryBtnCls,
-  secondaryBtnCls,
   sectionTitleCls,
 } from './shared';
 
@@ -96,60 +95,64 @@ export function NotificationsTab() {
   };
 
   const renderPushChannel = (type: PushChannel, fields: Array<{ key: string; label: string; secret?: boolean; placeholder?: string }>) => (
-    <div className="ui-card p-6 space-y-4" key={type}>
-      <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--color-border-light)]">
-        <div className="flex items-center gap-2">
-          <Plug className="w-4 h-4 text-[var(--color-text-muted)]" />
-          <h3 className={sectionTitleCls}>{type === 'ntfy' ? 'ntfy' : type[0].toUpperCase() + type.slice(1)}</h3>
+    <Card padding={6} key={type}>
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--color-border)]">
+          <div className="flex items-center gap-2">
+            <Plug className="w-4 h-4 text-[var(--color-text-secondary)]" />
+            <h3 className={sectionTitleCls}>{type === 'ntfy' ? 'ntfy' : type[0].toUpperCase() + type.slice(1)}</h3>
+          </div>
+          <label className="flex items-center gap-2 text-xs font-medium text-[var(--color-text-secondary)]">
+            <input
+              type="checkbox"
+              checked={pushEnabled[type]}
+              onChange={(e) => setPushEnabled((current) => ({ ...current, [type]: e.target.checked }))}
+            />{' '}
+            {t('settings.notificationEnabled')}
+          </label>
         </div>
-        <label className="flex items-center gap-2 text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
-          <input
-            type="checkbox"
-            checked={pushEnabled[type]}
-            onChange={(e) => setPushEnabled((current) => ({ ...current, [type]: e.target.checked }))}
-          />{' '}
-          {t('settings.notificationEnabled')}
-        </label>
-      </div>
-      {fields.map((field) => (
-        <div className="space-y-1.5" key={field.key}>
-          <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">{field.label}</label>
-          <input
-            type={field.secret ? 'password' : 'text'}
-            value={pushConfigs[type][field.key] || ''}
-            placeholder={field.placeholder || (field.secret ? t('settings.notificationSecretHint') : '')}
-            onChange={(e) => setPushConfigs((current) => ({ ...current, [type]: { ...current[type], [field.key]: e.target.value } }))}
-            className={inputCls}
-          />
+        {fields.map((field) => (
+          <div className="space-y-1.5" key={field.key}>
+            <label className="ui-field-label">{field.label}</label>
+            <input
+              type={field.secret ? 'password' : 'text'}
+              value={pushConfigs[type][field.key] || ''}
+              placeholder={field.placeholder || (field.secret ? t('settings.notificationSecretHint') : '')}
+              onChange={(e) => setPushConfigs((current) => ({ ...current, [type]: { ...current[type], [field.key]: e.target.value } }))}
+              className={inputCls}
+            />
+          </div>
+        ))}
+        <div className="flex gap-2.5">
+          <Button variant="primary" loading={pushLoading === type} disabled={pushLoading !== null} onClick={() => savePushChannel(type)} className="flex-1">
+            {pushLoading === type ? t('settings.saving') : t('settings.notificationSave')}
+          </Button>
+          <Button variant="secondary" disabled={pushLoading !== null} onClick={() => savePushChannel(type, true)}>
+            {t('settings.notificationTest')}
+          </Button>
         </div>
-      ))}
-      <div className="flex gap-2.5">
-        <button type="button" onClick={() => savePushChannel(type)} disabled={pushLoading !== null} className={`flex-1 ${primaryBtnCls}`}>
-          {pushLoading === type ? t('settings.saving') : t('settings.notificationSave')}
-        </button>
-        <button type="button" onClick={() => savePushChannel(type, true)} disabled={pushLoading !== null} className={secondaryBtnCls}>
-          {t('settings.notificationTest')}
-        </button>
       </div>
-    </div>
+    </Card>
   );
 
   return (
     <div className="grid md:grid-cols-2 gap-6">
       {emailAvailable && (
-        <div className={cardCls}>
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <Mail className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-                <h3 className={sectionTitleCls}>{t('settings.emailNotifications')}</h3>
+        <Card padding={6}>
+          <div className="space-y-5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Mail className="w-4 h-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                  <h3 className={sectionTitleCls}>{t('settings.emailNotifications')}</h3>
+                </div>
+                <p className="mt-2 text-xs text-[var(--color-text-secondary)]">{t('settings.smtpNotifyHint')}</p>
               </div>
-              <p className="mt-2 text-xs text-[var(--color-text-muted)]">{t('settings.smtpNotifyHint')}</p>
+              <Toggle checked={smtpNotify} disabled={smtpLoading} onChange={handleEmailNotificationToggle} label={t('settings.smtpNotify')} />
             </div>
-            <Toggle checked={smtpNotify} disabled={smtpLoading} onChange={handleEmailNotificationToggle} label={t('settings.smtpNotify')} />
+            <MessageBanner message={smtpMessage} />
           </div>
-          <MessageBanner message={smtpMessage} />
-        </div>
+        </Card>
       )}
       <div className="space-y-6">
         <MessageBanner message={pushMessage} />

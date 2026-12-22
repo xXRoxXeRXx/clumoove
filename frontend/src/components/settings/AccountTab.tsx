@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Avatar } from '@astryxdesign/core/Avatar';
+import { Card } from '@astryxdesign/core/Card';
 import {
   EnvelopeIcon as Mail,
   EyeIcon as Eye,
@@ -11,6 +13,7 @@ import {
   UserIcon as User,
 } from '../icons';
 import { AvatarCropper } from '../AvatarCropper';
+import { Button } from '../Button';
 import { useConfirm } from '../../contexts/useConfirm';
 import { useApiError } from '../../utils/apiError';
 import { apiErrorMessage, type ApiJsonResult } from '../../utils/apiClient';
@@ -29,9 +32,7 @@ import {
 import { safeAvatarUrl } from '../../utils/avatar';
 import { MessageBanner, type MessageState } from '../MessageBanner';
 import {
-  cardCls,
   inputCls,
-  primaryBtnCls,
   sectionTitleCls,
   type SettingsUser,
 } from './shared';
@@ -280,40 +281,37 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
       <div className="grid md:grid-cols-2 gap-6">
         {/* Left Side: Profile */}
         <div className="space-y-6">
-          <div className={cardCls}>
-            <div className="flex items-center gap-2 pb-3 border-b border-[var(--color-border-light)]">
-              <User className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
+          <Card padding={6}>
+            <div className="space-y-5">
+            <div className="flex items-center gap-2 pb-3 border-b border-[var(--color-border)]">
+              <User className="w-4 h-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
               <h3 className={sectionTitleCls}>{t('settings.profile')}</h3>
             </div>
 
             <MessageBanner message={avatarMessage} />
 
-            <div className="flex flex-col items-center sm:flex-row gap-5 p-2 bg-[var(--color-bg-tertiary)]/50 rounded-lg border border-[var(--color-border)]/50">
+            <div className="flex flex-col items-center sm:flex-row gap-5 p-3 bg-[var(--color-background-muted)] rounded-[var(--radius-element)] border border-[var(--color-border)]">
               <div className="relative shrink-0">
-                {userAvatar ? (
-                  <img
-                    src={userAvatar}
-                    alt={t('settings.avatarAlt')}
-                    className="w-20 h-20 shrink-0 rounded-full object-cover border border-[var(--color-border)]"
-                  />
-                ) : (
-                  <div className="w-20 h-20 shrink-0 bg-[var(--color-bg-inverse)] text-[var(--color-text-inverse)] rounded-full flex items-center justify-center border border-[var(--color-border)]">
-                    <User className="w-10 h-10" aria-hidden="true" />
-                  </div>
-                )}
+                <Avatar
+                  src={userAvatar ?? undefined}
+                  name={user?.display_name || user?.email || 'User'}
+                  alt={t('settings.avatarAlt')}
+                  size={72}
+                  tooltip={false}
+                />
                 {avatarLoading && (
-                  <div className="absolute inset-0 bg-[var(--color-bg-inverse)]/40 rounded-full flex items-center justify-center">
-                    <span className="animate-spin rounded-full h-5 w-5 border-2 border-[var(--color-border)] border-t-transparent"></span>
+                  <div className="absolute inset-0 bg-[var(--color-overlay)] rounded-full flex items-center justify-center">
+                    <span className="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent"></span>
                   </div>
                 )}
               </div>
 
               <div className="flex-grow space-y-2.5">
-                <p className="text-xs text-[var(--color-text-muted)] font-sans leading-relaxed">
+                <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
                   {t('settings.avatarHint')}
                 </p>
                 <div className="flex flex-wrap gap-2.5">
-                  <label className="ui-button-secondary flex items-center gap-1.5 px-3 py-2 text-sm font-medium cursor-pointer hover:bg-[var(--color-bg-tertiary)]">
+                  <label className="inline-flex items-center gap-1.5 rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-background-surface)] px-3 py-1.5 text-sm font-medium text-[var(--color-text-primary)] cursor-pointer hover:bg-[var(--color-overlay-hover)] transition-colors">
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t('settings.selectImage')}</span>
                     <input
@@ -325,14 +323,10 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                   </label>
 
                   {user?.avatar && (
-                    <button
-                      onClick={handleDeleteAvatar}
-                      disabled={avatarLoading}
-                      className="ui-button-secondary flex items-center gap-1.5 px-3 py-2 text-sm font-medium border-[var(--color-error-border)] text-[var(--color-error-text)] cursor-pointer hover:bg-[var(--color-error-bg)] disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
+                    <Button variant="danger" size="sm" loading={avatarLoading} disabled={avatarLoading} onClick={handleDeleteAvatar}>
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       {t('settings.delete')}
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -377,19 +371,19 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                 className="space-y-4"
               >
                 <div className="space-y-1.5">
-                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                     {t('settings.currentEmail')}
                   </label>
                   <input
                     type="text"
                     disabled
                     value={user?.email || ''}
-                    className="w-full px-4 py-2.5 bg-[var(--color-bg-tertiary)] border border-[var(--color-border)]/85 rounded-xl text-sm text-[var(--color-text-muted)] cursor-not-allowed font-sans font-mono"
+                    className="w-full px-4 py-2.5 bg-[var(--color-bg-tertiary)] border border-[var(--color-border)]/85 rounded-xl text-sm text-[var(--color-text-muted)] cursor-not-allowed font-sans"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                     {t('settings.newEmail')}
                   </label>
                   <div className="relative group">
@@ -408,17 +402,19 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
 
                 <MessageBanner message={emailChangeMessage} />
 
-                <button
+                <Button
                   type="submit"
+                  variant="primary"
+                  loading={emailChangeLoading}
                   disabled={emailChangeLoading || newEmail.trim() === ''}
-                  className={`w-full ${primaryBtnCls}`}
+                  className="w-full"
                 >
                   {emailChangeLoading ? t('settings.saving') : t('settings.requestLink')}
-                </button>
+                </Button>
               </form>
             ) : (
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                   {t('settings.emailNotChangeable')}
                 </label>
                 <input
@@ -428,7 +424,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                   className="w-full px-4 py-2.5 bg-[var(--color-bg-tertiary)] border border-[var(--color-border)]/85 rounded-xl text-sm text-[var(--color-text-muted)] cursor-not-allowed font-sans"
                 />
                 {emailChangeAvailable === false && (
-                  <p className="text-[10px] text-[var(--color-text-muted)] font-mono mt-1">
+                  <p className="text-[10px] text-[var(--color-text-muted)] mt-1">
                     {t('settings.emailChangeAvailableHint')}
                   </p>
                 )}
@@ -441,7 +437,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
 
             <form onSubmit={handleUpdateProfile} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                   {t('settings.displayName')}
                 </label>
                 <input
@@ -454,20 +450,24 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                 />
               </div>
 
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                loading={profileLoading}
                 disabled={profileLoading || displayName.trim() === '' || displayName.trim() === user?.display_name}
-                className={`w-full ${primaryBtnCls}`}
+                className="w-full"
               >
                 {profileLoading ? t('settings.saving') : t('settings.saveChanges')}
-              </button>
+              </Button>
             </form>
-          </div>
+            </div>
+          </Card>
         </div>
 
         {/* Right Side: Password & 2FA */}
         <div className="space-y-6">
-          <div className={cardCls}>
+          <Card padding={6}>
+            <div className="space-y-5">
             <div className="flex items-center gap-2 pb-3 border-b border-[var(--color-border-light)]">
               <Lock className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
               <h3 className={sectionTitleCls}>{t('settings.changePassword')}</h3>
@@ -477,7 +477,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
 
             <form onSubmit={handleChangePassword} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                   {t('settings.currentPassword')}
                 </label>
                 <div className="relative group">
@@ -489,7 +489,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
                     placeholder="••••••••"
-                    className={`${inputCls} pr-10 font-mono`}
+                    className={`${inputCls} pr-10`}
                   />
                   <button
                     type="button"
@@ -504,7 +504,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                   {t('settings.newPassword')}
                 </label>
                 <div className="relative group">
@@ -516,7 +516,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="••••••••"
-                    className={`${inputCls} pr-10 font-mono`}
+                    className={`${inputCls} pr-10`}
                   />
                   <button
                     type="button"
@@ -531,7 +531,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
               </div>
 
               <div className="space-y-1.5">
-                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                   {t('settings.confirmPassword')}
                 </label>
                 <div className="relative group">
@@ -543,7 +543,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="••••••••"
-                    className={`${inputCls} pr-10 font-mono`}
+                    className={`${inputCls} pr-10`}
                   />
                   <button
                     type="button"
@@ -557,29 +557,33 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                 </div>
               </div>
 
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                loading={passwordLoading}
                 disabled={passwordLoading || !currentPassword || !newPassword || !confirmPassword}
-                className={`w-full ${primaryBtnCls}`}
+                className="w-full"
               >
                 {passwordLoading ? t('settings.changing') : t('settings.changePassword')}
-              </button>
+              </Button>
             </form>
-          </div>
+            </div>
+          </Card>
 
           {/* 2FA Section */}
-          <div className={cardCls}>
+          <Card padding={6}>
+            <div className="space-y-5">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--color-border-light)]">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
                 <h3 className={sectionTitleCls}>{t('settings.twoFactor')}</h3>
               </div>
               {totpStatusLoading ? (
-                <span className="text-[10px] font-mono text-[var(--color-text-muted)]">…</span>
+                <span className="text-[10px] text-[var(--color-text-muted)]">…</span>
               ) : totpEnabled ? (
                 <span className="ui-badge ui-badge-success">{t('settings.active')}</span>
               ) : (
-                <span className="text-[10px] font-mono font-bold text-[var(--color-text-muted)] bg-[var(--color-bg-secondary)] border border-[var(--color-border)] px-2 py-0.5 rounded-full">{t('settings.inactive')}</span>
+                <span className="text-[10px] font-bold text-[var(--color-text-muted)] bg-[var(--color-bg-secondary)] border border-[var(--color-border)] px-2 py-0.5 rounded-full">{t('settings.inactive')}</span>
               )}
             </div>
 
@@ -592,13 +596,13 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   {backupCodes.map((code) => (
-                    <div key={code} className="px-3 py-2 bg-[var(--color-bg-secondary)]/55 border border-[var(--color-border)] rounded-lg text-center font-mono text-sm tracking-widest text-[var(--color-text-primary)]">
+                    <div key={code} className="px-3 py-2 bg-[var(--color-bg-secondary)]/55 border border-[var(--color-border)] rounded-lg text-center text-sm tracking-widest text-[var(--color-text-primary)]">
                       {code}
                     </div>
                   ))}
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
                   onClick={() => {
                     void (async () => {
                       try {
@@ -610,10 +614,10 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                       }
                     })();
                   }}
-                  className={`w-full ${primaryBtnCls}`}
+                  className="w-full"
                 >
                   {t('settings.copyCodes')}
-                </button>
+                </Button>
               </div>
             ) : setupData ? (
               <form onSubmit={handle2FAEnable} className="space-y-4">
@@ -621,16 +625,16 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                   {setupData.qr_png.startsWith('data:image/') ? (
                     <img src={setupData.qr_png} alt={t('settings.qrCodeAlt')} className="w-44 h-44 border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-2 [image-rendering:pixelated]" />
                   ) : (
-                    <div className="w-44 h-44 border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-2 flex items-center justify-center text-[10px] text-[var(--color-text-muted)] text-center font-mono">
+                    <div className="w-44 h-44 border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-2 flex items-center justify-center text-[10px] text-[var(--color-text-muted)] text-center">
                       {t('settings.messages.qrInvalid')}
                     </div>
                   )}
-                  <p className="text-[10px] font-mono text-[var(--color-text-muted)] break-all text-center px-2">
+                  <p className="text-[10px] text-[var(--color-text-muted)] break-all text-center px-2">
                     {setupData.secret}
                   </p>
                 </div>
                 <div className="space-y-1.5">
-                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                     {t('settings.confirmCode')}
                   </label>
                   <input
@@ -640,24 +644,25 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                     value={enableCode}
                     onChange={(e) => setEnableCode(e.target.value)}
                     placeholder="123456"
-                    className={`${inputCls} tracking-[0.4em] text-center font-mono`}
+                    className={`${inputCls} tracking-[0.4em] text-center`}
                   />
                 </div>
                 <div className="flex gap-2">
-                  <button
+                  <Button
                     type="submit"
+                    variant="primary"
+                    loading={enableLoading}
                     disabled={enableLoading || !enableCode}
-                    className={`flex-1 ${primaryBtnCls}`}
+                    className="flex-1"
                   >
                     {enableLoading ? t('settings.activating') : t('settings.activate')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="secondary"
                     onClick={() => { setSetupData(null); setEnableCode(''); }}
-                    className="px-4 py-2.5 rounded-xl text-xs font-mono border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)] transition-all cursor-pointer"
                   >
                     {t('common.cancel')}
-                  </button>
+                  </Button>
                 </div>
               </form>
             ) : totpEnabled ? (
@@ -666,7 +671,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                   {t('settings.disableHint')}
                 </p>
                 <div className="space-y-1.5">
-                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+                  <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
                     {t('settings.confirmCode')}
                   </label>
                   <input
@@ -678,33 +683,37 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                     value={disableCode}
                     onChange={(e) => setDisableCode(e.target.value)}
                     placeholder="123456"
-                    className={`${inputCls} font-mono`}
+                    className={inputCls}
                   />
                 </div>
-                <button
+                <Button
                   type="submit"
+                  variant="danger"
+                  loading={disableLoading}
                   disabled={disableLoading || !disableCode.trim()}
-                  className="w-full bg-[var(--color-error-bg)] text-[var(--color-error-text)] border border-[var(--color-error-border)] py-2.5 rounded-xl text-xs font-bold font-mono transition-all disabled:opacity-50 disabled:cursor-not-allowed uppercase tracking-wider cursor-pointer"
+                  className="w-full"
                 >
                   {disableLoading ? t('settings.deactivating') : t('settings.deactivate')}
-                </button>
+                </Button>
               </form>
             ) : (
               <div className="space-y-4">
                 <p className="text-[11px] text-[var(--color-text-secondary)] font-sans leading-relaxed">
                   {t('settings.setupHint')}
                 </p>
-                <button
-                  type="button"
-                  onClick={handle2FASetup}
+                <Button
+                  variant="primary"
+                  loading={setupLoading}
                   disabled={setupLoading}
-                  className={`w-full ${primaryBtnCls}`}
+                  onClick={handle2FASetup}
+                  className="w-full"
                 >
                   {setupLoading ? t('settings.preparing') : t('settings.setup')}
-                </button>
+                </Button>
               </div>
             )}
-          </div>
+            </div>
+          </Card>
         </div>
       </div>
 

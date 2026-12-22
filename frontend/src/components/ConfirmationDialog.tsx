@@ -1,6 +1,5 @@
-import { useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button } from './Button';
+import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 
 export interface ConfirmationDialogProps {
   isOpen: boolean;
@@ -12,9 +11,6 @@ export interface ConfirmationDialogProps {
   cancelLabel?: string;
 }
 
-const FOCUSABLE =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 export function ConfirmationDialog({
   isOpen,
   title,
@@ -25,128 +21,19 @@ export function ConfirmationDialog({
   cancelLabel,
 }: ConfirmationDialogProps) {
   const { t } = useTranslation();
-  const panelRef = useRef<HTMLDivElement>(null);
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-  const onCancelRef = useRef(onCancel);
-  const titleId = useId();
-  const messageId = useId();
-
-  useEffect(() => {
-    onCancelRef.current = onCancel;
-  }, [onCancel]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-
-    const focusCancel = () => {
-      cancelRef.current?.focus();
-    };
-    // Defer so the dialog nodes are mounted and focusable.
-    const focusTimer = window.setTimeout(focusCancel, 0);
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancelRef.current();
-        return;
-      }
-
-      if (e.key !== 'Tab' || !panelRef.current) return;
-
-      const focusable = Array.from(
-        panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE),
-      );
-
-      if (focusable.length === 0) {
-        e.preventDefault();
-        return;
-      }
-
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-
-      if (e.shiftKey) {
-        if (active === first || !panelRef.current.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !panelRef.current.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.addEventListener('keydown', onKeyDown, true);
-
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener('keydown', onKeyDown, true);
-      document.body.style.overflow = previousOverflow;
-      const prev = previousFocusRef.current;
-      if (prev && document.contains(prev)) {
-        prev.focus();
-      }
-      previousFocusRef.current = null;
-    };
-  }, [isOpen]);
-
-  if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-[var(--layer-dialog)] flex items-center justify-center bg-[var(--color-overlay)] p-4"
-      role="presentation"
-    >
-      <div
-        ref={panelRef}
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={messageId}
-        className="ui-section w-full max-w-md overflow-hidden bg-[var(--color-bg-primary)]"
-      >
-        <div className="flex items-center gap-3 border-b border-[var(--color-border-light)] bg-[var(--color-bg-secondary)] px-5 py-4">
-          <h3
-            id={titleId}
-            className="font-display font-bold text-sm text-[var(--color-text-primary)]"
-          >
-            {title}
-          </h3>
-        </div>
-
-        <div className="px-5 py-4">
-          <p
-            id={messageId}
-            className="text-sm text-[var(--color-text-secondary)] leading-relaxed"
-          >
-            {message}
-          </p>
-        </div>
-
-        <div className="px-5 py-4 border-t border-[var(--color-border-light)] bg-[var(--color-bg-secondary)] flex items-center justify-end gap-2">
-          <Button
-            ref={cancelRef}
-            onClick={onCancel}
-            className="bg-[var(--color-bg-primary)] hover:bg-[var(--color-bg-tertiary)]"
-          >
-            {cancelLabel ?? t('common.cancel')}
-          </Button>
-          <Button
-            variant="danger"
-            onClick={onConfirm}
-          >
-            {confirmLabel ?? t('common.confirm')}
-          </Button>
-        </div>
-      </div>
-    </div>
+    <AlertDialog
+      isOpen={isOpen}
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+      title={title}
+      description={message}
+      actionLabel={confirmLabel ?? t('common.confirm')}
+      cancelLabel={cancelLabel ?? t('common.cancel')}
+      actionVariant="destructive"
+      onAction={onConfirm}
+    />
   );
 }

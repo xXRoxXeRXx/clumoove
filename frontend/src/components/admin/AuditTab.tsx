@@ -6,6 +6,7 @@ import {
 } from '../icons';
 import { adminApi, type AuditEntry } from '../../api/admin';
 import { Badge } from '../Badge';
+import { Button } from '../Button';
 import { LIMIT, Pager, SectionCard, selectCls } from './shared';
 
 const AUDIT_ACTIONS: string[] = [
@@ -80,15 +81,14 @@ export function AuditTab({ formatDateTime }: {
           onChange={(e) => { setTo(e.target.value); setPage(1); }}
           className={selectCls}
         />
-        <button
-          type="button"
-          aria-label={t('common.refresh')}
-          title={t('common.refresh')}
+        <Button
+          variant="icon"
+          size="sm"
+          ariaLabel={t('common.refresh')}
           onClick={() => { setPage(1); }}
-          className="ui-button-secondary ui-touch-target p-1.5"
         >
           <RefreshCw className="w-3.5 h-3.5" />
-        </button>
+        </Button>
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-[var(--color-border)]">
@@ -107,9 +107,9 @@ export function AuditTab({ formatDateTime }: {
               <tr key={e.id} className="border-t border-[var(--color-border)]">
                 <td data-label={t('admin.audit.when')} className="px-3 py-2 text-[var(--color-text-muted)] whitespace-nowrap">{formatDateTime(e.created_at)}</td>
                 <td data-label={t('admin.audit.action')} className="px-3 py-2"><Badge size="sm" variant="muted" label={t(`admin.audit.actions.${e.action}`)} /></td>
-                <td data-label={t('admin.audit.actor')} className="px-3 py-2 font-mono text-xs">{e.user_id ? e.user_id.slice(0, 8) : '—'}</td>
-                <td data-label={t('admin.audit.target')} className="px-3 py-2 font-mono text-xs max-w-[160px] truncate" title={e.target}>{e.target || '—'}</td>
-                <td data-label={t('admin.audit.ip')} className="px-3 py-2 font-mono text-xs">{e.ip || '—'}</td>
+                <td data-label={t('admin.audit.actor')} className="px-3 py-2 text-xs">{e.user_id ? e.user_id.slice(0, 8) : '—'}</td>
+                <td data-label={t('admin.audit.target')} className="px-3 py-2 text-xs max-w-[160px] truncate" title={e.target}>{e.target || '—'}</td>
+                <td data-label={t('admin.audit.ip')} className="px-3 py-2 text-xs">{e.ip || '—'}</td>
               </tr>
             ))}
             {!loading && entries.length === 0 && (

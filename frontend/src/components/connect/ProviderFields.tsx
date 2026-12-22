@@ -1,10 +1,12 @@
 import { type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import {
-  ExclamationCircleIcon as AlertCircle,
   ArrowPathIcon as RefreshCw,
   QuestionMarkCircleIcon as HelpCircle,
 } from '../icons';
+import { Button } from '../Button';
 import { isOAuthProvider } from '../../types';
 import type { OAuthPopupOptions } from '../../hooks/useOAuthPopup';
 import { hasOutlookPermissions } from '../../utils/oauth';
@@ -14,7 +16,7 @@ import { FixedCredentialsFields as SharedFixedCredentialsFields } from './FixedC
 import { SharePointLibraryPicker } from './SharePointLibraryPicker';
 
 const inputCls = 'ui-input w-full px-3 py-2 text-sm font-sans';
-const labelCls = 'block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono mb-2';
+const labelCls = 'block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest mb-2';
 const passwordAutoComplete = (editing: boolean) => (editing ? 'current-password' : 'new-password');
 
 export interface ProviderFieldsProps {
@@ -100,12 +102,7 @@ export function ProviderFields({
 
 function LocalFields() {
   const { t } = useTranslation();
-  return (
-    <div className="border border-[var(--color-info-border)] bg-[var(--color-info-bg)] p-4 text-[var(--color-info-text)] flex items-start gap-2">
-      <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-      <p className="text-xs font-sans leading-relaxed">{t('connect.localInfo')}</p>
-    </div>
-  );
+  return <Banner status="info" title={t('connect.localInfo')} />;
 }
 
 function OAuthFields({ draft, providerChoice, editing, editingProfileId, onChange, onOpenOAuthPopup, idPrefix }: InternalFieldsProps) {
@@ -130,36 +127,39 @@ function OAuthFields({ draft, providerChoice, editing, editingProfileId, onChang
       <p className={labelCls}>{connectLabel}</p>
       {connected ? (
         <div className="space-y-2.5">
-          <div className="border border-[var(--color-success-border)] bg-[var(--color-success-bg)] p-4 text-[var(--color-success-text)] flex items-center justify-between">
-            <div className="truncate pr-2">
-              <p className="font-bold text-[9px] uppercase tracking-wider text-[var(--color-success-text)] font-mono">
-                {t('settings.connections.oauthConnectedAs', { user: oauthUser || provider })}
-              </p>
+          <Card variant="green" padding={4}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="truncate pr-2">
+                <p className="font-semibold text-xs text-[var(--color-text-success)]">
+                  {t('settings.connections.oauthConnectedAs', { user: oauthUser || provider })}
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onChange({
+                  password: '',
+                  refreshToken: '',
+                  tokenExpiresIn: 0,
+                  oauthUser: '',
+                  oauthScopes: [],
+                  ...(isSharePoint ? { url: '' } : {}),
+                })}
+              >
+                {t('connect.disconnect')}
+              </Button>
             </div>
-            <button
-              type="button"
-              onClick={() => onChange({
-                password: '',
-                refreshToken: '',
-                tokenExpiresIn: 0,
-                oauthUser: '',
-                oauthScopes: [],
-                ...(isSharePoint ? { url: '' } : {}),
-              })}
-              className="ui-button-secondary px-3 py-1.5 text-[10px] font-mono font-bold"
-            >
-              {t('connect.disconnect')}
-            </button>
-          </div>
+          </Card>
           {showOutlookReconnect && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => onOpenOAuthPopup({ includeOutlook: true })}
-              className="ui-button-secondary w-full py-2 px-3 text-[11px] font-mono font-bold flex items-center justify-center gap-2"
+              className="w-full"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               {t('connect.reconnectWithOutlook')}
-            </button>
+            </Button>
           )}
           {isSharePoint && (
             <SharePointLibraryPicker
@@ -195,14 +195,14 @@ function OAuthFields({ draft, providerChoice, editing, editingProfileId, onChang
               </span>
             </label>
           )}
-          <button
-            type="button"
+          <Button
+            variant="primary"
             onClick={() => onOpenOAuthPopup(isOneDrive && includeOutlook ? { includeOutlook: true } : undefined)}
-            className="ui-button-primary w-full py-3 px-4 font-mono font-bold text-[11px] uppercase tracking-wider flex items-center justify-center gap-2"
+            className="w-full"
           >
             <RefreshCw className="w-4 h-4" />
             {t('connect.oauthConnect', { provider: providerName })}
-          </button>
+          </Button>
         </>
       )}
       {editing && !refreshToken && (
@@ -299,7 +299,7 @@ function S3Fields({ draft, editing, onChange, idPrefix }: InternalFieldsProps) {
           type="password"
           value={password}
           onChange={(e) => onChange({ password: e.target.value })}
-          className={`${inputCls} font-mono`}
+          className={inputCls}
           autoComplete="off"
           placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'}
           required={!editing}
@@ -342,7 +342,7 @@ function SftpFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps)
 
       <div className="space-y-1.5">
         <label htmlFor={fieldId(idPrefix, 'sftp-hostkey')} className={labelCls}>{t('connect.sftpHostKey')}</label>
-        <input id={fieldId(idPrefix, 'sftp-hostkey')} type="text" autoComplete="off" required value={sftp.hostKey} onChange={(e) => updateSftp({ hostKey: e.target.value })} className={`${inputCls} font-mono`} placeholder="SHA256:..." />
+        <input id={fieldId(idPrefix, 'sftp-hostkey')} type="text" autoComplete="off" required value={sftp.hostKey} onChange={(e) => updateSftp({ hostKey: e.target.value })} className={inputCls} placeholder="SHA256:..." />
         <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('connect.sftpHostKeyHint')}</p>
       </div>
 
@@ -361,10 +361,10 @@ function SftpFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps)
             role="radio"
             aria-checked={sftp.authMode === 'password'}
             tabIndex={sftp.authMode === 'password' ? 0 : -1}
-            className={`flex-1 py-1.5 px-3 text-[11px] font-bold font-mono cursor-pointer ${
+            className={`flex-1 py-1.5 px-3 text-xs font-medium rounded-[var(--radius-element)] border cursor-pointer transition-colors ${
               sftp.authMode === 'password'
-                ? 'ui-button-primary text-[var(--color-text-inverse)]'
-                : 'ui-button-secondary text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)]'
+                ? 'bg-[var(--color-background-inverted)] text-[var(--color-on-accent)] border-transparent'
+                : 'bg-[var(--color-background-surface)] text-[var(--color-text-secondary)] border-[var(--color-border)] hover:bg-[var(--color-overlay-hover)]'
             }`}
           >
             {t('connect.authPassword')}
@@ -376,10 +376,10 @@ function SftpFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps)
             role="radio"
             aria-checked={sftp.authMode === 'key'}
             tabIndex={sftp.authMode === 'key' ? 0 : -1}
-            className={`flex-1 py-1.5 px-3 text-[11px] font-bold font-mono cursor-pointer ${
+            className={`flex-1 py-1.5 px-3 text-xs font-medium rounded-[var(--radius-element)] border cursor-pointer transition-colors ${
               sftp.authMode === 'key'
-                ? 'ui-button-primary text-[var(--color-text-inverse)]'
-                : 'ui-button-secondary text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)]'
+                ? 'bg-[var(--color-background-inverted)] text-[var(--color-on-accent)] border-transparent'
+                : 'bg-[var(--color-background-surface)] text-[var(--color-text-secondary)] border-[var(--color-border)] hover:bg-[var(--color-overlay-hover)]'
             }`}
           >
             {t('connect.sshKey')}
@@ -395,7 +395,7 @@ function SftpFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps)
             type="password"
             value={password}
             onChange={(e) => onChange({ password: e.target.value })}
-            className={`${inputCls} font-mono`}
+            className={inputCls}
             autoComplete={passwordAutoComplete(editing)}
             placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.password')}
             required={!editing}
@@ -410,7 +410,7 @@ function SftpFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps)
             value={sftp.privateKey}
             onChange={(e) => updateSftp({ privateKey: e.target.value })}
             rows={4}
-            className={`${inputCls} font-mono resize-none`}
+            className={`${inputCls} resize-none`}
             autoComplete="off"
             placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"
             required={!editing}
@@ -457,7 +457,7 @@ function FtpFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps) 
       </div>
       <div className="space-y-1.5">
         <label htmlFor={fieldId(idPrefix, 'password')} className={labelCls}>{t('connect.password')}</label>
-        <input id={fieldId(idPrefix, 'password')} type="password" autoComplete={passwordAutoComplete(editing)} value={password} onChange={(e) => onChange({ password: e.target.value })} className={`${inputCls} font-mono`} placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.password')} required={!editing} />
+        <input id={fieldId(idPrefix, 'password')} type="password" autoComplete={passwordAutoComplete(editing)} value={password} onChange={(e) => onChange({ password: e.target.value })} className={inputCls} placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.password')} required={!editing} />
         {editing && <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('settings.connections.saveProfileHint')}</p>}
       </div>
     </>
@@ -468,10 +468,7 @@ function ImmichFields({ draft, editing, onChange, idPrefix }: InternalFieldsProp
   const { t } = useTranslation();
   return (
     <>
-      <div className="ui-alert ui-alert-info p-4 flex items-start gap-2">
-        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-        <p className="text-xs font-sans leading-relaxed">{t('connect.immichPermissionHint')}</p>
-      </div>
+      <Banner status="info" title={t('connect.immichPermissionHint')} />
       <div className="space-y-1.5">
         <label htmlFor={fieldId(idPrefix, 'url')} className={labelCls}>{t('connect.immichUrl')}</label>
         <input id={fieldId(idPrefix, 'url')} type="url" required value={draft.url} onChange={(e) => onChange({ url: e.target.value })} className={inputCls} placeholder={t('connect.immichUrlPlaceholder')} />
@@ -483,7 +480,7 @@ function ImmichFields({ draft, editing, onChange, idPrefix }: InternalFieldsProp
           type="password"
           value={draft.password}
           onChange={(e) => onChange({ password: e.target.value })}
-          className={`${inputCls} font-mono`}
+          className={inputCls}
           autoComplete="off"
           placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.immichApiKeyPlaceholder')}
           required={!editing}
@@ -498,10 +495,7 @@ function MegaFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps)
   const { t } = useTranslation();
   return (
     <>
-      <div className="ui-alert ui-alert-info p-4 flex items-start gap-2">
-        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-        <p className="text-xs font-sans leading-relaxed">{t('connect.megaInfo')}</p>
-      </div>
+      <Banner status="info" title={t('connect.megaInfo')} />
       <div className="space-y-1.5">
         <label htmlFor={fieldId(idPrefix, 'username')} className={labelCls}>{t('connect.megaEmail')}</label>
         <input id={fieldId(idPrefix, 'username')} type="email" autoComplete="username" required value={draft.username} onChange={(e) => onChange({ username: e.target.value })} className={inputCls} placeholder="name@example.com" />
@@ -561,14 +555,14 @@ function NextcloudWebdavFields({ draft, editing, onChange, idPrefix, onToggleHel
       </div>
       <div className="space-y-1.5">
         <div className="flex justify-between items-center mb-2">
-          <label htmlFor={fieldId(idPrefix, 'password')} className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+          <label htmlFor={fieldId(idPrefix, 'password')} className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
             {provider === 'nextcloud' ? t('connect.appPasswordLabel') : t('connect.password')}
           </label>
           {onToggleHelp && (
             <button
               type="button"
               onClick={onToggleHelp}
-              className="text-[10px] text-[var(--color-text-link)] hover:underline font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer font-mono"
+              className="text-[10px] text-[var(--color-text-link)] hover:underline font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer"
             >
               <HelpCircle className="w-3.5 h-3.5" /> {t('connect.helpGuide')}
             </button>

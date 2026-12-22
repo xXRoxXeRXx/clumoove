@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
 
 type StatusBannersProps = {
   /** Translated error to announce; nothing is shown while empty. */
@@ -12,8 +13,16 @@ export function StatusBanners({ error, pathFallback }: StatusBannersProps) {
   const { t } = useTranslation();
   return (
     <>
-      {error && <p className="ui-alert ui-alert-error px-3 py-2 text-sm" role="alert">{error}</p>}
-      {pathFallback && <p className="ui-alert px-3 py-2 text-sm" role="status">{t('files.pathFallback')}</p>}
+      {error && (
+        <div role="alert">
+          <Banner status="error" title={error} />
+        </div>
+      )}
+      {pathFallback && (
+        <div role="status">
+          <Banner status="info" title={t('files.pathFallback')} />
+        </div>
+      )}
     </>
   );
 }

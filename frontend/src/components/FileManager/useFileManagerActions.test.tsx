@@ -163,8 +163,14 @@ const renameDialog = () => dialogByTitle('rename-entry-title');
 const conflictDialog = () => dialogByTitle('mutation-conflict-title');
 const pickerDialog = () => dialogByTitle('destination-picker-title');
 
+function buttonText(button: HTMLButtonElement): string {
+  const clone = button.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('[role="status"]').forEach((el) => el.remove());
+  return clone.textContent?.trim() ?? '';
+}
+
 function findButton(scope: ParentNode, text: string): HTMLButtonElement {
-  const button = Array.from(scope.querySelectorAll('button')).find((candidate) => candidate.textContent?.trim() === text);
+  const button = Array.from(scope.querySelectorAll('button')).find((candidate) => buttonText(candidate) === text);
   if (!button) throw new Error(`No button "${text}" in ${(scope as HTMLElement).textContent}`);
   return button;
 }
@@ -387,7 +393,8 @@ describe('useFileManagerActions', () => {
       pending = press(pickerDialog()!, 'Copy');
     });
     expect(latest.batchBusy).toBe(true);
-    expect(findButton(pickerDialog()!, 'Working...').disabled).toBe(true);
+    const workingBtn = findButton(pickerDialog()!, 'Working...');
+    expect(workingBtn.disabled || workingBtn.getAttribute('aria-disabled') === 'true').toBe(true);
 
     await act(async () => {
       transfer.resolve({ ok: true, status: 202, data: { transfer_id: 'xfer' } });
@@ -576,7 +583,8 @@ describe('useFileManagerActions', () => {
     });
 
     act(() => latest.delete(dirEntry));
-    expect(findButton(deleteDialog()!, 'Delete').disabled).toBe(true);
+    const deleteBtn = findButton(deleteDialog()!, 'Delete');
+    expect(deleteBtn.disabled || deleteBtn.getAttribute('aria-disabled') === 'true').toBe(true);
   });
 
   it('executes batch deletion with per-kind recursive flags, reports partial results, and auto-dismisses', async () => {

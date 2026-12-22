@@ -124,7 +124,8 @@ describe('FileUploadControl picker', () => {
   it('ignores selection and drops when uploads are unavailable or disabled', async () => {
     await renderControl({ capabilities: { ...fullCapabilities, upload: false } });
     expect(fileInput().disabled).toBe(true);
-    expect(view.container.querySelector<HTMLButtonElement>('button')!.disabled).toBe(true);
+    const uploadBtn = view.container.querySelector<HTMLButtonElement>('button')!;
+    expect(uploadBtn.disabled || uploadBtn.getAttribute('aria-disabled') === 'true').toBe(true);
     await choose([makeFile('a.txt')]);
     expect(dialog()).toBeNull();
 

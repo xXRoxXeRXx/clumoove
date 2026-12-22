@@ -43,11 +43,11 @@ describe('ToastProvider', () => {
       }
     });
 
-    const toasts = container.querySelectorAll('.ui-alert');
+    const toasts = container.querySelectorAll('[data-toast-type]');
     expect(toasts).toHaveLength(5);
     expect(container.textContent).not.toContain('toast 1');
     expect(container.textContent).toContain('toast 6');
-    expect(toasts[0]?.classList.contains('ui-alert-info')).toBe(true);
+    expect(toasts[0]?.getAttribute('data-toast-type')).toBe('info');
     expect(toasts[0]?.getAttribute('role')).toBe('status');
     expect(container.querySelector('[aria-live]')).toBeNull();
     expect(vi.getTimerCount()).toBe(5);

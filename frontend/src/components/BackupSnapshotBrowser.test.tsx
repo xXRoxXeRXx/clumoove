@@ -103,7 +103,7 @@ describe('BackupSnapshotBrowser', () => {
     expect(container.textContent).toContain('Browse snapshots');
     expect(container.textContent).toContain('READY');
 
-    const snapshotButton = container.querySelector('button.ui-button-secondary span strong') as HTMLElement;
+    const snapshotButton = container.querySelector('button span strong') as HTMLElement;
     expect(snapshotButton).not.toBeNull();
 
     await act(async () => {
@@ -172,7 +172,7 @@ describe('BackupSnapshotBrowser', () => {
     });
 
     // Enter snapshot
-    const snapshotBtn = container.querySelector('button.ui-button-secondary span strong')?.closest('button') as HTMLButtonElement;
+    const snapshotBtn = container.querySelector('button span strong')?.closest('button') as HTMLButtonElement;
     await act(async () => {
       snapshotBtn.click();
     });
@@ -185,13 +185,13 @@ describe('BackupSnapshotBrowser', () => {
     });
 
     // Open restore modal
-    const restoreBtn = container.querySelector('button.ui-button-primary') as HTMLButtonElement;
-    expect(restoreBtn.textContent).toContain('Restore selected (1)');
+    const restoreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('Restore selected (1)'))!;
+    expect(restoreBtn).toBeDefined();
     await act(async () => {
       restoreBtn.click();
     });
 
-    expect(container.textContent).toContain('Restore snapshot');
+    expect(document.body.textContent).toContain('Restore snapshot');
 
     // Select profile
     const profileSelect = container.querySelector('select') as HTMLSelectElement;
@@ -375,7 +375,7 @@ describe('BackupSnapshotBrowser', () => {
       );
     });
 
-    const snapshotBtn = container.querySelector('button.ui-button-secondary span strong')?.closest('button') as HTMLButtonElement;
+    const snapshotBtn = container.querySelector('button span strong')?.closest('button') as HTMLButtonElement;
     await act(async () => {
       snapshotBtn.click();
     });
@@ -385,12 +385,12 @@ describe('BackupSnapshotBrowser', () => {
       checkbox.click();
     });
 
-    const restoreBtn = container.querySelector('button.ui-button-primary') as HTMLButtonElement;
+    const restoreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('Restore selected (1)'))!;
     await act(async () => {
       restoreBtn.click();
     });
 
-    const directRadio = Array.from(container.querySelectorAll('label')).find((l) => l.textContent?.includes('Enter credentials'))?.querySelector('input[type="radio"]') as HTMLInputElement;
+    const directRadio = Array.from(document.querySelectorAll('label')).find((l) => l.textContent?.includes('Enter credentials'))?.querySelector('input[type="radio"]') as HTMLInputElement;
     expect(directRadio).not.toBeUndefined();
     await act(async () => {
       directRadio.click();

@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { BackupJob, BackupRun } from '../types';
 import { useTranslation } from 'react-i18next';
 import { useFormat, formatDuration } from '../utils/format';
@@ -11,6 +14,7 @@ import {
   useLiveTransferDetail,
   type LiveTransferDetailAdapter,
 } from '../hooks/useLiveTransferDetail';
+import { Button } from './Button';
 import { StatusBadge } from './StatusBadge';
 import { apiErrorMessage } from '../utils/apiClient';
 import { backupStreamUrl, controlBackup, deleteBackup, getBackup, listBackupRuns } from '../api/backups';
@@ -167,12 +171,12 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
   if (error || !job) {
     return (
       <div className="space-y-4 p-6 text-center">
-        <div className="ui-alert ui-alert-error p-4 text-sm" role="alert">
-          {error || t('backup.loadFailed')}
+        <div role="alert">
+          <Banner status="error" title={error || t('backup.loadFailed')} />
         </div>
-        <button type="button" onClick={onBack} className="ui-button-secondary px-4 py-2 text-sm">
+        <Button variant="secondary" onClick={onBack}>
           {t('common.back')}
-        </button>
+        </Button>
       </div>
     );
   }
@@ -207,54 +211,46 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
         id={job.id}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleAction('run')}
+            <Button
+              variant="primary"
+              size="sm"
+              loading={actionLoading === 'run'}
               disabled={!canRun || actionLoading !== null}
-              className="ui-button-primary flex items-center gap-2 px-3 py-1.5 text-xs font-semibold disabled:opacity-40"
+              onClick={() => void handleAction('run')}
             >
-              {actionLoading === 'run' ? (
-                <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <PlayIcon className="size-4" aria-hidden="true" />
-              )}
+              <PlayIcon className="size-4" aria-hidden="true" />
               <span>{t('backup.run')}</span>
-            </button>
+            </Button>
 
-            <button
-              type="button"
-              onClick={() => { if (toggleAction) void handleAction(toggleAction); }}
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={toggleAction !== null && actionLoading === toggleAction}
               disabled={actionLoading !== null || toggleAction === null}
-              className="ui-button-secondary flex items-center gap-2 px-3 py-1.5 text-xs disabled:opacity-40"
+              onClick={() => { if (toggleAction) void handleAction(toggleAction); }}
             >
-              {toggleAction !== null && actionLoading === toggleAction ? (
-                <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-              ) : toggleAction === 'resume' ? (
+              {toggleAction === 'resume' ? (
                 <PlayIcon className="size-4" aria-hidden="true" />
               ) : (
                 <PauseIcon className="size-4" aria-hidden="true" />
               )}
               <span>{toggleAction === 'resume' ? t('backup.resume') : t('backup.pause')}</span>
-            </button>
+            </Button>
 
-            <button
-              type="button"
-              onClick={() => setIsEditing(true)}
-              className="ui-button-secondary flex items-center gap-2 px-3 py-1.5 text-xs"
-            >
+            <Button variant="secondary" size="sm" onClick={() => setIsEditing(true)}>
               <PencilIcon className="size-4" aria-hidden="true" />
               <span>{t('backup.edit')}</span>
-            </button>
+            </Button>
 
-            <button
-              type="button"
-              onClick={() => void handleDelete()}
+            <Button
+              variant="danger"
+              size="sm"
               disabled={actionLoading !== null || job.status === 'DELETING'}
-              className="ui-button-secondary flex items-center gap-2 px-3 py-1.5 text-xs text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] disabled:opacity-40"
+              onClick={() => void handleDelete()}
             >
               <TrashIcon className="size-4" aria-hidden="true" />
               <span>{t('backup.deleteRepository')}</span>
-            </button>
+            </Button>
           </div>
         }
       />
@@ -318,21 +314,22 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
 
             {/* Error Message */}
             {typeof job.error_code === 'string' && job.error_code.trim() !== '' && (
-              <div className="ui-alert ui-alert-error p-4 text-sm" role="alert">
-                {translateApiError(job.error_code)}
+              <div role="alert">
+                <Banner status="error" title={translateApiError(job.error_code)} />
               </div>
             )}
 
             {/* Info Grid */}
             <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
               {/* Schedule Card */}
-              <div className="ui-card space-y-4 p-5">
-                <div className="flex items-center gap-2 border-b border-[var(--color-border-light)] pb-2.5">
-                  <CalendarDaysIcon className="size-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-                  <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)]">
-                    {t('backup.nextSchedule')}
-                  </h3>
-                </div>
+              <Card padding={5}>
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                    <CalendarDaysIcon className="size-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                    <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
+                      {t('backup.nextSchedule')}
+                    </h3>
+                  </div>
 
                 <div className="space-y-3 text-xs">
                   <div>
@@ -340,80 +337,83 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                     <p className="mt-0.5 text-sm font-semibold text-[var(--color-text-primary)]">
                       {formatCronHuman(job.cron_expression, t)}
                     </p>
-                    <p className="mt-0.5 font-mono text-[10px] text-[var(--color-text-muted)]">
+                    <p className="mt-0.5 text-[10px] text-[var(--color-text-muted)]">
                       {job.timezone} · {job.cron_expression}
                     </p>
                   </div>
 
                   <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2.5">
                     <span className="text-[var(--color-text-muted)]">{t('backup.lastRun')}:</span>
-                    <span className="font-mono font-medium text-[var(--color-text-primary)]">
+                    <span className="font-medium text-[var(--color-text-primary)]">
                       {job.last_run_at ? formatDateTime(job.last_run_at) : t('common.never')}
                     </span>
                   </div>
 
                   {job.last_run_status && (
-                    <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2.5">
-                      <span className="text-[var(--color-text-muted)]">{t('migrations.status')}:</span>
+                    <div className="flex justify-between border-t border-[var(--color-border)] pt-2.5">
+                      <span className="text-[var(--color-text-secondary)]">{t('migrations.status')}:</span>
                       <StatusBadge status={job.last_run_status} size="sm" />
                     </div>
                   )}
                 </div>
-              </div>
+                </div>
+              </Card>
 
               {/* Repository Statistics Card */}
-              <div className="ui-card space-y-4 p-5">
-                <div className="flex items-center gap-2 border-b border-[var(--color-border-light)] pb-2.5">
-                  <CircleStackIcon className="size-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-                  <h3 className="font-display text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)]">
-                    {t('backup.repositoryStats')}
-                  </h3>
-                </div>
+              <Card padding={5}>
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                    <CircleStackIcon className="size-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                    <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
+                      {t('backup.repositoryStats')}
+                    </h3>
+                  </div>
 
                 <div className="space-y-2.5 text-xs">
                   <div className="flex justify-between">
                     <span className="text-[var(--color-text-muted)]">{t('backup.totalFilesCount')}:</span>
-                    <span className="font-mono font-semibold text-[var(--color-text-primary)]">
+                    <span className="font-semibold text-[var(--color-text-primary)]">
                       {job.total_files}
                     </span>
                   </div>
 
                   <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
                     <span className="text-[var(--color-text-muted)]">{t('backup.snapshotVolume')}:</span>
-                    <span className="font-mono font-semibold text-[var(--color-text-primary)]">
+                    <span className="font-semibold text-[var(--color-text-primary)]">
                       {formatBytes(processedBytes)}
                     </span>
                   </div>
 
                   <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
                     <span className="text-[var(--color-text-muted)]">{t('backup.dedupSavings')}:</span>
-                    <span className="font-mono font-semibold text-[var(--color-success-text)]">
+                    <span className="font-semibold text-[var(--color-success-text)]">
                       {formatBytes(deduplicatedBytes)} ({formatPercent(dedupPercentage)})
                     </span>
                   </div>
 
                   <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
                     <span className="text-[var(--color-text-muted)]">{t('backup.newlyUploaded')}:</span>
-                    <span className="font-mono font-semibold text-[var(--color-text-primary)]">
+                    <span className="font-semibold text-[var(--color-text-primary)]">
                       {formatBytes(newlyUploadedBytes)}
                     </span>
                   </div>
 
                   <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
                     <span className="text-[var(--color-text-muted)]">{t('backup.retentionLimit')}:</span>
-                    <span className="font-mono font-semibold text-[var(--color-text-primary)]">
+                    <span className="font-semibold text-[var(--color-text-primary)]">
                       {t('backup.retentionCountValue', { count: job.retention_count })}
                     </span>
                   </div>
 
-                  <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
-                    <span className="text-[var(--color-text-muted)]">{t('backup.threads')}:</span>
-                    <span className="font-mono font-semibold text-[var(--color-text-primary)]">
+                  <div className="flex justify-between border-t border-[var(--color-border)] pt-2">
+                    <span className="text-[var(--color-text-secondary)]">{t('backup.threads')}:</span>
+                    <span className="font-semibold text-[var(--color-text-primary)]">
                       {job.threads}
                     </span>
                   </div>
                 </div>
-              </div>
+                </div>
+              </Card>
             </div>
           </div>
         )}
@@ -423,26 +423,20 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
           <div className="space-y-4 pt-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-[var(--color-text-primary)]">{t('backup.runsTitle')}</h3>
-              <button
-                type="button"
-                onClick={() => void fetchRuns()}
-                disabled={runsLoading}
-                className="ui-button-secondary flex items-center gap-1.5 px-2.5 py-1 text-xs"
-                title={t('common.refresh')}
-              >
-                <ArrowPathIcon className={`size-3.5 ${runsLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <Button variant="secondary" size="sm" loading={runsLoading} onClick={() => void fetchRuns()} title={t('common.refresh')}>
+                <ArrowPathIcon className="size-3.5" aria-hidden="true" />
                 <span>{t('common.refresh')}</span>
-              </button>
+              </Button>
             </div>
 
             {runsLoading && runs.length === 0 ? (
-              <div className="py-12 text-center text-xs text-[var(--color-text-muted)]">
+              <div className="py-12 text-center text-xs text-[var(--color-text-secondary)]">
                 {t('common.loading')}
               </div>
             ) : runs.length === 0 ? (
-              <div className="ui-card border-2 border-dashed bg-[var(--color-bg-tertiary)] py-12 text-center text-xs text-[var(--color-text-muted)]">
-                {t('backup.noRuns')}
-              </div>
+              <Card padding={6}>
+                <EmptyState title={t('backup.noRuns')} isCompact />
+              </Card>
             ) : (
               <div className="overflow-x-auto">
                 <table className="ui-responsive-table w-full border-collapse text-left">
@@ -475,7 +469,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
 
                       return (
                         <tr key={run.id} className="hover:bg-[var(--color-bg-tertiary)]">
-                          <td data-label="#" className="px-3 py-3 font-mono text-[var(--color-text-muted)]">
+                          <td data-label="#" className="px-3 py-3 text-[var(--color-text-muted)]">
                             #{run.generation}
                           </td>
                           <td data-label={t('backup.trigger')} className="px-3 py-3 font-medium text-[var(--color-text-primary)]">
@@ -489,10 +483,10 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                               </p>
                             )}
                           </td>
-                          <td data-label={t('backup.duration')} className="px-3 py-3 font-mono text-[var(--color-text-muted)]">
+                          <td data-label={t('backup.duration')} className="px-3 py-3 text-[var(--color-text-muted)]">
                             {durationMs > 0 ? formatDuration(durationMs / 1000, t) : '—'}
                           </td>
-                          <td data-label={t('migrations.files')} className="px-3 py-3 font-mono text-[var(--color-text-secondary)]">
+                          <td data-label={t('migrations.files')} className="px-3 py-3 text-[var(--color-text-secondary)]">
                             {t('migrations.filesCount', { processed: run.processed_files, total: run.total_files })}
                             {run.failed_files > 0 && (
                               <span className="ml-1 text-[var(--color-error-text)]">
@@ -500,13 +494,13 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                               </span>
                             )}
                           </td>
-                          <td data-label={t('backup.snapshotVolume')} className="px-3 py-3 font-mono text-[var(--color-text-primary)]">
+                          <td data-label={t('backup.snapshotVolume')} className="px-3 py-3 text-[var(--color-text-primary)]">
                             {formatBytes(run.processed_bytes)}
                           </td>
-                          <td data-label={t('backup.savedDeduplication')} className="px-3 py-3 font-mono text-[var(--color-success-text)]">
+                          <td data-label={t('backup.savedDeduplication')} className="px-3 py-3 text-[var(--color-success-text)]">
                             {formatBytes(run.deduplicated_bytes)}
                           </td>
-                          <td data-label={t('backup.newlyUploaded')} className="px-3 py-3 font-mono text-[var(--color-text-secondary)]">
+                          <td data-label={t('backup.newlyUploaded')} className="px-3 py-3 text-[var(--color-text-secondary)]">
                             {formatBytes(newlyUploaded)}
                           </td>
                           <td data-label={t('migrations.createdAt')} className="px-3 py-3 text-[10px] text-[var(--color-text-muted)]">

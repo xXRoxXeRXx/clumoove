@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowPathIcon } from '../../icons';
+import { Button } from '../../Button';
 import { LoadingIndicator } from '../../LoadingIndicator';
 
 type LoadMoreFooterProps = {
@@ -39,14 +40,10 @@ export function LoadMoreFooter({ loading, autoLoad, onLoadMore }: LoadMoreFooter
       {loading ? (
         <LoadingIndicator label={t('common.loading')} size="sm" />
       ) : (
-        <button
-          type="button"
-          onClick={onLoadMore}
-          className="ui-button-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
-        >
+        <Button variant="secondary" size="sm" onClick={onLoadMore}>
           <ArrowPathIcon className="h-3.5 w-3.5" aria-hidden="true" />
           {t('files.loadMore')}
-        </button>
+        </Button>
       )}
     </div>
   );

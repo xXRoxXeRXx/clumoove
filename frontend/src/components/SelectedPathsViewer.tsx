@@ -1,5 +1,7 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import {
   CheckIcon as Check,
   ChevronDownIcon as ChevronDown,
@@ -11,10 +13,10 @@ import {
   RectangleStackIcon as FolderTree,
   MagnifyingGlassIcon as Search,
   ClipboardDocumentIcon as Copy,
-  Squares2X2Icon as Layers,
   ListBulletIcon as List,
   XMarkIcon as X,
 } from './icons';
+import { Button } from './Button';
 import { getFileCategory, type FileCategory } from '../utils/fileIcons';
 
 interface SelectedPathsViewerProps {
@@ -28,8 +30,6 @@ interface TreeNode {
   isDir: boolean;
   children: TreeNode[];
 }
-
-const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const getPathType = (path: string): FileCategory => getFileCategory(path);
 
@@ -105,46 +105,8 @@ export const SelectedPathsViewer: React.FC<SelectedPathsViewerProps> = ({
   const [copied, setCopied] = useState(false);
   const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
   const copyTimeoutRef = useRef<number | null>(null);
   const treeItemRefs = useRef(new Map<string, HTMLDivElement>());
-  const titleId = useId();
-
-  useEffect(() => {
-    if (!isModalOpen) return;
-    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const focusTimer = window.setTimeout(() => closeButtonRef.current?.focus(), 0);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setIsModalOpen(false);
-        return;
-      }
-      if (event.key !== 'Tab' || !dialogRef.current) return;
-      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE))
-        .filter((element) => !element.hasAttribute('disabled') && element.tabIndex !== -1);
-      if (focusable.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (event.shiftKey ? active === first || !dialogRef.current.contains(active) : active === last || !dialogRef.current.contains(active)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener('keydown', onKeyDown, true);
-      if (previousFocusRef.current && document.contains(previousFocusRef.current)) previousFocusRef.current.focus();
-      previousFocusRef.current = null;
-    };
-  }, [isModalOpen]);
 
   const pathList = useMemo(() => paths || [], [paths]);
   const hasPaths = pathList.length > 0;
@@ -291,7 +253,7 @@ export const SelectedPathsViewer: React.FC<SelectedPathsViewerProps> = ({
           <span className="shrink-0" aria-hidden="true">
             {node.isDir ? (isExpanded ? <FolderOpen className="w-4 h-4 text-[var(--color-text-secondary)]" /> : <Folder className="w-4 h-4 text-[var(--color-text-secondary)]" />) : <FileIcon name={node.name} className="w-4 h-4 shrink-0" />}
           </span>
-          <span className="text-[11.5px] font-mono text-[var(--color-text-primary)] truncate flex-grow leading-normal py-0.5">{node.name}</span>
+          <span className="text-[11.5px] text-[var(--color-text-primary)] truncate flex-grow leading-normal py-0.5">{node.name}</span>
         </div>
         {node.isDir && isExpanded && node.children.length > 0 && (
           <div role="group" className="relative">
@@ -308,254 +270,190 @@ export const SelectedPathsViewer: React.FC<SelectedPathsViewerProps> = ({
       <div className="flex flex-wrap items-center gap-1.5 pt-1">
         {hasPaths ? (
           <>
-            {visiblePaths.map((p) => {
-              return (
-                <span
-                  key={p}
-                  className="ui-card inline-flex max-w-[200px] items-center gap-1.5 px-2.5 py-1 text-[10px] font-mono text-[var(--color-text-primary)] truncate"
-                  title={p}
-                >
-                  <FileIcon name={p} className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{p}</span>
-                </span>
-              );
-            })}
+            {visiblePaths.map((p) => (
+              <Badge
+                key={p}
+                variant="neutral"
+                icon={<FileIcon name={p} className="w-3.5 h-3.5 shrink-0" />}
+                label={<span className="max-w-[180px] truncate block" title={p}>{p}</span>}
+              />
+            ))}
 
             {hiddenCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(true)}
+              <Button
+                variant="secondary"
+                size="sm"
                 aria-haspopup="dialog"
-                className="ui-button-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-medium hover:bg-[var(--color-bg-tertiary)] group"
+                onClick={() => setIsModalOpen(true)}
               >
-                <Eye className="w-3 h-3 text-[var(--color-text-secondary)]" />
+                <Eye className="w-3 h-3" />
                 <span>{t('paths.moreItems', { count: hiddenCount })}</span>
-              </button>
+              </Button>
             )}
           </>
         ) : (
-          <span className="ui-card inline-flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-mono text-[var(--color-text-primary)]">
-            <Folder className="w-3.5 h-3.5 text-[var(--color-text-secondary)] shrink-0" />
-            <span>/</span>
-          </span>
+          <Badge
+            variant="neutral"
+            icon={<Folder className="w-3.5 h-3.5 shrink-0" />}
+            label="/"
+          />
         )}
       </div>
 
       {/* Modal Dialog */}
       {isModalOpen && (
-        <div 
-          className="fixed inset-0 z-[var(--layer-dialog)] flex items-center justify-center bg-[var(--color-overlay)] p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsModalOpen(false);
-          }}
-        >
-          <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} className="ui-card flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden bg-[var(--color-bg-primary)]">
-            {/* Modal Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--color-border-light)] bg-[var(--color-bg-secondary)]">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-[var(--color-bg-tertiary)] text-[var(--color-text-primary)]">
-                  <Layers className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 id={titleId} className="font-bold text-sm text-[var(--color-text-primary)]">
-                    {t('paths.modalTitle', { count: stats.total })}
-                  </h3>
-                  <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)] mt-0.5 font-mono">
-                    <span>{stats.folders} {t('paths.foldersNoun')}</span>
-                    <span>•</span>
-                    <span>{stats.files} {t('paths.filesNoun')}</span>
-                  </div>
-                </div>
+      <Dialog
+        isOpen
+        onOpenChange={setIsModalOpen}
+        width={576}
+        maxHeight="85dvh"
+        padding={0}
+      >
+        <div className="flex max-h-[85dvh] flex-col overflow-hidden">
+          <DialogHeader
+            title={t('paths.modalTitle', { count: stats.total })}
+            subtitle={`${stats.folders} ${t('paths.foldersNoun')} • ${stats.files} ${t('paths.filesNoun')}`}
+            onOpenChange={setIsModalOpen}
+            hasDivider
+          />
+
+          {/* Controls: Search & View Switcher & Tabs */}
+          <div className="p-4 border-b border-[var(--color-border)] space-y-3 bg-[var(--color-background-surface)]">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-grow">
+                <Search className="w-4 h-4 text-[var(--color-text-secondary)] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t('paths.searchPlaceholder')}
+                  aria-label={t('paths.searchLabel')}
+                  className="ui-input w-full py-2 pl-9 pr-8 text-sm text-[var(--color-text-primary)]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+                    aria-label={t('paths.close')}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
 
-              <button
-                type="button"
-                ref={closeButtonRef}
-                onClick={() => setIsModalOpen(false)}
-                className="ui-button-secondary ui-touch-target p-1.5 hover:bg-[var(--color-bg-tertiary)]"
-                aria-label={t('paths.close')}
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Controls: Search & View Switcher & Tabs */}
-            <div className="p-4 border-b border-[var(--color-border-light)] space-y-3 bg-[var(--color-bg-primary)]">
-              <div className="flex items-center gap-2">
-                {/* Search input */}
-                <div className="relative flex-grow">
-                  <Search className="w-4 h-4 text-[var(--color-text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={t('paths.searchPlaceholder')}
-                    aria-label={t('paths.searchLabel')}
-                    className="ui-input w-full py-2 pl-9 pr-8 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)]"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
-                      aria-label={t('paths.close')}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                {/* View Mode Toggle: Tree vs List */}
-                <div className="flex bg-[var(--color-bg-tertiary)] border border-[var(--color-border)] p-1 rounded-xl shrink-0" role="group" aria-label={t('paths.viewModeLabel')}>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('tree')}
-                    aria-pressed={viewMode === 'tree'}
-                    className={`ui-touch-target p-1.5 rounded-lg transition-colors cursor-pointer ${
-                      viewMode === 'tree'
-                        ? 'ui-button-primary text-[var(--color-text-inverse)]'
-                        : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
-                    }`}
-                    title={t('paths.treeView')}
-                    aria-label={t('paths.treeView')}
-                  >
-                    <FolderTree className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('list')}
-                    aria-pressed={viewMode === 'list'}
-                    className={`ui-touch-target p-1.5 rounded-lg transition-colors cursor-pointer ${
-                      viewMode === 'list'
-                        ? 'ui-button-primary text-[var(--color-text-inverse)]'
-                        : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
-                    }`}
-                    title={t('paths.listView')}
-                    aria-label={t('paths.listView')}
-                  >
-                    <List className="w-4 h-4" />
-                  </button>
-                </div>
+              <div className="flex bg-[var(--color-background-muted)] border border-[var(--color-border)] p-1 rounded-[var(--radius-element)] shrink-0" role="group" aria-label={t('paths.viewModeLabel')}>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('tree')}
+                  aria-pressed={viewMode === 'tree'}
+                  className={`ui-touch-target p-1.5 rounded-[var(--radius-inner)] transition-colors cursor-pointer ${
+                    viewMode === 'tree'
+                      ? 'bg-[var(--color-background-inverted)] text-[var(--color-on-accent)]'
+                      : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                  }`}
+                  title={t('paths.treeView')}
+                  aria-label={t('paths.treeView')}
+                >
+                  <FolderTree className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  aria-pressed={viewMode === 'list'}
+                  className={`ui-touch-target p-1.5 rounded-[var(--radius-inner)] transition-colors cursor-pointer ${
+                    viewMode === 'list'
+                      ? 'bg-[var(--color-background-inverted)] text-[var(--color-on-accent)]'
+                      : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
+                  }`}
+                  title={t('paths.listView')}
+                  aria-label={t('paths.listView')}
+                >
+                  <List className="w-4 h-4" />
+                </button>
               </div>
-
-              {/* Filter Tabs (Visible in List Mode or when searching) */}
-              {viewMode === 'list' && (
-                <div className="flex items-center gap-1.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setFilterType('all')}
-                    aria-pressed={filterType === 'all'}
-                    className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                      filterType === 'all'
-                        ? 'ui-button-primary text-[var(--color-text-inverse)]'
-                        : 'bg-[var(--color-bg-secondary)] text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)]'
-                    }`}
-                  >
-                    {t('paths.filterAll', { count: stats.total })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFilterType('folders')}
-                    aria-pressed={filterType === 'folders'}
-                    className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                      filterType === 'folders'
-                        ? 'ui-button-primary text-[var(--color-text-inverse)]'
-                        : 'bg-[var(--color-bg-secondary)] text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)]'
-                    }`}
-                  >
-                    {t('paths.filterFolders', { count: stats.folders })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFilterType('files')}
-                    aria-pressed={filterType === 'files'}
-                    className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                      filterType === 'files'
-                        ? 'ui-button-primary text-[var(--color-text-inverse)]'
-                        : 'bg-[var(--color-bg-secondary)] text-[var(--color-text-muted)] hover:bg-[var(--color-bg-tertiary)]'
-                    }`}
-                  >
-                    {t('paths.filterFiles', { count: stats.files })}
-                  </button>
-                </div>
-              )}
             </div>
 
-            {/* List / Tree Body */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-1.5 max-h-[50vh]">
-              {viewMode === 'tree' && !searchQuery.trim() ? (
-                treeNodes.length > 0 ? (
-                  <div role="tree" aria-label={t('paths.modalTitle', { count: stats.total })} onKeyDown={handleTreeKeyDown}>
-                    {treeNodes.map((node) => renderTreeNode(node, 0))}
-                  </div>
-                ) : (
-                  <div className="py-12 text-center text-xs text-[var(--color-text-muted)] space-y-2">
-                    <Folder className="w-8 h-8 mx-auto opacity-30 text-[var(--color-text-muted)]" />
-                    <p>{t('paths.noResults')}</p>
-                  </div>
-                )
-              ) : filteredPaths.length > 0 ? (
-                filteredPaths.map((p) => {
-                  const type = getPathType(p);
-                  const isFold = type === 'folder';
-                  const ext = p.includes('.') ? p.split('.').pop()?.toUpperCase() : null;
+            {viewMode === 'list' && (
+              <div className="flex items-center gap-1.5 text-xs">
+                <Button variant={filterType === 'all' ? 'primary' : 'secondary'} size="sm" aria-pressed={filterType === 'all'} onClick={() => setFilterType('all')}>
+                  {t('paths.filterAll', { count: stats.total })}
+                </Button>
+                <Button variant={filterType === 'folders' ? 'primary' : 'secondary'} size="sm" aria-pressed={filterType === 'folders'} onClick={() => setFilterType('folders')}>
+                  {t('paths.filterFolders', { count: stats.folders })}
+                </Button>
+                <Button variant={filterType === 'files' ? 'primary' : 'secondary'} size="sm" aria-pressed={filterType === 'files'} onClick={() => setFilterType('files')}>
+                  {t('paths.filterFiles', { count: stats.files })}
+                </Button>
+              </div>
+            )}
+          </div>
 
-                  return (
-                    <div
-                      key={p}
-                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl border border-[var(--color-border-light)] bg-[var(--color-bg-secondary)]/50 hover:bg-[var(--color-bg-secondary)] transition-colors group"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <FileIcon name={p} className="w-4 h-4 shrink-0" />
-                        <span className="text-xs font-mono text-[var(--color-text-primary)] truncate break-all select-all">
-                          {p}
-                        </span>
-                      </div>
-
-                      <span className="ui-badge ui-badge-muted text-[10px] font-mono font-semibold px-2 py-0.5 shrink-0">
-                        {isFold ? t('paths.folderType') : (ext || t('paths.fileType'))}
-                      </span>
-                    </div>
-                  );
-                })
+          {/* List / Tree Body */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-1.5 max-h-[50vh]">
+            {viewMode === 'tree' && !searchQuery.trim() ? (
+              treeNodes.length > 0 ? (
+                <div role="tree" aria-label={t('paths.modalTitle', { count: stats.total })} onKeyDown={handleTreeKeyDown}>
+                  {treeNodes.map((node) => renderTreeNode(node, 0))}
+                </div>
               ) : (
-                <div className="py-12 text-center text-xs text-[var(--color-text-muted)] space-y-2">
-                  <Search className="w-8 h-8 mx-auto opacity-30" />
+                <div className="py-12 text-center text-xs text-[var(--color-text-secondary)] space-y-2">
+                  <Folder className="w-8 h-8 mx-auto opacity-30" />
                   <p>{t('paths.noResults')}</p>
                 </div>
+              )
+            ) : filteredPaths.length > 0 ? (
+              filteredPaths.map((p) => {
+                const type = getPathType(p);
+                const isFold = type === 'folder';
+                const ext = p.includes('.') ? p.split('.').pop()?.toUpperCase() : null;
+
+                return (
+                  <div
+                    key={p}
+                    className="flex items-center justify-between gap-3 px-3 py-2 rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-background-surface)] hover:bg-[var(--color-overlay-hover)] transition-colors"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <FileIcon name={p} className="w-4 h-4 shrink-0" />
+                      <span className="text-xs text-[var(--color-text-primary)] truncate break-all select-all">
+                        {p}
+                      </span>
+                    </div>
+
+                    <Badge variant="neutral" label={isFold ? t('paths.folderType') : (ext || t('paths.fileType'))} />
+                  </div>
+                );
+              })
+            ) : (
+              <div className="py-12 text-center text-xs text-[var(--color-text-secondary)] space-y-2">
+                <Search className="w-8 h-8 mx-auto opacity-30" />
+                <p>{t('paths.noResults')}</p>
+              </div>
+            )}
+          </div>
+
+          {/* Modal Footer */}
+          <div className="flex items-center justify-between px-5 py-3.5 border-t border-[var(--color-border)] bg-[var(--color-background-surface)]">
+            <Button variant="secondary" size="sm" onClick={handleCopy}>
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[var(--color-text-success)]" />
+                  <span className="text-[var(--color-text-success)] font-semibold">{t('paths.copied')}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{t('paths.copyAll')}</span>
+                </>
               )}
-            </div>
+            </Button>
 
-            {/* Modal Footer */}
-            <div className="flex items-center justify-between px-5 py-3.5 border-t border-[var(--color-border-light)] bg-[var(--color-bg-secondary)]">
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="ui-button-secondary inline-flex items-center gap-1.5 px-3 py-2 text-sm hover:bg-[var(--color-bg-tertiary)]"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-[var(--color-success-text)]" />
-                    <span className="text-[var(--color-success-text)] font-semibold">{t('paths.copied')}</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />
-                    <span>{t('paths.copyAll')}</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                className="ui-button-primary px-4 py-2 text-sm font-medium"
-              >
-                {t('paths.close')}
-              </button>
-            </div>
+            <Button variant="primary" size="sm" onClick={() => setIsModalOpen(false)}>
+              {t('paths.close')}
+            </Button>
           </div>
         </div>
+      </Dialog>
       )}
     </>
   );

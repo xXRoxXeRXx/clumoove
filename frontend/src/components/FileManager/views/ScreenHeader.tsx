@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { ArrowLeftIcon, FolderIcon } from '../../icons';
+import { Button } from '../../Button';
 
 type ScreenHeaderProps = {
   /** Shows the back button when provided. */
@@ -10,16 +11,12 @@ type ScreenHeaderProps = {
 export function ScreenHeader({ onBack }: ScreenHeaderProps) {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center justify-between pb-4 border-b border-[var(--color-border)]/50">
+    <div className="flex items-center justify-between pb-4 border-b border-[var(--color-border)]">
       {onBack ? (
-        <button
-          type="button"
-          onClick={onBack}
-          className="ui-button-secondary flex items-center gap-2 px-3 py-2 text-sm font-medium hover:bg-[var(--color-bg-tertiary)]"
-        >
+        <Button variant="secondary" onClick={onBack}>
           <ArrowLeftIcon className="w-4 h-4" aria-hidden="true" />
           {t('common.back')}
-        </button>
+        </Button>
       ) : <div />}
       <div className="flex items-center gap-2">
         <FolderIcon className="w-5 h-5 text-[var(--color-text-primary)]" aria-hidden="true" />

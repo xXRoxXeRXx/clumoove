@@ -13,7 +13,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@astryxdesign/core": "^0.7.33",
+    "@astryxdesign/theme-neutral": "^0.7.33",
     "@heroicons/react": "^2.2.0",
+    "@stylexjs/stylex": "^0.19.2",
     "@tailwindcss/vite": "^4.3.5",
     "dompurify": "^3.5.1",
     "i18next": "^27.2.11",
@@ -28,6 +31,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
+    "@astryxdesign/cli": "^0.7.33",
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

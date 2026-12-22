@@ -1,11 +1,13 @@
+import { Badge as AstryxBadge, type BadgeVariant as AstryxBadgeVariant } from '@astryxdesign/core/Badge';
+
 export type BadgeVariant = 'success' | 'error' | 'warning' | 'info' | 'muted';
 
-const variantCls: Record<BadgeVariant, string> = {
-  success: 'ui-badge-success',
-  error: 'ui-badge-error',
-  warning: 'ui-badge-warning',
-  info: 'ui-badge-info',
-  muted: 'ui-badge-muted',
+const variantMap: Record<BadgeVariant, AstryxBadgeVariant> = {
+  success: 'success',
+  error: 'error',
+  warning: 'warning',
+  info: 'info',
+  muted: 'neutral',
 };
 
 export interface BadgeProps {
@@ -16,13 +18,12 @@ export interface BadgeProps {
 }
 
 /** A compact, semantic label for non-interactive status or metadata. */
-export function Badge({ variant, pulse, label, size = 'md' }: BadgeProps) {
-  const sizeCls = size === 'sm' ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs';
+export function Badge({ variant, pulse, label }: BadgeProps) {
   return (
-    <span
-      className={`ui-badge inline-flex items-center font-medium ${variantCls[variant]} ${sizeCls} ${pulse ? 'animate-pulse' : ''}`}
-    >
-      {label}
-    </span>
+    <AstryxBadge
+      variant={variantMap[variant]}
+      label={label}
+      className={pulse ? 'animate-pulse' : undefined}
+    />
   );
 }

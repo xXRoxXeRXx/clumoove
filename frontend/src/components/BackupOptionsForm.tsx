@@ -1,11 +1,12 @@
 import { useId, useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import {
   CalendarDaysIcon,
   ClockIcon,
-  InformationCircleIcon,
-  ExclamationTriangleIcon,
 } from './icons';
+import { Button } from './Button';
 import {
   parseCronToScheduleConfig,
   buildCronFromScheduleConfig,
@@ -136,28 +137,28 @@ export function BackupOptionsForm({
   return (
     <div className="space-y-6">
       {/* Target hint alert */}
-      <div className="ui-alert ui-alert-info p-3.5 text-xs flex gap-2.5 items-start" role="note">
-        <InformationCircleIcon className="size-4 shrink-0 mt-0.5" />
-        <span>{t('backup.targetHint')}</span>
+      <div role="note">
+        <Banner status="info" title={t('backup.targetHint')} />
       </div>
 
       {/* Schedule Configuration Card */}
-      <div className="space-y-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-4 sm:p-5">
-        <div className="flex items-center justify-between border-b border-[var(--color-border-light)] pb-3">
+      <Card padding={5}>
+        <div className="space-y-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-3">
           <div className="flex items-center gap-2">
             <CalendarDaysIcon className="size-4 text-[var(--color-text-primary)]" />
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-primary)] font-mono">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
               {t('backup.schedule')}
             </h4>
           </div>
-          <span className="text-[11px] font-mono text-[var(--color-text-muted)]">
+          <span className="text-xs text-[var(--color-text-secondary)]">
             {cronExpression}
           </span>
         </div>
 
         {/* Schedule Mode Selector Pills */}
         <div className="space-y-2">
-          <label className="block text-[10px] font-bold uppercase tracking-widest text-[var(--color-text-muted)] font-mono">
+          <label className="ui-field-label">
             {t('backup.scheduleType')}
           </label>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -172,19 +173,15 @@ export function BackupOptionsForm({
             ).map((item) => {
               const active = scheduleConfig.mode === item.mode;
               return (
-                <button
+                <Button
                   key={item.mode}
-                  type="button"
-                  onClick={() => setMode(item.mode)}
+                  variant={active ? 'primary' : 'secondary'}
+                  size="sm"
                   aria-pressed={active}
-                  className={`py-2 px-3 text-xs font-semibold rounded-lg border transition-all cursor-pointer text-center ${
-                    active
-                      ? 'ui-button-primary border-transparent shadow-sm'
-                      : 'ui-button-secondary border-[var(--color-border)] hover:bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)]'
-                  }`}
+                  onClick={() => setMode(item.mode)}
                 >
                   {item.label}
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -205,7 +202,7 @@ export function BackupOptionsForm({
                     type="time"
                     value={scheduleConfig.time}
                     onChange={(e) => setTime(e.target.value)}
-                    className="ui-input w-full px-3 py-2 text-sm font-mono"
+                    className="ui-input w-full px-3 py-2 text-sm"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 sm:mt-5">
@@ -219,7 +216,7 @@ export function BackupOptionsForm({
                       key={p.val}
                       type="button"
                       onClick={() => setTime(p.val)}
-                      className={`px-2.5 py-1 text-xs rounded-md border cursor-pointer font-mono transition-colors ${
+                      className={`px-2.5 py-1 text-xs rounded-md border cursor-pointer transition-colors ${
                         scheduleConfig.time === p.val
                           ? 'bg-[var(--color-bg-tertiary)] border-[var(--color-text-primary)] text-[var(--color-text-primary)] font-bold'
                           : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
@@ -269,7 +266,7 @@ export function BackupOptionsForm({
                   type="time"
                   value={scheduleConfig.time}
                   onChange={(e) => setTime(e.target.value)}
-                  className="ui-input w-full px-3 py-2 text-sm font-mono"
+                  className="ui-input w-full px-3 py-2 text-sm"
                 />
               </div>
             </div>
@@ -303,7 +300,7 @@ export function BackupOptionsForm({
                   type="time"
                   value={scheduleConfig.time}
                   onChange={(e) => setTime(e.target.value)}
-                  className="ui-input w-full px-3 py-2 text-sm font-mono"
+                  className="ui-input w-full px-3 py-2 text-sm"
                 />
               </div>
             </div>
@@ -340,7 +337,7 @@ export function BackupOptionsForm({
                 value={cronExpression}
                 onChange={(e) => setCustomCron(e.target.value)}
                 placeholder="0 2 * * *"
-                className={`ui-input w-full px-3 py-2 text-sm font-mono ${
+                className={`ui-input w-full px-3 py-2 text-sm ${
                   !customValid ? 'border-[var(--color-error-text)] ring-1 ring-[var(--color-error-text)]' : ''
                 }`}
                 aria-describedby={`${customCronId}-hint`}
@@ -365,11 +362,12 @@ export function BackupOptionsForm({
               )}
             </span>
           </div>
-          <span className="shrink-0 text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--color-bg-primary)] text-[var(--color-text-secondary)] border border-[var(--color-border)]">
+          <span className="shrink-0 text-xs px-2 py-0.5 rounded bg-[var(--color-background-surface)] text-[var(--color-text-secondary)] border border-[var(--color-border)]">
             {timezone}
           </span>
         </div>
-      </div>
+        </div>
+      </Card>
 
       {/* Timezone, Retention & Threads */}
       <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
@@ -409,7 +407,7 @@ export function BackupOptionsForm({
             max="365"
             value={retentionCount}
             onChange={(event) => setRetentionCount(Number(event.target.value))}
-            className="ui-input w-full px-3 py-2 text-sm font-mono"
+            className="ui-input w-full px-3 py-2 text-sm"
           />
           <p className="text-xs text-[var(--color-text-muted)]">{t('backup.retentionHint')}</p>
         </div>
@@ -426,13 +424,17 @@ export function BackupOptionsForm({
             max="16"
             value={threads}
             onChange={(event) => setThreads(Number(event.target.value))}
-            className="ui-input w-full px-3 py-2 text-sm font-mono"
+            className="ui-input w-full px-3 py-2 text-sm"
           />
           <p className="text-xs text-[var(--color-text-muted)]">{t('backup.threadsHint')}</p>
         </div>
       </div>
 
-      {error && <p role="alert" className="ui-alert ui-alert-error p-3 text-sm flex items-center gap-2"><ExclamationTriangleIcon className="size-4 shrink-0" />{error}</p>}
+      {error && (
+        <div role="alert">
+          <Banner status="error" title={error} />
+        </div>
+      )}
     </div>
   );
 }

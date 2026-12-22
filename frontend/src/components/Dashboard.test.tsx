@@ -79,7 +79,8 @@ describe('Dashboard migration controls', () => {
 
   it('disables pause when the backend lists no actions, whatever the status says', async () => {
     await renderDashboard(migrationPayload('RUNNING', []));
-    expect(control(i18n.t('dashboard.pause'))?.disabled).toBe(true);
+    const pauseBtn = control(i18n.t('dashboard.pause'));
+    expect(Boolean(pauseBtn?.disabled || pauseBtn?.getAttribute('aria-disabled') === 'true')).toBe(true);
   });
 
   it('follows the actions of the next stream frame', async () => {

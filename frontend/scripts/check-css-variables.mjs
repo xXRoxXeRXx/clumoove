@@ -13,8 +13,16 @@ function sourceFiles(dir) {
   });
 }
 
+const cssSources = [
+  join(srcDir, 'index.css'),
+  resolve(import.meta.dirname, '../node_modules/@astryxdesign/core/dist/astryx.css'),
+  resolve(import.meta.dirname, '../node_modules/@astryxdesign/theme-neutral/dist/theme.css'),
+];
+
 const defined = new Set(
-  [...readFileSync(join(srcDir, 'index.css'), 'utf8').matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((match) => match[1]),
+  cssSources.flatMap((file) =>
+    [...readFileSync(file, 'utf8').matchAll(/(--[\w-]+)\s*:/g)].map((match) => match[1]),
+  ),
 );
 
 const problems = [];

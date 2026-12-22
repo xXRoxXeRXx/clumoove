@@ -15,11 +15,10 @@ import { getInstanceSettings, updateInstanceSetting } from '../../api/settings';
 import { logger } from '../../utils/logger';
 import { Toggle } from '../Toggle';
 import { Badge } from '../Badge';
+import { Button } from '../Button';
 import {
   SectionCard,
   inputCls,
-  primaryBtnCls,
-  secondaryBtnCls,
   selectCls,
   type AdminMessage,
 } from './shared';
@@ -156,10 +155,10 @@ function OAuthRedirectCard({ redirectUri, loading }: { redirectUri: string; load
           ? <div className="h-9 flex-1 rounded bg-[var(--color-bg-tertiary)] animate-pulse" />
           : (
             <>
-              <input readOnly value={redirectUri} aria-label={t('admin.system.oauth.redirectTitle')} className={`${inputCls} font-mono`} />
-              <button type="button" onClick={() => void copy()} aria-label={t('admin.system.oauth.copy')} title={t('admin.system.oauth.copy')} className={secondaryBtnCls}>
+              <input readOnly value={redirectUri} aria-label={t('admin.system.oauth.redirectTitle')} className={inputCls} />
+              <Button variant="secondary" size="sm" onClick={() => void copy()} aria-label={t('admin.system.oauth.copy')} title={t('admin.system.oauth.copy')}>
                 {copied ? t('admin.system.oauth.copied') : t('admin.system.oauth.copy')}
-              </button>
+              </Button>
             </>
           )}
       </div>
@@ -214,9 +213,9 @@ function OAuthProviderCard({ provider, onMessage, onChanged }: {
         <label className="text-xs text-[var(--color-text-secondary)]">{t('admin.system.oauth.clientSecret')}<input type="password" value={clientSecret} placeholder={provider.client_secret_set ? t('admin.system.oauth.secretUnchanged') : ''} onChange={(e) => setClientSecret(e.target.value)} className={`${inputCls} mt-1`} /></label>
         <p className="text-[10px] text-[var(--color-text-muted)] leading-normal">{t('admin.system.oauth.reauthHint')}</p>
         <div className="flex flex-wrap items-end gap-2">
-          <button type="submit" disabled={saving} className={primaryBtnCls}>{t('admin.system.oauth.save')}</button>
+          <Button type="submit" variant="primary" size="sm" loading={saving} disabled={saving}>{t('admin.system.oauth.save')}</Button>
           {provider.configured && (
-            <button type="button" disabled={saving} onClick={() => void remove()} className="ui-button-danger px-3 py-2 text-sm">{t('admin.system.oauth.remove')}</button>
+            <Button variant="danger" size="sm" disabled={saving} onClick={() => void remove()}>{t('admin.system.oauth.remove')}</Button>
           )}
         </div>
       </form>
@@ -312,11 +311,11 @@ function SMTPSettingsCard({ onMessage }: { onMessage: (m: AdminMessage) => void 
           <label className="text-xs text-[var(--color-text-secondary)]">{t('settings.smtpFromName')}<input value={form.smtp_from_name} onChange={(e) => update('smtp_from_name', e.target.value)} className={`${inputCls} mt-1`} /></label>
           <label className="text-xs text-[var(--color-text-secondary)]">{t('settings.smtpEncryption')}<select value={form.smtp_encryption} onChange={(e) => update('smtp_encryption', e.target.value)} className={`${selectCls} mt-1 w-full`}><option value="starttls">STARTTLS</option><option value="tls">TLS</option></select></label>
           <div className="flex flex-wrap items-end gap-2">
-            <button disabled={saving} className={primaryBtnCls}>{t('admin.system.smtp.save')}</button>
+            <Button type="submit" variant="primary" size="sm" loading={saving} disabled={saving}>{t('admin.system.smtp.save')}</Button>
             {configured && (
               <>
-                <button type="button" disabled={saving} onClick={() => void test()} className={secondaryBtnCls}>{t('admin.system.smtp.test')}</button>
-                <button type="button" disabled={saving} onClick={() => void remove()} className="ui-button-danger px-3 py-2 text-sm">{t('admin.system.smtp.remove')}</button>
+                <Button variant="secondary" size="sm" disabled={saving} onClick={() => void test()}>{t('admin.system.smtp.test')}</Button>
+                <Button variant="danger" size="sm" disabled={saving} onClick={() => void remove()}>{t('admin.system.smtp.remove')}</Button>
               </>
             )}
           </div>

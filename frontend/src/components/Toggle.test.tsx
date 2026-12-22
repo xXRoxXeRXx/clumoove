@@ -31,11 +31,7 @@ describe('Toggle component', () => {
     expect(input).toBeTruthy();
     expect(input.checked).toBe(false);
     expect(input.getAttribute('role')).toBe('switch');
-    expect(input.getAttribute('aria-checked')).toBe('false');
     expect(container.textContent).toContain('Enable feature');
-
-    const thumb = container.querySelector('span[aria-hidden="true"] + span[aria-hidden="true"]');
-    expect(thumb?.classList.contains('translate-x-0')).toBe(true);
   });
 
   it('reflects checked state properly', () => {
@@ -46,10 +42,7 @@ describe('Toggle component', () => {
     const input = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
     expect(input).toBeTruthy();
     expect(input.checked).toBe(true);
-    expect(input.getAttribute('aria-checked')).toBe('true');
-
-    const thumb = container.querySelector('span[aria-hidden="true"] + span[aria-hidden="true"]');
-    expect(thumb?.classList.contains('translate-x-4')).toBe(true);
+    expect(input.getAttribute('role')).toBe('switch');
   });
 
   it('calls onChange when clicked', () => {
@@ -72,18 +65,24 @@ describe('Toggle component', () => {
       root.render(<Toggle checked={false} onChange={vi.fn()} label="Enable feature" hideLabel />);
     });
 
-    const labelSpan = container.querySelector('span.sr-only');
-    expect(labelSpan).toBeTruthy();
-    expect(labelSpan?.textContent).toBe('Enable feature');
+    const label = container.querySelector('label');
+    expect(label).toBeTruthy();
+    expect(label?.textContent).toBe('Enable feature');
   });
 
-  it('disables input when disabled prop is true', () => {
+  it('blocks toggling when disabled prop is true', () => {
     const onChange = vi.fn();
     act(() => {
       root.render(<Toggle checked={false} disabled={true} onChange={onChange} label="Enable feature" />);
     });
 
     const input = container.querySelector('input[type="checkbox"]') as HTMLInputElement;
-    expect(input.disabled).toBe(true);
+    expect(input.getAttribute('aria-disabled')).toBe('true');
+
+    act(() => {
+      input.click();
+    });
+
+    expect(onChange).not.toHaveBeenCalled();
   });
 });

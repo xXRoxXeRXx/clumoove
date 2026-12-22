@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Card } from '@astryxdesign/core/Card';
 import {
   ArrowPathIcon,
   ArrowRightIcon,
@@ -206,7 +208,7 @@ export function TransferPanel({ items, onCancel, onDismiss, onRetry }: TransferP
                 <span className="text-[var(--color-text-secondary)] font-normal hidden sm:inline">
                   {t('files.uploadProgressSummary', { completed: summary.completed, total: summary.total })}
                 </span>
-                <span className="font-mono text-[var(--color-text-secondary)]">({summary.percent}%)</span>
+                <span className="text-[var(--color-text-secondary)]">({summary.percent}%)</span>
               </div>
               <div className="h-1.5 w-28 sm:w-36 rounded-full bg-[var(--color-progress-track)] overflow-hidden">
                 <div className={`h-full transition-all duration-300 ${barClass}`} style={{ width: `${summary.percent}%` }} />
@@ -217,46 +219,48 @@ export function TransferPanel({ items, onCancel, onDismiss, onRetry }: TransferP
           {canClear && clearButton}
         </div>
       ) : (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[var(--layer-toast)] ui-card w-[calc(100vw-2rem)] max-w-lg md:max-w-xl overflow-hidden flex flex-col">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] px-4 py-3 bg-[var(--color-bg-secondary)]">
-            <div className="flex items-center gap-2 min-w-0">
-              <ArrowUpTrayIcon className="h-4 w-4 shrink-0 text-[var(--color-text-primary)]" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-[var(--color-text-primary)] truncate">{t('files.uploadQueue')}</h2>
-              <span className="ui-badge text-xs px-2 py-0.5 font-medium bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)]">
-                {summary.completed}/{summary.total}
-              </span>
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[var(--layer-toast)] w-[calc(100vw-2rem)] max-w-lg md:max-w-xl">
+          <Card padding={0} elevation="high">
+            <div className="overflow-hidden flex flex-col">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] px-4 py-3 bg-[var(--color-background-surface)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ArrowUpTrayIcon className="h-4 w-4 shrink-0 text-[var(--color-text-primary)]" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-[var(--color-text-primary)] truncate">{t('files.uploadQueue')}</h2>
+                  <Badge variant="neutral" label={`${summary.completed}/${summary.total}`} />
+                </div>
+                <div className="flex items-center gap-1">
+                  {summary.completed > 0 && summary.inProgress > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearCompleted}
+                      className="text-xs px-2 py-1 rounded text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-overlay-hover)] transition-colors"
+                      title={t('files.clearCompleted')}
+                    >
+                      {t('files.clearCompleted')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsExpanded(false)}
+                    className={`${iconButtonClass} hover:text-[var(--color-text-primary)]`}
+                    aria-label={t('files.minimizeQueue')}
+                    title={t('files.minimizeQueue')}
+                  >
+                    <ChevronDownIcon className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  {canClear && clearButton}
+                </div>
+              </div>
+              <div className="h-1 w-full bg-[var(--color-progress-track)] overflow-hidden">
+                <div className={`h-full transition-all duration-300 ${barClass}`} style={{ width: `${summary.percent}%` }} />
+              </div>
+              <ul className="max-h-[380px] overflow-y-auto divide-y divide-[var(--color-border)] p-2">
+                {items.map((item) => (
+                  <TransferRow key={item.id} item={item} onCancel={onCancel} onDismiss={onDismiss} onRetry={onRetry} />
+                ))}
+              </ul>
             </div>
-            <div className="flex items-center gap-1">
-              {summary.completed > 0 && summary.inProgress > 0 && (
-                <button
-                  type="button"
-                  onClick={clearCompleted}
-                  className="text-xs px-2 py-1 rounded text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-hover)] transition-colors"
-                  title={t('files.clearCompleted')}
-                >
-                  {t('files.clearCompleted')}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsExpanded(false)}
-                className={`${iconButtonClass} hover:text-[var(--color-text-primary)]`}
-                aria-label={t('files.minimizeQueue')}
-                title={t('files.minimizeQueue')}
-              >
-                <ChevronDownIcon className="h-4 w-4" aria-hidden="true" />
-              </button>
-              {canClear && clearButton}
-            </div>
-          </div>
-          <div className="h-1 w-full bg-[var(--color-progress-track)] overflow-hidden">
-            <div className={`h-full transition-all duration-300 ${barClass}`} style={{ width: `${summary.percent}%` }} />
-          </div>
-          <ul className="max-h-[380px] overflow-y-auto divide-y divide-[var(--color-border)]/50 p-2">
-            {items.map((item) => (
-              <TransferRow key={item.id} item={item} onCancel={onCancel} onDismiss={onDismiss} onRetry={onRetry} />
-            ))}
-          </ul>
+          </Card>
         </div>
       )}
     </aside>

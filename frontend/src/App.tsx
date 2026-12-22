@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
+import { Avatar } from '@astryxdesign/core/Avatar';
+import { Card } from '@astryxdesign/core/Card';
 import { AuthForm } from './components/AuthForm';
+import { Button } from './components/Button';
 import { MigrationsDashboard } from './components/MigrationsDashboard';
 import type { SettingsTab } from './components/SettingsPage';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
@@ -290,11 +293,13 @@ function App() {
 
   if (isValidating) {
     return (
-      <div className="min-h-screen bg-[var(--color-bg-primary)] text-[var(--color-text-primary)] flex items-center justify-center px-4">
-        <div className="w-full max-w-sm border border-[var(--color-border)] bg-[var(--color-bg-secondary)] p-6 text-center">
-          <h1 className="text-lg font-semibold">Clumoove</h1>
-          <p className="mt-2 text-sm text-[var(--color-text-secondary)]">{t('common.initializing')}</p>
-        </div>
+      <div className="min-h-screen bg-[var(--color-background-body)] text-[var(--color-text-primary)] flex items-center justify-center px-4">
+        <Card width={384} padding={6} elevation="low">
+          <div className="text-center space-y-2">
+            <h1 className="text-lg font-semibold">Clumoove</h1>
+            <p className="text-sm text-[var(--color-text-secondary)]">{t('common.initializing')}</p>
+          </div>
+        </Card>
       </div>
     );
   }
@@ -302,7 +307,7 @@ function App() {
   const userAvatar = safeAvatarUrl(user?.avatar);
 
   return (
-    <div className="min-h-screen bg-[var(--color-bg-primary)] text-[var(--color-text-primary)] flex flex-col font-sans relative">
+    <div className="min-h-screen bg-[var(--color-background-body)] text-[var(--color-text-primary)] flex flex-col font-sans relative">
       <a
         href="#main-content"
         className="ui-skip-link"
@@ -314,7 +319,7 @@ function App() {
         {t('common.skipToContent')}
       </a>
 
-      <header className="sticky top-0 z-[var(--layer-sticky)] border-b border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
+      <header className="sticky top-0 z-[var(--layer-sticky)] border-b border-[var(--color-border)] bg-[var(--color-background-surface)]">
           <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 px-4 sm:px-6">
           <div className="min-w-0">
             {step !== 'login' ? (
@@ -345,20 +350,15 @@ function App() {
                 aria-haspopup="menu"
                 aria-expanded={showUserMenu}
                 aria-controls="user-menu"
-                className="flex items-center gap-2 cursor-pointer p-0 text-sm"
+                className="flex items-center gap-2.5 rounded-[var(--radius-element)] px-2 py-1 cursor-pointer text-sm hover:bg-[var(--color-overlay-hover)] transition-colors"
               >
                 <span className="min-w-0 max-w-36 truncate font-medium text-[var(--color-text-primary)] sm:max-w-56">{user.display_name}</span>
-                {userAvatar ? (
-                  <img
-                    src={userAvatar}
-                    className="h-7 w-7 rounded-full object-cover"
-                    alt={user.display_name}
-                  />
-                ) : (
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--color-bg-tertiary)] text-xs font-medium text-[var(--color-text-secondary)]" aria-hidden="true">
-                    {user.display_name.slice(0, 1).toUpperCase()}
-                  </span>
-                )}
+                <Avatar
+                  src={userAvatar ?? undefined}
+                  name={user.display_name}
+                  size={28}
+                  tooltip={false}
+                />
               </button>
 
               {showUserMenu && (
@@ -379,7 +379,7 @@ function App() {
                       items[event.key === 'Home' ? 0 : items.length - 1]?.focus();
                     }
                   }}
-                  className="absolute right-0 top-full z-[var(--layer-menu)] mt-2 w-48 border border-[var(--color-border)] bg-[var(--color-bg-elevated)] py-1"
+                  className="absolute right-0 top-full z-[var(--layer-menu)] mt-2 w-48 rounded-[var(--radius-container)] border border-[var(--color-border)] bg-[var(--color-background-popover)] p-1 shadow-[var(--shadow-med)]"
                 >
                   {user?.role === 'ADMIN' && (
                     <button
@@ -390,7 +390,7 @@ function App() {
                         navigate('admin');
                         setShowUserMenu(false);
                       }}
-                      className="w-full px-3 py-2 text-left text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)]"
+                      className="w-full rounded-[var(--radius-inner)] px-3 py-2 text-left text-sm text-[var(--color-text-primary)] hover:bg-[var(--color-overlay-hover)]"
                     >
                       {t('nav.admin')}
                     </button>
@@ -403,7 +403,7 @@ function App() {
                       navigate('settings');
                       setShowUserMenu(false);
                     }}
-                    className="w-full px-3 py-2 text-left text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-tertiary)]"
+                    className="w-full rounded-[var(--radius-inner)] px-3 py-2 text-left text-sm text-[var(--color-text-primary)] hover:bg-[var(--color-overlay-hover)]"
                   >
                     {t('nav.settings')}
                   </button>
@@ -415,7 +415,7 @@ function App() {
                       void handleLogout();
                       setShowUserMenu(false);
                     }}
-                    className="w-full px-3 py-2 text-left text-sm text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)]"
+                    className="w-full rounded-[var(--radius-inner)] px-3 py-2 text-left text-sm text-[var(--color-text-error)] hover:bg-[var(--color-error-muted)]"
                   >
                     {t('nav.logout')}
                   </button>
@@ -572,7 +572,7 @@ function App() {
       </main>
 
       {/* Footer */}
-      <footer className="mt-auto border-t border-[var(--color-border)] bg-[var(--color-bg-secondary)] py-4">
+      <footer className="mt-auto border-t border-[var(--color-border)] bg-[var(--color-background-surface)] py-4">
         <div className="mx-auto flex max-w-6xl items-center justify-end px-4 sm:px-6">
           <LanguageSwitcher authenticated={Boolean(user && token)} />
         </div>
@@ -604,25 +604,23 @@ type TransferErrorFallbackProps = {
 function TransferErrorFallback({ onReset, onBack }: TransferErrorFallbackProps) {
   const { t } = useTranslation();
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[var(--color-bg-primary)] p-6 text-[var(--color-text-primary)]">
-      <section className="ui-card max-w-md space-y-4 p-6 text-center" role="alert" aria-live="assertive">
-        <h1 className="text-xl font-semibold">{t('errorBoundary.transferTitle')}</h1>
-        <p className="text-[var(--color-text-secondary)]">{t('errorBoundary.transferDescription')}</p>
-        <div className="flex justify-center gap-3">
-          <button className="ui-button-primary px-4 py-2" type="button" onClick={() => window.location.reload()}>
-            {t('errorBoundary.reload')}
-          </button>
-          {(onReset || onBack) && (
-            <button
-              className="ui-button-secondary px-4 py-2"
-              type="button"
-              onClick={() => (onReset ?? onBack)?.()}
-            >
-              {t('errorBoundary.backToOverview')}
-            </button>
-          )}
-        </div>
-      </section>
+    <main className="flex min-h-screen items-center justify-center bg-[var(--color-background-body)] p-6 text-[var(--color-text-primary)]">
+      <Card maxWidth={448} padding={6} elevation="low">
+        <section className="space-y-4 text-center" role="alert" aria-live="assertive">
+          <h1 className="text-xl font-semibold">{t('errorBoundary.transferTitle')}</h1>
+          <p className="text-[var(--color-text-secondary)]">{t('errorBoundary.transferDescription')}</p>
+          <div className="flex justify-center gap-3">
+            <Button variant="primary" onClick={() => window.location.reload()}>
+              {t('errorBoundary.reload')}
+            </Button>
+            {(onReset || onBack) && (
+              <Button variant="secondary" onClick={() => (onReset ?? onBack)?.()}>
+                {t('errorBoundary.backToOverview')}
+              </Button>
+            )}
+          </div>
+        </section>
+      </Card>
     </main>
   );
 }

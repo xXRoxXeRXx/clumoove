@@ -435,10 +435,11 @@ describe('FileManager screen workflows', () => {
       });
 
       await renderManager();
+      const isDisabled = (btn: HTMLButtonElement | null | undefined) => Boolean(btn?.disabled || btn?.getAttribute('aria-disabled') === 'true');
       expect(container.textContent).toContain('Browsing is not supported by this connection.');
-      expect(container.querySelector<HTMLButtonElement>('button[aria-label="Refresh files"]')?.disabled).toBe(true);
-      expect(container.querySelector<HTMLButtonElement>('button[aria-label="New folder"]')?.disabled).toBe(true);
-      expect(container.querySelector<HTMLButtonElement>('button[aria-label="Upload files"]')?.disabled).toBe(true);
+      expect(isDisabled(container.querySelector<HTMLButtonElement>('button[aria-label="Refresh files"]'))).toBe(true);
+      expect(isDisabled(container.querySelector<HTMLButtonElement>('button[aria-label="New folder"]'))).toBe(true);
+      expect(isDisabled(container.querySelector<HTMLButtonElement>('button[aria-label="Upload files"]'))).toBe(true);
     });
 
     it('displays translated alert when loading connection profiles fails', async () => {
@@ -493,7 +494,8 @@ describe('FileManager screen workflows', () => {
       });
       await renderManager({ initialPath: '/DeletedFolder' });
 
-      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      const statusNodes = Array.from(container.querySelectorAll('[role="status"]')).filter((el) => !el.closest('button'));
+      expect(statusNodes.map((el) => el.textContent).join(' ')).toContain(
         'The saved folder is no longer available. Opened its nearest available parent instead.'
       );
 
@@ -698,16 +700,17 @@ describe('FileManager screen workflows', () => {
       await selectEntriesByName('a.txt');
 
       const toolbar = container.querySelector('[role="toolbar"]');
-      expect(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Download ZIP"]')?.disabled).toBe(true);
-      expect(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')?.disabled).toBe(false);
-      expect(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Move"]')?.disabled).toBe(false);
-      expect(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Delete"]')?.disabled).toBe(false);
+      const isDisabled = (btn: HTMLButtonElement | null | undefined) => Boolean(btn?.disabled || btn?.getAttribute('aria-disabled') === 'true');
+      expect(isDisabled(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Download ZIP"]'))).toBe(true);
+      expect(isDisabled(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Copy"]'))).toBe(false);
+      expect(isDisabled(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Move"]'))).toBe(false);
+      expect(isDisabled(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Delete"]'))).toBe(false);
 
       await selectEntriesByName('b.txt');
 
-      expect(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')?.disabled).toBe(false);
-      expect(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Move"]')?.disabled).toBe(true);
-      expect(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Delete"]')?.disabled).toBe(true);
+      expect(isDisabled(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Copy"]'))).toBe(false);
+      expect(isDisabled(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Move"]'))).toBe(true);
+      expect(isDisabled(toolbar?.querySelector<HTMLButtonElement>('button[aria-label="Delete"]'))).toBe(true);
     });
 
     it('supports keyboard Enter in grid view to toggle selection during selection mode', async () => {
@@ -1292,7 +1295,7 @@ describe('FileManager screen workflows', () => {
 
       const dialog = document.querySelector('[role="dialog"]');
       const createBtn = findButton(dialog!, 'Create');
-      expect(createBtn?.disabled).toBe(true);
+      expect(Boolean(createBtn?.disabled || createBtn?.getAttribute('aria-disabled') === 'true')).toBe(true);
 
       const input = dialog?.querySelector<HTMLInputElement>('#new-folder-name-input');
       await act(async () => {
@@ -1479,7 +1482,7 @@ describe('FileManager screen workflows', () => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(container.querySelector('[role="toolbar"]')).toBeNull();
 
-      const statusBanner = container.querySelector('[role="status"]');
+      const statusBanner = Array.from(container.querySelectorAll('[role="status"]')).find((el) => !el.closest('button'));
       expect(statusBanner?.textContent).toContain('1 items completed; 1 failed.');
 
       const dismissBannerBtn = statusBanner?.querySelector<HTMLButtonElement>('button[aria-label="Cancel"]');
@@ -1487,7 +1490,7 @@ describe('FileManager screen workflows', () => {
         dismissBannerBtn?.click();
         await Promise.resolve();
       });
-      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(Array.from(container.querySelectorAll('[role="status"]')).filter((el) => !el.closest('button'))).toHaveLength(0);
     });
 
     it('surfaces an error alert when batch deletion fails', async () => {

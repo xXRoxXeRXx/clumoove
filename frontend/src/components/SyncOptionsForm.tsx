@@ -1,12 +1,13 @@
 import React from "react";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Card } from "@astryxdesign/core/Card";
 import {
   CheckIcon as Check,
   FolderIcon as Folder,
   FolderOpenIcon as FolderOpen,
-  InformationCircleIcon as Info,
-  ExclamationTriangleIcon as AlertTriangle,
   CalendarDaysIcon as Calendar,
 } from "./icons";
+import { Button } from "./Button";
 import { useTranslation } from "react-i18next";
 import {
   BANDWIDTH_OPTIONS,
@@ -72,39 +73,31 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
     <div className="space-y-6">
       {/* Sync-only options: direction, interval, delete propagation */}
       {effectiveJobType === "sync" && (
-        <div className="ui-alert ui-alert-info space-y-4 p-4 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Card variant="muted" padding={4}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             {/* Direction */}
             {setDirection && (
               <div className="space-y-2">
-                <label className="block text-[10px] font-bold text-[var(--color-text-primary)] uppercase tracking-widest font-mono">
+                <label className="ui-field-label">
                   {t("sync.direction")}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDirection("one_way")}
+                  <Button
+                    variant={direction === "one_way" ? "primary" : "secondary"}
+                    size="sm"
                     aria-pressed={direction === "one_way"}
-                    className={`py-2 px-2.5 text-[11px] font-bold font-mono transition-all cursor-pointer ${
-                      direction === "one_way"
-                        ? "ui-button-primary"
-                        : "ui-button-secondary"
-                    }`}
+                    onClick={() => setDirection("one_way")}
                   >
                     {t("sync.oneWay")} (→)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDirection("two_way")}
+                  </Button>
+                  <Button
+                    variant={direction === "two_way" ? "primary" : "secondary"}
+                    size="sm"
                     aria-pressed={direction === "two_way"}
-                    className={`py-2 px-2.5 text-[11px] font-bold font-mono transition-all cursor-pointer ${
-                      direction === "two_way"
-                        ? "ui-button-primary"
-                        : "ui-button-secondary"
-                    }`}
+                    onClick={() => setDirection("two_way")}
                   >
                     {t("sync.twoWay")} (↔)
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -112,7 +105,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
             {/* Interval */}
             {setIntervalMinutes && (
               <div className="space-y-1">
-                <label className="block text-[10px] font-bold text-[var(--color-text-primary)] uppercase tracking-widest font-mono">
+                <label className="block text-[10px] font-bold text-[var(--color-text-primary)] uppercase tracking-widest">
                   {t("sync.interval")}
                 </label>
                 <select
@@ -120,7 +113,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
                   onChange={(e) =>
                     setIntervalMinutes(parseInt(e.target.value, 10))
                   }
-                  className="ui-select w-full py-2 px-3 text-xs font-mono"
+                  className="ui-select w-full py-2 px-3 text-xs"
                 >
                   <option value={5}>5 {t("sync.minutes")}</option>
                   <option value={15}>15 {t("sync.minutes")}</option>
@@ -156,7 +149,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </Card>
       )}
 
       {/* Common + mode-specific settings grid */}
@@ -164,23 +157,19 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
         {/* Target folder summary (optional if hideTargetDirConfig is false) */}
         {!hideTargetDirConfig && (
           <div className="space-y-2 text-xs md:col-span-2 xl:col-span-1">
-            <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+            <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
               {t("fileBrowser.targetDir")}
             </label>
             <div className="flex items-center gap-2">
-              <span className="flex-grow flex items-center gap-2 px-3 py-2.5 bg-[var(--color-bg-tertiary)] border border-[var(--color-border)] rounded-xl font-mono text-xs text-[var(--color-text-secondary)] truncate">
+              <span className="flex-grow flex items-center gap-2 px-3 py-2.5 bg-[var(--color-bg-tertiary)] border border-[var(--color-border)] rounded-xl text-xs text-[var(--color-text-secondary)] truncate">
                 <Folder className="w-3.5 h-3.5 text-[var(--color-text-secondary)] shrink-0" />
                 <span className="truncate">{targetDir || "/"}</span>
               </span>
               {!isImmichTarget && openTargetBrowser && (
-                <button
-                  type="button"
-                  onClick={openTargetBrowser}
-                  className="ui-button-secondary py-2 px-3 text-xs flex items-center gap-1.5 shrink-0"
-                >
+                <Button variant="secondary" size="sm" onClick={openTargetBrowser} className="shrink-0">
                   <FolderOpen className="w-3.5 h-3.5" />
                   <span>{t("fileBrowser.selectFolder")}</span>
-                </button>
+                </Button>
               )}
             </div>
             <p className="text-xs text-[var(--color-text-muted)] leading-relaxed font-sans">
@@ -191,18 +180,16 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
 
         {/* Conflict Strategy */}
         {isImmichTarget ? (
-          <div className="ui-alert ui-alert-info p-3.5 text-xs font-mono flex items-center gap-2 xl:col-span-2">
-            <Info className="w-4 h-4 shrink-0" />
-            <span>{t("fileBrowser.immichDuplicateDetection")}</span>
+          <div className="xl:col-span-2">
+            <Banner status="info" title={t("fileBrowser.immichDuplicateDetection")} />
           </div>
         ) : effectiveJobType === "sync" && direction === "one_way" ? (
-          <div className="ui-alert ui-alert-info self-center p-3.5 text-xs font-mono flex items-center gap-2 xl:col-span-2">
-            <Info className="w-4 h-4 shrink-0" />
-            <span>{t("sync.oneWayConflictNote")}</span>
+          <div className="self-center xl:col-span-2">
+            <Banner status="info" title={t("sync.oneWayConflictNote")} />
           </div>
         ) : (
           <div className="space-y-3 text-xs xl:col-span-2">
-            <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+            <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
               {t("fileBrowser.conflictHandling")}
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -296,7 +283,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
         {/* Thread count selector (optional) */}
         {setThreads && (
           <div className="space-y-3 text-xs">
-            <label htmlFor="sync-threads" className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+            <label htmlFor="sync-threads" className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
               {t("fileBrowser.threads")}
             </label>
             <div className="flex items-center gap-4">
@@ -310,7 +297,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
                 className="flex-grow accent-[var(--color-text-primary)] cursor-pointer"
               />
               <span
-                className={`font-mono text-xs font-bold px-2.5 py-1 rounded-lg min-w-[32px] text-center transition-colors ${
+                className={`text-xs font-bold px-2.5 py-1 rounded-lg min-w-[32px] text-center transition-colors ${
                   threads > 8
                     ? "bg-[var(--color-warning-bg)] text-[var(--color-text-primary)]"
                     : "bg-[var(--color-bg-tertiary)] text-[var(--color-text-primary)]"
@@ -333,7 +320,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
 
         {/* Bandwidth limit */}
         <div className="space-y-3 text-xs">
-          <label htmlFor="sync-bandwidth" className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono mb-3">
+          <label htmlFor="sync-bandwidth" className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest mb-3">
             {t("fileBrowser.bandwidth")}
           </label>
           <div className="flex items-center gap-4">
@@ -350,7 +337,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
               }}
               className="flex-grow accent-[var(--color-text-primary)] cursor-pointer"
             />
-            <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-lg min-w-[70px] text-center bg-[var(--color-bg-tertiary)] text-[var(--color-text-primary)]">
+            <span className="text-xs font-bold px-2.5 py-1 rounded-lg min-w-[70px] text-center bg-[var(--color-bg-tertiary)] text-[var(--color-text-primary)]">
               {getBandwidthLabel(bandwidthLimit, t("dashboard.unlimited"))}
             </span>
           </div>
@@ -388,7 +375,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
 
           {enableScheduling && setScheduledTime && (
             <div className="mt-3 sm:max-w-sm">
-              <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono mb-2">
+              <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest mb-2">
                 {t("fileBrowser.scheduleTime")}
               </label>
               <input
@@ -408,9 +395,8 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
       )}
 
       {error && (
-        <div role="alert" className="ui-alert ui-alert-error p-4 text-[11px] font-semibold leading-normal flex gap-2 text-left">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+        <div role="alert">
+          <Banner status="error" title={error} />
         </div>
       )}
     </div>

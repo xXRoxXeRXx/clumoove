@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Tab, TabList } from '@astryxdesign/core/TabList';
 import {
   ArrowLeftIcon as ArrowLeft,
   Cog6ToothIcon as Settings,
@@ -9,6 +10,7 @@ import {
   SwatchIcon as Palette,
   UserIcon as User,
 } from './icons';
+import { Button } from './Button';
 import { ConnectionManager } from './ConnectionManager';
 import { AccountTab } from './settings/AccountTab';
 import { AppearanceTab } from './settings/AppearanceTab';
@@ -53,14 +55,11 @@ export function SettingsPage({
   return (
     <div className="max-w-5xl w-full mx-auto my-4 space-y-6">
       {/* Back Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-[var(--color-border)]/50">
-        <button
-          onClick={onBack}
-          className="ui-button-secondary flex items-center gap-2 px-3 py-2 text-sm font-medium hover:bg-[var(--color-bg-tertiary)]"
-        >
+      <div className="flex items-center justify-between pb-4 border-b border-[var(--color-border)]">
+        <Button variant="secondary" onClick={onBack}>
           <ArrowLeft className="w-4 h-4" aria-hidden="true" />
           {t('settings.back')}
-        </button>
+        </Button>
         <div className="flex items-center gap-2">
           <Settings className="w-5 h-5 text-[var(--color-text-primary)]" aria-hidden="true" />
           <h1 className="font-display font-semibold text-xl text-[var(--color-text-primary)] leading-none">{t('settings.title')}</h1>
@@ -69,9 +68,6 @@ export function SettingsPage({
 
       {/* Settings Tabs */}
       <div
-        className="flex flex-wrap gap-2"
-        role="tablist"
-        aria-label={t('settings.title')}
         onKeyDown={(event) => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
@@ -81,25 +77,24 @@ export function SettingsPage({
           document.getElementById(`settings-tab-${tabs[next]}`)?.focus();
         }}
       >
-        {tabItems.map(([key, Icon, label]) => (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            id={`settings-tab-${key}`}
-            role="tab"
-            aria-selected={tab === key}
-            aria-controls={`settings-panel-${key}`}
-            tabIndex={tab === key ? 0 : -1}
-            className={`flex items-center gap-1.5 px-4 py-2 border font-medium text-sm ${
-              tab === key
-                ? 'ui-button-primary border-[var(--color-bg-inverse)]'
-                : 'ui-button-secondary hover:bg-[var(--color-bg-tertiary)]'
-            }`}
-          >
-            <Icon className="w-4 h-4" aria-hidden="true" />
-            {t(label)}
-          </button>
-        ))}
+        <TabList
+          role="tablist"
+          value={tab}
+          onChange={(next) => setTab(next as SettingsTab)}
+          hasDivider
+          aria-label={t('settings.title')}
+        >
+          {tabItems.map(([key, Icon, label]) => (
+            <Tab
+              key={key}
+              id={`settings-tab-${key}`}
+              value={key}
+              label={t(label)}
+              panelId={`settings-panel-${key}`}
+              icon={<Icon className="w-4 h-4" aria-hidden="true" />}
+            />
+          ))}
+        </TabList>
       </div>
 
       {/* Tab Content */}

@@ -1,6 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useFocusTrap } from '../hooks/useFocusTrap';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
+import { Button } from './Button';
 
 interface AvatarCropperProps {
   file: File;
@@ -27,12 +29,8 @@ const readCanvasTokens = (): CanvasTokens => {
 export function AvatarCropper({ file, onCrop, onCancel }: AvatarCropperProps) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const cancelRef = useRef<HTMLButtonElement>(null);
   const canvasTokensRef = useRef<CanvasTokens | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
-  const titleId = useId();
-  const descriptionId = useId();
   const [image, setImage] = useState<PreviewImage | null>(null);
   const [loadedFile, setLoadedFile] = useState<File | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -46,8 +44,6 @@ export function AvatarCropper({ file, onCrop, onCancel }: AvatarCropperProps) {
       ? t('settings.messages.avatarTooLarge')
       : null;
   const activeImage = loadedFile === file ? image : null;
-
-  useFocusTrap(dialogRef, cancelRef, onCancel);
 
   useEffect(() => {
     const updateTokens = () => {
@@ -229,15 +225,30 @@ export function AvatarCropper({ file, onCrop, onCancel }: AvatarCropperProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-[var(--layer-dialog)] flex items-center justify-center bg-[var(--color-overlay)] p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} tabIndex={-1} className="ui-section-elevated max-w-sm w-full p-6 flex flex-col items-center">
-        <h3 id={titleId} className="font-display font-extrabold text-lg text-[var(--color-text-primary)] mb-1">{t('settings.profilePicture')}</h3>
-        <p id={descriptionId} className="text-xs text-[var(--color-text-muted)] font-mono tracking-wider mb-5 uppercase">{t('settings.avatarCropperTitle')}</p>
-
+    <Dialog
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+      purpose="form"
+      width={384}
+      padding={0}
+    >
+      <DialogHeader
+        title={t('settings.profilePicture')}
+        subtitle={t('settings.avatarCropperTitle')}
+        onOpenChange={(open) => {
+          if (!open) onCancel();
+        }}
+        hasDivider
+      />
+      <div className="p-6 flex flex-col items-center">
         {validationError ? (
-          <p role="alert" className="ui-alert ui-alert-error w-full mb-4 text-sm">{validationError}</p>
+          <div role="alert" className="w-full mb-4">
+            <Banner status="error" title={validationError} />
+          </div>
         ) : (
-          <div className="relative overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-media-bg)] group">
+          <div className="relative overflow-hidden rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-media-bg)] group">
             <canvas
               ref={canvasRef}
               width={300}
@@ -254,14 +265,14 @@ export function AvatarCropper({ file, onCrop, onCancel }: AvatarCropperProps) {
               aria-label={`${t('settings.avatarCropperHint')} (${Math.round(zoom * 100)}%)`}
               className="cursor-move block touch-none"
             />
-            <div className="absolute bottom-2 left-2 right-2 text-center text-[9px] font-mono text-[var(--color-media-fg)]/50 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute bottom-2 left-2 right-2 text-center text-xs text-[var(--color-media-fg)]/60 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity">
               {t('settings.avatarCropperHint')}
             </div>
           </div>
         )}
 
         <div className="w-full flex items-center gap-3 mt-5 px-1">
-          <span className="text-xs text-[var(--color-text-muted)]" aria-hidden="true">−</span>
+          <span className="text-xs text-[var(--color-text-secondary)]" aria-hidden="true">−</span>
           <input
             aria-label={t('settings.avatarCropperZoomLabel')}
             type="range"
@@ -273,18 +284,18 @@ export function AvatarCropper({ file, onCrop, onCancel }: AvatarCropperProps) {
             onChange={(event) => setZoom(parseFloat(event.target.value))}
             className="flex-grow accent-[var(--color-text-primary)] h-1 bg-[var(--color-border)] rounded-lg appearance-none cursor-pointer disabled:cursor-not-allowed"
           />
-          <span className="text-xs text-[var(--color-text-muted)]" aria-hidden="true">+</span>
+          <span className="text-xs text-[var(--color-text-secondary)]" aria-hidden="true">+</span>
         </div>
 
         <div className="w-full grid grid-cols-2 gap-3 mt-6">
-          <button ref={cancelRef} type="button" onClick={onCancel} className="ui-button-secondary py-2 text-sm hover:bg-[var(--color-bg-tertiary)]">
+          <Button variant="secondary" onClick={onCancel}>
             {t('common.cancel')}
-          </button>
-          <button type="button" onClick={handleSave} disabled={!activeImage || !!validationError} className="ui-button-primary py-2 text-sm font-medium disabled:opacity-50">
+          </Button>
+          <Button variant="primary" onClick={handleSave} disabled={!activeImage || !!validationError}>
             {t('common.confirm')}
-          </button>
+          </Button>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

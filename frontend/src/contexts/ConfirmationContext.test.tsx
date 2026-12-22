@@ -98,7 +98,9 @@ describe('ConfirmationProvider', () => {
     act(() => {
       void captured.confirm!({ message: 'translated title' });
     });
-    expect(container.querySelector('[role="alertdialog"] h3')?.textContent)
-      .toBe(i18n.t('common.confirmTitle'));
+    const dialog = container.querySelector('[role="alertdialog"]');
+    const titleId = dialog?.getAttribute('aria-labelledby');
+    const titleEl = titleId ? document.getElementById(titleId) : dialog?.querySelector('h1, h2, h3');
+    expect(titleEl?.textContent).toBe(i18n.t('common.confirmTitle'));
   });
 });

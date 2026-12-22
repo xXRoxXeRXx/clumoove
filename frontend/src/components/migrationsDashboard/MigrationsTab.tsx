@@ -1,6 +1,8 @@
 import { useState, useCallback } from 'react';
 import type React from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { Migration } from '../../types';
 import { useFormat } from '../../utils/format';
 import { useApiError } from '../../utils/apiError';
@@ -9,6 +11,7 @@ import { useToast } from '../../contexts/useToast';
 import { apiErrorMessage } from '../../utils/apiClient';
 import { controlMigration, deleteMigration } from '../../api/migrations';
 import { pauseResumeAction } from '../../utils/jobActions';
+import { Button } from '../Button';
 import { StatusBadge } from '../StatusBadge';
 import { LoadingIndicator } from '../LoadingIndicator';
 import { ProgressBar } from '../ProgressBar';
@@ -168,23 +171,24 @@ export function MigrationsTab({
 
   if (error) {
     return (
-      <div className="ui-card p-4 bg-[var(--color-error-bg)] text-[var(--color-error-text)] border-[var(--color-error-border)] text-xs font-mono text-center">
-        {error}
+      <div role="alert">
+        <Banner status="error" title={error} />
       </div>
     );
   }
 
   if (filteredMigrations.length === 0) {
     return (
-      <div className="ui-card text-center py-16 border-2 border-dashed bg-[var(--color-bg-tertiary)]">
-        <p className="font-display font-bold text-[var(--color-text-secondary)]">{t('migrations.noMigrations')}</p>
-        <p className="text-xs text-[var(--color-text-muted)] mt-1 mb-5 leading-relaxed max-w-md mx-auto">{t('migrations.noMigrationsSub')}</p>
-        <button
-          onClick={onStartNewMigration}
-          className="ui-button-primary px-5 py-2.5 text-xs font-bold font-mono uppercase tracking-wider"
-        >
-          {t('migrations.startFirst')}
-        </button>
+      <div className="py-12">
+        <EmptyState
+          title={t('migrations.noMigrations')}
+          description={t('migrations.noMigrationsSub')}
+          actions={
+            <Button variant="primary" onClick={onStartNewMigration}>
+              {t('migrations.startFirst')}
+            </Button>
+          }
+        />
       </div>
     );
   }
@@ -193,7 +197,7 @@ export function MigrationsTab({
     <div className="overflow-x-auto">
       <table className="ui-responsive-table w-full text-left border-collapse">
         <thead>
-          <tr className="border-b border-[var(--color-border)]/60 text-[10px] font-bold text-[var(--color-text-muted)] uppercase font-mono tracking-wider">
+          <tr className="border-b border-[var(--color-border)]/60 text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-wider">
             <th className="py-4.5 px-4 font-semibold">{t('migrations.createdAt')}</th>
             <th className="py-4.5 px-4 font-semibold">{t('migrations.sourceTarget')}</th>
             <th className="py-4.5 px-4 font-semibold">{t('migrations.status')}</th>
@@ -216,7 +220,7 @@ export function MigrationsTab({
             return (
               <tr key={mig.id} className="transition-colors hover:bg-[var(--color-bg-tertiary)]">
                 <td data-label={t('migrations.createdAt')} className="py-4 px-4 whitespace-nowrap">
-                  <div className="flex items-center gap-2 text-xs font-mono text-[var(--color-text-secondary)]">
+                  <div className="flex items-center gap-2 text-xs text-[var(--color-text-secondary)]">
                     <CalendarDaysIcon className="size-4 text-[var(--color-text-muted)]" aria-hidden="true" />
                     {createdDate}
                   </div>
@@ -231,7 +235,7 @@ export function MigrationsTab({
                       <span className="text-[10px] text-[var(--color-text-muted)] max-w-[120px] truncate block">
                         {mig.source_url || t('migrations.oauth')}
                       </span>
-                      <span className="text-[10px] font-mono text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.selected_paths?.join(', ') || '/'}>
+                      <span className="text-[10px] text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.selected_paths?.join(', ') || '/'}>
                         {t('sync.sourcePath')}: {mig.selected_paths?.length ? mig.selected_paths.join(', ') : '/'}
                       </span>
                     </div>
@@ -245,7 +249,7 @@ export function MigrationsTab({
                       <span className="text-[10px] text-[var(--color-text-muted)] max-w-[120px] truncate block">
                         {mig.target_url || t('migrations.oauth')}
                       </span>
-                      <span className="text-[10px] font-mono text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.target_dir || '/'}>
+                      <span className="text-[10px] text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.target_dir || '/'}>
                         {t('sync.targetPath')}: {mig.target_dir || '/'}
                       </span>
                     </div>
@@ -258,7 +262,7 @@ export function MigrationsTab({
 
                 <td data-label={t('migrations.progress')} className="py-4 px-4">
                   <div className="flex flex-col gap-1.5 min-w-[120px]">
-                    <div className="flex items-center justify-between text-[10px] font-mono text-[var(--color-text-muted)]">
+                    <div className="flex items-center justify-between text-[10px] text-[var(--color-text-muted)]">
                       <span>{valueText}</span>
                       {!isVerifying && mig.total_bytes > 0 && (
                         <span>{formatBytes(mig.processed_bytes)}</span>
@@ -292,38 +296,37 @@ export function MigrationsTab({
                       resumeLabel={t('dashboard.resume')}
                       onClick={(e) => handleMigrationControl(mig, e)}
                     />
-                    <button
+                    <Button
+                      variant="icon"
+                      size="sm"
                       onClick={(e) => handleDelete(mig.id, e)}
                       disabled={deleteLoading === mig.id || !isDeletableMigration(mig.status)}
-                      className="ui-button-secondary p-2 text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] disabled:opacity-30"
-                      aria-label={t('migrations.deleteMigration')}
-                      title={t('migrations.deleteMigration')}
+                      className="text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)]"
+                      ariaLabel={t('migrations.deleteMigration')}
                     >
                       {deleteLoading === mig.id
                         ? <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
                         : <TrashIcon className="size-4" aria-hidden="true" />}
-                    </button>
+                    </Button>
                     {mig.source_profile_id && onOpenFileManager && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="icon"
+                        size="sm"
                         onClick={(event) => { event.stopPropagation(); onOpenFileManager(mig.source_profile_id!, commonParentPath(mig.selected_paths)); }}
-                        className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                        aria-label={t('files.openSource')}
-                        title={t('files.openSource')}
+                        ariaLabel={t('files.openSource')}
                       >
                         <CloudArrowDownIcon className="size-4" aria-hidden="true" />
-                      </button>
+                      </Button>
                     )}
                     {mig.target_profile_id && onOpenFileManager && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="icon"
+                        size="sm"
                         onClick={(event) => { event.stopPropagation(); onOpenFileManager(mig.target_profile_id!, mig.target_dir || '/'); }}
-                        className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)]"
-                        aria-label={t('files.openTarget')}
-                        title={t('files.openTarget')}
+                        ariaLabel={t('files.openTarget')}
                       >
                         <CloudArrowUpIcon className="size-4" aria-hidden="true" />
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </td>
@@ -334,20 +337,16 @@ export function MigrationsTab({
       </table>
       {deletableMigrations.length > 3 && (
         <div className="p-4 flex justify-end">
-          <button
+          <Button
+            variant="danger"
+            size="sm"
+            loading={deleteAllLoading}
             onClick={handleDeleteAllMigrations}
-            disabled={deleteAllLoading}
-            className="ui-button-secondary text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)] flex items-center gap-2 px-3 py-1.5 text-xs font-medium disabled:opacity-30"
             aria-label={t('migrations.deleteAll')}
-            title={t('migrations.deleteAll')}
           >
-            {deleteAllLoading ? (
-              <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <TrashIcon className="size-4" aria-hidden="true" />
-            )}
+            <TrashIcon className="size-4" aria-hidden="true" />
             <span>{t('migrations.deleteAll')}</span>
-          </button>
+          </Button>
         </div>
       )}
     </div>

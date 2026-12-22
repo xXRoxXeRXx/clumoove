@@ -146,10 +146,11 @@ describe('FilePreviewDialog', () => {
     expect(dialog?.textContent).toContain('2 KB');
     expect(dialog?.textContent).toContain('This file cannot be safely previewed.');
 
-    const downloadBtn = dialog?.querySelector('button.ui-button-primary');
-    expect(downloadBtn).not.toBeNull();
+    const downloadBtn = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? [])
+      .find((btn) => btn.textContent?.includes('archive.zip'));
+    expect(downloadBtn).toBeDefined();
     act(() => {
-      (downloadBtn as HTMLButtonElement)?.click();
+      downloadBtn?.click();
     });
     expect(onDownload).toHaveBeenCalledWith(unsupported);
   });

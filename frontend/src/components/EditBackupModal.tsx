@@ -1,8 +1,8 @@
-import React, { useState, useId, useRef } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { XMarkIcon as X, ArrowPathIcon as Spinner } from './icons';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import type { BackupJob } from '../types';
-import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useApiError } from '../utils/apiError';
 import { apiErrorMessage } from '../utils/apiClient';
 import { updateBackup } from '../api/backups';
@@ -24,9 +24,6 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const toast = useToast();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const titleId = useId();
 
   const [cronExpression, setCronExpression] = useState(job.cron_expression || '0 2 * * *');
   const [timezone, setTimezone] = useState(job.timezone || 'UTC');
@@ -34,8 +31,6 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
   const [threads, setThreads] = useState(job.threads || 8);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useFocusTrap(dialogRef, closeButtonRef, onClose, true);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,39 +65,30 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[var(--layer-dialog)] flex items-center justify-center p-4 bg-[var(--color-overlay)]"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
+    <Dialog
+      isOpen
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      purpose="form"
+      width={672}
+      maxHeight="90dvh"
+      padding={0}
     >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="ui-card flex flex-col w-full max-w-2xl max-h-[90vh] overflow-hidden border border-[var(--color-border)]"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
-          <h3 id={titleId} className="text-base font-semibold text-[var(--color-text-primary)]">
-            {t('backup.editTitle')}
-          </h3>
-          <button
-            ref={closeButtonRef}
-            type="button"
-            onClick={onClose}
-            className="ui-touch-target p-1 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-tertiary)]"
-            aria-label={t('common.close')}
-          >
-            <X className="size-5" />
-          </button>
-        </div>
+      <div className="flex flex-col max-h-[90dvh] overflow-hidden">
+        <DialogHeader
+          title={t('backup.editTitle')}
+          onOpenChange={(open) => {
+            if (!open) onClose();
+          }}
+          hasDivider
+        />
 
-        {/* Form Body */}
         <form onSubmit={handleSave} className="flex flex-col flex-1 overflow-hidden">
           <div className="flex-1 overflow-y-auto p-4 space-y-4">
             {error && (
-              <div className="ui-alert ui-alert-error p-3 text-xs" role="alert">
-                {error}
+              <div role="alert">
+                <Banner status="error" title={error} />
               </div>
             )}
 
@@ -119,8 +105,7 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
             />
           </div>
 
-          {/* Footer Actions */}
-          <div className="flex items-center justify-end gap-3 p-4 border-t border-[var(--color-border)] bg-[var(--color-bg-secondary)]">
+          <div className="flex items-center justify-end gap-3 p-4 border-t border-[var(--color-border)] bg-[var(--color-background-surface)]">
             <Button
               type="button"
               variant="secondary"
@@ -134,21 +119,13 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={saving}
-              className="flex items-center gap-2"
+              loading={saving}
             >
-              {saving ? (
-                <>
-                  <Spinner className="size-4 animate-spin" aria-hidden="true" />
-                  <span>{t('common.saving')}</span>
-                </>
-              ) : (
-                <span>{t('backup.editSave')}</span>
-              )}
+              {saving ? t('common.saving') : t('backup.editSave')}
             </Button>
           </div>
         </form>
       </div>
-    </div>
+    </Dialog>
   );
 };

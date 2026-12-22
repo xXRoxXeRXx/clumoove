@@ -1,4 +1,4 @@
-import { ExclamationCircleIcon as AlertCircle } from '../icons';
+import { Banner } from '@astryxdesign/core/Banner';
 import { useTranslation } from 'react-i18next';
 
 export type FixedCredentialsProvider = 'magentacloud' | 'koofr';
@@ -39,11 +39,11 @@ export function FixedCredentialsFields({
 
   return (
     <>
-      <div className="ui-alert ui-alert-info p-4 flex items-start gap-2">
-        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-        <div className="text-xs font-sans leading-relaxed">
-          <p>{t(isKoofr ? 'connect.koofrInfo' : 'connect.magentacloudInfo')}</p>
-          {isKoofr && (
+      <Banner
+        status="info"
+        title={t(isKoofr ? 'connect.koofrInfo' : 'connect.magentacloudInfo')}
+        description={
+          isKoofr ? (
             <a
               href="https://app.koofr.net/app/admin/preferences/password"
               target="_blank"
@@ -52,9 +52,9 @@ export function FixedCredentialsFields({
             >
               {t('connect.koofrAppPasswordLink')}
             </a>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
       <div className={fieldClassName}>
         <label htmlFor={usernameId} className={labelClassName}>
           {t(isKoofr ? 'connect.koofrUsername' : 'connect.username')}

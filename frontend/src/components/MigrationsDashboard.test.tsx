@@ -493,20 +493,23 @@ describe('MigrationsDashboard tabs', () => {
       return container.querySelector<HTMLButtonElement>(`#${tab}-tab`);
     }
 
+    const isControlDisabled = (btn: HTMLButtonElement | null): boolean =>
+      Boolean(btn?.disabled || btn?.getAttribute('aria-disabled') === 'true');
+
     it('lets the user resume a migration paused by connection loss when the backend allows it', async () => {
       await renderWith({ migrations: [{ ...createMigration('https://loss.example.test', 'PAUSED_CONNECTION_LOSS'), allowed_actions: ['resume', 'cancel'] }] });
-      expect(control(i18n.t('dashboard.resume'))?.disabled).toBe(false);
+      expect(isControlDisabled(control(i18n.t('dashboard.resume')))).toBe(false);
       expect(control(i18n.t('dashboard.pause'))).toBeNull();
     });
 
     it('disables the migration control when the backend allows neither pause nor resume', async () => {
       await renderWith({ migrations: [{ ...createMigration('https://verifying.example.test', 'VERIFYING'), allowed_actions: ['cancel'] }] });
-      expect(control(i18n.t('dashboard.pause'))?.disabled).toBe(true);
+      expect(isControlDisabled(control(i18n.t('dashboard.pause')))).toBe(true);
     });
 
     it('does not infer a migration control from the status when the backend sent no actions', async () => {
       await renderWith({ migrations: [createMigration('https://legacy.example.test', 'RUNNING')] });
-      expect(control(i18n.t('dashboard.pause'))?.disabled).toBe(true);
+      expect(isControlDisabled(control(i18n.t('dashboard.pause')))).toBe(true);
     });
 
     it('drops the stale actions after a successful pause until the next server frame', async () => {
@@ -519,7 +522,7 @@ describe('MigrationsDashboard tabs', () => {
         '/api/migration/https%3A%2F%2Frunning.example.test/pause',
         expect.objectContaining({ method: 'POST' }),
       );
-      expect(control(i18n.t('dashboard.resume'))?.disabled ?? control(i18n.t('dashboard.pause'))?.disabled).toBe(true);
+      expect(isControlDisabled(control(i18n.t('dashboard.resume')) ?? control(i18n.t('dashboard.pause')))).toBe(true);
     });
 
     it.each([
@@ -529,16 +532,16 @@ describe('MigrationsDashboard tabs', () => {
     ])('renders the sync control for %s from the backend actions', async (status, actions, label, disabled) => {
       await renderWith({ syncJobs: [{ ...createSyncJob('https://sync.example.test'), status: status as SyncJob['status'], allowed_actions: [...actions] }] });
       await openTab('sync');
-      expect(control(i18n.t(label))?.disabled).toBe(disabled);
+      expect(isControlDisabled(control(i18n.t(label)))).toBe(disabled);
     });
 
     it('renders the backup run and pause controls from the backend actions', async () => {
       await renderWith({ backups: [{ ...createBackupJob('backup-1'), status: 'IDLE', allowed_actions: [] }, { ...createBackupJob('backup-2'), status: 'PAUSED', allowed_actions: ['resume'] }] });
       await openTab('backup');
       const runButtons = Array.from(container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${i18n.t('backup.run')}"]`));
-      expect(runButtons.map((button) => button.disabled)).toEqual([true, true]);
-      expect(control(i18n.t('backup.resume'))?.disabled).toBe(false);
-      expect(control(i18n.t('backup.pause'))?.disabled).toBe(true);
+      expect(runButtons.map((button) => isControlDisabled(button))).toEqual([true, true]);
+      expect(isControlDisabled(control(i18n.t('backup.resume')))).toBe(false);
+      expect(isControlDisabled(control(i18n.t('backup.pause')))).toBe(true);
     });
   });
 });

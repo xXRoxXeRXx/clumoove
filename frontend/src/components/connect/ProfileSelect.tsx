@@ -1,5 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { Button } from '../Button';
 
 export interface ProfileSelectProps {
   idPrefix: string;
@@ -21,7 +22,7 @@ export const ProfileSelect: React.FC<ProfileSelectProps> = ({
 
   return (
     <div className="space-y-1.5">
-      <label htmlFor={`connection-profile-${idPrefix}`} className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+      <label htmlFor={`connection-profile-${idPrefix}`} className="ui-field-label">
         {t('settings.connections.useProfile')}
       </label>
       <div className="flex gap-2">
@@ -41,13 +42,9 @@ export const ProfileSelect: React.FC<ProfileSelectProps> = ({
           ))}
         </select>
         {selectedId && (
-          <button
-            type="button"
-            onClick={onClear}
-            className="ui-button-secondary px-3 py-2 text-[10px] font-mono hover:bg-[var(--color-bg-tertiary)]"
-          >
+          <Button variant="secondary" size="sm" onClick={onClear}>
             {t('common.clear')}
-          </button>
+          </Button>
         )}
       </div>
     </div>

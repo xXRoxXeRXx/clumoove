@@ -6,6 +6,8 @@ import React, {
   useId,
   useRef,
 } from "react";
+import { Banner } from "@astryxdesign/core/Banner";
+import { Card } from "@astryxdesign/core/Card";
 import {
   ArrowLeftIcon as ArrowLeft,
   ArrowPathIcon as RefreshCw,
@@ -14,7 +16,6 @@ import {
   CheckIcon as Check,
   ChevronDownIcon as ChevronDown,
   ChevronRightIcon as ChevronRight,
-  ExclamationTriangleIcon as AlertTriangle,
   FileIcon,
   FolderIcon as Folder,
   FolderOpenIcon as FolderOpen,
@@ -1268,15 +1269,16 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       {/* Source & Target Connection Cards Grid */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Source Card */}
-        <div className="ui-card space-y-4 p-5">
+        <Card padding={5}>
+          <div className="space-y-4">
           <div className="flex items-center justify-between border-b border-[var(--color-border-light)] pb-2.5">
             <div className="flex items-center gap-2">
               <Folder className="w-4 h-4 text-[var(--color-text-secondary)] shrink-0" />
-              <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
+              <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
                 {t("migrations.source")}
               </h3>
             </div>
-            <span className="ui-badge ui-badge-muted text-[10px] font-mono font-bold px-2.5 py-0.5">
+            <span className="ui-badge ui-badge-muted text-[10px] font-bold px-2.5 py-0.5">
               {t("fileBrowser.itemCount", { count: pathsToMigrate.length })}
             </span>
           </div>
@@ -1285,19 +1287,21 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             <div className="font-extrabold text-sm text-[var(--color-text-primary)] capitalize flex items-center gap-2">
               <span>{credentials.source_provider || t("common.unspecified")}</span>
             </div>
-            <div className="text-xs text-[var(--color-text-muted)] font-mono break-all leading-normal">
+            <div className="text-xs text-[var(--color-text-muted)] break-all leading-normal">
               {credentials.source_url || t("migrations.oauth")}
             </div>
             <SelectedPathsViewer paths={pathsToMigrate} maxVisible={3} />
           </div>
-        </div>
+          </div>
+        </Card>
 
         {/* Target Card */}
-        <div className="ui-card space-y-4 p-5">
+        <Card padding={5}>
+          <div className="space-y-4">
           <div className="flex items-center justify-between border-b border-[var(--color-border-light)] pb-2.5">
             <div className="flex items-center gap-2">
               <Folder className="w-4 h-4 text-[var(--color-text-secondary)] shrink-0" />
-              <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
+              <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
                 {t("migrations.target")}
               </h3>
             </div>
@@ -1305,7 +1309,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               <button
                 type="button"
                 onClick={openTargetBrowser}
-                className="ui-link text-[10px] font-mono font-bold hover:text-[var(--color-text-secondary)] transition-colors cursor-pointer underline flex items-center gap-1"
+                className="ui-link text-[10px] font-bold hover:text-[var(--color-text-secondary)] transition-colors cursor-pointer underline flex items-center gap-1"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 <span>{t("fileBrowser.selectFolder")}</span>
@@ -1317,21 +1321,22 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             <div className="font-extrabold text-sm text-[var(--color-text-primary)] capitalize">
               {credentials.target_provider || t("common.unspecified")}
             </div>
-            <div className="text-xs text-[var(--color-text-muted)] font-mono break-all leading-normal">
+            <div className="text-xs text-[var(--color-text-muted)] break-all leading-normal">
               {credentials.target_url || t("migrations.oauth")}
             </div>
             <div className="flex flex-wrap gap-1.5 pt-1">
-              <span className="ui-card inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono text-[var(--color-text-primary)] font-bold">
+              <span className="inline-flex items-center gap-1.5 rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-background-muted)] px-3 py-1.5 text-xs text-[var(--color-text-primary)] font-bold">
                 <Folder className="w-3.5 h-3.5 text-[var(--color-text-secondary)] shrink-0" />
                 <span>{targetDir || "/"}</span>
               </span>
             </div>
           </div>
-        </div>
+          </div>
+        </Card>
       </div>
 
       {/* Settings Strip */}
-      <div className="ui-card">
+      <Card padding={0}>
         {/* Mode selector (left) + start button (right) */}
         <div className="flex flex-col justify-between gap-3 border-b border-[var(--color-border-light)] px-5 py-3 sm:flex-row sm:items-center sm:px-6">
           {/* Job Mode Selector */}
@@ -1378,24 +1383,22 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           </div>
 
           {/* Sticky start button */}
-          <button
-            type="button"
-            onClick={handleStartMigration}
+          <Button
+            variant="primary"
+            loading={starting}
             disabled={starting}
-            className="ui-button-primary inline-flex w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap px-4 py-2 text-sm font-medium disabled:opacity-50 sm:w-auto"
+            onClick={handleStartMigration}
+            className="w-full shrink-0 whitespace-nowrap sm:w-auto"
           >
             {starting ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>{t("fileBrowser.indexing")}</span>
-              </>
+              <span>{t("fileBrowser.indexing")}</span>
             ) : (
               <>
                 <Play className="w-4 h-4 fill-current stroke-[2.5]" />
                 <span>{effectiveJobType === "backup" ? t("backup.create") : t("fileBrowser.startTransfer")}</span>
               </>
             )}
-          </button>
+          </Button>
         </div>
 
         {/* Settings body */}
@@ -1439,10 +1442,11 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             />
           )}
         </div>
-      </div>
+      </Card>
 
       {/* Ledger Browser Tree Card — full width */}
-      <div className="ui-card flex flex-col p-5">
+      <Card padding={5}>
+        <div className="flex flex-col">
         {/* Tab Switcher */}
         <div className="flex items-center justify-between border-b border-[var(--color-border-light)] pb-4 mb-4 gap-4">
           <div role="tablist" aria-label={t("fileBrowser.title")} onKeyDown={handleTabListKeyDown} className="flex bg-[var(--color-bg-tertiary)]/80 border border-[var(--color-border)]/20 p-1 rounded-lg flex-grow max-w-md">
@@ -1454,7 +1458,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               aria-controls={sourcePanelId}
               tabIndex={effectiveActiveTab === "files" ? 0 : -1}
               onClick={() => handleTabChange("files")}
-              className={`flex-1 py-2 px-3 rounded-xl text-center font-mono text-[11px] font-bold uppercase tracking-wider transition-all duration-300 cursor-pointer focus:outline-none ${
+              className={`flex-1 py-2 px-3 rounded-xl text-center text-[11px] font-bold uppercase tracking-wider transition-all duration-300 cursor-pointer focus:outline-none ${
                 effectiveActiveTab === "files"
                   ? "bg-[var(--color-bg-inverse)] text-[var(--color-text-inverse)]"
                   : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
@@ -1471,7 +1475,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 aria-controls={calendarsPanelId}
                 tabIndex={effectiveActiveTab === "calendars" ? 0 : -1}
                 onClick={() => handleTabChange("calendars")}
-                className={`flex-1 py-2 px-3 rounded-xl text-center font-mono text-[11px] font-bold uppercase tracking-wider transition-all duration-300 cursor-pointer focus:outline-none ${
+                className={`flex-1 py-2 px-3 rounded-xl text-center text-[11px] font-bold uppercase tracking-wider transition-all duration-300 cursor-pointer focus:outline-none ${
                   effectiveActiveTab === "calendars"
                     ? "bg-[var(--color-bg-inverse)] text-[var(--color-text-inverse)]"
                     : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
@@ -1490,7 +1494,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 aria-controls={contactsPanelId}
                 tabIndex={effectiveActiveTab === "contacts" ? 0 : -1}
                 onClick={() => handleTabChange("contacts")}
-                className={`flex-1 py-2 px-3 rounded-xl text-center font-mono text-[11px] font-bold uppercase tracking-wider transition-all duration-300 cursor-pointer focus:outline-none ${
+                className={`flex-1 py-2 px-3 rounded-xl text-center text-[11px] font-bold uppercase tracking-wider transition-all duration-300 cursor-pointer focus:outline-none ${
                   effectiveActiveTab === "contacts"
                     ? "bg-[var(--color-bg-inverse)] text-[var(--color-text-inverse)]"
                     : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
@@ -1503,17 +1507,15 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={deselectAll}
-              className="ui-button-secondary p-2.5 hover:bg-[var(--color-bg-tertiary)] transition-all cursor-pointer flex items-center gap-1.5"
               title={t("common.deselectAll")}
             >
               <X className="w-4 h-4" />
-              <span className="text-[11px] font-mono font-bold uppercase tracking-wider">
-                {t("common.deselectAll")}
-              </span>
-            </button>
+              <span>{t("common.deselectAll")}</span>
+            </Button>
 
             {(() => {
               const isRefreshing =
@@ -1534,18 +1536,17 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               };
 
               return (
-                <button
-                  type="button"
+                <Button
+                  variant="icon"
+                  size="sm"
                   onClick={handleRefresh}
                   disabled={isRefreshing}
-                  className="ui-button-secondary p-2.5 hover:bg-[var(--color-bg-tertiary)] disabled:opacity-50"
-                  title={t("common.refresh")}
-                  aria-label={t("common.refresh")}
+                  ariaLabel={t("common.refresh")}
                 >
                   <RefreshCw
                     className={`w-4 h-4 ${isRefreshing ? "animate-spin" : ""}`}
                   />
-                </button>
+                </Button>
               );
             })()}
           </div>
@@ -1566,7 +1567,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             ) : (
               <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-2">
                 <Folder className="w-10 h-10 text-[var(--color-text-muted)]" />
-                <p className="font-mono text-xs italic text-[var(--color-text-muted)]">
+                <p className="text-xs italic text-[var(--color-text-muted)]">
                   {t("fileBrowser.noFiles")}
                 </p>
               </div>
@@ -1576,7 +1577,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             (loadingCalendars ? (
               <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-3">
                 <RefreshCw className="w-8 h-8 text-[var(--color-text-primary)] animate-spin" />
-                <p className="font-mono text-xs italic">
+                <p className="text-xs italic">
                   {t("fileBrowser.loadingCalendars")}
                 </p>
               </div>
@@ -1623,7 +1624,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             ) : (
               <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-2">
                 <Calendar className="w-10 h-10 text-[var(--color-text-muted)]" />
-                <p className="font-mono text-xs italic">
+                <p className="text-xs italic">
                   {t("fileBrowser.noCalendars")}
                 </p>
               </div>
@@ -1633,7 +1634,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             (loadingContacts ? (
               <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-3">
                 <RefreshCw className="w-8 h-8 text-[var(--color-text-primary)] animate-spin" />
-                <p className="font-mono text-[10px] italic">
+                <p className="text-[10px] italic">
                   {t("fileBrowser.loadingContacts")}
                 </p>
               </div>
@@ -1680,13 +1681,14 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             ) : (
               <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-2">
                 <BookOpen className="w-10 h-10 text-[var(--color-text-muted)]" />
-                <p className="font-mono text-xs italic">
+                <p className="text-xs italic">
                   {t("fileBrowser.noContacts")}
                 </p>
               </div>
             ))}
         </div>
-      </div>
+        </div>
+      </Card>
 
       {/* Target Directory Browser Modal.
           Immich targets are library-only (targetDir fixed to "/"), so this modal
@@ -1701,8 +1703,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             aria-modal="true"
             aria-labelledby={targetDialogTitleId}
             tabIndex={-1}
-            className="ui-card max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden text-left"
+            className="max-w-lg w-full max-h-[85vh] flex flex-col"
           >
+            <Card padding={0} elevation="high" className="w-full max-h-[85vh] flex flex-col overflow-hidden text-left">
             {/* Modal Header */}
             <div className="p-5 border-b border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
               <div>
@@ -1712,38 +1715,36 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 >
                   {t("fileBrowser.targetSelectTitle")}
                 </h3>
-                <p className="text-xs text-[var(--color-text-muted)] mt-0.5 uppercase tracking-wider font-mono">
+                <p className="text-xs text-[var(--color-text-muted)] mt-0.5 uppercase tracking-wider">
                   {t("fileBrowser.targetSelectSubtitle")}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="icon"
+                  size="sm"
                   onClick={() => void fetchTargetChildren("/", 0, true)}
-                  className="ui-button-secondary ui-touch-target p-1.5 hover:bg-[var(--color-bg-tertiary)]"
-                  aria-label={t("common.refresh")}
-                  title={t("common.refresh")}
+                  ariaLabel={t("common.refresh")}
                 >
                   <RefreshCw className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
                   ref={targetCloseButtonRef}
+                  variant="icon"
+                  size="sm"
                   onClick={closeTargetBrowser}
-                  className="ui-button-secondary ui-touch-target p-1.5 hover:bg-[var(--color-bg-tertiary)]"
-                  aria-label={t("paths.close")}
+                  ariaLabel={t("paths.close")}
                 >
                   <X className="w-5 h-5" />
-                </button>
+                </Button>
               </div>
             </div>
 
             {/* Modal Content - Directory Tree */}
             <div className="p-5 flex-grow overflow-y-auto min-h-[300px]">
               {targetError && (
-                <div className="ui-alert ui-alert-error mb-4 p-3 text-xs flex gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0" />
-                  <span>{targetError}</span>
+                <div className="mb-4" role="alert">
+                  <Banner status="error" title={targetError} />
                 </div>
               )}
 
@@ -1857,7 +1858,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 className="p-4 border-t border-[var(--color-border-light)] bg-[var(--color-bg-tertiary)]/50 flex items-center gap-3 text-left"
               >
                 <div className="flex-grow space-y-1">
-                  <label className="block text-xs font-bold font-mono text-[var(--color-text-muted)] uppercase tracking-wider">
+                  <label className="block text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider">
                     {t("fileBrowser.mkdirIn", { path: targetDir })}
                   </label>
                   <input
@@ -1870,23 +1871,24 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                   />
                 </div>
                 <div className="flex items-end gap-1.5 pt-5">
-                  <button
+                  <Button
                     type="submit"
+                    variant="primary"
+                    size="sm"
                     disabled={!newFolderName.trim()}
-                    className="ui-button-primary px-3.5 py-2 text-xs font-mono font-bold uppercase disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {t("common.create")}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       setIsCreatingFolder(false);
                       setNewFolderName("");
                     }}
-                    className="ui-button-secondary px-3.5 py-2 text-xs font-mono font-bold uppercase hover:bg-[var(--color-bg-tertiary)]"
                   >
                     {t("common.cancel")}
-                  </button>
+                  </Button>
                 </div>
               </form>
             )}
@@ -1894,32 +1896,33 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             {/* Modal Footer */}
             <div className="p-4 border-t border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
               <div className="text-left max-w-[200px] md:max-w-[240px] space-y-0.5">
-                <p className="text-xs text-[var(--color-text-muted)] font-bold font-mono uppercase tracking-wider">
+                <p className="text-xs text-[var(--color-text-muted)] font-bold uppercase tracking-wider">
                   {t("fileBrowser.selectionLabel")}
                 </p>
-                <p className="font-mono text-[11px] text-[var(--color-text-primary)] truncate font-semibold">
+                <p className="text-[11px] text-[var(--color-text-primary)] truncate font-semibold">
                   {targetDir}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() => setIsCreatingFolder(true)}
-                  className="ui-button-secondary px-3.5 py-2 text-[11px] font-mono font-bold uppercase hover:bg-[var(--color-bg-tertiary)] flex items-center gap-1.5"
                   title={t("fileBrowser.newFolderHint")}
                 >
-                  <FolderPlus className="w-4 h-4 text-[var(--color-text-primary)]" />
+                  <FolderPlus className="w-4 h-4" />
                   <span>{t("fileBrowser.newFolder")}</span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
                   onClick={closeTargetBrowser}
-                  className="ui-button-primary px-4 py-2 text-[11px] font-mono font-bold uppercase"
                 >
                   {t("common.select")}
-                </button>
+                </Button>
               </div>
             </div>
+            </Card>
           </div>
         </div>
       )}

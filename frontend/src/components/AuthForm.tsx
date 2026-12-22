@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import { EyeIcon as Eye, EyeSlashIcon as EyeOff } from './icons';
+import { Button } from './Button';
 import type { User as UserType } from '../types';
 import { useApiError } from '../utils/apiError';
 import { apiErrorMessage } from '../utils/apiClient';
@@ -11,13 +14,8 @@ interface AuthFormProps {
   onAuthSuccess: (token: string, user: UserType) => void;
 }
 
-const authPanelClass = 'ui-section-elevated p-8';
-const authInputClass = 'ui-input w-full px-4 py-2.5 text-sm transition-colors';
-const authButtonClass = 'ui-button-primary w-full py-3 px-4 text-xs font-bold uppercase tracking-wider font-mono cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
-const authErrorClass = 'ui-alert ui-alert-error p-3.5 text-xs mb-6 text-center font-mono leading-relaxed';
-const authSuccessClass = 'ui-alert ui-alert-success p-3.5 text-xs mb-6 text-center font-mono leading-relaxed';
+const authInputClass = 'ui-input w-full px-3.5 py-2.5 text-sm transition-colors';
 const authLinkClass = 'ui-link hover:underline cursor-pointer';
-const spinnerClass = 'animate-spin rounded-full h-4 w-4 border-2 border-current/30 border-t-current';
 
 export function AuthForm({ onAuthSuccess }: AuthFormProps) {
 	const { t, i18n } = useTranslation();
@@ -204,29 +202,28 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
   if (mustChangeSession) {
     return (
       <div className="max-w-md w-full mx-auto my-8 px-4 relative">
-        <div className={authPanelClass}>
-
-          <div className="flex flex-col items-center mb-8">
-            <div className="mb-4 text-sm font-semibold text-[var(--color-text-secondary)]">
+        <Card padding={6} elevation="low">
+          <div className="flex flex-col items-center mb-6">
+            <div className="mb-3 text-sm font-semibold text-[var(--color-text-secondary)]">
               <span className="text-sm font-semibold" aria-hidden="true">Clumoove</span>
             </div>
-            <h1 className="font-display font-extrabold text-2xl text-[var(--color-text-primary)] tracking-tight">
+            <h1 className="font-display font-semibold text-2xl text-[var(--color-text-primary)] tracking-tight">
               {t('auth.mustChangePassword')}
             </h1>
-            <p className="text-[9px] text-[var(--color-text-muted)] font-mono tracking-widest uppercase mt-1">
+            <p className="text-xs text-[var(--color-text-secondary)] mt-1">
               {t('auth.setNewPassword')}
             </p>
           </div>
 
           {mustChangeError && (
-            <div role="alert" className={authErrorClass}>
-              {mustChangeError}
+            <div role="alert" className="mb-5">
+              <Banner status="error" title={mustChangeError} />
             </div>
           )}
 
-          <form onSubmit={handleMustChangeSubmit} className="space-y-5">
+          <form onSubmit={handleMustChangeSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="must-change-new-password" className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+              <label htmlFor="must-change-new-password" className="ui-field-label">
                 {t('auth.newPassword')}
               </label>
               <input
@@ -238,11 +235,11 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                 required
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className={`${authInputClass} font-mono`}
+                className={authInputClass}
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="must-change-confirm-password" className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+              <label htmlFor="must-change-confirm-password" className="ui-field-label">
                 {t('auth.confirmPassword')}
               </label>
               <input
@@ -253,26 +250,15 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                 required
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
-                className={`${authInputClass} font-mono`}
+                className={authInputClass}
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className={`${authButtonClass} mt-2`}
-            >
-              {loading ? (
-                <span className="flex items-center justify-center gap-2">
-                  <span className={spinnerClass}></span>
-                  {t('common.processing')}
-                </span>
-              ) : (
-                t('auth.changePassword')
-              )}
-            </button>
+            <Button type="submit" variant="primary" loading={loading} className="w-full mt-2">
+              {loading ? t('common.processing') : t('auth.changePassword')}
+            </Button>
           </form>
-        </div>
+        </Card>
       </div>
     );
   }
@@ -280,69 +266,55 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
   if (totpSession) {
     return (
       <div className="max-w-md w-full mx-auto my-8 px-4 relative">
-        <div className={authPanelClass}>
-
-          <div className="flex flex-col items-center mb-8">
-            <div className="mb-4 text-sm font-semibold text-[var(--color-text-secondary)]">
+        <Card padding={6} elevation="low">
+          <div className="flex flex-col items-center mb-6">
+            <div className="mb-3 text-sm font-semibold text-[var(--color-text-secondary)]">
               <span className="text-sm font-semibold" aria-hidden="true">Clumoove</span>
             </div>
-            <h1 className="font-display font-extrabold text-2xl text-[var(--color-text-primary)] tracking-tight">
+            <h1 className="font-display font-semibold text-2xl text-[var(--color-text-primary)] tracking-tight">
               {t('auth.totpTitle')}
             </h1>
-            <p className="text-[9px] text-[var(--color-text-muted)] font-mono tracking-widest uppercase mt-1">
+            <p className="text-xs text-[var(--color-text-secondary)] mt-1">
               {t('auth.totpEnterCode')}
             </p>
           </div>
 
           {otpError && (
-            <div role="alert" className={authErrorClass}>
-              {otpError}
+            <div role="alert" className="mb-5">
+              <Banner status="error" title={otpError} />
             </div>
           )}
 
-          <form onSubmit={handleOTPSubmit} className="space-y-5">
+          <form onSubmit={handleOTPSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="totp-code" className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono">
+              <label htmlFor="totp-code" className="ui-field-label">
                 {t('auth.authenticatorCode')}
               </label>
-              <div className="relative group">
-                <input
-                  id="totp-code"
-                  type="text"
-                  inputMode="numeric"
-                  autoFocus
-                  required
-                  placeholder="123456"
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
-                  className={`${authInputClass} tracking-[0.5em] text-center font-mono`}
-                />
-              </div>
+              <input
+                id="totp-code"
+                type="text"
+                inputMode="numeric"
+                autoFocus
+                required
+                placeholder="123456"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                className={`${authInputClass} tracking-[0.5em] text-center`}
+              />
             </div>
 
             {lockSeconds > 0 && (
-              <p className="text-center text-xs font-mono text-[var(--color-error-text)]">
+              <p className="text-center text-xs text-[var(--color-text-error)]">
                 {t('auth.lockedRetry', { time: `${Math.floor(lockSeconds / 60)}:${(lockSeconds % 60).toString().padStart(2, '0')}` })}
               </p>
             )}
 
-            <button
-              type="submit"
-              disabled={loading || lockSeconds > 0}
-              className={`${authButtonClass} mt-2`}
-            >
-              {loading ? (
-                <span className="flex items-center justify-center gap-2">
-                  <span className={spinnerClass}></span>
-                  {t('common.processing')}
-                </span>
-              ) : (
-                t('auth.verify')
-              )}
-            </button>
+            <Button type="submit" variant="primary" loading={loading} disabled={lockSeconds > 0} className="w-full mt-2">
+              {loading ? t('common.processing') : t('auth.verify')}
+            </Button>
           </form>
 
-          <div className="mt-6 text-center text-xs font-mono text-[var(--color-text-muted)] border-t border-[var(--color-border)] pt-5">
+          <div className="mt-6 text-center text-xs text-[var(--color-text-secondary)] border-t border-[var(--color-border)] pt-5">
             <button
               type="button"
               onClick={() => {
@@ -353,10 +325,10 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
               }}
               className={authLinkClass}
             >
-               {t('common.cancel')}
+              {t('common.cancel')}
             </button>
           </div>
-        </div>
+        </Card>
       </div>
     );
   }
@@ -364,16 +336,15 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
   if (forgotMode) {
     return (
       <div className="max-w-md w-full mx-auto my-8 px-4 relative">
-        <div className={authPanelClass}>
-
-          <div className="flex flex-col items-center mb-8">
-            <div className="mb-4 text-sm font-semibold text-[var(--color-text-secondary)]">
+        <Card padding={6} elevation="low">
+          <div className="flex flex-col items-center mb-6">
+            <div className="mb-3 text-sm font-semibold text-[var(--color-text-secondary)]">
               <span className="text-sm font-semibold" aria-hidden="true">Clumoove</span>
             </div>
-            <h1 className="font-display font-extrabold text-2xl text-[var(--color-text-primary)] tracking-tight">
+            <h1 className="font-display font-semibold text-2xl text-[var(--color-text-primary)] tracking-tight">
               {t('auth.forgotTitle')}
             </h1>
-            <p className="text-[9px] text-[var(--color-text-muted)] font-mono tracking-widest uppercase mt-1">
+            <p className="text-xs text-[var(--color-text-secondary)] mt-1">
               {t('auth.portalLogin')}
             </p>
           </div>
@@ -381,56 +352,40 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
           {!resetEmailSent ? (
             <>
               {error && (
-                <div role="alert" className={authErrorClass}>
-                  {error}
+                <div role="alert" className="mb-5">
+                  <Banner status="error" title={error} />
                 </div>
               )}
 
-              <form onSubmit={handleForgotPassword} className="space-y-5">
+              <form onSubmit={handleForgotPassword} className="space-y-4">
                 <div className="space-y-1.5">
                   <label htmlFor="forgot-email" className="ui-field-label">
-                     {t('auth.email')}
+                    {t('auth.email')}
                   </label>
-                  <div className="relative group">
-                    <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-[var(--color-text-muted)]">
-                      <span aria-hidden="true">@</span>
-                    </span>
-                    <input
-                      id="forgot-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      placeholder={t('auth.emailPlaceholder')}
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className={`${authInputClass} pl-10 pr-4 font-sans`}
-                    />
-                  </div>
+                  <input
+                    id="forgot-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder={t('auth.emailPlaceholder')}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className={authInputClass}
+                  />
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className={`${authButtonClass} mt-2`}
-                >
-                  {loading ? (
-                    <span className="flex items-center justify-center gap-2">
-                      <span className={spinnerClass}></span>
-                  {t('common.processing')}
-                </span>
-              ) : (
-                t('auth.sendLink')
-              )}
-                </button>
+                <Button type="submit" variant="primary" loading={loading} className="w-full mt-2">
+                  {loading ? t('common.processing') : t('auth.sendLink')}
+                </Button>
               </form>
             </>
           ) : (
-            <div className="ui-alert ui-alert-success p-4 text-xs text-center font-mono leading-relaxed mb-6">
-               {t('auth.forgotSent')}
+            <div className="mb-5">
+              <Banner status="success" title={t('auth.forgotSent')} />
             </div>
           )}
 
-          <div className="mt-6 text-center text-xs font-mono text-[var(--color-text-muted)] border-t border-[var(--color-border)] pt-5">
+          <div className="mt-6 text-center text-xs text-[var(--color-text-secondary)] border-t border-[var(--color-border)] pt-5">
             <button
               type="button"
               onClick={() => {
@@ -440,10 +395,10 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
               }}
               className={authLinkClass}
             >
-                   {t('auth.backToLogin')}
-                 </button>
+              {t('auth.backToLogin')}
+            </button>
           </div>
-        </div>
+        </Card>
       </div>
     );
   }
@@ -491,72 +446,62 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
   if (needsSetup) {
     return (
       <div className="max-w-md w-full mx-auto my-8 px-4 relative">
-        <div className={authPanelClass}>
-          <div className="flex flex-col items-center mb-8">
-            <div className="mb-4 text-sm font-semibold text-[var(--color-text-secondary)]">
+        <Card padding={6} elevation="low">
+          <div className="flex flex-col items-center mb-6">
+            <div className="mb-3 text-sm font-semibold text-[var(--color-text-secondary)]">
               <span className="text-sm font-semibold" aria-hidden="true">Clumoove</span>
             </div>
-            <h1 className="font-display font-extrabold text-2xl text-[var(--color-text-primary)] tracking-tight text-center">
+            <h1 className="font-display font-semibold text-2xl text-[var(--color-text-primary)] tracking-tight text-center">
               {t('auth.setupAdminTitle')}
             </h1>
-            <p className="text-xs text-[var(--color-text-muted)] font-mono tracking-wide text-center mt-2 leading-relaxed">
+            <p className="text-xs text-[var(--color-text-secondary)] text-center mt-2 leading-relaxed">
               {t('auth.setupAdminSubtitle')}
             </p>
           </div>
 
           {error && (
-            <div role="alert" className={authErrorClass}>
-              {error}
+            <div role="alert" className="mb-5">
+              <Banner status="error" title={error} />
             </div>
           )}
 
-          <form onSubmit={handleSetupAdminSubmit} className="space-y-5">
+          <form onSubmit={handleSetupAdminSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="setup-name" className="ui-field-label">
                 {t('auth.name')}
               </label>
-              <div>
-                <input
-                  id="setup-name"
-                  type="text"
-                  required
-                  placeholder={t('auth.namePlaceholder')}
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className={`${authInputClass} font-sans`}
-                />
-              </div>
+              <input
+                id="setup-name"
+                type="text"
+                required
+                placeholder={t('auth.namePlaceholder')}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className={authInputClass}
+              />
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="setup-email" className="ui-field-label">
                 {t('auth.email')}
               </label>
-              <div className="relative group">
-                <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-[var(--color-text-muted)]">
-                  <span aria-hidden="true">@</span>
-                </span>
-                <input
-                  id="setup-email"
-                  type="email"
-                  required
-                  autoComplete="email"
-                  placeholder={t('auth.emailPlaceholder')}
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className={`${authInputClass} pl-10 pr-4 font-sans`}
-                />
-              </div>
+              <input
+                id="setup-email"
+                type="email"
+                required
+                autoComplete="email"
+                placeholder={t('auth.emailPlaceholder')}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className={authInputClass}
+              />
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="setup-password" className="ui-field-label">
                 {t('auth.password')}
               </label>
-              <div className="relative group">
-                <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-[var(--color-text-muted)]">
-                  <span aria-hidden="true">•</span>
-                </span>
+              <div className="relative">
                 <input
                   id="setup-password"
                   type={showPassword ? 'text' : 'password'}
@@ -564,36 +509,25 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                   placeholder={t('auth.passwordPlaceholder')}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className={`${authInputClass} pl-10 pr-10 font-sans`}
+                  className={`${authInputClass} pr-10`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors"
+                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
                   aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
                   title={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
                 >
-                  <span className="text-[10px]">{showPassword ? t('auth.hidePassword') : t('auth.showPassword')}</span>
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className={`${authButtonClass} text-sm mt-6`}
-            >
-              {loading ? (
-                <span className="inline-flex items-center justify-center gap-2">
-                  <span className={spinnerClass} />
-                  <span>{t('auth.createAdminAccount')}...</span>
-                </span>
-              ) : (
-                t('auth.createAdminAccount')
-              )}
-            </button>
+            <Button type="submit" variant="primary" loading={loading} className="w-full mt-4">
+              {loading ? `${t('auth.createAdminAccount')}...` : t('auth.createAdminAccount')}
+            </Button>
           </form>
-        </div>
+        </Card>
       </div>
     );
   }
@@ -656,79 +590,70 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
 
   return (
     <div className="max-w-md w-full mx-auto my-8 px-4 relative">
-      <div className={authPanelClass}>
-        
-        {/* Brand header */}
-        <div className="flex flex-col items-center mb-8">
-          <div className="mb-4 text-sm font-semibold text-[var(--color-text-secondary)]">
+      <Card padding={6} elevation="low">
+        <div className="flex flex-col items-center mb-6">
+          <div className="mb-3 text-sm font-semibold text-[var(--color-text-secondary)]">
             <span className="text-sm font-semibold" aria-hidden="true">Clumoove</span>
           </div>
-          <h1 className="font-display font-extrabold text-2xl text-[var(--color-text-primary)] tracking-tight">
+          <h1 className="font-display font-semibold text-2xl text-[var(--color-text-primary)] tracking-tight">
             {isLogin ? t('auth.welcomeBack') : t('auth.createAccount')}
           </h1>
-          <p className="text-[9px] text-[var(--color-text-muted)] font-mono tracking-widest uppercase mt-1">
+          <p className="text-xs text-[var(--color-text-secondary)] mt-1">
             {isLogin ? t('auth.portalLogin') : t('auth.portalRegister')}
           </p>
         </div>
 
         {error && (
-          <div role="alert" className={authErrorClass}>
-            {error}
+          <div role="alert" className="mb-5">
+            <Banner status="error" title={error} />
           </div>
         )}
 
         {successMessage && (
-          <div className={authSuccessClass}>
-            {successMessage}
+          <div className="mb-5">
+            <Banner status="success" title={successMessage} />
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-5">
-          {/* Display Name - only for registration */}
+        <form onSubmit={handleSubmit} className="space-y-4">
           {!isLogin && (
             <div className="space-y-1.5">
               <label htmlFor="auth-name" className="ui-field-label">
                 {t('auth.name')}
               </label>
-              <div>
-                <input
-                  id="auth-name"
-                  type="text"
-                  required
-                  placeholder={t('auth.namePlaceholder')}
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className={`${authInputClass} font-sans`}
-                />
-              </div>
+              <input
+                id="auth-name"
+                type="text"
+                required
+                placeholder={t('auth.namePlaceholder')}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className={authInputClass}
+              />
             </div>
           )}
 
-          {/* Email input */}
           <div className="space-y-1.5">
             <label htmlFor="auth-email" className="ui-field-label">
               {t('auth.email')}
             </label>
-            <div>
-              <input
-                id="auth-email"
-                type="email"
-                required
-                autoComplete="email"
-                placeholder={t('auth.emailPlaceholder')}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className={`${authInputClass} font-sans`}
-              />
-            </div>
+            <input
+              id="auth-email"
+              type="email"
+              required
+              autoComplete="email"
+              placeholder={t('auth.emailPlaceholder')}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className={authInputClass}
+            />
           </div>
 
-          {/* Password input */}
           <div className="space-y-1.5">
             <label htmlFor="auth-password" className="ui-field-label">
-                {t('auth.password')}
-              </label>
-            <div className="relative group">
+              {t('auth.password')}
+            </label>
+            <div className="relative">
               <input
                 id="auth-password"
                 type={showPassword ? 'text' : 'password'}
@@ -737,61 +662,45 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                 placeholder={t('auth.passwordPlaceholder')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className={`${authInputClass} pr-10 font-mono`}
+                className={`${authInputClass} pr-10`}
               />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
-                  title={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
+                title={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
+                className="absolute inset-y-0 right-0 pr-3 flex items-center text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 
-          {/* Forgot password link - only if system SMTP is configured */}
           {isLogin && passwordResetAvailable && (
-            <div className="mt-3 text-center">
+            <div className="mt-2 text-center">
               <button
                 type="button"
                 onClick={() => {
                   setForgotMode(true);
                   setError('');
                 }}
-                className="ui-link text-xs font-mono underline-offset-2 hover:underline"
+                className="ui-link text-xs underline-offset-2 hover:underline"
               >
-                 {t('auth.forgotPassword')}
-               </button>
+                {t('auth.forgotPassword')}
+              </button>
             </div>
           )}
 
-          {/* Submit Button */}
-          <button
-            type="submit"
-            disabled={loading}
-            className={`${authButtonClass} mt-2`}
-          >
-            {loading ? (
-              <span className="flex items-center justify-center gap-2">
-                <span className={spinnerClass}></span>
-                 {t('common.processing')}
-               </span>
-             ) : isLogin ? (
-               t('auth.login')
-             ) : (
-               t('auth.register')
-             )}
-          </button>
+          <Button type="submit" variant="primary" loading={loading} className="w-full mt-2">
+            {loading ? t('common.processing') : isLogin ? t('auth.login') : t('auth.register')}
+          </Button>
         </form>
 
-        {/* Toggle between login and registration */}
-        <div className="mt-6 text-center text-xs font-mono text-[var(--color-text-muted)] border-t border-[var(--color-border)] pt-5">
+        <div className="mt-6 text-center text-xs text-[var(--color-text-secondary)] border-t border-[var(--color-border)] pt-5">
           {isLogin ? (
             registrationsEnabled ? (
               <p>
-                 {t('auth.noAccount')}{' '}
+                {t('auth.noAccount')}{' '}
                 <button
                   type="button"
                   onClick={() => {
@@ -800,17 +709,17 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                   }}
                   className={authLinkClass}
                 >
-                   {t('auth.register')}
-                 </button>
+                  {t('auth.register')}
+                </button>
               </p>
             ) : (
-              <p className="text-[var(--color-text-muted)]">
+              <p className="text-[var(--color-text-secondary)]">
                 {t('auth.registrationsDisabled')}
               </p>
             )
           ) : (
             <p>
-               {t('auth.hasAccount')}{' '}
+              {t('auth.hasAccount')}{' '}
               <button
                 type="button"
                 onClick={() => {
@@ -819,12 +728,12 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                 }}
                 className={authLinkClass}
               >
-                   {t('auth.login')}
-                 </button>
+                {t('auth.login')}
+              </button>
             </p>
           )}
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

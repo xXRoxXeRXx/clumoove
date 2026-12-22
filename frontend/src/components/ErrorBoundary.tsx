@@ -1,7 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Card } from '@astryxdesign/core/Card';
 import i18n from '../i18n';
 import { markBoundaryError } from '../utils/boundaryErrors';
 import { logger } from '../utils/logger';
+import { Button } from './Button';
 
 type ErrorBoundaryProps = {
   children: ReactNode;
@@ -38,17 +40,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     if (this.props.fallback) return this.props.fallback();
 
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[var(--color-bg-primary)] p-6 text-[var(--color-text-primary)]">
-        <section className="ui-card max-w-md space-y-4 p-6 text-center" role="alert" aria-live="assertive">
-          <h1 className="text-xl font-semibold">{i18n.t('errorBoundary.title')}</h1>
-          <p className="text-[var(--color-text-secondary)]">{i18n.t('errorBoundary.description')}</p>
-          <button className="ui-button-secondary px-4 py-2" type="button" onClick={this.reset}>
-            {i18n.t('common.retry')}
-          </button>
-          <button className="ui-button-primary px-4 py-2" type="button" onClick={() => window.location.reload()}>
-            {i18n.t('errorBoundary.reload')}
-          </button>
-        </section>
+      <main className="flex min-h-screen items-center justify-center bg-[var(--color-background-body)] p-6 text-[var(--color-text-primary)]">
+        <Card maxWidth={448} padding={6} elevation="low">
+          <section className="space-y-4 text-center" role="alert" aria-live="assertive">
+            <h1 className="text-xl font-semibold">{i18n.t('errorBoundary.title')}</h1>
+            <p className="text-[var(--color-text-secondary)]">{i18n.t('errorBoundary.description')}</p>
+            <div className="flex justify-center gap-3">
+              <Button variant="secondary" onClick={this.reset}>
+                {i18n.t('common.retry')}
+              </Button>
+              <Button variant="primary" onClick={() => window.location.reload()}>
+                {i18n.t('errorBoundary.reload')}
+              </Button>
+            </div>
+          </section>
+        </Card>
       </main>
     );
   }

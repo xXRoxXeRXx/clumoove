@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Tab, TabList } from '@astryxdesign/core/TabList';
 import {
   AdjustmentsHorizontalIcon as SlidersHorizontal,
   ArrowLeftIcon as ArrowLeft,
@@ -11,6 +12,7 @@ import {
 } from './icons';
 import { useApiError } from '../utils/apiError';
 import { useFormat } from '../utils/format';
+import { Button } from './Button';
 import { MessageBanner } from './MessageBanner';
 import { UsersTab } from './admin/UsersTab';
 import { MigrationsTab } from './admin/MigrationsTab';
@@ -19,7 +21,7 @@ import { AuditTab } from './admin/AuditTab';
 import { SystemTab } from './admin/SystemTab';
 import type { AdminMessage } from './admin/shared';
 
-type Tab = 'users' | 'migrations' | 'stats' | 'audit' | 'system';
+type TabKey = 'users' | 'migrations' | 'stats' | 'audit' | 'system';
 
 interface AdminPanelProps {
   user: { id?: string; role?: string } | null;
@@ -39,7 +41,7 @@ export function AdminPanel({ user, onBack }: AdminPanelProps) {
   const translateApiError = useApiError();
   const { formatBytes, formatDateTime } = useFormat();
 
-  const [tab, setTab] = useState<Tab>('users');
+  const [tab, setTab] = useState<TabKey>('users');
   const [message, setMessage] = useState<AdminMessage>(null);
 
   const showError = useCallback((errorCode?: string) => {
@@ -51,16 +53,13 @@ export function AdminPanel({ user, onBack }: AdminPanelProps) {
   return (
     <div className="max-w-5xl w-full mx-auto my-4 space-y-6">
       {/* Back Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-[var(--color-border)]/50">
-        <button
-          onClick={onBack}
-          className="ui-button-secondary flex items-center gap-2 px-3 py-2 font-medium text-sm cursor-pointer hover:bg-[var(--color-bg-tertiary)]"
-        >
-          <ArrowLeft className="w-4 h-4" />
+      <div className="flex items-center justify-between pb-4 border-b border-[var(--color-border)]">
+        <Button variant="secondary" onClick={onBack}>
+          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
           {t('common.back')}
-        </button>
+        </Button>
         <div className="flex items-center gap-2">
-          <ShieldCheck className="w-5 h-5 text-[var(--color-text-primary)]" />
+          <ShieldCheck className="w-5 h-5 text-[var(--color-text-primary)]" aria-hidden="true" />
           <h1 className="font-display font-semibold text-xl text-[var(--color-text-primary)] leading-none">{t('admin.title')}</h1>
         </div>
       </div>
@@ -69,9 +68,6 @@ export function AdminPanel({ user, onBack }: AdminPanelProps) {
 
       {/* Administration tabs */}
       <div
-        className="flex flex-wrap gap-2"
-        role="tablist"
-        aria-label={t('admin.title')}
         onKeyDown={(event) => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
@@ -82,26 +78,24 @@ export function AdminPanel({ user, onBack }: AdminPanelProps) {
           document.getElementById(`admin-tab-${nextTab}`)?.focus();
         }}
       >
-        {tabs.map(([value, Icon, label]) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => setTab(value)}
-            id={`admin-tab-${value}`}
-            role="tab"
-            aria-selected={tab === value}
-            aria-controls={`admin-panel-${value}`}
-            tabIndex={tab === value ? 0 : -1}
-            className={`flex items-center gap-1.5 px-4 py-2 border font-medium text-sm ${
-              tab === value
-                ? 'ui-button-primary border-[var(--color-bg-inverse)]'
-                : 'ui-button-secondary hover:bg-[var(--color-bg-tertiary)]'
-            }`}
-          >
-            <Icon className="w-4 h-4" aria-hidden="true" />
-            {t(label)}
-          </button>
-        ))}
+        <TabList
+          role="tablist"
+          value={tab}
+          onChange={(next) => setTab(next as TabKey)}
+          hasDivider
+          aria-label={t('admin.title')}
+        >
+          {tabs.map(([value, Icon, label]) => (
+            <Tab
+              key={value}
+              id={`admin-tab-${value}`}
+              value={value}
+              label={t(label)}
+              panelId={`admin-panel-${value}`}
+              icon={<Icon className="w-4 h-4" aria-hidden="true" />}
+            />
+          ))}
+        </TabList>
       </div>
 
       <div id={`admin-panel-${tab}`} role="tabpanel" aria-labelledby={`admin-tab-${tab}`} className="min-h-[60vh]">

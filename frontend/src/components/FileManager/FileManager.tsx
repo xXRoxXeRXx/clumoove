@@ -1,4 +1,5 @@
 import { useEffect, useMemo, lazy, Suspense } from 'react';
+import { Card } from '@astryxdesign/core/Card';
 import type { UploadConflictStrategy } from '../../api/files';
 import type { FileRequestContext } from './actions/fileRequests';
 import { FileUploadControl } from './FileUploadControl';
@@ -91,7 +92,8 @@ export function FileManager({ profileId, initialPath, onProfileChange, onOpenMan
           onOpenManager={onOpenManager}
         />
 
-        <div className="ui-card min-w-0 min-h-[560px] flex flex-col">
+        <Card padding={0}>
+          <div className="min-w-0 min-h-[560px] flex flex-col">
           {hasProfile && selectionActive && (
             <SelectionToolbar
               count={browsing.selection.entries.length}
@@ -151,7 +153,8 @@ export function FileManager({ profileId, initialPath, onProfileChange, onOpenMan
               onLoadMore={() => void browsing.loadMore()}
             />
           )}
-        </div>
+          </div>
+        </Card>
       </div>
 
       <TransferPanel items={transfers.items} onCancel={transfers.cancel} onDismiss={transfers.dismiss} onRetry={transfers.retry} />

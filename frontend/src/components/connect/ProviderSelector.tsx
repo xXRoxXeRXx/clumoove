@@ -37,7 +37,7 @@ export function ProviderSelector<T extends string = string>({
 
   return (
     <div className="space-y-3">
-      <div id={labelId} className="block text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider font-mono">
+      <div id={labelId} className="block text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider">
         {label}
       </div>
       <div className="grid grid-cols-3 gap-2.5" role="radiogroup" aria-labelledby={labelId}>
@@ -63,7 +63,7 @@ export function ProviderSelector<T extends string = string>({
                 <ProviderIcon provider={p.id} className="w-6 h-6" />
               </div>
               <span
-                className={`text-xs font-bold font-mono truncate max-w-full ${
+                className={`text-xs font-bold truncate max-w-full ${
                   isSelected ? 'text-[var(--color-text-primary)]' : 'text-[var(--color-text-secondary)]'
                 }`}
               >

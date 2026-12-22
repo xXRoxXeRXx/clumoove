@@ -1,12 +1,16 @@
 import React, { useState, useEffect, useCallback, useId, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Card } from '@astryxdesign/core/Card';
+import { DialogHeader } from '@astryxdesign/core/Dialog';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { useApiError } from '../utils/apiError';
 import { useConfirm } from '../contexts/useConfirm';
 import { createConnectionProfile, deleteConnectionProfile, testConnectionProfile, updateConnectionProfile } from '../api/profiles';
 import { listConnectionProfiles, type ConnectionProfilePublic } from '../api/profiles';
+import { Button } from './Button';
 import { MessageBanner, type MessageState } from './MessageBanner';
 import { LoadingIndicator } from './LoadingIndicator';
-import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useOAuthPopup, type OAuthPopupOptions } from '../hooks/useOAuthPopup';
 import { hasOutlookPermissions } from '../utils/oauth';
 import { LinkIcon as Plug } from './icons';
@@ -25,9 +29,6 @@ export interface ConnectionManagerProps {
   localStorageEnabled?: boolean;
   oauthProviders?: Record<string, boolean>;
 }
-
-const primaryBtnCls = 'ui-button-primary py-2 text-sm font-medium disabled:opacity-50';
-const secondaryBtnCls = 'ui-button-secondary px-3 py-2 text-sm hover:bg-[var(--color-bg-tertiary)]';
 
 type ProviderChoiceId = ProviderId | 'microsoft365';
 
@@ -176,33 +177,35 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
 
   return (
     <div className="space-y-6">
-      <div className="ui-card p-6 space-y-5">
-        <div className="flex items-center gap-2 pb-3 border-b border-[var(--color-border-light)]">
-          <Plug className="w-4 h-4 text-[var(--color-text-muted)]" />
-          <h3 className="font-display font-semibold text-sm text-[var(--color-text-primary)]">{t('settings.connections.title')}</h3>
+      <Card padding={6}>
+        <div className="space-y-5">
+          <div className="flex items-center gap-2 pb-3 border-b border-[var(--color-border)]">
+            <Plug className="w-4 h-4 text-[var(--color-text-secondary)]" />
+            <h3 className="font-display font-semibold text-sm text-[var(--color-text-primary)]">{t('settings.connections.title')}</h3>
+          </div>
+          <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+            {t('settings.connections.subtitle')}
+          </p>
+
+          {message && <MessageBanner message={message} />}
+
+          <Button
+            variant="primary"
+            onClick={() => { setEditing(null); setCreating(true); }}
+            className="w-full"
+          >
+            {t('settings.connections.newProfile')}
+          </Button>
         </div>
-        <p className="text-[11px] text-[var(--color-text-secondary)] font-sans leading-relaxed">
-          {t('settings.connections.subtitle')}
-        </p>
-
-        {message && <MessageBanner message={message} />}
-
-        <button
-          type="button"
-          onClick={() => { setEditing(null); setCreating(true); }}
-          className={`w-full inline-flex items-center justify-center gap-2 ${primaryBtnCls}`}
-        >
-          {t('settings.connections.newProfile')}
-        </button>
-      </div>
+      </Card>
 
       {/* Profile list */}
       {loading ? (
         <div className="flex justify-center py-8"><LoadingIndicator label={t('common.loading')} /></div>
       ) : profiles.length === 0 ? (
-        <div className="ui-card p-6 text-center text-sm text-[var(--color-text-muted)] font-sans">
-          {t('settings.connections.noProfiles')}
-        </div>
+        <Card padding={6}>
+          <EmptyState title={t('settings.connections.noProfiles')} isCompact />
+        </Card>
       ) : (
         <div className="grid gap-4">
           {profiles.map((p) => {
@@ -211,76 +214,64 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
               ? 'OneDrive / M365'
               : (providerOptions.find((o) => o.id === p.provider)?.name || p.provider);
             return (
-              <div key={p.id} className="ui-card p-5 space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <ProviderIcon provider={p.provider} className="w-5 h-5 shrink-0" />
-                      <span className="font-display font-semibold text-sm text-[var(--color-text-primary)] truncate">{p.name}</span>
-                      <span className="text-[9px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-[var(--color-bg-tertiary)] border border-[var(--color-border)] text-[var(--color-text-secondary)]">
-                        {provName}
-                      </span>
+              <Card key={p.id} padding={5}>
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <ProviderIcon provider={p.provider} className="w-5 h-5 shrink-0" />
+                        <span className="font-display font-semibold text-sm text-[var(--color-text-primary)] truncate">{p.name}</span>
+                        <Badge variant="neutral" label={provName} />
+                      </div>
+                      {p.oauth_user && (
+                        <p className="text-xs text-[var(--color-text-secondary)] mt-1 truncate">
+                          {t('settings.connections.oauthConnectedAs', { user: p.oauth_user })}
+                          {exp !== null && (
+                            <span className="text-[var(--color-text-secondary)]">
+                              {' · '}
+                              {exp < 0 ? t('settings.connections.tokenExpired') : t('settings.connections.tokenExpiresIn', { days: exp })}
+                            </span>
+                          )}
+                        </p>
+                      )}
+                      {!p.oauth_user && p.username && (
+                        <p className="text-xs text-[var(--color-text-secondary)] mt-1 truncate">{p.username}</p>
+                      )}
                     </div>
-                    {p.oauth_user && (
-                      <p className="text-[10px] font-mono text-[var(--color-text-secondary)] mt-1 truncate">
-                        {t('settings.connections.oauthConnectedAs', { user: p.oauth_user })}
-                        {exp !== null && (
-                          <span className="text-[var(--color-text-muted)]">
-                            {' · '}
-                            {exp < 0 ? t('settings.connections.tokenExpired') : t('settings.connections.tokenExpiresIn', { days: exp })}
-                          </span>
-                        )}
-                      </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => { setCreating(false); setEditing(p); }}>
+                      {t('settings.connections.edit')}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => handleTest(p)}>
+                      {t('settings.connections.test')}
+                    </Button>
+                    {isOAuthProvider(p.provider) && (
+                      <ReauthorizeButton
+                        apiUrl={apiUrl}
+                        profile={p}
+                        includeOutlook={p.provider === 'onedrive' && hasOutlookPermissions(p.oauth_scopes)}
+                        onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
+                        onError={(msg) => setMessage({ text: msg, type: 'error' })}
+                      />
                     )}
-                    {!p.oauth_user && p.username && (
-                      <p className="text-[10px] font-mono text-[var(--color-text-secondary)] mt-1 truncate">{p.username}</p>
+                    {p.provider === 'onedrive' && !hasOutlookPermissions(p.oauth_scopes) && (
+                      <ReauthorizeButton
+                        apiUrl={apiUrl}
+                        profile={p}
+                        includeOutlook
+                        label={t('connect.reconnectWithOutlook')}
+                        onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
+                        onError={(msg) => setMessage({ text: msg, type: 'error' })}
+                      />
                     )}
+                    <Button variant="danger" size="sm" onClick={() => handleDelete(p)}>
+                      {t('settings.connections.delete')}
+                    </Button>
                   </div>
                 </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => { setCreating(false); setEditing(p); }}
-                    className={secondaryBtnCls}
-                  >
-                    {t('settings.connections.edit')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleTest(p)}
-                    className={secondaryBtnCls}
-                  >
-                    {t('settings.connections.test')}
-                  </button>
-                  {isOAuthProvider(p.provider) && (
-                    <ReauthorizeButton
-                      apiUrl={apiUrl}
-                      profile={p}
-                      includeOutlook={p.provider === 'onedrive' && hasOutlookPermissions(p.oauth_scopes)}
-                      onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
-                      onError={(msg) => setMessage({ text: msg, type: 'error' })}
-                    />
-                  )}
-                  {p.provider === 'onedrive' && !hasOutlookPermissions(p.oauth_scopes) && (
-                    <ReauthorizeButton
-                      apiUrl={apiUrl}
-                      profile={p}
-                      includeOutlook
-                      label={t('connect.reconnectWithOutlook')}
-                      onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
-                      onError={(msg) => setMessage({ text: msg, type: 'error' })}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(p)}
-                    className="ui-button-secondary px-3 py-2 text-sm border-[var(--color-error-border)] text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)]"
-                  >
-                    {t('settings.connections.delete')}
-                  </button>
-                </div>
-              </div>
+              </Card>
             );
           })}
         </div>
@@ -356,9 +347,9 @@ function ReauthorizeButton({ apiUrl, profile, includeOutlook = false, label, onR
   };
 
   return (
-    <button type="button" onClick={openReauth} disabled={busy} className={secondaryBtnCls}>
+    <Button variant="secondary" size="sm" onClick={openReauth} loading={busy} disabled={busy}>
       {label ?? t('settings.connections.reauthorize')}
-    </button>
+    </Button>
   );
 }
 
@@ -378,9 +369,6 @@ interface ProfileEditorProps {
 function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onError }: ProfileEditorProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const titleId = useId();
   const nameId = useId();
 
   const { openOAuthPopup: triggerOAuthPopup } = useOAuthPopup(apiUrl);
@@ -396,7 +384,6 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
   );
   const [saving, setSaving] = useState<boolean>(false);
   const { create: createRequestController, release: releaseRequestController } = useRequestAbortController();
-  useFocusTrap(dialogRef, closeRef, onClose);
 
   const patchDraft = (patch: Partial<ConnectionDraft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -460,7 +447,6 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
     }
   };
 
-  const labelCls = 'block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono mb-2';
   const inputCls = 'ui-input w-full px-3 py-2 text-sm font-sans';
 
   return (
@@ -468,57 +454,59 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
       className="fixed inset-0 z-[var(--layer-dialog)] flex items-center justify-center bg-[var(--color-overlay)] p-4"
       onClick={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}
     >
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-primary)] p-6 space-y-5">
-        <div className="flex items-center justify-between pb-3 border-b border-[var(--color-border-light)]">
-          <h3 id={titleId} className="font-display font-semibold text-sm text-[var(--color-text-primary)]">
-            {editing ? t('settings.connections.edit') : t('settings.connections.newProfile')}
-          </h3>
-          <button ref={closeRef} type="button" onClick={onClose} disabled={saving} className="text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-55">
-            {t('common.cancel')}
-          </button>
-        </div>
+      <div role="dialog" aria-modal="true" aria-label={editing ? t('settings.connections.edit') : t('settings.connections.newProfile')} tabIndex={-1} className="w-full max-w-3xl max-h-[90vh]">
+        <Card padding={0} elevation="high" className="w-full overflow-hidden">
+          <DialogHeader
+            title={editing ? t('settings.connections.edit') : t('settings.connections.newProfile')}
+            onOpenChange={(open) => {
+              if (!open && !saving) onClose();
+            }}
+            hasDivider
+          />
+          <div className="p-6 overflow-y-auto max-h-[calc(90vh-4rem)]">
+            <form onSubmit={handleSave} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border)] md:pr-4">
+                  <ProviderSelector<ProviderChoiceId>
+                    providers={providerOptions}
+                    selectedProvider={selectedChoice}
+                    onSelectProvider={(val) => {
+                      if (!editing) {
+                        setSelectedChoice(val);
+                        handleProviderSelect(toBackendProvider(val));
+                      }
+                    }}
+                    label={t('settings.connections.providerLabel')}
+                  />
+                </div>
 
-        <form onSubmit={handleSave} className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-            <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border-light)] md:pr-4">
-              <ProviderSelector<ProviderChoiceId>
-                providers={providerOptions}
-                selectedProvider={selectedChoice}
-                onSelectProvider={(val) => {
-                  if (!editing) {
-                    setSelectedChoice(val);
-                    handleProviderSelect(toBackendProvider(val));
-                  }
-                }}
-                label={t('settings.connections.providerLabel')}
-              />
-            </div>
+                <div className="md:col-span-6 space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor={nameId} className="ui-field-label">{t('settings.connections.nameLabel')}</label>
+                    <input id={nameId} type="text" required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder={t('connect.profileNamePlaceholder')} />
+                  </div>
 
-            <div className="md:col-span-6 space-y-4">
-              <div className="space-y-1.5">
-                <label htmlFor={nameId} className={labelCls}>{t('settings.connections.nameLabel')}</label>
-                <input id={nameId} type="text" required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder={t('connect.profileNamePlaceholder')} />
+                  <ProviderFields
+                    draft={draft}
+                    onChange={patchDraft}
+                    idPrefix="profile-editor"
+                    providerChoice={selectedChoice}
+                    editing={!!editing}
+                    editingProfileId={editing?.id}
+                    onOpenOAuthPopup={openOAuthPopup}
+                  />
+
+                  <div className="flex gap-2 pt-4">
+                    <Button type="submit" variant="primary" loading={saving} disabled={saving} className="flex-1">
+                      {saving ? t('settings.saving') : (editing ? t('settings.connections.edit') : t('settings.connections.saveProfile'))}
+                    </Button>
+                    <Button variant="secondary" disabled={saving} onClick={onClose}>{t('common.cancel')}</Button>
+                  </div>
+                </div>
               </div>
-
-              <ProviderFields
-                draft={draft}
-                onChange={patchDraft}
-                idPrefix="profile-editor"
-                providerChoice={selectedChoice}
-                editing={!!editing}
-                editingProfileId={editing?.id}
-                onOpenOAuthPopup={openOAuthPopup}
-              />
-
-              <div className="flex gap-2 pt-4">
-                <button type="submit" disabled={saving} className={`flex-1 ${primaryBtnCls}`}>
-                  {saving ? t('settings.saving') : (editing ? t('settings.connections.edit') : t('settings.connections.saveProfile'))}
-                </button>
-                <button type="button" onClick={onClose} disabled={saving} className={secondaryBtnCls}>{t('common.cancel')}</button>
-              </div>
-            </div>
+            </form>
           </div>
-        </form>
+        </Card>
       </div>
     </div>
   );

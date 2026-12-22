@@ -1,3 +1,5 @@
+import { ProgressBar as AstryxProgressBar } from '@astryxdesign/core/ProgressBar';
+
 interface ProgressBarProps {
   value: number;
   label: string;
@@ -7,24 +9,36 @@ interface ProgressBarProps {
   indicatorClassName?: string;
 }
 
+function resolveVariant(indicatorClassName: string): 'accent' | 'success' | 'warning' | 'error' {
+  if (indicatorClassName.includes('success')) return 'success';
+  if (indicatorClassName.includes('warning')) return 'warning';
+  if (indicatorClassName.includes('error') || indicatorClassName.includes('danger')) return 'error';
+  return 'accent';
+}
+
 /** A bounded progressbar that announces its name and current value to assistive tech. */
-export function ProgressBar({ value, label, valueText, status, className = '', indicatorClassName = 'bg-[var(--color-bg-inverse)]' }: ProgressBarProps) {
+export function ProgressBar({
+  value,
+  label,
+  valueText,
+  status,
+  className = '',
+  indicatorClassName = '',
+}: ProgressBarProps) {
   const clampedValue = Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0));
   const accessibleValue = valueText ?? `${Math.round(clampedValue)}%`;
 
   return (
     <div className={className}>
-      <div
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(clampedValue)}
+      <AstryxProgressBar
+        label={label}
+        isLabelHidden
+        value={Math.round(clampedValue)}
+        max={100}
+        variant={resolveVariant(indicatorClassName)}
+        formatValueLabel={() => accessibleValue}
         aria-valuetext={accessibleValue}
-        className="ui-progress h-full"
-      >
-        <div className={`h-full transition-[width] duration-500 ease-out ${indicatorClassName}`} style={{ width: `${clampedValue}%` }} />
-      </div>
+      />
       {status && <span className="sr-only" aria-live="polite">{status}</span>}
     </div>
   );

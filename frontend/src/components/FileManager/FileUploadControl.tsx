@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
+import { Banner } from '@astryxdesign/core/Banner';
 import { ArrowUpTrayIcon, FileIcon } from '../icons';
 import { useTranslation } from 'react-i18next';
 import type { FileCapabilities, UploadConflictStrategy } from '../../api/files';
 import { useFormat } from '../../utils/format';
+import { Button } from '../Button';
 import { ModalDialog } from './actions/ModalDialog';
 
 type FileUploadControlProps = {
@@ -49,17 +51,17 @@ export function FileUploadControl({ capabilities, disabled = false, onUpload }: 
     <>
       <div className="relative" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (!isUploadDisabled) selectFiles(event.dataTransfer.files); }}>
         <input ref={inputRef} type="file" multiple disabled={isUploadDisabled} className="sr-only" onChange={(event) => { selectFiles(event.target.files ?? []); event.currentTarget.value = ''; }} />
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
+        <Button
+          variant="secondary"
+          size="sm"
           disabled={isUploadDisabled}
           title={!capabilities.upload ? t('files.uploadUnavailable') : t('files.upload')}
           aria-label={t('files.upload')}
-          className="ui-button-secondary inline-flex items-center gap-2 px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+          onClick={() => inputRef.current?.click()}
         >
           <ArrowUpTrayIcon className="h-4 w-4" aria-hidden="true" />
           <span className="hidden sm:inline">{t('files.upload')}</span>
-        </button>
+        </Button>
       </div>
 
       {pending.length > 0 && (
@@ -67,7 +69,7 @@ export function FileUploadControl({ capabilities, disabled = false, onUpload }: 
           labelledBy="upload-conflict-title"
           initialFocusRef={cancelRef}
           onEscape={() => setPending([])}
-          className="ui-card w-full max-w-lg p-5"
+          className="w-full max-w-lg p-5"
         >
           <h2 id="upload-conflict-title" className="text-lg font-semibold">{t('files.uploadConflictTitle')}</h2>
           <p className="mt-2 text-sm text-[var(--color-text-secondary)]">{t('files.uploadConflictDescription', { count: pending.length })}</p>
@@ -89,15 +91,17 @@ export function FileUploadControl({ capabilities, disabled = false, onUpload }: 
             </select>
           </label>
           {strategy === 'OVERWRITE' && !capabilities.conflict_overwrite_atomic && (
-            <p className="ui-alert mt-3 text-sm">{t('files.nonAtomicOverwriteWarning')}</p>
+            <div className="mt-3">
+              <Banner status="warning" title={t('files.nonAtomicOverwriteWarning')} />
+            </div>
           )}
           <div className="mt-5 flex justify-end gap-2">
-            <button ref={cancelRef} type="button" onClick={() => setPending([])} className="ui-button-secondary px-3 py-2 text-sm">
+            <Button ref={cancelRef} variant="secondary" size="sm" onClick={() => setPending([])}>
               {t('common.cancel')}
-            </button>
-            <button type="button" onClick={confirm} className="ui-button-primary px-3 py-2 text-sm">
+            </Button>
+            <Button variant="primary" size="sm" onClick={confirm}>
               {t('files.startUpload')}
-            </button>
+            </Button>
           </div>
         </ModalDialog>
       )}

@@ -16,6 +16,7 @@ import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useFormat } from '../../utils/format';
 import { useFilePreview } from './useFilePreview';
 import type { FileRequestContext } from './actions/fileRequests';
+import { Button } from '../Button';
 import pdfWorkerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 import 'react-pdf/dist/Page/AnnotationLayer.css';
@@ -88,14 +89,15 @@ function FilePreviewContent({ request, entry, supportsThumbnails, onDownload }: 
           {error || t('files.previewUnavailable')}
         </p>
         {entry.allowed_actions.includes('download') && (
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             onClick={() => onDownload(entry)}
-            className="ui-button-primary mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm shadow-xs"
+            className="mt-5"
           >
             <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
             {t('files.download', { name: entry.name })}
-          </button>
+          </Button>
         )}
       </div>
     );
@@ -126,14 +128,14 @@ function FilePreviewContent({ request, entry, supportsThumbnails, onDownload }: 
         <div className="w-full h-full overflow-auto space-y-3">
           <div className="flex flex-wrap gap-2">
             {sheets.map((sheet, index) => (
-              <button
+              <Button
                 key={sheet.name}
-                type="button"
+                variant={index === sheetIndex ? 'primary' : 'secondary'}
+                size="sm"
                 onClick={() => setSheetIndex(index)}
-                className={index === sheetIndex ? 'ui-button-primary px-3 py-2 text-sm' : 'ui-button-secondary px-3 py-2 text-sm'}
               >
                 {sheet.name}
-              </button>
+              </Button>
             ))}
           </div>
           <div className="overflow-auto">

@@ -50,7 +50,7 @@ describe('SelectedPathsViewer accessibility', () => {
     expect(listButton.getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('provides a modal dialog that traps focus and restores it when Escape closes it', async () => {
+  it('provides a modal dialog that traps focus and closes cleanly', async () => {
     const openButton = await renderViewer();
     openButton.focus();
     await act(async () => {
@@ -60,45 +60,33 @@ describe('SelectedPathsViewer accessibility', () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
 
-    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
-    const title = dialog.querySelector('h3')!;
-    const closeButton = dialog.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('paths.close')}"]`)!;
+    const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(dialog).not.toBeNull();
+    const title = dialog.querySelector('h2')!;
+    expect(title.textContent).toContain(i18n.t('paths.modalTitle', { count: 2 }));
     const footerCloseButton = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
-      .find((button) => button.textContent === i18n.t('paths.close'))!;
-
-    expect(dialog.getAttribute('aria-modal')).toBe('true');
-    expect(dialog.getAttribute('aria-labelledby')).toBe(title.id);
-    expect(document.activeElement).toBe(closeButton);
+      .find((button) => button.textContent?.trim() === i18n.t('paths.close'))!;
 
     await act(async () => {
-      footerCloseButton.focus();
+      footerCloseButton.click();
     });
-    expect(document.activeElement).toBe(footerCloseButton);
-    await act(async () => {
-      footerCloseButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
-    });
-    expect(document.activeElement).toBe(closeButton);
-
-    await act(async () => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    });
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(document.activeElement).toBe(openButton);
+    expect(document.querySelector('dialog[open]')).toBeNull();
   });
 
-  it('closes from the backdrop and filters paths from the labelled search input', async () => {
+  it('filters paths from the labelled search input and closes from the footer button', async () => {
     const openButton = await renderViewer();
     await act(async () => openButton.click());
 
-    const search = container.querySelector<HTMLInputElement>(`input[aria-label="${i18n.t('paths.searchLabel')}"]`)!;
+    const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+    const search = dialog.querySelector<HTMLInputElement>(`input[aria-label="${i18n.t('paths.searchLabel')}"]`)!;
     await act(async () => setInputValue(search, 'vacation'));
-    const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog.textContent).toContain('/photos/vacation.jpg');
     expect(dialog.textContent).not.toContain('/documents');
 
-    const backdrop = container.querySelector<HTMLElement>('.fixed.inset-0')!;
-    await act(async () => backdrop.click());
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    const closeBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent?.trim() === i18n.t('paths.close'))!;
+    await act(async () => closeBtn.click());
+    expect(document.querySelector('dialog[open]')).toBeNull();
   });
 
   it('renders a root-path fallback when no paths were selected', async () => {

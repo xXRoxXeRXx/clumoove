@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { Banner } from '@astryxdesign/core/Banner';
 import { ToastContext, type ToastItem, type ToastType } from './ToastContextCore';
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -54,23 +55,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         className="fixed bottom-4 right-4 z-[var(--layer-toast)] flex flex-col gap-2 max-w-sm w-[min(100%-2rem,24rem)] pointer-events-none"
       >
-        {items.map((item) => {
-          const styles =
-            item.type === 'success'
-              ? 'ui-alert-success'
-              : item.type === 'info'
-                ? 'ui-alert-info'
-                : 'ui-alert-error';
-          return (
-            <div
-              key={item.id}
-              role={item.type === 'error' ? 'alert' : 'status'}
-              className={`ui-alert pointer-events-auto px-3 py-2 text-sm leading-relaxed ${styles}`}
-            >
-              {item.text}
-            </div>
-          );
-        })}
+        {items.map((item) => (
+          <div
+            key={item.id}
+            role={item.type === 'error' ? 'alert' : 'status'}
+            data-toast-type={item.type}
+            className="pointer-events-auto"
+          >
+            <Banner status={item.type} title={item.text} elevation="med" />
+          </div>
+        ))}
       </div>
     </ToastContext.Provider>
   );

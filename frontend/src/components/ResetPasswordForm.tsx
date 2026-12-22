@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import { useApiError } from '../utils/apiError';
 import { apiErrorMessage } from '../utils/apiClient';
 import { resetPassword } from '../api/auth';
+import { Button } from './Button';
 import { ProgressBar } from './ProgressBar';
 
 interface ResetPasswordFormProps {
@@ -78,45 +81,44 @@ export function ResetPasswordForm({ token, onSuccess }: ResetPasswordFormProps) 
   if (success) {
     return (
       <div className="max-w-md w-full mx-auto my-8 px-4">
-        <div className="ui-section-elevated p-8 text-center">
-          <div className="flex flex-col items-center gap-4 py-4">
-            <h1 className="font-display font-extrabold text-xl text-[var(--color-text-primary)] tracking-tight">
-               {t('reset.changed')}
+        <Card padding={6} elevation="low">
+          <div className="flex flex-col items-center gap-3 py-4 text-center">
+            <h1 className="font-display font-semibold text-xl text-[var(--color-text-primary)] tracking-tight">
+              {t('reset.changed')}
             </h1>
-            <p className="text-xs text-[var(--color-text-muted)] font-mono leading-relaxed">
-               {t('reset.redirecting')}
+            <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
+              {t('reset.redirecting')}
             </p>
           </div>
-        </div>
+        </Card>
       </div>
     );
   }
 
   return (
     <div className="max-w-md w-full mx-auto my-8 px-4">
-      <div className="ui-section-elevated p-8">
-
-        <div className="flex flex-col items-center mb-8">
-          <h1 className="font-display font-extrabold text-2xl text-[var(--color-text-primary)] tracking-tight">
+      <Card padding={6} elevation="low">
+        <div className="flex flex-col items-center mb-6">
+          <h1 className="font-display font-semibold text-2xl text-[var(--color-text-primary)] tracking-tight">
             {t('reset.title')}
           </h1>
-          <p className="text-[9px] text-[var(--color-text-muted)] font-mono tracking-widest uppercase mt-1">
-             {t('reset.portal')}
+          <p className="text-xs text-[var(--color-text-secondary)] mt-1">
+            {t('reset.portal')}
           </p>
         </div>
 
         {error && (
-          <div role="alert" className="ui-alert ui-alert-error p-3.5 text-xs mb-6 text-center font-mono leading-relaxed flex items-center justify-center gap-2">
-            {error}
+          <div role="alert" className="mb-5">
+            <Banner status="error" title={error} />
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="reset-password" className="ui-field-label">
               {t('auth.newPassword')}
             </label>
-            <div className="relative group">
+            <div className="relative">
               <input
                 id="reset-password"
                 type={showPassword ? 'text' : 'password'}
@@ -125,22 +127,22 @@ export function ResetPasswordForm({ token, onSuccess }: ResetPasswordFormProps) 
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="ui-input w-full px-3 py-2 text-sm font-mono"
+                className="ui-input w-full px-3.5 py-2.5 text-sm"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
+                className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
                 aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
               >
-                <span className="text-[10px]">{showPassword ? t('auth.hidePassword') : t('auth.showPassword')}</span>
+                <span className="text-xs">{showPassword ? t('auth.hidePassword') : t('auth.showPassword')}</span>
               </button>
             </div>
 
             {password.length > 0 && (
               <div className="flex items-center gap-2 mt-2">
-                <ProgressBar label={t('reset.passwordStrength')} value={(strength.score / 5) * 100} className="flex-1 h-1.5" indicatorClassName={strength.color} />
-                 <span className="text-[9px] font-mono text-[var(--color-text-muted)] uppercase">{t(`reset.strength.${strength.label}`)}</span>
+                <ProgressBar label={t('reset.passwordStrength')} value={(strength.score / 5) * 100} className="flex-1" indicatorClassName={strength.color} />
+                <span className="text-xs text-[var(--color-text-secondary)]">{t(`reset.strength.${strength.label}`)}</span>
               </div>
             )}
           </div>
@@ -149,7 +151,7 @@ export function ResetPasswordForm({ token, onSuccess }: ResetPasswordFormProps) 
             <label htmlFor="reset-confirm-password" className="ui-field-label">
               {t('settings.confirmPassword')}
             </label>
-            <div className="relative group">
+            <div className="relative">
               <input
                 id="reset-confirm-password"
                 type={showConfirmPassword ? 'text' : 'password'}
@@ -158,35 +160,30 @@ export function ResetPasswordForm({ token, onSuccess }: ResetPasswordFormProps) 
                 placeholder="••••••••"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="ui-input w-full px-3 py-2 text-sm font-mono"
+                className="ui-input w-full px-3.5 py-2.5 text-sm"
               />
               <button
                 type="button"
                 onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
+                className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors"
                 aria-label={showConfirmPassword ? t('auth.hidePassword') : t('auth.showPassword')}
               >
-                <span className="text-[10px]">{showConfirmPassword ? t('auth.hidePassword') : t('auth.showPassword')}</span>
+                <span className="text-xs">{showConfirmPassword ? t('auth.hidePassword') : t('auth.showPassword')}</span>
               </button>
             </div>
           </div>
 
-          <button
+          <Button
             type="submit"
-            disabled={loading || password.length < 12 || password !== confirmPassword}
-            className="ui-button-primary mt-2 w-full px-4 py-2.5 text-sm font-medium disabled:opacity-50"
+            variant="primary"
+            loading={loading}
+            disabled={password.length < 12 || password !== confirmPassword}
+            className="mt-2 w-full"
           >
-              {loading ? (
-                <span className="flex items-center justify-center gap-2">
-                  <span className="animate-spin rounded-full h-4 w-4 border-2 border-current/30 border-t-current"></span>
-                  {t('common.processing')}
-                </span>
-              ) : (
-                t('reset.submit')
-              )}
-          </button>
+            {loading ? t('common.processing') : t('reset.submit')}
+          </Button>
         </form>
-      </div>
+      </Card>
     </div>
   );
 }

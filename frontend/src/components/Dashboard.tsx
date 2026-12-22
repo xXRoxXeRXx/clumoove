@@ -1,5 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import { useFormat, type TFunc } from '../utils/format';
 import { useApiError } from '../utils/apiError';
 import { useConfirm } from '../contexts/useConfirm';
@@ -8,6 +10,7 @@ import { useTransferMetrics } from '../hooks/useTransferMetrics';
 import { useLiveTransferDetail, type LiveTransferDetailAdapter } from '../hooks/useLiveTransferDetail';
 import { useSliderCommit } from '../hooks/useSliderCommit';
 import { Badge } from './Badge';
+import { Button } from './Button';
 import { StatusBadge } from './StatusBadge';
 import { BANDWIDTH_OPTIONS, valueToBandwidthIndex, bandwidthIndexToValue, getBandwidthLabel } from '../utils/bandwidth';
 import { apiErrorMessage } from '../utils/apiClient';
@@ -115,19 +118,19 @@ const renderResourceSection = (title: string, stats: ResourceStats | undefined, 
       <h5 className="font-bold text-[var(--color-text-secondary)] mb-2 uppercase tracking-wider text-[10px]">{title}</h5>
       <div className="flex justify-between items-center py-1 border-b border-[var(--color-border-light)]">
         <span>{t('dashboard.total')}:</span>
-        <span className="font-bold text-[var(--color-text-primary)] font-mono">{stats.total}</span>
+        <span className="font-bold text-[var(--color-text-primary)]">{stats.total}</span>
       </div>
       <div className="flex justify-between items-center py-1 border-b border-[var(--color-border-light)]">
         <span>{t('dashboard.success')}:</span>
-        <span className="font-bold text-[var(--color-success-text)] font-mono">{success}</span>
+        <span className="font-bold text-[var(--color-success-text)]">{success}</span>
       </div>
       <div className="flex justify-between items-center py-1 border-b border-[var(--color-border-light)]">
         <span>{t('dashboard.skipped')}:</span>
-        <span className="font-bold text-[var(--color-text-primary)] font-mono">{stats.skipped}</span>
+        <span className="font-bold text-[var(--color-text-primary)]">{stats.skipped}</span>
       </div>
       <div className="flex justify-between items-center py-1">
         <span>{t('dashboard.failed')}:</span>
-        <span className={`font-bold font-mono ${stats.failed > 0 ? 'text-[var(--color-error-text)]' : 'text-[var(--color-text-secondary)]'}`}>
+        <span className={`font-bold ${stats.failed > 0 ? 'text-[var(--color-error-text)]' : 'text-[var(--color-text-secondary)]'}`}>
           {stats.failed}
         </span>
       </div>
@@ -285,16 +288,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] gap-4">
         <p className="font-sans text-sm font-semibold text-[var(--color-text-secondary)]">{t('dashboard.serverUnreachable')}</p>
-        <p className="font-sans text-xs text-[var(--color-text-muted)] text-center max-w-sm">
+        <p className="font-sans text-xs text-[var(--color-text-secondary)] text-center max-w-sm">
           {t('dashboard.serverUnreachableText')}
         </p>
-        <button
-          type="button"
-          onClick={reconnect}
-          className="ui-button-primary mt-2 px-4 py-2 text-xs font-bold"
-        >
+        <Button variant="primary" size="sm" onClick={reconnect}>
           {t('common.retry')}
-        </button>
+        </Button>
       </div>
     );
   }
@@ -326,76 +325,73 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
 
   return (
     <div className="w-full space-y-6">
-      <div className="ui-card p-6 space-y-6">
-        <TransferDetailHeader backLabel={t('common.back')} onBack={onReset} title={t('migrations.migrationJobDetail')} id={data.id} actions={
-          <>
-            {(() => {
-              const toggleAction = pauseResumeAction(data);
-              return toggleAction === 'resume' ? (
-                <button
-                  onClick={() => handleMigrationControl('resume')}
-                  disabled={controlLoading !== null}
-                  className="ui-button-primary flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
-                >
-                  {t('dashboard.resume')}
-                </button>
-              ) : (
-                <button
-                  onClick={() => handleMigrationControl('pause')}
-                  disabled={controlLoading !== null || toggleAction === null}
-                  className="ui-button-secondary flex items-center gap-2 px-4 py-2 text-xs font-bold hover:bg-[var(--color-bg-tertiary)] disabled:opacity-50"
-                >
-                  {t('dashboard.pause')}
-                </button>
-              );
-            })()}
+      <Card padding={6}>
+        <div className="space-y-6">
+          <TransferDetailHeader backLabel={t('common.back')} onBack={onReset} title={t('migrations.migrationJobDetail')} id={data.id} actions={
+            <>
+              {(() => {
+                const toggleAction = pauseResumeAction(data);
+                return toggleAction === 'resume' ? (
+                  <Button variant="primary" size="sm" disabled={controlLoading !== null} onClick={() => handleMigrationControl('resume')}>
+                    {t('dashboard.resume')}
+                  </Button>
+                ) : (
+                  <Button variant="secondary" size="sm" disabled={controlLoading !== null || toggleAction === null} onClick={() => handleMigrationControl('pause')}>
+                    {t('dashboard.pause')}
+                  </Button>
+                );
+              })()}
 
-            {(data.status === 'COMPLETED' || data.status === 'COMPLETED_WITH_ERRORS' || data.status === 'FAILED') && (data.failed_files > 0 || data.processed_files < data.total_files) && (canReauthenticate ? (
-              <>
-                {oauthReauthRoles.length > 1 && (
-                  <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-text-secondary)]">
-                    <label htmlFor="migration-reauth-endpoint">{t('dashboard.reauthenticateEndpoint')}</label>
-                    <select
-                      id="migration-reauth-endpoint"
-                      value={reauthRole}
-                      onChange={(event) => setReauthRole(event.target.value as 'source' | 'target' | '')}
-                      disabled={controlLoading !== null}
-                      className="ui-input px-2 py-1 text-xs disabled:opacity-50"
-                    >
-                      <option value="">{t('dashboard.reauthenticateEndpointPlaceholder')}</option>
-                      {oauthReauthRoles.map((role) => (
-                        <option key={role} value={role}>
-                          {role === 'source'
-                            ? t('dashboard.reauthenticateSourceEndpoint', { provider: data.source_provider })
-                            : t('dashboard.reauthenticateTargetEndpoint', { provider: data.target_provider })}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-                <button
-                  onClick={() => {
-                    if (selectedReauthRole) void handleRetryFailed(selectedReauthRole);
-                  }}
-                  disabled={controlLoading !== null || !selectedReauthRole}
-                  className="ui-button-primary flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
+              {(data.status === 'COMPLETED' || data.status === 'COMPLETED_WITH_ERRORS' || data.status === 'FAILED') && (data.failed_files > 0 || data.processed_files < data.total_files) && (canReauthenticate ? (
+                <>
+                  {oauthReauthRoles.length > 1 && (
+                    <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-text-secondary)]">
+                      <label htmlFor="migration-reauth-endpoint">{t('dashboard.reauthenticateEndpoint')}</label>
+                      <select
+                        id="migration-reauth-endpoint"
+                        value={reauthRole}
+                        onChange={(event) => setReauthRole(event.target.value as 'source' | 'target' | '')}
+                        disabled={controlLoading !== null}
+                        className="ui-input px-2 py-1 text-xs disabled:opacity-50"
+                      >
+                        <option value="">{t('dashboard.reauthenticateEndpointPlaceholder')}</option>
+                        {oauthReauthRoles.map((role) => (
+                          <option key={role} value={role}>
+                            {role === 'source'
+                              ? t('dashboard.reauthenticateSourceEndpoint', { provider: data.source_provider })
+                              : t('dashboard.reauthenticateTargetEndpoint', { provider: data.target_provider })}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={controlLoading === 'retry'}
+                    disabled={controlLoading !== null || !selectedReauthRole}
+                    onClick={() => {
+                      if (selectedReauthRole) void handleRetryFailed(selectedReauthRole);
+                    }}
+                  >
+                    {controlLoading === 'retry' && `${t('common.loading')} `}
+                    {t('settings.connections.reauthenticate')}
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={controlLoading === 'retry'}
+                  disabled={controlLoading !== null}
+                  onClick={() => void handleRetryFailed()}
                 >
                   {controlLoading === 'retry' && `${t('common.loading')} `}
-                  {t('settings.connections.reauthenticate')}
-                </button>
-              </>
-            ) : (
-              <button
-                onClick={() => void handleRetryFailed()}
-                disabled={controlLoading !== null}
-                className="ui-button-primary flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
-              >
-                {controlLoading === 'retry' && `${t('common.loading')} `}
-                {t('dashboard.retryFailed')}
-              </button>
-            ))}
-          </>
-        } />
+                  {t('dashboard.retryFailed')}
+                </Button>
+              ))}
+            </>
+          } />
 
         <div className="flex items-center gap-2.5">
           <StatusBadge status={data.status} />
@@ -434,7 +430,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
               {data.status === 'VERIFYING' && (
                 <div className="flex justify-between items-center py-1.5 border-b border-[var(--color-border-light)]">
                   <span>{t('dashboard.verifiedFiles')}:</span>
-                  <span className="font-bold text-[var(--color-text-primary)] font-mono">
+                  <span className="font-bold text-[var(--color-text-primary)]">
                     {data.verified_files || 0} / {Math.max(0, data.total_files - data.skipped_files)}
                   </span>
                 </div>
@@ -449,19 +445,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
                 <>
                   <div className="flex justify-between items-center py-1.5 border-b border-[var(--color-border-light)]">
                     <span>{t('dashboard.filesTotal')}</span>
-                    <span className="font-bold text-[var(--color-text-primary)] font-mono">{data.total_files}</span>
+                    <span className="font-bold text-[var(--color-text-primary)]">{data.total_files}</span>
                   </div>
                   <div className="flex justify-between items-center py-1.5 border-b border-[var(--color-border-light)]">
                     <span>{t('dashboard.success')}:</span>
-                    <span className="font-bold text-[var(--color-success-text)] font-mono">{successFiles}</span>
+                    <span className="font-bold text-[var(--color-success-text)]">{successFiles}</span>
                   </div>
                   <div className="flex justify-between items-center py-1.5 border-b border-[var(--color-border-light)]">
                     <span>{t('dashboard.skipped')}:</span>
-                    <span className="font-bold text-[var(--color-text-primary)] font-mono">{data.skipped_files}</span>
+                    <span className="font-bold text-[var(--color-text-primary)]">{data.skipped_files}</span>
                   </div>
                   <div className="flex justify-between items-center py-1.5">
                     <span>{t('dashboard.failed')}:</span>
-                    <span className={`font-bold font-mono ${data.failed_files > 0 ? 'text-[var(--color-error-text)]' : 'text-[var(--color-text-muted)]'}`}>
+                    <span className={`font-bold ${data.failed_files > 0 ? 'text-[var(--color-error-text)]' : 'text-[var(--color-text-muted)]'}`}>
                       {data.failed_files}
                     </span>
                   </div>
@@ -474,78 +470,86 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
         {/* Performance Controls Grid: Bandwidth Limit & Threads side by side */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
           {/* Bandwidth Limit Box */}
-          <div className="ui-card p-5 space-y-4">
-            <div className="flex items-center gap-2 border-b border-[var(--color-border-light)] pb-2.5">
-              <SignalIcon className="h-4 w-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-              <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
-                {t('dashboard.bandwidthLimit')}
-              </h3>
-            </div>
-
-            <div className="ui-card p-3.5 bg-[var(--color-bg-primary)] space-y-2">
-              <div className="flex items-center justify-between">
-                <label htmlFor="migration-bandwidth-limit" className="text-[11px] font-semibold text-[var(--color-text-secondary)]">
+          <Card padding={5}>
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                <SignalIcon className="h-4 w-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                <h3 className="font-display font-semibold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
                   {t('dashboard.bandwidthLimit')}
-                </label>
-                <span className="text-[11px] font-bold text-[var(--color-text-primary)] font-mono">
-                  {getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited'))}
-                </span>
+                </h3>
               </div>
-              <input
-                id="migration-bandwidth-limit"
-                type="range"
-                min={0}
-                max={BANDWIDTH_OPTIONS.length - 1}
-                step={1}
-                value={valueToBandwidthIndex(bandwidthLimit)}
-                disabled={bandwidthLoading}
-                onChange={(e) => setBandwidthLimit(bandwidthIndexToValue(Number(e.target.value)))}
-                {...bandwidthHandlers}
-                className="w-full cursor-pointer accent-[var(--color-text-primary)]"
-              />
-              <p className="text-xs text-[var(--color-text-muted)] leading-relaxed font-sans">
-                {bandwidthLimit === 0 ? (
-                  t('fileBrowser.bandwidthUnlimited')
-                ) : (
-                  t('fileBrowser.bandwidthHint', { limit: getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited')) })
-                )}
-              </p>
+
+              <Card variant="muted" padding={3}>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="migration-bandwidth-limit" className="text-xs font-semibold text-[var(--color-text-secondary)]">
+                      {t('dashboard.bandwidthLimit')}
+                    </label>
+                    <span className="text-xs font-semibold text-[var(--color-text-primary)]">
+                      {getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited'))}
+                    </span>
+                  </div>
+                  <input
+                    id="migration-bandwidth-limit"
+                    type="range"
+                    min={0}
+                    max={BANDWIDTH_OPTIONS.length - 1}
+                    step={1}
+                    value={valueToBandwidthIndex(bandwidthLimit)}
+                    disabled={bandwidthLoading}
+                    onChange={(e) => setBandwidthLimit(bandwidthIndexToValue(Number(e.target.value)))}
+                    {...bandwidthHandlers}
+                    className="w-full cursor-pointer accent-[var(--color-text-primary)]"
+                  />
+                  <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+                    {bandwidthLimit === 0 ? (
+                      t('fileBrowser.bandwidthUnlimited')
+                    ) : (
+                      t('fileBrowser.bandwidthHint', { limit: getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited')) })
+                    )}
+                  </p>
+                </div>
+              </Card>
             </div>
-          </div>
+          </Card>
 
           {/* Threads / Simultaneous Transfers Box */}
-          <div className="ui-card p-5 space-y-4">
-            <div className="flex items-center gap-2 border-b border-[var(--color-border-light)] pb-2.5">
-              <QueueListIcon className="h-4 w-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-              <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
-                {t('dashboard.threads')}
-              </h3>
-            </div>
-
-            <div className="ui-card p-3.5 bg-[var(--color-bg-primary)] space-y-2">
-              <div className="flex items-center justify-between">
-                <label htmlFor="migration-threads" className="text-[11px] font-semibold text-[var(--color-text-secondary)]">
+          <Card padding={5}>
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                <QueueListIcon className="h-4 w-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                <h3 className="font-display font-semibold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
                   {t('dashboard.threads')}
-                </label>
-                <span className="text-[11px] font-bold text-[var(--color-text-primary)] font-mono">{threads}</span>
+                </h3>
               </div>
-              <input
-                id="migration-threads"
-                type="range"
-                min={1}
-                max={16}
-                step={1}
-                value={threads}
-                disabled={threadsLoading}
-                onChange={(e) => setThreads(Number(e.target.value))}
-                {...threadsHandlers}
-                className="w-full accent-[var(--color-text-primary)]"
-              />
-              <p className="text-xs text-[var(--color-text-muted)] leading-relaxed font-mono">
-                {t('dashboard.threadsHint')}
-              </p>
+
+              <Card variant="muted" padding={3}>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="migration-threads" className="text-xs font-semibold text-[var(--color-text-secondary)]">
+                      {t('dashboard.threads')}
+                    </label>
+                    <span className="text-xs font-semibold text-[var(--color-text-primary)]">{threads}</span>
+                  </div>
+                  <input
+                    id="migration-threads"
+                    type="range"
+                    min={1}
+                    max={16}
+                    step={1}
+                    value={threads}
+                    disabled={threadsLoading}
+                    onChange={(e) => setThreads(Number(e.target.value))}
+                    {...threadsHandlers}
+                    className="w-full accent-[var(--color-text-primary)]"
+                  />
+                  <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+                    {t('dashboard.threadsHint')}
+                  </p>
+                </div>
+              </Card>
             </div>
-          </div>
+          </Card>
         </div>
 
         <ErrorOverview
@@ -555,11 +559,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
         />
 
         {data.error_message.trim() !== '' && (
-          <div className="ui-card p-4 bg-[var(--color-error-bg)] border-[var(--color-error-border)] text-xs font-mono text-[var(--color-error-text)] flex items-start gap-2">
-            <span>{data.error_message}</span>
+          <div role="alert">
+            <Banner status="error" title={data.error_message} />
           </div>
         )}
-      </div>
+        </div>
+      </Card>
     </div>
   );
 };

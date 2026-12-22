@@ -258,15 +258,17 @@ describe('BackupDashboard', () => {
 
     it('shows resume instead of pause when the backend lists resume', async () => {
       await renderDetail(createBackupJob('PAUSED', ['resume']));
-      expect(control(i18n.t('backup.resume'))?.disabled).toBe(false);
+      const isControlDisabled = (btn?: HTMLButtonElement) => Boolean(btn?.disabled || btn?.getAttribute('aria-disabled') === 'true');
+      expect(isControlDisabled(control(i18n.t('backup.resume')))).toBe(false);
       expect(control(i18n.t('backup.pause'))).toBeUndefined();
-      expect(control(i18n.t('backup.run'))?.disabled).toBe(true);
+      expect(isControlDisabled(control(i18n.t('backup.run')))).toBe(true);
     });
 
     it('disables run and pause when the backend lists no actions, whatever the status says', async () => {
       await renderDetail(createBackupJob('IDLE', []));
-      expect(control(i18n.t('backup.run'))?.disabled).toBe(true);
-      expect(control(i18n.t('backup.pause'))?.disabled).toBe(true);
+      const isControlDisabled = (btn?: HTMLButtonElement) => Boolean(btn?.disabled || btn?.getAttribute('aria-disabled') === 'true');
+      expect(isControlDisabled(control(i18n.t('backup.run')))).toBe(true);
+      expect(isControlDisabled(control(i18n.t('backup.pause')))).toBe(true);
     });
   });
 });

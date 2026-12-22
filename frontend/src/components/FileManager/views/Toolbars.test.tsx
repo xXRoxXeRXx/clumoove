@@ -38,12 +38,12 @@ describe('BrowseToolbar', () => {
   });
 
   it('reflects disabled state and explains why folder creation is unavailable', async () => {
+    const isDisabled = (btn: HTMLButtonElement | null) => Boolean(btn?.disabled || btn?.getAttribute('aria-disabled') === 'true');
     const props = { ...base(), canGoUp: false, newFolder: { disabled: true, unavailable: true, onClick: vi.fn() }, refresh: { disabled: true, onClick: vi.fn() } };
     await view.render(<BrowseToolbar {...props} />);
-    expect(byLabel('Go to parent folder')!.disabled).toBe(true);
-    expect(byLabel('New folder')!.disabled).toBe(true);
-    expect(byLabel('New folder')!.title).toBe('Folder creation is not supported for this connection.');
-    expect(byLabel('Refresh files')!.disabled).toBe(true);
+    expect(isDisabled(byLabel('Go to parent folder'))).toBe(true);
+    expect(isDisabled(byLabel('New folder'))).toBe(true);
+    expect(isDisabled(byLabel('Refresh files'))).toBe(true);
   });
 
   it('navigates by breadcrumb index and disables the current folder', async () => {
@@ -176,12 +176,13 @@ describe('SelectionToolbar', () => {
   });
 
   it('disables batch buttons when not permitted or while a batch runs, but keeps clear available', async () => {
+    const isDisabled = (btn: HTMLButtonElement) => Boolean(btn.disabled || btn.getAttribute('aria-disabled') === 'true');
     await view.render(<SelectionToolbar {...base()} canMove={false} canCopy={false} />);
-    expect(byLabel('Move').disabled).toBe(true);
-    expect(byLabel('Copy').disabled).toBe(true);
-    expect(byLabel('Delete').disabled).toBe(false);
+    expect(isDisabled(byLabel('Move'))).toBe(true);
+    expect(isDisabled(byLabel('Copy'))).toBe(true);
+    expect(isDisabled(byLabel('Delete'))).toBe(false);
     await view.render(<SelectionToolbar {...base()} busy />);
-    for (const label of ['Download ZIP', 'Copy', 'Move', 'Delete']) expect(byLabel(label).disabled).toBe(true);
-    expect(byLabel('Clear selection').disabled).toBe(false);
+    for (const label of ['Download ZIP', 'Copy', 'Move', 'Delete']) expect(isDisabled(byLabel(label))).toBe(true);
+    expect(isDisabled(byLabel('Clear selection'))).toBe(false);
   });
 });

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
 import {
   ArrowPathIcon as RefreshCw,
   CheckCircleIcon as CheckCircle2,
-  ExclamationCircleIcon as AlertCircle,
   FolderOpenIcon,
   MagnifyingGlassIcon,
 } from '../icons';
+import { Button } from '../Button';
 import {
   listSharePointLibraries,
   searchSharePointSites,
@@ -17,7 +18,7 @@ import { useApiError } from '../../utils/apiError';
 import { isValidSharePointLibraryUrl } from './connectionWorkflow';
 
 const inputCls = 'ui-input w-full px-3 py-2 text-sm font-sans';
-const labelCls = 'block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest font-mono mb-2';
+const labelCls = 'block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest mb-2';
 
 export interface SharePointLibraryPickerProps {
   idPrefix: string;
@@ -168,20 +169,17 @@ export function SharePointLibraryPicker({
             className={inputCls}
             autoComplete="off"
           />
-          <button
-            type="button"
-            onClick={() => void handleSearchSites()}
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={searchingSites}
             disabled={searchingSites}
-            aria-busy={searchingSites}
-            className="ui-button-secondary shrink-0 px-3 py-2 text-[11px] font-mono font-bold flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+            onClick={() => void handleSearchSites()}
+            className="shrink-0"
           >
-            {searchingSites ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <MagnifyingGlassIcon className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
+            <MagnifyingGlassIcon className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{t('connect.sharepoint.searchSites')}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -193,9 +191,8 @@ export function SharePointLibraryPicker({
       )}
 
       {sitesError && (
-        <div role="alert" className="ui-alert ui-alert-error p-2.5 flex items-start gap-2 text-left">
-          <AlertCircle className="w-4 h-4 text-[var(--color-error-text)] shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="text-xs font-semibold text-[var(--color-error-text)] leading-normal">{sitesError}</p>
+        <div role="alert">
+          <Banner status="error" title={sitesError} />
         </div>
       )}
 
@@ -225,7 +222,7 @@ export function SharePointLibraryPicker({
                   >
                     <span className="block truncate font-sans">{site.display_name || site.name}</span>
                     {site.web_url && (
-                      <span className="block truncate text-[10px] font-mono text-[var(--color-text-muted)]">
+                      <span className="block truncate text-[10px] text-[var(--color-text-muted)]">
                         {site.web_url}
                       </span>
                     )}
@@ -251,9 +248,8 @@ export function SharePointLibraryPicker({
           )}
 
           {librariesError && (
-            <div role="alert" className="ui-alert ui-alert-error p-2.5 flex items-start gap-2 text-left">
-              <AlertCircle className="w-4 h-4 text-[var(--color-error-text)] shrink-0 mt-0.5" aria-hidden="true" />
-              <p className="text-xs font-semibold text-[var(--color-error-text)] leading-normal">{librariesError}</p>
+            <div role="alert">
+              <Banner status="error" title={librariesError} />
             </div>
           )}
 
@@ -283,7 +279,7 @@ export function SharePointLibraryPicker({
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-sans">{library.name}</span>
                         {library.web_url && (
-                          <span className="block truncate text-[10px] font-mono opacity-80">
+                          <span className="block truncate text-[10px] opacity-80">
                             {library.web_url}
                           </span>
                         )}
@@ -302,7 +298,7 @@ export function SharePointLibraryPicker({
         <div className="border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-3 py-2 rounded-md text-[var(--color-success-text)] flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
           <div className="min-w-0">
-            <p className="text-[10px] font-mono font-bold uppercase tracking-wider">
+            <p className="text-[10px] font-bold uppercase tracking-wider">
               {t('connect.sharepoint.selectedLibrary')}
             </p>
             <p className="text-xs font-sans truncate">

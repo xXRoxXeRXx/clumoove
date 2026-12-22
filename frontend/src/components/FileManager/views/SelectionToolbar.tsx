@@ -1,6 +1,7 @@
 import type { ComponentType, SVGProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownTrayIcon, ArrowsRightLeftIcon, ClipboardDocumentIcon, TrashIcon, XMarkIcon } from '../../icons';
+import { Button } from '../../Button';
 import { STICKY_TOOLBAR_CLASS } from './toolbarStyles';
 
 type SelectionToolbarProps = {
@@ -32,9 +33,9 @@ function BatchButton({
   onClick: () => void;
 }) {
   return (
-    <button
-      type="button"
-      className={`${danger ? 'ui-button-danger' : 'ui-button-secondary'} inline-flex items-center justify-center gap-1.5 p-2 md:px-3 md:py-1.5 text-xs font-medium disabled:opacity-50 shrink-0`}
+    <Button
+      variant={danger ? 'danger' : 'secondary'}
+      size="sm"
       disabled={disabled}
       onClick={onClick}
       title={label}
@@ -42,7 +43,7 @@ function BatchButton({
     >
       <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
       <span className="hidden md:inline">{label}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -55,17 +56,16 @@ export function SelectionToolbar({ count, busy, canDownloadArchive, canCopy, can
       role="toolbar"
       aria-label={t('files.selectionActions')}
     >
-      <div className="absolute inset-0 bg-[var(--color-selection-bg)]/15 pointer-events-none rounded-t-[inherit]" />
+      <div className="absolute inset-0 bg-[var(--color-accent-muted)] pointer-events-none rounded-t-[inherit]" />
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 relative z-10">
-        <button
-          type="button"
+        <Button
+          variant="icon"
+          size="sm"
+          ariaLabel={t('files.clearSelection')}
           onClick={onClear}
-          className="ui-icon-button p-1.5 hover:bg-[var(--color-hover)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] shrink-0"
-          title={t('files.clearSelection')}
-          aria-label={t('files.clearSelection')}
         >
           <XMarkIcon className="h-5 w-5" aria-hidden="true" />
-        </button>
+        </Button>
         <span className="text-sm font-semibold text-[var(--color-text-primary)] truncate" title={t('files.selectedCount', { count })}>
           <span className="hidden sm:inline">{t('files.selectedCount', { count })}</span>
           <span className="sm:hidden">{t('files.selectedCountShort', { count })}</span>

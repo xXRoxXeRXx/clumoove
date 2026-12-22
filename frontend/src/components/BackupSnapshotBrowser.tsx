@@ -1,5 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
+import { Button } from './Button';
 import { FileIcon } from './FileIcon';
 import { useFormat } from '../utils/format';
 import {
@@ -21,7 +25,6 @@ import {
 import { listConnectionProfiles } from '../api/profiles';
 import { apiResponseError } from '../utils/apiClient';
 import { useApiError } from '../utils/apiError';
-import { useFocusTrap } from '../hooks/useFocusTrap';
 import { isOAuthProvider, RESTORE_TARGET_PROVIDERS } from '../types';
 
 type Snapshot = {
@@ -91,9 +94,6 @@ export function BackupSnapshotBrowser({ jobID, onBack }: Props) {
   const [verifyFullConfirmed, setVerifyFullConfirmed] = useState(false);
   const [verifies, setVerifies] = useState<BackupVerify[]>([]);
   const [verifyLoading, setVerifyLoading] = useState(false);
-  const restoreDialogRef = useRef<HTMLDivElement>(null);
-  const restoreCloseRef = useRef<HTMLButtonElement>(null);
-  const restoreTitleID = useId();
   const verifyModeId = useId();
   const verifyBudgetId = useId();
   const verifyFullId = useId();
@@ -107,8 +107,6 @@ export function BackupSnapshotBrowser({ jobID, onBack }: Props) {
   const conflictStrategySelectId = useId();
   const restoreThreadsInputId = useId();
   const restoreBandwidthInputId = useId();
-
-  useFocusTrap(restoreDialogRef, restoreCloseRef, () => setRestoreOpen(false), restoreOpen);
 
   useEffect(() => {
     let disposed = false;
@@ -297,14 +295,14 @@ export function BackupSnapshotBrowser({ jobID, onBack }: Props) {
   };
 
   if (!snapshot) {
-    return <section className="ui-card p-5" aria-label={t('backup.browseSnapshots')}>
+    return <Card padding={5}><section aria-label={t('backup.browseSnapshots')}>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 className="font-display text-lg font-bold">{t('backup.browseSnapshots')}</h2>
-        <button type="button" className="ui-button-secondary px-3 py-2 text-xs" onClick={onBack}>{t('common.back')}</button>
+        <h2 className="font-display text-lg font-semibold">{t('backup.browseSnapshots')}</h2>
+        <Button variant="secondary" size="sm" onClick={onBack}>{t('common.back')}</Button>
       </div>
-      {loading && <p className="text-sm text-[var(--color-text-muted)]">{t('common.loading')}</p>}
-       {error && <p className="ui-alert ui-alert-error text-sm" role="alert">{error}</p>}
-       <div className="mb-4 space-y-2 border border-[var(--color-border)] p-3" aria-label={t('backup.verifyTitle')}>
+      {loading && <p className="text-sm text-[var(--color-text-secondary)]">{t('common.loading')}</p>}
+       {error && <div className="mb-3" role="alert"><Banner status="error" title={error} /></div>}
+       <div className="mb-4 space-y-2 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3" aria-label={t('backup.verifyTitle')}>
          <h3 className="text-sm font-semibold">{t('backup.verifyTitle')}</h3>
           <div className="flex flex-wrap items-end gap-2 text-xs">
             <div>
@@ -327,58 +325,60 @@ export function BackupSnapshotBrowser({ jobID, onBack }: Props) {
                 <label htmlFor={verifyFullId}>{t('backup.verifyConfirmFull')}</label>
               </div>
             )}
-            <button type="button" className="ui-button-secondary px-3 py-2" disabled={verifyLoading || (verifyMode === 'FULL' && !verifyFullConfirmed)} onClick={() => void createVerify()}>{t('backup.verifyStart')}</button>
+            <Button variant="secondary" size="sm" disabled={verifyLoading || (verifyMode === 'FULL' && !verifyFullConfirmed)} onClick={() => void createVerify()}>{t('backup.verifyStart')}</Button>
           </div>
-          {verifies.slice(0, 3).map((verify) => <div key={verify.id} className="flex flex-wrap items-center justify-between gap-2 text-xs" role="status"><span>{verify.verify_mode} · {verify.state} · {verify.checked_packs}/{verify.total_packs} · {formatBytes(verify.processed_bytes)} · {t('backup.verifyDamage', { missing: verify.missing_packs, damaged: verify.damaged_packs })}</span>{['PENDING', 'RUNNING', 'RETRY_WAIT', 'CANCELLING'].includes(verify.state) && <button type="button" className="ui-button-secondary px-2 py-1" disabled={verifyLoading} onClick={() => void cancelVerify(verify.id)}>{t('backup.verifyCancel')}</button>}</div>)}
+          {verifies.slice(0, 3).map((verify) => <div key={verify.id} className="flex flex-wrap items-center justify-between gap-2 text-xs" role="status"><span>{verify.verify_mode} · {verify.state} · {verify.checked_packs}/{verify.total_packs} · {formatBytes(verify.processed_bytes)} · {t('backup.verifyDamage', { missing: verify.missing_packs, damaged: verify.damaged_packs })}</span>{['PENDING', 'RUNNING', 'RETRY_WAIT', 'CANCELLING'].includes(verify.state) && <Button variant="secondary" size="sm" disabled={verifyLoading} onClick={() => void cancelVerify(verify.id)}>{t('backup.verifyCancel')}</Button>}</div>)}
         </div>
-       {restoreRuns.length > 0 && <section className="mb-4 border border-[var(--color-border)] p-3" aria-label={t('backup.restoreHistory')}><h3 className="mb-2 text-sm font-semibold">{t('backup.restoreHistory')}</h3><div className="space-y-1 text-xs">{restoreRuns.slice(0, 10).map((run) => <div key={run.id} className="flex flex-wrap items-center justify-between gap-2"><span>{run.status} · {t('migrations.filesCount', { processed: run.processed_files, total: run.total_files })} · {formatBytes(run.processed_bytes)} / {formatBytes(run.total_bytes)}</span><span className="flex gap-2"><button type="button" className="ui-link" onClick={() => void loadRestoreItems(run.id)}>{t('backup.restoreItems')}</button>{!['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'CANCELLING'].includes(run.status) && <button type="button" className="ui-link" onClick={() => void cancelRestoreHistoryRun(run.id)}>{t('backup.restoreCancel')}</button>}{['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(run.status) && <button type="button" className="ui-link" onClick={() => void downloadRestoreReport(run.id)}>{t('backup.restoreReport')}</button>}</span></div>)}</div>{selectedRestoreRunID && <div className="mt-3 max-h-48 overflow-y-auto border-t border-[var(--color-border)] pt-2 text-xs">{restoreItems.map((item) => <div key={item.id} className="py-1"><strong>{item.status}</strong> · {item.snapshot_relative_path} → {item.target_path}{item.verification_kind ? ` · ${item.verification_kind}` : ''}{item.error_code ? ` · ${translateApiError(item.error_code)}` : ''}</div>)}</div>}</section>}
-       {!loading && !error && snapshots.length === 0 && <p className="text-sm text-[var(--color-text-muted)]">{t('backup.noSnapshots')}</p>}
+       {restoreRuns.length > 0 && <section className="mb-4 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3" aria-label={t('backup.restoreHistory')}><h3 className="mb-2 text-sm font-semibold">{t('backup.restoreHistory')}</h3><div className="space-y-1 text-xs">{restoreRuns.slice(0, 10).map((run) => <div key={run.id} className="flex flex-wrap items-center justify-between gap-2"><span>{run.status} · {t('migrations.filesCount', { processed: run.processed_files, total: run.total_files })} · {formatBytes(run.processed_bytes)} / {formatBytes(run.total_bytes)}</span><span className="flex gap-2"><button type="button" className="ui-link" onClick={() => void loadRestoreItems(run.id)}>{t('backup.restoreItems')}</button>{!['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED', 'CANCELLING'].includes(run.status) && <button type="button" className="ui-link" onClick={() => void cancelRestoreHistoryRun(run.id)}>{t('backup.restoreCancel')}</button>}{['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(run.status) && <button type="button" className="ui-link" onClick={() => void downloadRestoreReport(run.id)}>{t('backup.restoreReport')}</button>}</span></div>)}</div>{selectedRestoreRunID && <div className="mt-3 max-h-48 overflow-y-auto border-t border-[var(--color-border)] pt-2 text-xs">{restoreItems.map((item) => <div key={item.id} className="py-1"><strong>{item.status}</strong> · {item.snapshot_relative_path} → {item.target_path}{item.verification_kind ? ` · ${item.verification_kind}` : ''}{item.error_code ? ` · ${translateApiError(item.error_code)}` : ''}</div>)}</div>}</section>}
+       {!loading && !error && snapshots.length === 0 && <p className="text-sm text-[var(--color-text-secondary)]">{t('backup.noSnapshots')}</p>}
       <div className="space-y-2">
-        {snapshots.map((candidate) => <button key={candidate.id} type="button" onClick={() => { setLoading(true); setError(''); setSnapshot(candidate); setDirectory(''); }} className="ui-button-secondary flex w-full items-center justify-between gap-4 px-4 py-3 text-left">
-          <span><strong className="block text-sm">{formatDateTime(candidate.created_at)}</strong><span className="text-xs text-[var(--color-text-muted)]">{t('migrations.filesCount', { processed: candidate.total_files, total: candidate.total_files })} · {formatBytes(candidate.total_bytes)}</span></span>
+        {snapshots.map((candidate) => <button key={candidate.id} type="button" onClick={() => { setLoading(true); setError(''); setSnapshot(candidate); setDirectory(''); }} className="flex w-full items-center justify-between gap-4 rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-background-surface)] px-4 py-3 text-left hover:bg-[var(--color-overlay-hover)] transition-colors">
+          <span><strong className="block text-sm">{formatDateTime(candidate.created_at)}</strong><span className="text-xs text-[var(--color-text-secondary)]">{t('migrations.filesCount', { processed: candidate.total_files, total: candidate.total_files })} · {formatBytes(candidate.total_bytes)}</span></span>
           <span className="text-xs font-semibold">{candidate.state}</span>
         </button>)}
       </div>
-    </section>;
+    </section></Card>;
   }
 
   const crumbs = directory ? directory.split('/') : [];
-  return <section className="ui-card p-5" aria-label={t('backup.snapshotContents')}>
+  return <Card padding={5}><section aria-label={t('backup.snapshotContents')}>
     <div className="mb-4 flex items-center justify-between gap-3">
-      <div><h2 className="font-display text-lg font-bold">{t('backup.snapshotContents')}</h2><p className="text-xs text-[var(--color-text-muted)]">{formatDateTime(snapshot.created_at)}</p></div>
-      <button type="button" className="ui-button-secondary px-3 py-2 text-xs" onClick={() => { setSnapshot(null); setItems([]); }}>{t('common.back')}</button>
+      <div><h2 className="font-display text-lg font-semibold">{t('backup.snapshotContents')}</h2><p className="text-xs text-[var(--color-text-secondary)]">{formatDateTime(snapshot.created_at)}</p></div>
+      <Button variant="secondary" size="sm" onClick={() => { setSnapshot(null); setItems([]); }}>{t('common.back')}</Button>
     </div>
     <nav className="mb-3 flex flex-wrap items-center gap-1 text-xs" aria-label={t('backup.snapshotPath')}>
-      <button type="button" className="ui-button-secondary px-2 py-1" onClick={() => { setLoading(true); setError(''); setDirectory(''); }}>/</button>
-      {crumbs.map((crumb, index) => <button key={`${crumb}-${index}`} type="button" className="ui-button-secondary px-2 py-1" onClick={() => { setLoading(true); setError(''); setDirectory(crumbs.slice(0, index + 1).join('/')); }}>{crumb}</button>)}
+      <Button variant="secondary" size="sm" onClick={() => { setLoading(true); setError(''); setDirectory(''); }}>/</Button>
+      {crumbs.map((crumb, index) => <Button key={`${crumb}-${index}`} variant="secondary" size="sm" onClick={() => { setLoading(true); setError(''); setDirectory(crumbs.slice(0, index + 1).join('/')); }}>{crumb}</Button>)}
     </nav>
     <div className="mb-3 flex flex-wrap items-center gap-2">
-      <button type="button" className="ui-button-secondary px-3 py-2 text-xs" onClick={() => togglePath('')} aria-pressed={selectedPaths.includes('')}>{t('backup.restoreAll')}</button>
-      <button type="button" className="ui-button-primary px-3 py-2 text-xs" disabled={selectedPaths.length === 0} onClick={() => setRestoreOpen(true)}>{t('backup.restoreSelected', { count: selectedPaths.length })}</button>
+      <Button variant="secondary" size="sm" onClick={() => togglePath('')} aria-pressed={selectedPaths.includes('')}>{t('backup.restoreAll')}</Button>
+      <Button variant="primary" size="sm" disabled={selectedPaths.length === 0} onClick={() => setRestoreOpen(true)}>{t('backup.restoreSelected', { count: selectedPaths.length })}</Button>
     </div>
-    {restoreOpen && <div className="fixed inset-0 z-[var(--layer-dialog)] flex items-center justify-center bg-[var(--color-overlay)] p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRestoreOpen(false); }}>
-      <div ref={restoreDialogRef} role="dialog" aria-modal="true" aria-labelledby={restoreTitleID} tabIndex={-1} className="ui-card max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto p-5">
-      <div className="flex items-center justify-between gap-3"><h3 id={restoreTitleID} className="text-sm font-semibold">{t('backup.restoreTitle')}</h3><button ref={restoreCloseRef} type="button" className="ui-button-secondary px-2 py-1 text-xs" onClick={() => setRestoreOpen(false)} aria-label={t('common.close')} title={t('common.close')}>{t('common.close')}</button></div>
-      <fieldset className="space-y-2 border border-[var(--color-border)] p-3"><legend className="px-1 text-xs font-medium">{t('backup.restoreTarget')}</legend><label className="mr-3 text-xs"><input type="radio" checked={targetMode === 'profile'} onChange={() => setTargetMode('profile')} /> {t('backup.restoreSavedTarget')}</label><label className="text-xs"><input type="radio" checked={targetMode === 'direct'} onChange={() => setTargetMode('direct')} /> {t('backup.restoreDirectTarget')}</label>{targetMode === 'profile' ? <div className="mt-2"><label htmlFor={targetProfileSelectId} className="block text-xs font-medium">{t('backup.restoreChooseTarget')}</label><select id={targetProfileSelectId} className="ui-input mt-1 w-full" value={targetProfileID} onChange={(event) => setTargetProfileID(event.target.value)}><option value="">{t('backup.restoreChooseTarget')}</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name} ({profile.provider})</option>)}</select></div> : <div className="mt-2 grid gap-2"><div><label htmlFor={directProviderSelectId} className="text-xs">{t('backup.restoreProvider')}</label><select id={directProviderSelectId} className="ui-input mt-1 w-full" value={directProvider} onChange={(event) => setDirectProvider(event.target.value)}>{RESTORE_TARGET_PROVIDERS.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></div>{directProvider !== 'local' && <><div><label htmlFor={directUrlInputId} className="text-xs">{t('backup.restoreEndpoint')}</label><input id={directUrlInputId} className="ui-input mt-1 w-full" value={directURL} onChange={(event) => setDirectURL(event.target.value)} autoComplete="url" /></div><div><label htmlFor={directUsernameInputId} className="text-xs">{t('backup.restoreUsername')}</label><input id={directUsernameInputId} className="ui-input mt-1 w-full" value={directUsername} onChange={(event) => setDirectUsername(event.target.value)} autoComplete="username" /></div><div><label htmlFor={directPasswordInputId} className="text-xs">{t('backup.restorePassword')}</label><input id={directPasswordInputId} className="ui-input mt-1 w-full" type="password" value={directPassword} onChange={(event) => setDirectPassword(event.target.value)} autoComplete="current-password" /></div>{isOAuthProvider(directProvider) && <div><label htmlFor={directRefreshTokenInputId} className="text-xs">{t('backup.restoreRefreshToken')}</label><input id={directRefreshTokenInputId} className="ui-input mt-1 w-full" type="password" value={directRefreshToken} onChange={(event) => setDirectRefreshToken(event.target.value)} autoComplete="off" /></div>}</>}</div>}</fieldset>
-       <div><label htmlFor={targetFolderInputId} className="block text-xs font-medium">{t('backup.restoreFolder')}</label><input id={targetFolderInputId} className="ui-input mt-1 w-full" value={targetRoot} onChange={(event) => setTargetRoot(event.target.value)} /></div>
-       <div><label htmlFor={conflictStrategySelectId} className="block text-xs font-medium">{t('backup.restoreConflict')}</label><select id={conflictStrategySelectId} className="ui-input mt-1 w-full" value={strategy} onChange={(event) => setStrategy(event.target.value)}><option value="RENAME">{t('backup.restoreRename')}</option><option value="SKIP">{t('backup.restoreSkip')}</option><option value="OVERWRITE">{t('backup.restoreOverwrite')}</option></select></div>
-       <div className="grid gap-3 sm:grid-cols-2"><div><label htmlFor={restoreThreadsInputId} className="block text-xs font-medium">{t('backup.restoreThreads')}</label><input id={restoreThreadsInputId} className="ui-input mt-1 w-full" type="number" min="1" max="16" value={restoreThreads} onChange={(event) => setRestoreThreads(Math.max(1, Math.min(16, Number(event.target.value) || 1)))} /></div><div><label htmlFor={restoreBandwidthInputId} className="block text-xs font-medium">{t('backup.restoreBandwidth')}</label><input id={restoreBandwidthInputId} className="ui-input mt-1 w-full" type="number" min="0" max="1000" value={restoreBandwidthMbps} onChange={(event) => setRestoreBandwidthMbps(Math.max(0, Math.min(1000, Number(event.target.value) || 0)))} /></div></div>
-       {!preview ? <button type="button" className="ui-button-primary px-3 py-2 text-xs" disabled={restoreLoading || (targetMode === 'profile' ? !targetProfileID : (!directPassword && directProvider !== 'local'))} onClick={() => void createPreview()}>{t('backup.restorePreview')}</button> : <div className="space-y-2 text-xs"><div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><button type="button" className="ui-button-primary px-3 py-2" disabled={restoreLoading || preview.status !== 'READY'} onClick={() => void consumePreview()}>{t('backup.restoreStart')}</button><button type="button" className="ui-button-secondary px-3 py-2" disabled={restoreLoading} onClick={() => void cancelRestorePreview({ previewId: preview.id }).then(() => setPreview(null))}>{t('backup.restoreCancelPreview')}</button></div>{preview.status === 'READY' && <div className="border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</div>}
-      </div>
-    </div>}
-    {restoreRun && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-[var(--color-border)] p-3 text-xs" role="status">
+    {restoreOpen && (
+      <Dialog isOpen onOpenChange={setRestoreOpen} purpose="form" width={512} maxHeight="90dvh" padding={0}>
+        <DialogHeader title={t('backup.restoreTitle')} onOpenChange={setRestoreOpen} hasDivider />
+        <div className="space-y-3 overflow-y-auto p-5">
+          <fieldset className="space-y-2 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3"><legend className="px-1 text-xs font-medium">{t('backup.restoreTarget')}</legend><label className="mr-3 text-xs"><input type="radio" checked={targetMode === 'profile'} onChange={() => setTargetMode('profile')} /> {t('backup.restoreSavedTarget')}</label><label className="text-xs"><input type="radio" checked={targetMode === 'direct'} onChange={() => setTargetMode('direct')} /> {t('backup.restoreDirectTarget')}</label>{targetMode === 'profile' ? <div className="mt-2"><label htmlFor={targetProfileSelectId} className="block text-xs font-medium">{t('backup.restoreChooseTarget')}</label><select id={targetProfileSelectId} className="ui-input mt-1 w-full" value={targetProfileID} onChange={(event) => setTargetProfileID(event.target.value)}><option value="">{t('backup.restoreChooseTarget')}</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name} ({profile.provider})</option>)}</select></div> : <div className="mt-2 grid gap-2"><div><label htmlFor={directProviderSelectId} className="text-xs">{t('backup.restoreProvider')}</label><select id={directProviderSelectId} className="ui-input mt-1 w-full" value={directProvider} onChange={(event) => setDirectProvider(event.target.value)}>{RESTORE_TARGET_PROVIDERS.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></div>{directProvider !== 'local' && <><div><label htmlFor={directUrlInputId} className="text-xs">{t('backup.restoreEndpoint')}</label><input id={directUrlInputId} className="ui-input mt-1 w-full" value={directURL} onChange={(event) => setDirectURL(event.target.value)} autoComplete="url" /></div><div><label htmlFor={directUsernameInputId} className="text-xs">{t('backup.restoreUsername')}</label><input id={directUsernameInputId} className="ui-input mt-1 w-full" value={directUsername} onChange={(event) => setDirectUsername(event.target.value)} autoComplete="username" /></div><div><label htmlFor={directPasswordInputId} className="text-xs">{t('backup.restorePassword')}</label><input id={directPasswordInputId} className="ui-input mt-1 w-full" type="password" value={directPassword} onChange={(event) => setDirectPassword(event.target.value)} autoComplete="current-password" /></div>{isOAuthProvider(directProvider) && <div><label htmlFor={directRefreshTokenInputId} className="text-xs">{t('backup.restoreRefreshToken')}</label><input id={directRefreshTokenInputId} className="ui-input mt-1 w-full" type="password" value={directRefreshToken} onChange={(event) => setDirectRefreshToken(event.target.value)} autoComplete="off" /></div>}</>}</div>}</fieldset>
+          <div><label htmlFor={targetFolderInputId} className="block text-xs font-medium">{t('backup.restoreFolder')}</label><input id={targetFolderInputId} className="ui-input mt-1 w-full" value={targetRoot} onChange={(event) => setTargetRoot(event.target.value)} /></div>
+          <div><label htmlFor={conflictStrategySelectId} className="block text-xs font-medium">{t('backup.restoreConflict')}</label><select id={conflictStrategySelectId} className="ui-input mt-1 w-full" value={strategy} onChange={(event) => setStrategy(event.target.value)}><option value="RENAME">{t('backup.restoreRename')}</option><option value="SKIP">{t('backup.restoreSkip')}</option><option value="OVERWRITE">{t('backup.restoreOverwrite')}</option></select></div>
+          <div className="grid gap-3 sm:grid-cols-2"><div><label htmlFor={restoreThreadsInputId} className="block text-xs font-medium">{t('backup.restoreThreads')}</label><input id={restoreThreadsInputId} className="ui-input mt-1 w-full" type="number" min="1" max="16" value={restoreThreads} onChange={(event) => setRestoreThreads(Math.max(1, Math.min(16, Number(event.target.value) || 1)))} /></div><div><label htmlFor={restoreBandwidthInputId} className="block text-xs font-medium">{t('backup.restoreBandwidth')}</label><input id={restoreBandwidthInputId} className="ui-input mt-1 w-full" type="number" min="0" max="1000" value={restoreBandwidthMbps} onChange={(event) => setRestoreBandwidthMbps(Math.max(0, Math.min(1000, Number(event.target.value) || 0)))} /></div></div>
+          {!preview ? <Button variant="primary" size="sm" disabled={restoreLoading || (targetMode === 'profile' ? !targetProfileID : (!directPassword && directProvider !== 'local'))} onClick={() => void createPreview()}>{t('backup.restorePreview')}</Button> : <div className="space-y-2 text-xs"><div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><Button variant="primary" size="sm" disabled={restoreLoading || preview.status !== 'READY'} onClick={() => void consumePreview()}>{t('backup.restoreStart')}</Button><Button variant="secondary" size="sm" disabled={restoreLoading} onClick={() => void cancelRestorePreview({ previewId: preview.id }).then(() => setPreview(null))}>{t('backup.restoreCancelPreview')}</Button></div>{preview.status === 'READY' && <div className="rounded-[var(--radius-element)] border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</div>}
+        </div>
+      </Dialog>
+    )}
+    {restoreRun && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3 text-xs" role="status">
       <span><strong>{t('backup.restoreProgress')}</strong> {restoreRun.status} · {t('migrations.filesCount', { processed: restoreRun.processed_files, total: restoreRun.total_files })} · {formatBytes(restoreRun.processed_bytes)} / {formatBytes(restoreRun.total_bytes)}</span>
-      {!['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(restoreRun.status) && <button type="button" className="ui-button-secondary px-3 py-2 text-xs" onClick={() => void cancelRestoreRun({ runId: restoreRun.id })}>{t('backup.restoreCancel')}</button>}
+      {!['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(restoreRun.status) && <Button variant="secondary" size="sm" onClick={() => void cancelRestoreRun({ runId: restoreRun.id })}>{t('backup.restoreCancel')}</Button>}
     </div>}
-    {loading && <p className="text-sm text-[var(--color-text-muted)]">{t('common.loading')}</p>}
-    {error && <p className="ui-alert ui-alert-error text-sm" role="alert">{error}</p>}
-    {!loading && !error && items.length === 0 && <p className="text-sm text-[var(--color-text-muted)]">{t('backup.emptyFolder')}</p>}
-    <ul className="divide-y divide-[var(--color-border-light)]">
+    {loading && <p className="text-sm text-[var(--color-text-secondary)]">{t('common.loading')}</p>}
+    {error && <div className="mb-3" role="alert"><Banner status="error" title={error} /></div>}
+    {!loading && !error && items.length === 0 && <p className="text-sm text-[var(--color-text-secondary)]">{t('backup.emptyFolder')}</p>}
+    <ul className="divide-y divide-[var(--color-border)]">
       {items.map((item) => <li key={item.relative_path} className="flex items-center">
         <label className="ui-touch-target shrink-0"><input type="checkbox" checked={selectedPaths.includes(item.relative_path) || selectedPaths.includes('')} disabled={selectedPaths.includes('')} onChange={() => togglePath(item.relative_path)} aria-label={item.name} /></label>
-        {item.is_dir ? <button type="button" onClick={() => { setLoading(true); setError(''); setDirectory(item.relative_path); }} className="flex w-full items-center gap-3 px-2 py-3 text-left hover:bg-[var(--color-hover)]"><FileIcon name={item.name} isDir className="size-5" /><span className="flex-1 text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-muted)]">{t('backup.folder')}</span></button>
-          : <div className="flex items-center gap-3 px-2 py-3"><FileIcon name={item.name} className="size-5" /><span className="flex-1 truncate text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-muted)]">{formatBytes(item.size_bytes)}{item.mtime ? ` · ${formatDateTime(item.mtime)}` : ''}</span></div>}
+        {item.is_dir ? <button type="button" onClick={() => { setLoading(true); setError(''); setDirectory(item.relative_path); }} className="flex w-full items-center gap-3 px-2 py-3 text-left hover:bg-[var(--color-overlay-hover)]"><FileIcon name={item.name} isDir className="size-5" /><span className="flex-1 text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-secondary)]">{t('backup.folder')}</span></button>
+          : <div className="flex items-center gap-3 px-2 py-3"><FileIcon name={item.name} className="size-5" /><span className="flex-1 truncate text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-secondary)]">{formatBytes(item.size_bytes)}{item.mtime ? ` · ${formatDateTime(item.mtime)}` : ''}</span></div>}
       </li>)}
     </ul>
-  </section>;
+  </section></Card>;
 }

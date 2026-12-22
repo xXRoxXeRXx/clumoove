@@ -1,5 +1,6 @@
 import type React from 'react';
 import { ArrowPathIcon, PauseIcon, PlayIcon } from '../icons';
+import { Button } from '../Button';
 
 export interface PauseResumeIconButtonProps {
   toggleAction: 'resume' | 'pause' | null;
@@ -21,19 +22,18 @@ export function PauseResumeIconButton({
   const isPaused = toggleAction === 'resume';
   const label = isPaused ? resumeLabel : pauseLabel;
   return (
-    <button
-      type="button"
+    <Button
+      variant="icon"
+      size="sm"
       onClick={onClick}
       disabled={disabled || toggleAction === null}
-      className="ui-button-secondary p-2 hover:bg-[var(--color-bg-tertiary)] disabled:opacity-30"
-      aria-label={label}
-      title={label}
+      ariaLabel={label}
     >
       {loading
         ? <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />
         : isPaused
           ? <PlayIcon className="size-4" aria-hidden="true" />
           : <PauseIcon className="size-4" aria-hidden="true" />}
-    </button>
+    </Button>
   );
 }

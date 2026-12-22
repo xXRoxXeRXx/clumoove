@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import {
   ArrowLeftIcon as ArrowLeft,
   ArrowPathIcon as RefreshCw,
   ArrowRightIcon as ArrowRight,
   CheckCircleIcon as CheckCircle2,
-  ExclamationCircleIcon as AlertCircle,
   QuestionMarkCircleIcon as HelpCircle,
 } from './icons';
+import { Button } from './Button';
 import { useTranslation } from 'react-i18next';
 import type { CloudFile, MigrationConfig, ProviderId } from '../types';
 
@@ -253,16 +256,15 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     <div className="w-full max-w-5xl mx-auto py-2 space-y-6">
 
       {/* Wizard header */}
-      <div className="flex items-center justify-between border-b border-[var(--color-border)]/50 pb-4">
+      <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-4">
         {onBack ? (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
             onClick={subStep === 1 ? onBack : () => { setSourceVerified(false); setSubStep(1); }}
-            className="ui-button-secondary flex items-center gap-2 px-3 py-2 text-sm font-medium hover:bg-[var(--color-bg-tertiary)]"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t('common.back')}</span>
-          </button>
+          </Button>
         ) : <span />}
         <h1 className="font-display text-xl font-semibold leading-none text-[var(--color-text-primary)]">
           {subStep === 1 ? t('connect.wizardStepSource') : t('connect.wizardStepTarget')}
@@ -273,7 +275,8 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
 
         {/* Source Host Card */}
         {subStep === 1 && (
-          <fieldset key={sourceDraft.provider} className="ui-card ui-view-enter m-0 min-h-[300px] w-full p-6">
+          <Card padding={6}>
+            <fieldset key={sourceDraft.provider} className="ui-view-enter m-0 min-h-[300px] w-full border-0 p-0">
             <legend className="sr-only">{t('connect.sourceTitle')}</legend>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
@@ -301,17 +304,14 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
 
               <div className="md:col-span-6 space-y-5 text-xs text-left">
                 <div className="flex justify-end">
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    loading={loading}
                     onClick={() => verifyAndAdvance()}
-                    disabled={loading}
-                    className="ui-button-primary flex items-center justify-center gap-2 px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {loading ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>{t('connect.testing')}</span>
-                      </>
+                      <span>{t('connect.testing')}</span>
                     ) : (
                       <>
                         {sourceVerified && <CheckCircle2 className="w-3.5 h-3.5 stroke-[2.5]" />}
@@ -319,47 +319,46 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                         <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
                       </>
                     )}
-                  </button>
+                  </Button>
                 </div>
 
                 {error && (
-                  <div role="alert" className="ui-alert ui-alert-error p-3 flex items-start gap-2.5 text-left">
-                    <AlertCircle className="w-4 h-4 text-[var(--color-error-text)] shrink-0 mt-0.5" />
-                    <div className="text-xs font-semibold text-[var(--color-error-text)] leading-normal">{error}</div>
+                  <div role="alert">
+                    <Banner status="error" title={error} />
                   </div>
                 )}
 
                 {sourceDraft.profileId ? (
                   <div className="space-y-4 pt-2">
-                    <div className="ui-alert ui-alert-success p-4.5 space-y-3">
-                      <div className="flex items-center">
-                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--color-success-text)] bg-[var(--color-success-bg)] px-2.5 py-1 rounded-full border border-[var(--color-success-border)] flex items-center gap-1.5">
-                          {getProfile(sourceDraft.profileId)?.provider.toUpperCase()}
-                        </span>
+                    <Card variant="green" padding={4}>
+                      <div className="space-y-2.5">
+                        <Badge variant="success" label={getProfile(sourceDraft.profileId)?.provider.toUpperCase() ?? ''} />
+                        <div>
+                          <p className="font-display font-semibold text-sm text-[var(--color-text-primary)]">
+                            {getProfile(sourceDraft.profileId)?.name}
+                          </p>
+                          <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                            {t('settings.connections.usingProfile', { name: getProfile(sourceDraft.profileId)?.name })}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="font-display font-bold text-sm text-[var(--color-text-primary)]">
-                          {getProfile(sourceDraft.profileId)?.name}
-                        </p>
-                        <p className="text-xs text-[var(--color-text-muted)] font-sans mt-0.5">
-                          {t('settings.connections.usingProfile', { name: getProfile(sourceDraft.profileId)?.name })}
-                        </p>
-                      </div>
-                    </div>
+                    </Card>
                     {(() => {
                       const selectedProfile = getProfile(sourceDraft.profileId);
                       if (!selectedProfile || selectedProfile.provider !== 'onedrive' || hasOutlookPermissions(selectedProfile.oauth_scopes)) {
                         return null;
                       }
                       return (
-                        <button
+                        <Button
                           type="button"
+                          variant="secondary"
+                          size="sm"
                           onClick={() => reconnectProfileWithOutlook(selectedProfile)}
-                          className="ui-button-secondary w-full py-2 px-3 text-[11px] font-mono font-bold flex items-center justify-center gap-2"
+                          className="w-full"
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
                           {t('connect.reconnectWithOutlook')}
-                        </button>
+                        </Button>
                       );
                     })()}
                   </div>
@@ -385,11 +384,13 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
               </div>
             </div>
           </fieldset>
+          </Card>
         )}
 
         {/* Target Host Card */}
         {subStep === 2 && (
-          <fieldset key={targetDraft.provider} className="ui-card ui-view-enter m-0 min-h-[300px] w-full p-6">
+          <Card padding={6}>
+            <fieldset key={targetDraft.provider} className="ui-view-enter m-0 min-h-[300px] w-full border-0 p-0">
             <legend className="sr-only">{t('connect.targetTitle')}</legend>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
@@ -417,42 +418,33 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
 
               <div className="md:col-span-6 space-y-5 text-xs text-left">
                 <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="ui-button-primary flex items-center justify-center gap-2 px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
+                  <Button type="submit" variant="primary" loading={loading}>
                     {loading ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>{t('connect.testing')}</span>
-                      </>
+                      <span>{t('connect.testing')}</span>
                     ) : (
                       <>
                         <span>{t('connect.connectInstances')}</span>
                         <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
                       </>
                     )}
-                  </button>
+                  </Button>
                 </div>
 
                 {targetDraft.profileId ? (
                   <div className="space-y-4 pt-2">
-                    <div className="ui-alert ui-alert-success p-4.5 space-y-3">
-                      <div className="flex items-center">
-                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--color-success-text)] bg-[var(--color-success-bg)] px-2.5 py-1 rounded-full border border-[var(--color-success-border)] flex items-center gap-1.5">
-                          {getProfile(targetDraft.profileId)?.provider.toUpperCase()}
-                        </span>
+                    <Card variant="green" padding={4}>
+                      <div className="space-y-2.5">
+                        <Badge variant="success" label={getProfile(targetDraft.profileId)?.provider.toUpperCase() ?? ''} />
+                        <div>
+                          <p className="font-display font-semibold text-sm text-[var(--color-text-primary)]">
+                            {getProfile(targetDraft.profileId)?.name}
+                          </p>
+                          <p className="text-xs text-[var(--color-text-secondary)] mt-0.5">
+                            {t('settings.connections.usingProfile', { name: getProfile(targetDraft.profileId)?.name })}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="font-display font-bold text-sm text-[var(--color-text-primary)]">
-                          {getProfile(targetDraft.profileId)?.name}
-                        </p>
-                        <p className="text-xs text-[var(--color-text-muted)] font-sans mt-0.5">
-                          {t('settings.connections.usingProfile', { name: getProfile(targetDraft.profileId)?.name })}
-                        </p>
-                      </div>
-                    </div>
+                    </Card>
                   </div>
                 ) : (
                   <ProviderFields
@@ -476,23 +468,28 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
               </div>
             </div>
           </fieldset>
+          </Card>
         )}
 
         {/* Helpful Info Guide Box */}
         {showHelp && (
-          <div className="ui-card bg-[var(--color-bg-tertiary)] p-6 max-w-2xl mx-auto text-xs leading-relaxed text-[var(--color-text-secondary)] text-left">
-            <h4 className="font-display font-extrabold text-sm text-[var(--color-text-primary)] mb-3 flex items-center gap-1.5">
-              <HelpCircle className="w-4 h-4 text-[var(--color-text-link)] shrink-0" />
-              <span>{t('connect.appPassword.title')}</span>
-            </h4>
-            <ol className="list-decimal list-inside space-y-2 text-[var(--color-text-secondary)] pl-1">
-              <li>{t('connect.appPassword.step1')}</li>
-              <li>{t('connect.appPassword.step2')}</li>
-              <li>{t('connect.appPassword.step3')}</li>
-              <li>{t('connect.appPassword.step4')}</li>
-              <li>{t('connect.appPassword.step5')}</li>
-              <li>{t('connect.appPassword.step6')}</li>
-            </ol>
+          <div className="max-w-2xl mx-auto">
+            <Card variant="muted" padding={5}>
+              <div className="text-xs leading-relaxed text-[var(--color-text-secondary)] text-left">
+                <h4 className="font-display font-semibold text-sm text-[var(--color-text-primary)] mb-3 flex items-center gap-1.5">
+                  <HelpCircle className="w-4 h-4 text-[var(--color-text-link)] shrink-0" />
+                  <span>{t('connect.appPassword.title')}</span>
+                </h4>
+                <ol className="list-decimal list-inside space-y-2 text-[var(--color-text-secondary)] pl-1">
+                  <li>{t('connect.appPassword.step1')}</li>
+                  <li>{t('connect.appPassword.step2')}</li>
+                  <li>{t('connect.appPassword.step3')}</li>
+                  <li>{t('connect.appPassword.step4')}</li>
+                  <li>{t('connect.appPassword.step5')}</li>
+                  <li>{t('connect.appPassword.step6')}</li>
+                </ol>
+              </div>
+            </Card>
           </div>
         )}
       </form>

@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Card } from '@astryxdesign/core/Card';
 import { isOAuthProvider, type SyncJob } from '../types';
 import { useTranslation } from 'react-i18next';
 import { useFormat, formatDuration } from '../utils/format';
@@ -12,6 +14,7 @@ import {
 } from '../hooks/useLiveTransferDetail';
 import { useSliderCommit } from '../hooks/useSliderCommit';
 import { Badge } from './Badge';
+import { Button } from './Button';
 import { StatusBadge } from './StatusBadge';
 import { apiErrorMessage } from '../utils/apiClient';
 import { downloadCsvReport } from '../utils/downloadReport';
@@ -227,12 +230,12 @@ export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
   if (error || !job) {
     return (
       <div className="space-y-4">
-        <button onClick={onBack} className="ui-button-secondary flex items-center gap-2 px-3 py-2 text-sm font-medium hover:bg-[var(--color-bg-tertiary)]">
+        <Button variant="secondary" onClick={onBack}>
           <ArrowLeftIcon className="h-4 w-4" aria-hidden="true" />
           {t('common.back')}
-        </button>
-        <div className="ui-card p-4 bg-[var(--color-error-bg)] border-[var(--color-error-border)] text-[var(--color-error-text)] text-sm font-mono text-center">
-          {error || t('sync.notFound')}
+        </Button>
+        <div role="alert">
+          <Banner status="error" title={error || t('sync.notFound')} />
         </div>
       </div>
     );
@@ -261,86 +264,78 @@ export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
 
   return (
     <div className="w-full space-y-6">
-      <div className="ui-card p-6 space-y-6">
-        <TransferDetailHeader backLabel={t('common.back')} onBack={onBack} title={t('sync.syncJobDetail')} id={job.id} actions={
-          <>
-            {canPerform(job, 'edit_scope') && (
-              <button
-                onClick={() => setIsEditing(true)}
-                disabled={actionLoading}
-                className="ui-button-secondary flex items-center gap-2 px-3 py-2 text-xs font-bold hover:bg-[var(--color-bg-tertiary)] disabled:opacity-50"
-                aria-label={t('sync.editScope')}
-                title={t('sync.editScope')}
-              >
-                <PencilIcon className="h-4 w-4" aria-hidden="true" />
-                <span>{t('sync.edit')}</span>
-              </button>
-            )}
-
-            {toggleAction === 'resume' ? (
-              <button
-                onClick={handleResume}
-                disabled={actionLoading}
-                className="ui-button-primary flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
-              >
-                {t('sync.resume')}
-              </button>
-            ) : toggleAction === 'pause' ? (
-              <button
-                onClick={handlePause}
-                disabled={actionLoading}
-                className="ui-button-secondary flex items-center gap-2 px-4 py-2 text-xs font-bold hover:bg-[var(--color-bg-tertiary)] disabled:opacity-50"
-              >
-                {t('sync.pause')}
-              </button>
-            ) : null}
-
-            {canStart && (canReauthenticate ? (
-              <>
-                {oauthReauthRoles.length > 1 && (
-                  <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-text-secondary)]">
-                    <label htmlFor="sync-reauth-endpoint">{t('sync.reauthenticateEndpoint')}</label>
-                    <select
-                      id="sync-reauth-endpoint"
-                      value={reauthRole}
-                      onChange={(event) => setReauthRole(event.target.value as 'source' | 'target' | '')}
-                      disabled={actionLoading}
-                      className="ui-input px-2 py-1 text-xs disabled:opacity-50"
-                    >
-                      <option value="">{t('sync.reauthenticateEndpointPlaceholder')}</option>
-                      {oauthReauthRoles.map((role) => (
-                        <option key={role} value={role}>
-                          {role === 'source'
-                            ? t('sync.reauthenticateSourceEndpoint', { provider: job.source_provider })
-                            : t('sync.reauthenticateTargetEndpoint', { provider: job.target_provider })}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-                <button
-                  onClick={() => {
-                    if (selectedReauthRole) handleReauth(selectedReauthRole);
-                  }}
-                  disabled={actionLoading || !selectedReauthRole}
-                  className="ui-button-primary flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
+      <Card padding={6}>
+        <div className="space-y-6">
+          <TransferDetailHeader backLabel={t('common.back')} onBack={onBack} title={t('sync.syncJobDetail')} id={job.id} actions={
+            <>
+              {canPerform(job, 'edit_scope') && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={actionLoading}
+                  onClick={() => setIsEditing(true)}
+                  aria-label={t('sync.editScope')}
+                  title={t('sync.editScope')}
                 >
+                  <PencilIcon className="h-4 w-4" aria-hidden="true" />
+                  <span>{t('sync.edit')}</span>
+                </Button>
+              )}
+
+              {toggleAction === 'resume' ? (
+                <Button variant="primary" size="sm" disabled={actionLoading} onClick={handleResume}>
+                  {t('sync.resume')}
+                </Button>
+              ) : toggleAction === 'pause' ? (
+                <Button variant="secondary" size="sm" disabled={actionLoading} onClick={handlePause}>
+                  {t('sync.pause')}
+                </Button>
+              ) : null}
+
+              {canStart && (canReauthenticate ? (
+                <>
+                  {oauthReauthRoles.length > 1 && (
+                    <div className="flex items-center gap-2 text-xs font-medium text-[var(--color-text-secondary)]">
+                      <label htmlFor="sync-reauth-endpoint">{t('sync.reauthenticateEndpoint')}</label>
+                      <select
+                        id="sync-reauth-endpoint"
+                        value={reauthRole}
+                        onChange={(event) => setReauthRole(event.target.value as 'source' | 'target' | '')}
+                        disabled={actionLoading}
+                        className="ui-input px-2 py-1 text-xs disabled:opacity-50"
+                      >
+                        <option value="">{t('sync.reauthenticateEndpointPlaceholder')}</option>
+                        {oauthReauthRoles.map((role) => (
+                          <option key={role} value={role}>
+                            {role === 'source'
+                              ? t('sync.reauthenticateSourceEndpoint', { provider: job.source_provider })
+                              : t('sync.reauthenticateTargetEndpoint', { provider: job.target_provider })}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={actionLoading}
+                    disabled={actionLoading || !selectedReauthRole}
+                    onClick={() => {
+                      if (selectedReauthRole) handleReauth(selectedReauthRole);
+                    }}
+                  >
+                    {actionLoading && `${t('common.loading')} `}
+                    {t('settings.connections.reauthenticate')}
+                  </Button>
+                </>
+              ) : (
+                <Button variant="primary" size="sm" loading={actionLoading} disabled={actionLoading} onClick={handleTriggerStart}>
                   {actionLoading && `${t('common.loading')} `}
-                  {t('settings.connections.reauthenticate')}
-                </button>
-              </>
-            ) : (
-              <button
-                onClick={handleTriggerStart}
-                disabled={actionLoading}
-                className="ui-button-primary flex items-center gap-2 px-4 py-2 text-xs font-bold disabled:opacity-50"
-              >
-                {actionLoading && `${t('common.loading')} `}
-                {t('sync.syncNow')}
-              </button>
-            ))}
-          </>
-        } />
+                  {t('sync.syncNow')}
+                </Button>
+              ))}
+            </>
+          } />
 
         <div className="flex items-center gap-2.5">
           <StatusBadge status={job.status} />
@@ -405,133 +400,141 @@ export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
             }
 
             return (
-              <div className="ui-card p-5 space-y-4">
-                <div className="flex items-center gap-2 border-b border-[var(--color-border-light)] pb-2.5">
-                  <ClockIcon className="h-4 w-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-                  <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
-                    {t('sync.lastRun')} & {t('sync.nextRun')}
-                  </h3>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="ui-card p-3.5 bg-[var(--color-bg-primary)]">
-                    <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase block">{t('sync.nextRun')}</span>
-                    <span className="font-display font-extrabold text-base text-[var(--color-text-primary)] mt-0.5 block">
-                      {nextRunLabel}
-                    </span>
-                    <span className="text-[10px] text-[var(--color-text-secondary)] mt-0.5 block">
-                      {t('sync.interval')}: {job.interval_minutes >= 60 && job.interval_minutes % 60 === 0 ? `${job.interval_minutes / 60} ${job.interval_minutes / 60 === 1 ? t('sync.hour') : t('sync.hours')}` : `${job.interval_minutes} ${t('sync.minutes')}`}
-                    </span>
+              <Card padding={5}>
+                <div className="space-y-4">
+                  <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                    <ClockIcon className="h-4 w-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                    <h3 className="font-display font-semibold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
+                      {t('sync.lastRun')} & {t('sync.nextRun')}
+                    </h3>
                   </div>
 
-                  <div className="ui-card p-3.5 bg-[var(--color-bg-primary)]">
-                    <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase block">{t('sync.lastRun')}</span>
-                    <span className="font-display font-extrabold text-xs text-[var(--color-text-primary)] mt-0.5 block">
-                      {job.last_run_at ? formatDateTime(job.last_run_at) : t('sync.neverRun')}
-                    </span>
-                    {job.last_run_at && (
-                      <span className="text-[10px] text-[var(--color-text-secondary)] mt-0.5 block">
-                        {job.failed_files > 0
-                          ? t('sync.lastRunErrors', { count: job.failed_files })
-                          : job.changed_files > 0
-                          ? t('sync.lastRunUpdated', { count: job.changed_files })
-                          : t('sync.lastRunNoChanges')}
+                  <div className="space-y-3">
+                    <Card variant="muted" padding={3}>
+                      <span className="text-xs text-[var(--color-text-secondary)] block">{t('sync.nextRun')}</span>
+                      <span className="font-display font-semibold text-base text-[var(--color-text-primary)] mt-0.5 block">
+                        {nextRunLabel}
                       </span>
-                    )}
+                      <span className="text-xs text-[var(--color-text-secondary)] mt-0.5 block">
+                        {t('sync.interval')}: {job.interval_minutes >= 60 && job.interval_minutes % 60 === 0 ? `${job.interval_minutes / 60} ${job.interval_minutes / 60 === 1 ? t('sync.hour') : t('sync.hours')}` : `${job.interval_minutes} ${t('sync.minutes')}`}
+                      </span>
+                    </Card>
+
+                    <Card variant="muted" padding={3}>
+                      <span className="text-xs text-[var(--color-text-secondary)] block">{t('sync.lastRun')}</span>
+                      <span className="font-display font-semibold text-xs text-[var(--color-text-primary)] mt-0.5 block">
+                        {job.last_run_at ? formatDateTime(job.last_run_at) : t('sync.neverRun')}
+                      </span>
+                      {job.last_run_at && (
+                        <span className="text-xs text-[var(--color-text-secondary)] mt-0.5 block">
+                          {job.failed_files > 0
+                            ? t('sync.lastRunErrors', { count: job.failed_files })
+                            : job.changed_files > 0
+                            ? t('sync.lastRunUpdated', { count: job.changed_files })
+                            : t('sync.lastRunNoChanges')}
+                        </span>
+                      )}
+                    </Card>
                   </div>
                 </div>
-              </div>
+              </Card>
             );
           })()}
 
           {/* Column 2: Configuration Rules & Performance */}
-          <div className="ui-card p-5 space-y-4 flex flex-col justify-between">
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 border-b border-[var(--color-border-light)] pb-2.5">
-                <AdjustmentsHorizontalIcon className="h-4 w-4 text-[var(--color-text-muted)]" aria-hidden="true" />
-                <h3 className="font-display font-bold text-xs text-[var(--color-text-primary)] uppercase tracking-wider font-mono">
-                  {t('sync.conflictStrategy')} & {t('dashboard.threads')}
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-[11px]">
-                <div className="ui-card p-3 bg-[var(--color-bg-primary)]">
-                  <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase block">{t('sync.conflictStrategy')}</span>
-                  <span className="font-bold text-[var(--color-text-primary)] mt-0.5 block truncate">
-                    {job.direction === 'one_way'
-                      ? t('sync.conflictSourceWins')
-                      : job.conflict_strategy === 'OVERWRITE'
-                      ? t('sync.conflictSourceWins')
-                      : job.conflict_strategy === 'RENAME'
-                      ? t('sync.conflictKeepBoth')
-                      : job.conflict_strategy === 'SKIP'
-                      ? t('sync.conflictSkip')
-                      : job.conflict_strategy}
-                  </span>
+          <Card padding={5}>
+            <div className="space-y-4 flex flex-col justify-between h-full">
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                  <AdjustmentsHorizontalIcon className="h-4 w-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                  <h3 className="font-display font-semibold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
+                    {t('sync.conflictStrategy')} & {t('dashboard.threads')}
+                  </h3>
                 </div>
 
-                <div className="ui-card p-3 bg-[var(--color-bg-primary)]">
-                  <span className="text-[10px] font-mono text-[var(--color-text-muted)] uppercase block">{t('sync.deletePropagation')}</span>
-                  <span className={`font-bold mt-0.5 block ${job.delete_propagation ? 'text-[var(--color-error-text)]' : 'text-[var(--color-success-text)]'}`}>
-                    {job.delete_propagation ? t('common.enabled') : t('common.disabled')}
-                  </span>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <Card variant="muted" padding={3}>
+                    <span className="text-xs text-[var(--color-text-secondary)] block">{t('sync.conflictStrategy')}</span>
+                    <span className="font-semibold text-[var(--color-text-primary)] mt-0.5 block truncate">
+                      {job.direction === 'one_way'
+                        ? t('sync.conflictSourceWins')
+                        : job.conflict_strategy === 'OVERWRITE'
+                        ? t('sync.conflictSourceWins')
+                        : job.conflict_strategy === 'RENAME'
+                        ? t('sync.conflictKeepBoth')
+                        : job.conflict_strategy === 'SKIP'
+                        ? t('sync.conflictSkip')
+                        : job.conflict_strategy}
+                    </span>
+                  </Card>
+
+                  <Card variant="muted" padding={3}>
+                    <span className="text-xs text-[var(--color-text-secondary)] block">{t('sync.deletePropagation')}</span>
+                    <span className={`font-semibold mt-0.5 block ${job.delete_propagation ? 'text-[var(--color-text-error)]' : 'text-[var(--color-text-success)]'}`}>
+                      {job.delete_propagation ? t('common.enabled') : t('common.disabled')}
+                    </span>
+                  </Card>
                 </div>
               </div>
-            </div>
 
-            {/* Integrated Threads Slider */}
-            <div className="ui-card p-3.5 bg-[var(--color-bg-primary)] space-y-2 mt-auto">
-              <div className="flex items-center justify-between">
-                <label htmlFor="sync-threads" className="text-[11px] font-semibold text-[var(--color-text-secondary)]">
-                  {t('dashboard.threads')}
-                </label>
-                <span className="text-[11px] font-bold text-[var(--color-text-primary)] font-mono">{threads}</span>
-              </div>
-              <input
-                id="sync-threads"
-                type="range"
-                min={1}
-                max={16}
-                step={1}
-                value={threads}
-                disabled={threadsLoading}
-                onChange={(e) => setThreads(Number(e.target.value))}
-                {...threadsHandlers}
-                className="w-full accent-[var(--color-text-primary)]"
-              />
-              <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                {t('dashboard.threadsHint')}
-              </p>
-            </div>
+              {/* Integrated Threads Slider */}
+              <Card variant="muted" padding={3}>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="sync-threads" className="text-xs font-semibold text-[var(--color-text-secondary)]">
+                      {t('dashboard.threads')}
+                    </label>
+                    <span className="text-xs font-semibold text-[var(--color-text-primary)]">{threads}</span>
+                  </div>
+                  <input
+                    id="sync-threads"
+                    type="range"
+                    min={1}
+                    max={16}
+                    step={1}
+                    value={threads}
+                    disabled={threadsLoading}
+                    onChange={(e) => setThreads(Number(e.target.value))}
+                    {...threadsHandlers}
+                    className="w-full accent-[var(--color-text-primary)]"
+                  />
+                  <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+                    {t('dashboard.threadsHint')}
+                  </p>
+                </div>
+              </Card>
 
-            <div className="ui-card p-3.5 bg-[var(--color-bg-primary)] space-y-2">
-              <div className="flex items-center justify-between">
-                <label htmlFor="sync-bandwidth-limit" className="text-[11px] font-semibold text-[var(--color-text-secondary)]">
-                  {t('dashboard.bandwidthLimit')}
-                </label>
-                <span className="text-[11px] font-bold text-[var(--color-text-primary)] font-mono">
-                  {getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited'))}
-                </span>
-              </div>
-              <input
-                id="sync-bandwidth-limit"
-                type="range"
-                min={0}
-                max={BANDWIDTH_OPTIONS.length - 1}
-                step={1}
-                value={valueToBandwidthIndex(bandwidthLimit)}
-                disabled={bandwidthLoading}
-                onChange={(e) => setBandwidthLimit(bandwidthIndexToValue(Number(e.target.value)))}
-                {...bandwidthHandlers}
-                className="w-full accent-[var(--color-text-primary)]"
-              />
-              <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                {bandwidthLimit === 0
-                  ? t('fileBrowser.bandwidthUnlimited')
-                  : t('fileBrowser.bandwidthHint', { limit: getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited')) })}
-              </p>
+              <Card variant="muted" padding={3}>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="sync-bandwidth-limit" className="text-xs font-semibold text-[var(--color-text-secondary)]">
+                      {t('dashboard.bandwidthLimit')}
+                    </label>
+                    <span className="text-xs font-semibold text-[var(--color-text-primary)]">
+                      {getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited'))}
+                    </span>
+                  </div>
+                  <input
+                    id="sync-bandwidth-limit"
+                    type="range"
+                    min={0}
+                    max={BANDWIDTH_OPTIONS.length - 1}
+                    step={1}
+                    value={valueToBandwidthIndex(bandwidthLimit)}
+                    disabled={bandwidthLoading}
+                    onChange={(e) => setBandwidthLimit(bandwidthIndexToValue(Number(e.target.value)))}
+                    {...bandwidthHandlers}
+                    className="w-full accent-[var(--color-text-primary)]"
+                  />
+                  <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">
+                    {bandwidthLimit === 0
+                      ? t('fileBrowser.bandwidthUnlimited')
+                      : t('fileBrowser.bandwidthHint', { limit: getBandwidthLabel(bandwidthLimit, t('dashboard.unlimited')) })}
+                  </p>
+                </div>
+              </Card>
             </div>
-          </div>
+          </Card>
         </div>
 
         <ErrorOverview
@@ -541,11 +544,12 @@ export function SyncDashboard({ syncId, apiUrl, onBack }: SyncDashboardProps) {
         />
 
         {job.error_message && (
-          <div className="ui-card p-4 bg-[var(--color-error-bg)] border-[var(--color-error-border)] text-xs font-mono text-[var(--color-error-text)] flex items-start gap-2">
-            <span>{job.error_message}</span>
+          <div role="alert">
+            <Banner status="error" title={job.error_message} />
           </div>
         )}
-      </div>
+        </div>
+      </Card>
 
       {isEditing && job && (
         <EditSyncModal
