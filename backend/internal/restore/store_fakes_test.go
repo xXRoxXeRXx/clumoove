@@ -75,6 +75,9 @@ func (stubStore) SkipBlockedRestoreItemsContext(context.Context) (int64, error) 
 func (stubStore) ListRestoreItemBlocksContext(context.Context, string, string) ([]db.RestoreItemBlock, error) {
 	panic("unexpected call to Store.ListRestoreItemBlocksContext")
 }
+func (stubStore) GetRestoreRunDataKeysContext(context.Context, string) (db.RestoreDataKeys, error) {
+	panic("unexpected call to Store.GetRestoreRunDataKeysContext")
+}
 func (stubStore) SetRestoreItemTargetPathContext(context.Context, db.Lease, string, string) error {
 	panic("unexpected call to Store.SetRestoreItemTargetPathContext")
 }

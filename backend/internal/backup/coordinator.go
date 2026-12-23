@@ -572,23 +572,34 @@ func (c *Coordinator) deleteUnusedDataKeys(ctx context.Context, job *db.BackupJo
 	return c.store.DeleteUnusedBackupDataKeysContext(ctx, job.ID)
 }
 
+// reclaimPacks deletes packs that no visible snapshot, active restore or active
+// check needs. It reports whether there may be more of them.
+func (c *Coordinator) reclaimPacks(ctx context.Context, job *db.BackupJob, target packDeleterTarget) (bool, error) {
+	const limit = 1000
+	packs, err := c.store.ListBackupReclaimablePacksContext(ctx, job.ID, limit)
+	if err != nil {
+		return false, err
+	}
+	for _, pack := range packs {
+		if err := deleteRemotePack(ctx, target, pack); err != nil {
+			return false, err
+		}
+		if err := c.store.MarkBackupPackDeletedContext(ctx, job.ID, pack.ID); err != nil {
+			return false, err
+		}
+	}
+	return len(packs) == limit, nil
+}
+
 func (c *Coordinator) applyRetention(ctx context.Context, job *db.BackupJob, target packDeleterTarget) error {
 	if err := c.store.ExpireBackupSnapshotsContext(ctx, job.ID, job.RetentionCount); err != nil {
 		return err
 	}
-	packs, err := c.store.ListBackupReclaimablePacksContext(ctx, job.ID, 1000)
+	more, err := c.reclaimPacks(ctx, job, target)
 	if err != nil {
 		return err
 	}
-	for _, pack := range packs {
-		if err := deleteRemotePack(ctx, target, pack); err != nil {
-			return err
-		}
-		if err := c.store.MarkBackupPackDeletedContext(ctx, job.ID, pack.ID); err != nil {
-			return err
-		}
-	}
-	if len(packs) == 1000 {
+	if more {
 		return c.store.EnqueueBackupMaintenanceContext(ctx, job.ID, "RETENTION")
 	}
 	candidate, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID)
@@ -716,10 +727,9 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, for
 	if _, err := c.store.ReplaceBackupPackLocatorsContext(ctx, job.ID, pack.ID, remotePath, replacement.ID[:], replacement.Size, locators, blockIDs); err != nil {
 		return err
 	}
-	if err := deleteRemotePack(ctx, target, *pack); err != nil {
-		return err
-	}
-	if err := c.store.MarkBackupPackDeletedContext(ctx, job.ID, pack.ID); err != nil {
+	// An active restore or check may still read the old pack. It then stays
+	// DELETE_PENDING, and the store queues RETENTION once nothing protects it.
+	if _, err := c.reclaimPacks(ctx, job, target); err != nil {
 		return err
 	}
 	if next, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID); err != nil {

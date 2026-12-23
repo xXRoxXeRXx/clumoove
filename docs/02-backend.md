@@ -258,7 +258,10 @@ conflict statistics and at most 100 sanitized examples, expire after 30 minutes,
 A preview may use an owned profile or a direct target connection; every direct password/access token,
 refresh token, and MEGA session is encrypted immediately. Consumption copies those secrets into the
 active `restore_runs` row only. Terminalization clears them atomically with pack-pin release and the
-restore notification event. Retry previews explicitly identify a terminal restore job and must reproduce
+restore notification event. For an encrypted backup, `restore.StartRun` opens the private key with the
+passphrase and stores only the data keys that the selected files need with the run, encrypted with
+`ENCRYPTION_SECRET_KEY`. They are cleared with those secrets. A wrong passphrase leaves the preview ready,
+and key errors (`RESTORE_KEY_UNAVAILABLE`) never mark packs or snapshots as damaged. Retry previews explicitly identify a terminal restore job and must reproduce
 the server-computed configuration fingerprint.
 
 Restore item claims carry a worker ID, epoch, and deadline. Item status/path/progress writes fence on

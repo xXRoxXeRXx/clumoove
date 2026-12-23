@@ -1143,7 +1143,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_packs): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state)`)
+			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state); CREATE INDEX IF NOT EXISTS idx_backup_packs_delete_pending ON backup_packs(backup_job_id) WHERE state = 'DELETE_PENDING'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_packs index): %v\n", err)
 			}
@@ -1253,8 +1253,10 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (restore): %v\n", err)
 			}
-			// The restore plan copies the encrypted block's identity and key reference.
+			// The restore plan copies the encrypted block's identity and key reference,
+			// and the run holds the data keys it needs until it ends.
 			_, err = db.Exec(`
+				ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS data_keys_encrypted JSONB;
 				ALTER TABLE restore_item_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID;
 				CREATE INDEX IF NOT EXISTS idx_restore_item_blocks_data_key ON restore_item_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
 				DO $$
@@ -1266,7 +1268,7 @@ $$ language 'plpgsql'`)
 					END IF;
 				END $$`)
 			if err != nil {
-				log.Printf("Failed schema migration (restore_item_blocks encryption): %v\n", err)
+				log.Printf("Failed schema migration (restore encryption): %v\n", err)
 			}
 			// Release-2 additions are kept as idempotent upgrade DDL so an active
 			// installation retains its restore history and pack pins.

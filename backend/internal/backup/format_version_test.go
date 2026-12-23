@@ -202,6 +202,9 @@ func (s *maintenanceStore) ReplaceBackupPackLocatorsContext(_ context.Context, _
 	s.replacement = blocks
 	return "replacement", nil
 }
+func (s *maintenanceStore) ListBackupReclaimablePacksContext(context.Context, string, int) ([]db.BackupPack, error) {
+	return append([]db.BackupPack(nil), s.packs...), nil
+}
 func (s *maintenanceStore) ListBackupPacksForDeletionContext(context.Context, string, int) ([]db.BackupPack, error) {
 	return append([]db.BackupPack(nil), s.packs...), nil
 }

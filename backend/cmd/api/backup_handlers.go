@@ -350,7 +350,7 @@ func (api *backupAPI) handleConsumeRestorePreview(w http.ResponseWriter, r *http
 	if !authenticated {
 		return
 	}
-	job, run, err := api.restores.ConsumeRestorePreviewContext(r.Context(), r.PathValue("previewID"), userID)
+	job, run, err := api.restores.ConsumeRestorePreviewContext(r.Context(), r.PathValue("previewID"), userID, nil)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, db.ErrRestorePreviewNotFound) {
 			writeError(w, http.StatusNotFound, ErrRestoreNotFound)

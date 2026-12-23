@@ -224,6 +224,7 @@ const (
 	ErrRestorePackCorrupt         APIErrorCode = "RESTORE_PACK_CORRUPT"
 	ErrRestoreCredentialExpired   APIErrorCode = "RESTORE_CREDENTIAL_EXPIRED"
 	ErrRestoreCancelled           APIErrorCode = "RESTORE_CANCELLED"
+	ErrRestoreKeyUnavailable      APIErrorCode = "RESTORE_KEY_UNAVAILABLE"
 	ErrBackupVerifyLimit          APIErrorCode = "BACKUP_VERIFY_LIMIT_INVALID"
 	ErrBackupVerifyCancelled      APIErrorCode = "BACKUP_VERIFY_CANCELLED"
 	ErrBackupConnectionFailed     APIErrorCode = "BACKUP_CONNECTION_FAILED"

@@ -23,6 +23,14 @@ type BlockRecipe struct {
 	PayloadLength int
 	BlockSHA256   [sha256.Size]byte
 	PlaintextSize int
+	// BlockID and Key belong to encrypted blocks only.
+	BlockID backuprepo.BlockID
+	Key     *backuprepo.DataKey
+}
+
+// open returns the plaintext of the block's stored payload.
+func (r BlockRecipe) open(format backuprepo.Format, payload []byte) ([]byte, error) {
+	return format.OpenBlock(backuprepo.BlockRef{ID: r.BlockID, Hash: r.BlockSHA256}, payload, r.Key)
 }
 
 // PackOpener supplies a fresh full-pack stream. Callers enforce any shared
@@ -72,7 +80,7 @@ func ReconstructFile(ctx context.Context, format backuprepo.Format, destination 
 		_, validateErr := format.ValidatePack(reader, packSHA256, func(offset int64, block backuprepo.StoredBlock) error {
 			for idx, recipe := range group {
 				if recipe.PayloadOffset == offset {
-					plaintext, err := format.OpenBlock(backuprepo.BlockRef{Hash: recipe.BlockSHA256}, block.Payload, nil)
+					plaintext, err := recipe.open(format, block.Payload)
 					if err != nil {
 						return err
 					}
@@ -159,7 +167,7 @@ func ReconstructFileWithRanges(ctx context.Context, format backuprepo.Format, de
 		if len(payload) != recipe.PayloadLength {
 			return fmt.Errorf("%w: restore pack range length mismatch", ErrRepositoryCorrupt)
 		}
-		block, err := format.OpenBlock(backuprepo.BlockRef{Hash: recipe.BlockSHA256}, payload, nil)
+		block, err := recipe.open(format, payload)
 		if backuprepo.IsKeyError(err) {
 			return err
 		}
