@@ -190,7 +190,7 @@ migration whose current notification generation has no event, protecting histori
 | source/target endpoint, provider, username, password, OAuth expiry/refresh, and MEGA session/master-key snapshots | TEXT / TIMESTAMPTZ | encrypted execution snapshots retained independently from profile edits/deletion |
 | `selected_paths` | JSONB NOT NULL | array of source paths to back up |
 | `target_dir` / `repository_id` / `repository_root` | TEXT / UUID / TEXT | target folder and immutable repository identity/root |
-| `format_version` | INT NOT NULL DEFAULT 1 | repository format, fixed at creation; the only input for choosing the pack and marker format, so an unknown version stops with `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` |
+| `format_version` | INT NOT NULL DEFAULT 1 | repository format, fixed at creation: `1` unencrypted, `2` encrypted; the only input for choosing the pack and marker format, so an unknown version stops with `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` |
 | `encryption_public_key` | BYTEA | public key of an encrypted (v2) repository; `NULL` for v1 |
 | `encrypted_private_key` / `private_key_salt` / `private_key_kdf_time` / `private_key_kdf_memory_kib` / `private_key_kdf_threads` | BYTEA / INT | private key encrypted with an Argon2id key derived from the user's passphrase, with its salt and parameters; all key columns are set for v2 and `NULL` for v1 |
 | `cron_expression` / `timezone` | TEXT NOT NULL | required five-field cron and IANA timezone |
@@ -313,6 +313,7 @@ Administrator-managed OAuth2 client credentials (no environment variables). `cli
 | `idx_backup_runs_scheduled_local_key`, `idx_backup_runs_queued`, `idx_backup_runs_job_created` | `backup_runs` schedule key, queued rows, and job chronology | deduplicated scheduled runs, worker claims, and history |
 | `idx_backup_snapshots_job_created`, `idx_backup_snapshots_visible` | `backup_snapshots` chronology and visible-state subset | snapshot listing |
 | `idx_backup_packs_job_state`, `idx_backup_packs_delete_pending`, `idx_backup_blocks_job_pack` | pack state, packs awaiting deletion, and block-to-pack locators | repository maintenance and block reads |
+| `idx_backup_data_keys_run`, `idx_backup_blocks_data_key`, `idx_restore_item_blocks_data_key` | data keys by run, and encrypted blocks and restore locators by data key | removal of unused data keys |
 | `idx_backup_snapshot_items_snapshot`, `idx_backup_snapshot_item_blocks_block` | snapshot item paths and block mappings | catalog browsing and retention safety |
 | `idx_backup_maintenance_pending`, `idx_backup_maintenance_job`, `idx_backup_maintenance_active_verify` | maintenance claim queue, job history, and active verification | fenced retention/repository checks |
 | `idx_backup_verify_targets_claim` | `backup_verify_targets(backup_maintenance_id, state)` | repository-check worker claims |
@@ -365,7 +366,7 @@ API/worker instances) safely share the same PostgreSQL queue without a broker.
 - Deleting a `user` cascades to `refresh_tokens`, `migrations` → `tasks`, `schedules`,
   `password_reset_tokens`, `email_change_tokens`, `backup_jobs`, `restore_jobs`.
 - Deleting a `migration` cascades to its `tasks` and `indexing_errors`.
-- Deleting a `backup_job` cascades to its runs, snapshots, packs, and blocks.
+- Deleting a `backup_job` cascades to its runs, snapshots, packs, blocks, and wrapped data keys. Before that, a worker deletes the recorded packs at the target.
 - Expired `password_reset_tokens` / `email_change_tokens` are cleaned hourly by the completion notifier.
 
 ---
@@ -374,10 +375,10 @@ API/worker instances) safely share the same PostgreSQL queue without a broker.
 
 `db.AuditAction` constants include: `LOGIN_SUCCESS`, `LOGIN_FAILED`, `REGISTRATION`, `USER_CREATED`,
 `MIGRATION_CREATED`, `MIGRATION_STARTED`, `MIGRATION_COMPLETED`, `MIGRATION_FAILED`, `MIGRATION_PAUSED`,
-`MIGRATION_RESUMED`, `MIGRATION_CANCELLED`, `MIGRATION_DELETED`, `BACKUP_JOB_CREATED`, `BACKUP_JOB_UPDATED`,
-`BACKUP_JOB_DELETED`, `BACKUP_RUN_STARTED`, `BACKUP_RUN_COMPLETED`, `BACKUP_RUN_FAILED`,
-`RESTORE_PREVIEW_CREATED`, `RESTORE_RUN_STARTED`, `RESTORE_RUN_COMPLETED`, `RESTORE_RUN_CANCELLED`,
-`REPOSITORY_VERIFY_STARTED`, `REPOSITORY_VERIFY_COMPLETED`, `SETTING_UPDATED`, `USER_SUSPENDED`,
+`MIGRATION_RESUMED`, `MIGRATION_CANCELLED`, `MIGRATION_DELETED`, `BACKUP_CREATED`,
+`BACKUP_DELETED`, `BACKUP_STARTED`, `BACKUP_COMPLETED`, `BACKUP_PARTIAL`, `BACKUP_FAILED`, `BACKUP_SNAPSHOT_DAMAGED`,
+`RESTORE_PREVIEW_CREATED`, `RESTORE_STARTED`, `RESTORE_COMPLETED`, `RESTORE_CANCELLED`,
+`REPOSITORY_CHECK_CREATED`, `REPOSITORY_CHECK_COMPLETED`, `SETTING_UPDATED`, `USER_SUSPENDED`,
 `USER_REACTIVATED`, `USER_DELETED`, `USER_ROLE_CHANGED`, `2FA_ENABLED`, `2FA_DISABLED`,
 `2FA_VERIFIED`, `2FA_FAILED`, `PASSWORD_RESET_REQUESTED`, `PASSWORD_RESET_COMPLETED`,
 `EMAIL_CHANGE_REQUESTED`, `EMAIL_CHANGED`, and more.

@@ -265,7 +265,7 @@ is intentionally unsupported because data channels are pinned to the validated c
 
 ## 3. Range-Read & Pack Retrieval Requirements (Backup & Restore)
 
-Storage providers serving as backup targets (where pack files `.clumoove-backup/<repo-id>/packs/*.pack` are stored) must support efficient reading of stored pack blocks. Providers that implement `storage.RangeDownloader` fetch individual 4 MiB blocks directly without downloading the entire 64 MiB pack. The current implementations are S3, WebDAV (including Nextcloud and OpenCloud), HiDrive, Dropbox, Google, Box, Koofr, Local, OneDrive, SharePoint, Seafile, SFTP, and SMB. Providers without `RangeDownloader` use bounded in-memory pack readers (`MAX_RESTORE_PACK_READERS`) to cache and slice blocks locally during restore runs.
+Storage providers serving as backup targets (where pack files `.clumoove-backup/<repo-id>/packs/*.pack` are stored) must support efficient reading of stored pack blocks. Providers that implement `storage.RangeDownloader` fetch individual 4 MiB blocks directly without downloading the entire 64 MiB pack. This also works for encrypted backups, because each block is encrypted separately. The current implementations are S3, WebDAV (including Nextcloud and OpenCloud), HiDrive, Dropbox, Google, Box, Koofr, Local, OneDrive, SharePoint, Seafile, SFTP, and SMB. Providers without `RangeDownloader` use bounded in-memory pack readers (`MAX_RESTORE_PACK_READERS`) to cache and slice blocks locally during restore runs.
 
 ---
 

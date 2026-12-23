@@ -15,7 +15,7 @@ Although all three services transfer data via the `StorageProvider` interface (`
 | **Credential Storage** | Stored encrypted for the lifetime of the migration; terminal migrations are removed automatically after 30 days. | **Permanent.** Stored encrypted in PostgreSQL as long as the sync job is active. | **Permanent.** Stored encrypted in `backup_jobs` and sourced exclusively from reusable `connection_profiles`. |
 | **Data Cleanup** | Terminal migrations and their cascaded task history are removed automatically after 30 days, or earlier when manually deleted. | The job remains active; the delta baseline (`sync_state`) is updated atomically after each successful pass. | Prunes oldest snapshots when snapshot count exceeds `retention_count` (1–365). Deleting a backup job removes remote packs and catalog. |
 | **Deletions Handling** | Ignored. Source deletions after start have no effect on target files. | Optional. Configurable delete propagation (`delete_propagation`, default `false`). | Immutable snapshots. Files deleted at source remain present in earlier snapshots. |
-| **Versioning & Deduplication** | None (direct file-level copy with `OVERWRITE`, `SKIP`, or `RENAME`). | None (maintains single active state on both sides). | **Block-level deduplication.** 4 MiB fixed SHA-256 blocks packed into immutable 64 MiB packs in Clumoove format v1. |
+| **Versioning & Deduplication** | None (direct file-level copy with `OVERWRITE`, `SKIP`, or `RENAME`). | None (maintains single active state on both sides). | **Block-level deduplication.** 4 MiB fixed SHA-256 blocks packed into immutable packs of up to 64 MiB. |
 | **Conflict Resolution** | File conflict strategy (`SKIP`, `OVERWRITE`, `RENAME`). | Conflict strategy (`OVERWRITE`, `SKIP`, `RENAME`) depending on direction. | Configurable on restore (`SKIP`, `OVERWRITE`, `RENAME`) with pre-execution conflict analysis in restore previews. |
 | **Restoration / Recovery** | N/A (data is written directly to destination tree). | N/A (continuous synchronization). | **Two-phase restore.** Mandatory asynchronous preview for conflict/warning inspection, followed by fenced restore run. |
 
@@ -40,10 +40,10 @@ Although all three services transfer data via the `StorageProvider` interface (`
 
 ### 2.3. Backup & Restore (Point-in-Time Snapshots)
 1. **Initiation & Scheduling:** A backup job uses exclusively two saved, owned connection profiles, selected source paths, a five-field cron expression with an IANA timezone, and a retention count between 1 and 365 snapshots. Immich endpoints are excluded.
-2. **Repository Structure:** The backup target hosts an immutable repository root under `.clumoove-backup/<repository-id>` containing `format-v1.json` and a `packs/` directory. Packs are not encrypted by Clumoove, so confidentiality depends on the target storage.
+2. **Repository Structure:** The backup target hosts an immutable repository root under `.clumoove-backup/<repository-id>` containing `format-v1.json` and a `packs/` directory. New jobs encrypt block contents with keys protected by a passphrase that only the user holds, unless the user turns encryption off. Without encryption, confidentiality depends on the target storage. See [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality).
 3. **Execution (Backup Run):**
    - The scheduler queues a generation-fenced `backup_runs` entry.
-   - A worker claims the run with a PostgreSQL advisory lock, scans selected source paths, and chunks files into 4 MiB fixed blocks (SHA-256).
+   - A worker claims the run with a PostgreSQL advisory lock, scans selected source paths, and splits files into 4 MiB fixed blocks (SHA-256).
    - Blocks already present in `backup_blocks` are deduplicated.
    - New blocks are written into immutable pack files (up to 64 MiB payload) and uploaded to the remote target.
    - A snapshot catalog is built in `backup_snapshots` and `backup_snapshot_items`.
@@ -51,10 +51,10 @@ Although all three services transfer data via the `StorageProvider` interface (`
    - Snapshots remain in `PUBLISHING` until pack sizes and metadata are verified, then transition atomically to `READY` (or `PARTIAL` if non-fatal item errors occurred).
    - Old snapshots exceeding `retention_count` are marked `EXPIRED` and pruned by `backup_maintenance`.
 5. **Repository Verification:**
-   - Operators or users can trigger `METADATA`, `BUDGETED` (64 MiB – 1 TiB), or `FULL` repository integrity checks via `POST /api/backup/{id}/verify` with live SSE progress.
+   - Operators or users can trigger `METADATA`, `BUDGETED` (64 MiB – 1 TiB), or `FULL` repository integrity checks via `POST /api/backup/{id}/verify` with live SSE progress. `METADATA` compares existence and size; the others also compare checksums. No check needs or tests the passphrase.
 6. **Restore Engine:**
    - **Phase 1 (Preview):** The user selects snapshot items and a target destination. The API queues a `restore_previews` job. The worker inspects the target tree and produces conflict counts, mergeable directory stats, type conflicts, and sample conflict items.
-   - **Phase 2 (Execution):** The user consumes the ready preview. A `restore_runs` job is created. Workers fetch required blocks from packs (via HTTP Range reads or bounded pack buffers governed by `MAX_RESTORE_PACK_READERS`), reconstruct files, verify checksums/sizes, and write them to the destination.
+   - **Phase 2 (Execution):** The user consumes the ready preview, entering the passphrase if the backup is encrypted. A `restore_runs` job is created. Workers fetch required blocks from packs (via HTTP Range reads or bounded pack buffers governed by `MAX_RESTORE_PACK_READERS`), reconstruct files, verify checksums/sizes, and write them to the destination.
 
 ---
 

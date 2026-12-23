@@ -47,5 +47,5 @@ The pair of keys that belongs to one backup repository. The public key only allo
 _Avoid_: Master key
 
 **Data Key**:
-A random secret that protects the blocks written by one backup run and can be recovered only with the repository's private key.
+A random secret that protects the blocks written by one backup run. It can be recovered only with the repository's private key, except from the temporary copy that a running restore keeps.
 _Avoid_: Repository key

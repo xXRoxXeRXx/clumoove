@@ -7,8 +7,8 @@
 
 ## Context
 
-Repository format v1 (`backend/internal/backuprepo`) stores file blocks in plaintext and protects them with
-SHA-256 integrity hashes only. Confidentiality therefore depends on the backup target.
+Repository format v1 stores file blocks in plaintext and protects them with SHA-256 integrity hashes only.
+Confidentiality therefore depends on the backup target.
 
 ## Decision
 
@@ -23,9 +23,10 @@ It does not hide everything from the operator:
 - An operator who modifies the software can capture new data or an entered passphrase.
 
 New backup jobs are encrypted by default. Users can deliberately opt out and get a v1 repository with the existing
-warning. Until v2 ships, v1 remains the only format.
+warning. Jobs created before v2 existed stay on v1.
 
-v2 must meet these requirements.
+The following rules define v2. [Pack Format](../02-backend.md#pack-format) and
+[Backup Keys](../02-backend.md#backup-keys) describe the resulting layout and parameters.
 
 ### Encryption
 
@@ -43,24 +44,28 @@ v2 must meet these requirements.
 
 - Generate a random key pair for each repository. Store the private key only in a form encrypted with a key derived
   from the passphrase (Argon2id).
-- Encrypt the blocks of each run with a random data key. Store that key only wrapped with the repository's public
-  key, before the first pack is uploaded, and drop the plaintext key when the run ends.
+- Encrypt the new blocks of each run with a random data key. Store that key only wrapped with the repository's public
+  key (HPKE, RFC 9180), before the first pack is uploaded, and drop the plaintext key when the run ends. A run that
+  is repeated after a crash uses a new data key.
 - Process the passphrase on the server, in memory only. Never store or log it. Handling it in the browser would add
   a crypto dependency for little gain, because the operator also serves the web app.
-- Require at least 12 characters, offer a generator, and rate-limit attempts.
+- Require at least 12 characters, offer a generator, and rate-limit attempts per user. Limit simultaneous key
+  derivations per API process, because each one takes 64 MiB.
 - Changing the passphrase requires the current one and only re-encrypts the private key. Older database copies stay
   readable with the old passphrase, so a suspected compromise calls for a new backup job.
-- For a restore, unwrap only the data keys that the selected snapshot needs. Keep them in the database until the run
+- For a restore, unwrap only the data keys that the selected files need. Keep them in the database until the run
   ends, encrypted with `ENCRYPTION_SECRET_KEY`, so that the run survives a worker restart. Delete them on success,
-  failure, and cancellation. Never persist the passphrase or the plaintext private key.
+  failure, cancellation, and deactivation of the user. Never persist the passphrase or the plaintext private key.
 - Apart from that temporary copy, do not use `ENCRYPTION_SECRET_KEY` to protect block keys. Never use
   `JWT_SECRET_KEY` for any of this.
 - A lost passphrase makes the backup permanently unreadable. There is no reset and no admin override. Users must
   acknowledge this when they create the job.
 - A wrong passphrase stops a restore before it starts and never marks packs or snapshots as damaged.
-- Restores still need the PostgreSQL catalog, so operators must back up the database. Losing
-  `ENCRYPTION_SECRET_KEY` does not make v2 backups unreadable. An encrypted catalog copy at the target is separate
-  follow-up work.
+- Restores still need the PostgreSQL catalog, so operators must back up the database. An encrypted catalog copy at the
+  target is separate follow-up work.
+- `ENCRYPTION_SECRET_KEY` is not needed to decrypt v2 contents. It does protect the provider credentials stored in the
+  backup job, though, and there is no way yet to enter them again. Restores from targets that need credentials
+  therefore fail after it is lost or replaced.
 
 ### Deduplication
 
@@ -72,8 +77,8 @@ v2 must meet these requirements.
 ### Verification
 
 - Decrypt and check every new pack once after upload, while the run still holds its data key.
-- Later repository verification compares checksums only. It proves that packs are unchanged, not that the user still
-  has the right passphrase, and the UI must say so.
+- Later repository verification compares checksums only, and in `METADATA` mode only existence and size. A checksum
+  match proves that packs are unchanged, not that the user still has the right passphrase, and the UI must say so.
 - Offer a passphrase test that checks, without downloading packs, that the passphrase opens every data key.
 - A full verification that decrypts existing packs is out of scope.
 
@@ -83,11 +88,13 @@ v2 must meet these requirements.
   recorded format version, never by falling back after a failed v2 read, which would allow a downgrade.
 - Do not mix formats in one repository or convert in place. Moving to v2 means creating a new backup job.
 - Record the format version and key reference in the catalog, and widen the `backup_blocks.payload_length`
-  limit, which currently equals the plaintext block size and leaves no room for nonce and tag. Update both
+  limit, which equalled the plaintext block size in v1 and left no room for nonce and tag. Update both
   `db/schema.sql` and `InitDB()`.
 - Put a v2 marker at the path where v1 workers look for `format-v1.json`, so that their backup runs stop instead of
-  writing plaintext packs into a v2 repository. All workers must be upgraded together, and rolling back is
-  unsupported once a v2 job exists, because an old worker's verification would mark v2 packs as damaged.
+  writing plaintext packs into a v2 repository. The marker is written by the first run, so it does not protect a new
+  job whose first run is taken by an old worker. All workers must be upgraded together, and rolling back is
+  unsupported once a v2 job exists: an old worker's verification would mark v2 packs as damaged, and it could start a
+  new v2 repository in plaintext.
 
 ## Alternatives considered
 
@@ -104,4 +111,6 @@ v2 must meet these requirements.
 - A v2 backup is only as recoverable as the user's passphrase and the operator's copy of the database.
 - While a restore runs, the operator can read the data keys it uses. A database copy made during that time contains
   them too, encrypted with `ENCRYPTION_SECRET_KEY`.
+- A pack that was uploaded but not recorded, because the worker stopped in between, stays at the target. Its checksum
+  never recurs, since every encryption uses new random values, and deleting the job does not remove it.
 - The server cannot decrypt stored blocks on its own, so unattended verification is limited to checksums.
