@@ -1427,12 +1427,49 @@ func listBackupPacksForDeletionContext(ctx context.Context, database *sql.DB, jo
 	return packs, rows.Err()
 }
 
+// markBackupPackDeletePendingContext reserves a pack for deletion before its
+// remote object goes, so that an interrupted deletion never leaves a READY pack
+// without an object. It reports false if something needs the pack by now, or if
+// the caller no longer holds the maintenance claim.
+func markBackupPackDeletePendingContext(ctx context.Context, database *sql.DB, lease Lease, jobID, packID string) (bool, error) {
+	if err := lease.validate(); err != nil {
+		return false, err
+	}
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := lockBackupCatalogTx(ctx, tx, jobID); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE backup_packs p SET state = 'DELETE_PENDING'
+		WHERE p.id = $1 AND p.backup_job_id = $2 AND p.state IN ('READY', 'DELETE_PENDING')
+			AND EXISTS (SELECT 1 FROM backup_maintenance WHERE id = $3 AND backup_job_id = $2 AND state = 'RUNNING' AND coordinator_generation = $4)
+			AND `+backupPackUnneeded, packID, jobID, lease.ID, lease.Epoch)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n != 1 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// markBackupPackDeletedContext records that a remote pack is gone, and drops the
+// blocks nothing refers to. Outside the deletion of a whole repository the pack
+// must still be reserved: a pack stored again at its path is READY and stays.
 func markBackupPackDeletedContext(ctx context.Context, database *sql.DB, jobID, packID string) error {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockBackupCatalogTx(ctx, tx, jobID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM backup_snapshot_item_blocks ib
 		USING backup_snapshot_items i, backup_snapshots s, backup_blocks b
@@ -1444,12 +1481,12 @@ func markBackupPackDeletedContext(ctx context.Context, database *sql.DB, jobID, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks b WHERE b.backup_job_id = $1 AND b.backup_pack_id = $2 AND NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks ib WHERE ib.backup_block_id = b.id)`, jobID, packID); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE backup_packs SET state = 'DELETED' WHERE id = $1 AND backup_job_id = $2 AND NOT EXISTS (SELECT 1 FROM restore_pack_pins WHERE backup_pack_id = backup_packs.id) AND NOT EXISTS (SELECT 1 FROM backup_verify_targets t JOIN backup_maintenance m ON m.id = t.backup_maintenance_id WHERE t.backup_pack_id = backup_packs.id AND m.kind = 'VERIFY' AND m.state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING'))`, packID, jobID)
+	result, err := tx.ExecContext(ctx, `UPDATE backup_packs SET state = 'DELETED' WHERE id = $1 AND backup_job_id = $2 AND (state = 'DELETE_PENDING' OR EXISTS (SELECT 1 FROM backup_jobs WHERE id = $2 AND status = 'DELETING')) AND NOT EXISTS (SELECT 1 FROM restore_pack_pins WHERE backup_pack_id = backup_packs.id) AND NOT EXISTS (SELECT 1 FROM backup_verify_targets t JOIN backup_maintenance m ON m.id = t.backup_maintenance_id WHERE t.backup_pack_id = backup_packs.id AND m.kind = 'VERIFY' AND m.state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING'))`, packID, jobID)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return errors.New("backup pack is pinned by an active restore")
+		return errors.New("backup pack is in use or no longer reserved for deletion")
 	}
 	return tx.Commit()
 }

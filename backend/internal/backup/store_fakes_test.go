@@ -120,6 +120,9 @@ func (stubStore) FindBackupCompactionCandidateContext(context.Context, string) (
 func (stubStore) ReplaceBackupPackLocatorsContext(context.Context, string, string, string, []byte, int64, []db.BackupPackBlock, []string) (string, error) {
 	panic("unexpected call to Store.ReplaceBackupPackLocatorsContext")
 }
+func (stubStore) MarkBackupPackDeletePendingContext(context.Context, db.Lease, string, string) (bool, error) {
+	panic("unexpected call to Store.MarkBackupPackDeletePendingContext")
+}
 func (stubStore) MarkBackupPackDeletedContext(context.Context, string, string) error {
 	panic("unexpected call to Store.MarkBackupPackDeletedContext")
 }

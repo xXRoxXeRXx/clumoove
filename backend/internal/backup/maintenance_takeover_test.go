@@ -167,3 +167,55 @@ func TestRepositoryIsDeletedAfterItsCheckWasCancelled(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupDoesNotReuseAPackWhoseDeletionWasInterrupted(t *testing.T) {
+	forEachFormat(t, func(t *testing.T, version int) {
+		i := newRestoreTestInstallation(t, version)
+		i.exec(`UPDATE backup_jobs SET retention_count = 1 WHERE id = $1`, i.jobID)
+		i.backUpOnly(map[string]string{"x.txt": "version A"})
+		oldPack := i.packOf([]byte("version A"))
+		i.backUp("x.txt", []byte("another version"))
+		ctx, kill := context.WithCancel(context.Background())
+		first := i.stalledWorker(&interruptedTarget{minimalBackupTarget: i.repository, afterDelete: kill})
+		_, _ = first.PollOnce(ctx)
+		if _, stored := i.repository.files[oldPack]; stored {
+			t.Fatal("the first worker did not delete the pack")
+		}
+
+		i.backUp("x.txt", []byte("version A"))
+		i.exec(`UPDATE backup_maintenance SET next_retry_at = NULL`)
+		i.lapseClaims()
+		i.maintain()
+
+		i.assertPack(i.packOf([]byte("version A")), "READY", true)
+		if waiting := i.count(`SELECT COUNT(*) FROM backup_packs WHERE state = 'DELETE_PENDING'`); waiting != 0 {
+			t.Errorf("%d packs still wait for deletion", waiting)
+		}
+		i.assertRestores("x.txt")
+	})
+}
+
+// An unencrypted pack can return to the path a superseded worker still wants to
+// delete.
+func TestSupersededWorkerKeepsAPackThatWasStoredAgain(t *testing.T) {
+	forEachFormat(t, func(t *testing.T, version int) {
+		i := newRestoreTestInstallation(t, version)
+		i.exec(`UPDATE backup_jobs SET retention_count = 1 WHERE id = $1`, i.jobID)
+		i.backUpOnly(map[string]string{"x.txt": "old"})
+		i.backUp("x.txt", []byte("version A"))
+		i.exec(`UPDATE backup_maintenance SET state = 'CANCELLED' WHERE state = 'PENDING'`)
+		i.backUp("x.txt", []byte("another version"))
+		// Two packs can go. The worker stalls at the first one.
+		first := i.stalledWorker(&interruptedTarget{minimalBackupTarget: i.repository, beforeExists: func() {
+			i.lapseClaims()
+			i.maintain()
+			i.backUp("x.txt", []byte("version A"))
+		}})
+
+		i.wait("first worker", i.startPoll(first))
+
+		i.maintain()
+		i.assertPack(i.packOf([]byte("version A")), "READY", true)
+		i.assertRestores("x.txt")
+	})
+}

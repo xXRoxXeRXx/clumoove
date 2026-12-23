@@ -55,6 +55,7 @@ type BackupStore interface {
 	ListBackupLiveBlocksContext(ctx context.Context, jobID, packID string) ([]BackupLiveBlock, error)
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*BackupPack, error)
 	ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock, blockIDs []string) (string, error)
+	MarkBackupPackDeletePendingContext(ctx context.Context, lease Lease, jobID, packID string) (bool, error)
 	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
 	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
 	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
@@ -222,6 +223,10 @@ func (s postgresBackupStore) FindBackupCompactionCandidateContext(ctx context.Co
 
 func (s postgresBackupStore) ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock, blockIDs []string) (string, error) {
 	return replaceBackupPackLocatorsContext(ctx, s.db, jobID, oldPackID, remotePath, packHash, packSize, blocks, blockIDs)
+}
+
+func (s postgresBackupStore) MarkBackupPackDeletePendingContext(ctx context.Context, lease Lease, jobID, packID string) (bool, error) {
+	return markBackupPackDeletePendingContext(ctx, s.db, lease, jobID, packID)
 }
 
 func (s postgresBackupStore) MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error {

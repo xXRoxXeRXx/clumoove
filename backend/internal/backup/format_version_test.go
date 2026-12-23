@@ -213,6 +213,9 @@ func (s *maintenanceStore) ListBackupReclaimablePacksContext(context.Context, st
 func (s *maintenanceStore) ListBackupPacksForDeletionContext(context.Context, string, int) ([]db.BackupPack, error) {
 	return append([]db.BackupPack(nil), s.packs...), nil
 }
+func (s *maintenanceStore) MarkBackupPackDeletePendingContext(context.Context, db.Lease, string, string) (bool, error) {
+	return true, nil
+}
 func (s *maintenanceStore) MarkBackupPackDeletedContext(_ context.Context, _, id string) error {
 	s.deletedPacks = append(s.deletedPacks, id)
 	s.packs = nil
