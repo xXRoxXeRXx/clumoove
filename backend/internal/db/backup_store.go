@@ -55,6 +55,7 @@ type BackupStore interface {
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*BackupPack, error)
 	ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock, blockIDs []string) (string, error)
 	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
+	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
 	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
 	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
 	SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error
@@ -220,6 +221,10 @@ func (s postgresBackupStore) ReplaceBackupPackLocatorsContext(ctx context.Contex
 
 func (s postgresBackupStore) MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error {
 	return markBackupPackDeletedContext(ctx, s.db, jobID, packID)
+}
+
+func (s postgresBackupStore) DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error {
+	return deleteUnusedBackupDataKeysContext(ctx, s.db, jobID)
 }
 
 func (s postgresBackupStore) MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error {

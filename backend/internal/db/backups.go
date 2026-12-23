@@ -317,6 +317,9 @@ type BackupLiveBlock struct {
 	ID   string
 	Hash []byte
 	Size int
+	// PackBlockID identifies an encrypted block inside its pack, which holds no
+	// content hash. It is nil for v1.
+	PackBlockID []byte
 }
 
 type BackupVerifyTarget struct {
@@ -1298,6 +1301,26 @@ func markBackupPackDeletedContext(ctx context.Context, database *sql.DB, jobID, 
 	return tx.Commit()
 }
 
+// deleteUnusedBackupDataKeysContext removes the wrapped data keys of a job that
+// neither a block nor an unfinished restore references. Restored blocks have no
+// foreign key to their data key, so they are checked here. The caller holds the
+// repository lock; a run that is still active keeps its key even if it lost
+// that lock before recording a first block.
+func deleteUnusedBackupDataKeysContext(ctx context.Context, database *sql.DB, jobID string) error {
+	_, err := database.ExecContext(ctx, `
+		DELETE FROM backup_data_keys k
+		WHERE k.backup_job_id = $1
+			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.data_key_id = k.id)
+			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING'))
+			AND NOT EXISTS (
+				SELECT 1 FROM restore_item_blocks rb
+				JOIN restore_items i ON i.id = rb.restore_item_id
+				JOIN restore_runs r ON r.id = i.restore_run_id
+				WHERE rb.data_key_id = k.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')
+			)`, jobID)
+	return err
+}
+
 func enqueueBackupMaintenanceContext(ctx context.Context, database *sql.DB, jobID, kind string) error {
 	_, err := database.ExecContext(ctx, `INSERT INTO backup_maintenance (backup_job_id, kind, byte_budget) VALUES ($1, $2, CASE WHEN $2 = 'COMPACTION' THEN 536870912 ELSE NULL END)`, jobID, kind)
 	return err
@@ -1355,7 +1378,7 @@ func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jo
 
 func listBackupLiveBlocksContext(ctx context.Context, database *sql.DB, jobID, packID string) ([]BackupLiveBlock, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT b.id, b.sha256, b.plaintext_size FROM backup_blocks b
+		SELECT b.id, b.sha256, b.plaintext_size, b.pack_block_id FROM backup_blocks b
 		WHERE b.backup_job_id = $1 AND b.backup_pack_id = $2 AND EXISTS (
 			SELECT 1 FROM backup_snapshot_item_blocks ib
 			JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
@@ -1370,7 +1393,7 @@ func listBackupLiveBlocksContext(ctx context.Context, database *sql.DB, jobID, p
 	var blocks []BackupLiveBlock
 	for rows.Next() {
 		var block BackupLiveBlock
-		if err := rows.Scan(&block.ID, &block.Hash, &block.Size); err != nil {
+		if err := rows.Scan(&block.ID, &block.Hash, &block.Size, &block.PackBlockID); err != nil {
 			return nil, err
 		}
 		blocks = append(blocks, block)
@@ -1448,12 +1471,33 @@ func replaceBackupPackLocatorsContext(ctx context.Context, database *sql.DB, job
 }
 
 func deleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, database *sql.DB, jobID string) (bool, error) {
-	result, err := database.ExecContext(ctx, `DELETE FROM backup_jobs WHERE id = $1 AND status = 'DELETING' AND NOT EXISTS (SELECT 1 FROM backup_packs WHERE backup_job_id = $1 AND state <> 'DELETED')`, jobID)
+	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, err := result.RowsAffected()
-	return n == 1, err
+	defer tx.Rollback()
+	var encrypted bool
+	err = tx.QueryRowContext(ctx, `SELECT format_version = 2 FROM backup_jobs WHERE id = $1 AND status = 'DELETING' AND NOT EXISTS (SELECT 1 FROM backup_packs WHERE backup_job_id = $1 AND state <> 'DELETED') FOR UPDATE`, jobID).Scan(&encrypted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if encrypted {
+		// Damaged snapshots never expire, so their blocks are still here and
+		// would block the cascade from the job to its packs and data keys.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_snapshots WHERE backup_job_id = $1`, jobID); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks WHERE backup_job_id = $1`, jobID); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_jobs WHERE id = $1`, jobID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // NormalizeBackupSnapshotPath accepts the catalog's slash-separated relative
