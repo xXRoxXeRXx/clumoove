@@ -575,6 +575,7 @@ func newBoxRestoreTestSetupWithTargetFactory(t *testing.T, repoSrv, targetSrv *b
 		repoConn: &db.BackupRepositoryConnection{
 			BackupJobID:           "bjob-1",
 			UserID:                "user-1",
+			FormatVersion:         1,
 			Provider:              "box",
 			PasswordEncrypted:     repoPassEnc,
 			RefreshTokenEncrypted: sql.NullString{String: repoRefreshEnc, Valid: true},

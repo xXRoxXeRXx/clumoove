@@ -190,6 +190,7 @@ migration whose current notification generation has no event, protecting histori
 | source/target endpoint, provider, username, password, OAuth expiry/refresh, and MEGA session/master-key snapshots | TEXT / TIMESTAMPTZ | encrypted execution snapshots retained independently from profile edits/deletion |
 | `selected_paths` | JSONB NOT NULL | array of source paths to back up |
 | `target_dir` / `repository_id` / `repository_root` | TEXT / UUID / TEXT | target folder and immutable repository identity/root |
+| `format_version` | INT NOT NULL DEFAULT 1 | repository format, fixed at creation; the only input for choosing the pack and marker format, so an unknown version stops with `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` |
 | `cron_expression` / `timezone` | TEXT NOT NULL | required five-field cron and IANA timezone |
 | `retention_count` | INT NOT NULL DEFAULT 30 | DDL constraint is at least 1; API constrains user input to 1–365 |
 | `threads` | INT NOT NULL DEFAULT 8 | CHECK `1..16` |

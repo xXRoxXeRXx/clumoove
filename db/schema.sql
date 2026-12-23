@@ -435,6 +435,7 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     target_dir TEXT NOT NULL,
     repository_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
     repository_root TEXT NOT NULL,
+    format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1),
     cron_expression TEXT NOT NULL,
     timezone TEXT NOT NULL,
     retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1),

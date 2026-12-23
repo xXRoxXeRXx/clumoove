@@ -229,6 +229,7 @@ const (
 	ErrBackupConnectionFailed     APIErrorCode = "BACKUP_CONNECTION_FAILED"
 	ErrBackupTargetNotEmpty       APIErrorCode = "BACKUP_TARGET_NOT_EMPTY"
 	ErrBackupFormatInvalid        APIErrorCode = "BACKUP_REPOSITORY_FORMAT_INVALID"
+	ErrBackupFormatUnsupported    APIErrorCode = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
 	ErrBackupTransitionFailed     APIErrorCode = "BACKUP_TRANSITION_FAILED"
 	ErrBackupCatalogFailed        APIErrorCode = "BACKUP_CATALOG_FAILED"
 	ErrBackupScanFailed           APIErrorCode = "BACKUP_SCAN_FAILED"

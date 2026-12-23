@@ -35,10 +35,10 @@ type RangeOpener func(ctx context.Context, path string, offset, length int64) (i
 
 // ReconstructFile streams block recipes in ordinal order into destination. A
 // full-pack reread is intentional fallback behavior for providers without safe
-// range downloads: the v1 parser validates framing, every entry, footer, and
+// range downloads: the format's parser validates framing, every entry, footer, and
 // the catalogued pack SHA-256 before a selected payload is emitted.
-func ReconstructFile(ctx context.Context, destination io.Writer, recipes []BlockRecipe, expectedSize int64, expectedSHA256 [sha256.Size]byte, openPack PackOpener) error {
-	if destination == nil || openPack == nil || expectedSize < 0 {
+func ReconstructFile(ctx context.Context, format backuprepo.Format, destination io.Writer, recipes []BlockRecipe, expectedSize int64, expectedSHA256 [sha256.Size]byte, openPack PackOpener) error {
+	if format == nil || destination == nil || openPack == nil || expectedSize < 0 {
 		return errors.New("restore reconstruction parameters are invalid")
 	}
 	fileHash := sha256.New()
@@ -56,7 +56,7 @@ func ReconstructFile(ctx context.Context, destination io.Writer, recipes []Block
 		group := recipes[i:end]
 
 		for _, recipe := range group {
-			if recipe.PackPath == "" || recipe.PayloadOffset < 0 || recipe.PayloadLength <= 0 || recipe.PayloadLength != recipe.PlaintextSize {
+			if recipe.PackPath == "" || recipe.PayloadOffset < 0 || recipe.PayloadLength <= 0 || recipe.PayloadLength != format.PayloadLength(recipe.PlaintextSize) {
 				return fmt.Errorf("%w: invalid restore block recipe", ErrRepositoryCorrupt)
 			}
 		}
@@ -69,10 +69,10 @@ func ReconstructFile(ctx context.Context, destination io.Writer, recipes []Block
 		extracted := make([][]byte, len(group))
 		foundCount := 0
 
-		_, validateErr := backuprepo.ValidatePack(reader, packSHA256, func(offset int64, entry backuprepo.Entry) error {
+		_, validateErr := format.ValidatePack(reader, packSHA256, func(offset int64, entry backuprepo.Entry) error {
 			for idx, recipe := range group {
 				if recipe.PayloadOffset == offset {
-					if entry.Hash != recipe.BlockSHA256 || len(entry.Data) != recipe.PayloadLength {
+					if entry.Hash != recipe.BlockSHA256 || len(entry.Data) != recipe.PlaintextSize {
 						return errors.New("restore block locator does not match pack entry")
 					}
 					if extracted[idx] != nil {
@@ -119,14 +119,14 @@ func ReconstructFile(ctx context.Context, destination io.Writer, recipes []Block
 }
 
 // ReconstructFileWithRanges uses exact range downloads when the repository
-// provider supports them. Each payload remains independently SHA-256 checked;
+// provider supports them. The format checks each payload independently;
 // the full-pack fallback is retained because only it can verify the complete
 // pack framing and catalogued pack checksum in one read.
-func ReconstructFileWithRanges(ctx context.Context, destination io.Writer, recipes []BlockRecipe, expectedSize int64, expectedSHA256 [sha256.Size]byte, openRange RangeOpener, openPack PackOpener) error {
+func ReconstructFileWithRanges(ctx context.Context, format backuprepo.Format, destination io.Writer, recipes []BlockRecipe, expectedSize int64, expectedSHA256 [sha256.Size]byte, openRange RangeOpener, openPack PackOpener) error {
 	if openRange == nil {
-		return ReconstructFile(ctx, destination, recipes, expectedSize, expectedSHA256, openPack)
+		return ReconstructFile(ctx, format, destination, recipes, expectedSize, expectedSHA256, openPack)
 	}
-	if destination == nil || expectedSize < 0 {
+	if format == nil || destination == nil || expectedSize < 0 {
 		return errors.New("restore reconstruction parameters are invalid")
 	}
 
@@ -136,7 +136,7 @@ func ReconstructFileWithRanges(ctx context.Context, destination io.Writer, recip
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if recipe.PackPath == "" || recipe.PayloadOffset < 0 || recipe.PayloadLength <= 0 || recipe.PayloadLength != recipe.PlaintextSize {
+		if recipe.PackPath == "" || recipe.PayloadOffset < 0 || recipe.PayloadLength <= 0 || recipe.PayloadLength != format.PayloadLength(recipe.PlaintextSize) {
 			return fmt.Errorf("%w: invalid restore block recipe", ErrRepositoryCorrupt)
 		}
 		reader, err := openRange(ctx, recipe.PackPath, recipe.PayloadOffset, int64(recipe.PayloadLength))
@@ -154,14 +154,15 @@ func ReconstructFileWithRanges(ctx context.Context, destination io.Writer, recip
 		if len(payload) != recipe.PayloadLength {
 			return fmt.Errorf("%w: restore pack range length mismatch", ErrRepositoryCorrupt)
 		}
-		if sha256.Sum256(payload) != recipe.BlockSHA256 {
-			return fmt.Errorf("%w: restore block hash mismatch", ErrRepositoryCorrupt)
+		block, err := format.DecodeBlock(payload, recipe.BlockSHA256)
+		if err != nil {
+			return fmt.Errorf("%w: decode restore block: %v", ErrRepositoryCorrupt, err)
 		}
-		if _, err := destination.Write(payload); err != nil {
+		if _, err := destination.Write(block); err != nil {
 			return fmt.Errorf("write reconstructed file: %w", err)
 		}
-		_, _ = fileHash.Write(payload)
-		written += int64(len(payload))
+		_, _ = fileHash.Write(block)
+		written += int64(len(block))
 	}
 	if written != expectedSize {
 		return fmt.Errorf("%w: reconstructed file size mismatch: got %d, want %d", ErrRepositoryCorrupt, written, expectedSize)
