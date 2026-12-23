@@ -361,6 +361,9 @@ func nullableBackupString(value string) any {
 // packs to cover, and frees the targets an earlier owner was still working on,
 // raising their epoch to fence it off. It fails if the caller no longer holds the
 // check, whose packs it would pin again.
+//
+// Copying can take minutes on a large catalog. The check is locked only
+// afterwards, because the claim is renewed on the same row in the meantime.
 func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, lease Lease, backupJobID string) error {
 	if err := lease.validate(); err != nil {
 		return err
@@ -370,14 +373,6 @@ func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, l
 		return err
 	}
 	defer tx.Rollback()
-	var held bool
-	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_maintenance WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2 FOR UPDATE`, lease.ID, lease.Epoch).Scan(&held)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("repository check is no longer claimed")
-	}
-	if err != nil {
-		return err
-	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO backup_verify_targets (backup_maintenance_id, backup_pack_id, pack_remote_path, pack_sha256, pack_size_bytes)
 		SELECT $1, p.id, p.remote_rel_path, p.sha256, p.size_bytes
@@ -387,6 +382,16 @@ func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, l
 			WHERE b.backup_pack_id = p.id AND s.state IN ('READY','PARTIAL')
 		)
 		ON CONFLICT (backup_maintenance_id, pack_remote_path) DO NOTHING`, lease.ID, backupJobID)
+	if err != nil {
+		return err
+	}
+	// NO KEY, because two owners that both copied hold a key share lock on the
+	// check through their new targets and would deadlock otherwise.
+	var held bool
+	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_maintenance WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2 FOR NO KEY UPDATE`, lease.ID, lease.Epoch).Scan(&held)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("repository check is no longer claimed")
+	}
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func (d backupTestDatabase) mustExec(t *testing.T, query string, args ...any) {
@@ -197,5 +198,82 @@ func TestCheckIsNotCompletedWhileATargetIsClaimed(t *testing.T) {
 	}
 	if done, err := store.CompleteBackupVerifyContext(ctx, check.Lease()); err != nil || !done {
 		t.Fatalf("complete = (%v, %v)", done, err)
+	}
+}
+
+// checkWithReadablePack returns a claimed check of a job with one pack that a
+// restorable snapshot uses.
+func (d backupTestDatabase) checkWithReadablePack(t *testing.T) (*BackupMaintenance, string) {
+	t.Helper()
+	ctx, store := context.Background(), NewBackupStore(d.DB)
+	jobID := d.createJob(t)
+	_, run := d.startRun(t, jobID)
+	path, hash, size, blocks := testPack("pack", testBlock("content"))
+	if _, err := store.RecordBackupPackAndBlocksContext(ctx, jobID, path, hash, size, blocks); err != nil {
+		t.Fatal(err)
+	}
+	d.mustExec(t, `WITH s AS (INSERT INTO backup_snapshots (backup_job_id, backup_run_id, state) VALUES ($1, $2, 'READY') RETURNING id),
+		i AS (INSERT INTO backup_snapshot_items (backup_snapshot_id, relative_path, is_dir, size_bytes, file_sha256) SELECT id, 'file', FALSE, 1, $3 FROM s RETURNING id)
+		INSERT INTO backup_snapshot_item_blocks (backup_snapshot_item_id, ordinal, backup_block_id) SELECT i.id, 0, b.id FROM i, backup_blocks b WHERE b.backup_job_id = $1`, jobID, run.ID, hash)
+	if _, err := NewBackupAPIStore(d.DB).CreateBackupVerifyContext(ctx, jobID, d.userID, BackupVerifyFull, nil); err != nil {
+		t.Fatal(err)
+	}
+	return d.claimMaintenance(t, "worker-1"), jobID
+}
+
+// Copying the packs of a large catalog takes longer than a claim lasts.
+func TestClaimOfACheckIsRenewedWhileItsPacksAreCopied(t *testing.T) {
+	database := newBackupTestDatabase(t)
+	store := NewBackupStore(database.DB)
+	check, jobID := database.checkWithReadablePack(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Another transaction inserts the same target, so that copying has to wait.
+	blocker, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.ExecContext(ctx, `INSERT INTO backup_verify_targets (backup_maintenance_id, backup_pack_id, pack_remote_path, pack_sha256, pack_size_bytes) SELECT $1, id, remote_rel_path, sha256, size_bytes FROM backup_packs`, check.ID); err != nil {
+		t.Fatal(err)
+	}
+	copied := make(chan error, 1)
+	go func() { copied <- store.SnapshotBackupVerifyTargetsContext(ctx, check.Lease(), jobID) }()
+	for waiting := false; !waiting; time.Sleep(10 * time.Millisecond) {
+		if err := database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO backup_verify_targets%')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	renewal, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if held, err := store.RenewBackupMaintenanceContext(renewal, check.Lease()); err != nil || !held {
+		t.Errorf("renewal while copying = (%v, %v), want it to hold the check", held, err)
+	}
+	if err := blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-copied; err != nil {
+		t.Fatal(err)
+	}
+	if target, err := store.ClaimNextBackupVerifyTargetContext(ctx, check.ID, "worker-1"); err != nil || target == nil {
+		t.Errorf("claim copied target = (%v, %v)", target, err)
+	}
+}
+
+func TestSupersededOwnerOfACheckPinsNoPacks(t *testing.T) {
+	database := newBackupTestDatabase(t)
+	check, jobID := database.checkWithReadablePack(t)
+	database.lapse(t, check.ID)
+	if second := database.claimMaintenance(t, "worker-2"); second == nil {
+		t.Fatal("the check was not taken over")
+	}
+	if err := NewBackupStore(database.DB).SnapshotBackupVerifyTargetsContext(context.Background(), check.Lease(), jobID); err == nil {
+		t.Error("a superseded owner copied the packs of the check")
+	}
+	var targets int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM backup_verify_targets`).Scan(&targets); err != nil || targets != 0 {
+		t.Errorf("targets = (%d, %v), want none", targets, err)
 	}
 }
