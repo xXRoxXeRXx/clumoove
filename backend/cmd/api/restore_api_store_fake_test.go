@@ -53,7 +53,7 @@ func (f *fakeRestoreAPIStore) CancelRestorePreviewForOwnerContext(_ context.Cont
 	return f.cancelPreviewOK, f.cancelPreviewErr
 }
 
-func (f *fakeRestoreAPIStore) ConsumeRestorePreviewContext(_ context.Context, previewID, userID string) (*db.RestoreJob, *db.RestoreRun, error) {
+func (f *fakeRestoreAPIStore) ConsumeRestorePreviewContext(_ context.Context, previewID, userID string, _ db.RestoreDataKeys) (*db.RestoreJob, *db.RestoreRun, error) {
 	f.calls = append(f.calls, "consume:"+previewID+":"+userID)
 	return f.consumeJob, f.consumeRun, f.consumeErr
 }

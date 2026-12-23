@@ -30,6 +30,10 @@ import (
 	"backend/internal/storage"
 )
 
+// codeFormatUnsupported is reported when a job's recorded repository format
+// version is unknown to this worker. It never implies damaged data.
+const codeFormatUnsupported = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
+
 var errVerifyMoreWork = errors.New("repository check has more bounded work")
 
 // SourceProvider is the read-only storage contract required from a backup source.
@@ -105,6 +109,7 @@ type Store interface {
 	GetLatestValidBackupSnapshotIDContext(ctx context.Context, jobID string) (string, error)
 	GetBackupSnapshotFileCatalogContext(ctx context.Context, snapshotID string) (map[string]db.BackupSnapshotCatalogItem, error)
 	FindBackupBlockContext(ctx context.Context, jobID string, hash []byte) (string, bool, error)
+	CreateBackupDataKeyContext(ctx context.Context, jobID string, generation int, runID, dataKeyID string, wrappedKey []byte) error
 	RecordBackupPackAndBlocksContext(ctx context.Context, jobID, remotePath string, packHash []byte, packSize int64, blocks []db.BackupPackBlock) (map[string]string, error)
 	BatchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, snapshotID string, items []db.BatchSnapshotItem) error
 	PublishBackupSnapshotAndFinalizeContext(ctx context.Context, jobID string, generation int, runID, snapshotID, snapshotState, runState string, totalFiles, totalDirs int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, unstableFiles, failedFiles int) (bool, error)
@@ -122,6 +127,7 @@ type Store interface {
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*db.BackupPack, error)
 	ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []db.BackupPackBlock, blockIDs []string) (string, error)
 	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
+	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
 	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
 	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
 	SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error
@@ -345,8 +351,12 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 			}
 			return true, nil
 		}
-		logger.LogAttrs(ctx, slog.LevelError, "backup_maintenance_failed", backupFailureAttrs("BACKUP_MAINTENANCE_FAILED", err)...)
-		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, "BACKUP_MAINTENANCE_FAILED"); retryErr != nil {
+		code := "BACKUP_MAINTENANCE_FAILED"
+		if errors.Is(err, backuprepo.ErrUnsupportedFormat) {
+			code = codeFormatUnsupported
+		}
+		logger.LogAttrs(ctx, slog.LevelError, "backup_maintenance_failed", backupFailureAttrs(code, err)...)
+		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, code); retryErr != nil {
 			logger.Error("backup_maintenance_retry_persist_failed", observability.Error(retryErr), slog.String("error_kind", observability.ErrorKind(retryErr)))
 		}
 		return true, nil
@@ -364,6 +374,10 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 	if err != nil {
 		return err
 	}
+	format, err := backuprepo.FormatForVersion(job.FormatVersion)
+	if err != nil {
+		return err
+	}
 	ctx = storage.WithLocalUserScope(ctx, job.UserID)
 	_, target, err := c.providers(ctx, job)
 	if err != nil {
@@ -375,19 +389,25 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 	}
 	switch maintenance.Kind {
 	case "RETENTION":
-		return c.applyRetention(ctx, job, target)
+		if err := c.applyRetention(ctx, job, target); err != nil {
+			return err
+		}
+		return c.deleteUnusedDataKeys(ctx, job, format)
 	case "COMPACTION":
-		return c.compactOnePack(ctx, job, target)
+		if err := c.compactOnePack(ctx, job, format, target); err != nil {
+			return err
+		}
+		return c.deleteUnusedDataKeys(ctx, job, format)
 	case "DELETE_REPOSITORY":
 		return c.deleteRepository(ctx, maintenance, job, target)
 	case "VERIFY":
-		return c.verifyRepositoryMetadata(ctx, maintenance, job, target)
+		return c.verifyRepositoryMetadata(ctx, maintenance, job, format, target)
 	default:
 		return fmt.Errorf("unsupported backup maintenance %q", maintenance.Kind)
 	}
 }
 
-func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob, target packVerifierTarget) error {
+func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob, format backuprepo.Format, target packVerifierTarget) error {
 	if maintenance.VerifyMode.String != db.BackupVerifyMetadata && maintenance.VerifyMode.String != db.BackupVerifyFull && maintenance.VerifyMode.String != db.BackupVerifyBudgeted {
 		return errors.New("invalid repository check mode")
 	}
@@ -453,14 +473,18 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 				return errors.New("invalid backup verify pack hash")
 			}
 			copy(expected[:], verifyTarget.SHA256)
+			download := &packDownload{source: reader, hash: sha256.New()}
 			validationErr := func() error {
 				defer reader.Close()
-				_, err := backuprepo.ValidatePack(reader, expected, nil)
+				_, err := format.ValidatePack(download, expected, nil)
 				return err
 			}()
 			c.packReaderSlots.Release()
 			if validationErr != nil {
-				if isRetryableVerifyReadError(validationErr) {
+				// A changed length inside an encrypted pack also ends in EOF. The
+				// checksum of a complete download tells it from a lost connection.
+				changed := format.Encrypted() && download.size == verifyTarget.SizeBytes && !bytes.Equal(download.hash.Sum(nil), expected[:])
+				if !changed && isRetryableVerifyReadError(validationErr) {
 					_ = c.store.ReleaseBackupVerifyTargetClaimContext(context.Background(), verifyTarget.Lease())
 					return validationErr
 				}
@@ -505,6 +529,20 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 	return c.store.CompleteBackupVerifyContext(ctx, maintenance.ID)
 }
 
+// packDownload records the size and checksum of what was read from a pack.
+type packDownload struct {
+	source io.Reader
+	hash   hash.Hash
+	size   int64
+}
+
+func (d *packDownload) Read(p []byte) (int, error) {
+	n, err := d.source.Read(p)
+	_, _ = d.hash.Write(p[:n])
+	d.size += int64(n)
+	return n, err
+}
+
 func isRetryableVerifyReadError(err error) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
@@ -524,23 +562,44 @@ func deleteRemotePack(ctx context.Context, target packDeleterTarget, pack db.Bac
 	return nil
 }
 
+// deleteUnusedDataKeys removes wrapped data keys that no block and no active
+// restore needs. The caller must hold the repository lock: a running backup
+// stores its key before the first block that uses it.
+func (c *Coordinator) deleteUnusedDataKeys(ctx context.Context, job *db.BackupJob, format backuprepo.Format) error {
+	if !format.Encrypted() {
+		return nil
+	}
+	return c.store.DeleteUnusedBackupDataKeysContext(ctx, job.ID)
+}
+
+// reclaimPacks deletes packs that no visible snapshot, active restore or active
+// check needs. It reports whether there may be more of them.
+func (c *Coordinator) reclaimPacks(ctx context.Context, job *db.BackupJob, target packDeleterTarget) (bool, error) {
+	const limit = 1000
+	packs, err := c.store.ListBackupReclaimablePacksContext(ctx, job.ID, limit)
+	if err != nil {
+		return false, err
+	}
+	for _, pack := range packs {
+		if err := deleteRemotePack(ctx, target, pack); err != nil {
+			return false, err
+		}
+		if err := c.store.MarkBackupPackDeletedContext(ctx, job.ID, pack.ID); err != nil {
+			return false, err
+		}
+	}
+	return len(packs) == limit, nil
+}
+
 func (c *Coordinator) applyRetention(ctx context.Context, job *db.BackupJob, target packDeleterTarget) error {
 	if err := c.store.ExpireBackupSnapshotsContext(ctx, job.ID, job.RetentionCount); err != nil {
 		return err
 	}
-	packs, err := c.store.ListBackupReclaimablePacksContext(ctx, job.ID, 1000)
+	more, err := c.reclaimPacks(ctx, job, target)
 	if err != nil {
 		return err
 	}
-	for _, pack := range packs {
-		if err := deleteRemotePack(ctx, target, pack); err != nil {
-			return err
-		}
-		if err := c.store.MarkBackupPackDeletedContext(ctx, job.ID, pack.ID); err != nil {
-			return err
-		}
-	}
-	if len(packs) == 1000 {
+	if more {
 		return c.store.EnqueueBackupMaintenanceContext(ctx, job.ID, "RETENTION")
 	}
 	candidate, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID)
@@ -555,7 +614,24 @@ func (c *Coordinator) applyRetention(ctx context.Context, job *db.BackupJob, tar
 	return nil
 }
 
-func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, target compactionTarget) error {
+// packBlockRef returns the identity a pack of this format reports for a
+// catalogued block: the random ID if encrypted, otherwise the content hash.
+func packBlockRef(format backuprepo.Format, block db.BackupLiveBlock) (backuprepo.BlockRef, error) {
+	var ref backuprepo.BlockRef
+	identity, stored := ref.Hash[:], block.Hash
+	if format.Encrypted() {
+		identity, stored = ref.ID[:], block.PackBlockID
+	}
+	if copy(identity, stored) != len(identity) || len(stored) != len(identity) {
+		return backuprepo.BlockRef{}, errors.New("backup live block identity is invalid")
+	}
+	return ref, nil
+}
+
+// compactOnePack rewrites a pack without its dead blocks. Encrypted blocks are
+// copied as they are, so no key is needed, and the catalog keeps their ID and
+// data key reference.
+func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, format backuprepo.Format, target compactionTarget) error {
 	pack, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID)
 	if err != nil || pack == nil {
 		return err
@@ -564,9 +640,13 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, tar
 	if err != nil {
 		return err
 	}
-	live := make(map[string]db.BackupLiveBlock, len(liveBlocks))
+	live := make(map[backuprepo.BlockRef]db.BackupLiveBlock, len(liveBlocks))
 	for _, block := range liveBlocks {
-		live[string(block.Hash)] = block
+		ref, err := packBlockRef(format, block)
+		if err != nil {
+			return err
+		}
+		live[ref] = block
 	}
 	select {
 	case c.packWriterSlots <- struct{}{}:
@@ -584,11 +664,11 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, tar
 		return errors.New("invalid compacted pack hash")
 	}
 	copy(expected[:], pack.SHA256)
-	entries := make([]backuprepo.Entry, 0, len(liveBlocks))
+	entries := make([]backuprepo.StoredBlock, 0, len(liveBlocks))
 	blockIDs := make([]string, 0, len(liveBlocks))
-	_, err = backuprepo.ValidatePack(reader, expected, func(_ int64, entry backuprepo.Entry) error {
-		if block, ok := live[string(entry.Hash[:])]; ok {
-			if block.Size != len(entry.Data) {
+	_, err = format.ValidatePack(reader, expected, func(_ int64, entry backuprepo.StoredBlock) error {
+		if block, ok := live[entry.BlockRef]; ok {
+			if format.PayloadLength(block.Size) != len(entry.Payload) {
 				return errors.New("backup live block size mismatch")
 			}
 			entries = append(entries, entry)
@@ -600,7 +680,7 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, tar
 		return errors.New("backup compaction source pack validation failed")
 	}
 	var encoded bytes.Buffer
-	replacement, err := backuprepo.EncodePack(&encoded, entries)
+	replacement, err := format.EncodePack(&encoded, entries)
 	if err != nil {
 		return err
 	}
@@ -622,7 +702,7 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, tar
 	if err != nil {
 		return err
 	}
-	_, validationErr := backuprepo.ValidatePack(verified, replacement.ID, nil)
+	_, validationErr := format.ValidatePack(verified, replacement.ID, nil)
 	closeErr := verified.Close()
 	if validationErr != nil {
 		return validationErr
@@ -632,11 +712,12 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, tar
 	}
 	locators := make([]db.BackupPackBlock, 0, len(entries))
 	entryIndex := 0
-	_, err = backuprepo.ValidatePack(bytes.NewReader(encoded.Bytes()), replacement.ID, func(offset int64, entry backuprepo.Entry) error {
-		if entryIndex >= len(entries) || entry.Hash != entries[entryIndex].Hash || !bytes.Equal(entry.Data, entries[entryIndex].Data) {
+	_, err = format.ValidatePack(bytes.NewReader(encoded.Bytes()), replacement.ID, func(offset int64, entry backuprepo.StoredBlock) error {
+		if entryIndex >= len(entries) || entry.BlockRef != entries[entryIndex].BlockRef || !bytes.Equal(entry.Payload, entries[entryIndex].Payload) {
 			return errors.New("replacement backup pack catalog mismatch")
 		}
-		locators = append(locators, db.BackupPackBlock{Hash: entry.Hash[:], PlaintextSize: len(entry.Data), PayloadOffset: offset, PayloadLength: len(entry.Data)})
+		block := live[entry.BlockRef]
+		locators = append(locators, db.BackupPackBlock{Hash: block.Hash, PlaintextSize: block.Size, PayloadOffset: offset, PayloadLength: len(entry.Payload)})
 		entryIndex++
 		return nil
 	})
@@ -646,10 +727,9 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, tar
 	if _, err := c.store.ReplaceBackupPackLocatorsContext(ctx, job.ID, pack.ID, remotePath, replacement.ID[:], replacement.Size, locators, blockIDs); err != nil {
 		return err
 	}
-	if err := deleteRemotePack(ctx, target, *pack); err != nil {
-		return err
-	}
-	if err := c.store.MarkBackupPackDeletedContext(ctx, job.ID, pack.ID); err != nil {
+	// An active restore or check may still read the old pack. It then stays
+	// DELETE_PENDING, and the store queues RETENTION once nothing protects it.
+	if _, err := c.reclaimPacks(ctx, job, target); err != nil {
 		return err
 	}
 	if next, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID); err != nil {
@@ -678,7 +758,7 @@ func (c *Coordinator) deleteRepository(ctx context.Context, maintenance *db.Back
 		// from catalog state instead of relying on a remote directory listing.
 		return c.store.RetryBackupMaintenanceContext(ctx, maintenance.ID, "")
 	}
-	formatPath, err := repositoryPath(job.RepositoryRoot, "format-v1.json")
+	formatPath, err := repositoryPath(job.RepositoryRoot, backuprepo.MarkerName)
 	if err != nil {
 		return err
 	}
@@ -792,6 +872,11 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 		c.fail(ctx, job, run, "BACKUP_FILES_UNSUPPORTED", nil)
 		return
 	}
+	format, err := backuprepo.FormatForVersion(job.FormatVersion)
+	if err != nil {
+		c.fail(ctx, job, run, codeFormatUnsupported, err)
+		return
+	}
 	ctx = storage.WithLocalUserScope(ctx, job.UserID)
 	source, target, err := c.providers(ctx, job)
 	if err != nil {
@@ -820,7 +905,7 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 		c.fail(ctx, job, run, "BACKUP_TARGET_NOT_EMPTY", err)
 		return
 	}
-	if err := ensureFormat(ctx, target, job.RepositoryRoot, job.RepositoryID); err != nil {
+	if err := ensureFormat(ctx, format, target, job.RepositoryRoot, job.RepositoryID); err != nil {
 		c.fail(ctx, job, run, "BACKUP_REPOSITORY_FORMAT_INVALID", err)
 		return
 	}
@@ -884,7 +969,8 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 		logger.Info("backup_incremental_catalog_loaded", slog.String("snapshot_id", previousSnapshotID), slog.Int("items_count", len(catalog)))
 	}
 
-	builder := newPackBuilder(c, job, target)
+	builder := newPackBuilder(c, job, run, format, target)
+	defer builder.close()
 	pending := make([]pendingFile, 0, len(files))
 	for _, file := range files {
 		if !c.runActive(ctx, job, run, snapshotID) {
@@ -981,7 +1067,7 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 	}
 	run.State = "VERIFYING"
 	logger.Info("backup_verification_started")
-	if err := c.verifySnapshotSample(ctx, job, snapshotID, target); err != nil {
+	if err := c.verifySnapshotSample(ctx, job, snapshotID, format, target); err != nil {
 		c.fail(ctx, job, run, "BACKUP_VERIFICATION_FAILED", err)
 		return
 	}
@@ -1016,7 +1102,7 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 // verifySnapshotSample checks a cryptographically selected subset of packs
 // before publication. Each selected pack is fully parsed, which validates its
 // framing, pack ID, and every block without requiring range-read support.
-func (c *Coordinator) verifySnapshotSample(ctx context.Context, job *db.BackupJob, snapshotID string, target packVerifierTarget) error {
+func (c *Coordinator) verifySnapshotSample(ctx context.Context, job *db.BackupJob, snapshotID string, format backuprepo.Format, target packVerifierTarget) error {
 	packs, err := c.store.ListBackupSnapshotPacksContext(ctx, job.ID, snapshotID)
 	if err != nil {
 		return err
@@ -1052,7 +1138,7 @@ func (c *Coordinator) verifySnapshotSample(ctx context.Context, job *db.BackupJo
 		}
 		var expected [sha256.Size]byte
 		copy(expected[:], pack.SHA256)
-		_, validateErr := backuprepo.ValidatePack(reader, expected, nil)
+		_, validateErr := format.ValidatePack(reader, expected, nil)
 		closeErr := reader.Close()
 		if validateErr != nil || closeErr != nil {
 			c.markPackDamaged(job, pack.ID)
@@ -1334,22 +1420,56 @@ func sameSource(file scannedFile, resource storage.CloudResource) bool {
 type packBuilder struct {
 	coordinator *Coordinator
 	job         *db.BackupJob
+	run         *db.BackupRun
+	format      backuprepo.Format
 	target      packWriterTarget
-	entries     []backuprepo.Entry
+	// dataKey is the run's key for an encrypted format. It is created with the
+	// first new block, so a run without one leaves no unused key behind.
+	dataKey     *backuprepo.DataKey
+	entries     []packEntry
 	encodedSize int64
 	ids         map[string]string
 	pending     map[string]struct{}
 }
 
-func newPackBuilder(coordinator *Coordinator, job *db.BackupJob, target packWriterTarget) *packBuilder {
+// packEntry is a block waiting for the next flush.
+type packEntry struct {
+	backuprepo.StoredBlock
+	plaintextSize int
+}
+
+func newPackBuilder(coordinator *Coordinator, job *db.BackupJob, run *db.BackupRun, format backuprepo.Format, target packWriterTarget) *packBuilder {
 	return &packBuilder{
 		coordinator: coordinator,
 		job:         job,
+		run:         run,
+		format:      format,
 		target:      target,
-		encodedSize: 16 + 20,
+		encodedSize: format.EmptyPackSize(),
 		ids:         make(map[string]string),
 		pending:     make(map[string]struct{}),
 	}
+}
+
+// close drops the plaintext data key when the run ends.
+func (b *packBuilder) close() { b.dataKey.Destroy() }
+
+// ensureDataKey stores the run's wrapped data key before the key is used. The
+// plaintext key never leaves this worker's memory.
+func (b *packBuilder) ensureDataKey(ctx context.Context) error {
+	if !b.format.Encrypted() || b.dataKey != nil {
+		return nil
+	}
+	key, wrapped, err := backuprepo.NewDataKey(b.job.RepositoryID, b.job.EncryptionPublicKey)
+	if err != nil {
+		return err
+	}
+	if err := b.coordinator.store.CreateBackupDataKeyContext(ctx, b.job.ID, b.run.Generation, b.run.ID, key.ID(), wrapped); err != nil {
+		key.Destroy()
+		return fmt.Errorf("store wrapped data key: %w", err)
+	}
+	b.dataKey = key
+	return nil
 }
 
 func (b *packBuilder) add(ctx context.Context, entry backuprepo.Entry) error {
@@ -1357,13 +1477,20 @@ func (b *packBuilder) add(ctx context.Context, entry backuprepo.Entry) error {
 	if _, found := b.pending[hashKey]; found {
 		return nil
 	}
-	entrySize := int64(sha256.Size + 4 + len(entry.Data))
+	entrySize := b.format.EntrySize(entry)
 	if b.encodedSize+entrySize > backuprepo.MaxPackSize && len(b.entries) > 0 {
 		if err := b.flush(ctx); err != nil {
 			return err
 		}
 	}
-	b.entries = append(b.entries, entry)
+	if err := b.ensureDataKey(ctx); err != nil {
+		return err
+	}
+	stored, err := b.format.SealBlock(entry, b.dataKey)
+	if err != nil {
+		return err
+	}
+	b.entries = append(b.entries, packEntry{StoredBlock: stored, plaintextSize: len(entry.Data)})
 	b.pending[hashKey] = struct{}{}
 	b.encodedSize += entrySize
 	return nil
@@ -1393,7 +1520,11 @@ func (b *packBuilder) flush(ctx context.Context) error {
 		return nil
 	}
 	var encoded bytes.Buffer
-	pack, err := backuprepo.EncodePack(&encoded, b.entries)
+	stored := make([]backuprepo.StoredBlock, len(b.entries))
+	for i, entry := range b.entries {
+		stored[i] = entry.StoredBlock
+	}
+	pack, err := b.format.EncodePack(&encoded, stored)
 	if err != nil {
 		return err
 	}
@@ -1418,11 +1549,22 @@ func (b *packBuilder) flush(ctx context.Context) error {
 	defer remote.Close()
 	blocks := make([]db.BackupPackBlock, 0, len(b.entries))
 	entryIndex := 0
-	validated, err := backuprepo.ValidatePack(remote, pack.ID, func(offset int64, entry backuprepo.Entry) error {
-		if entryIndex >= len(b.entries) || entry.Hash != b.entries[entryIndex].Hash || !bytes.Equal(entry.Data, b.entries[entryIndex].Data) {
+	validated, err := b.format.ValidatePack(remote, pack.ID, func(offset int64, uploaded backuprepo.StoredBlock) error {
+		if entryIndex >= len(b.entries) {
 			return errors.New("remote pack catalog mismatch")
 		}
-		blocks = append(blocks, db.BackupPackBlock{Hash: entry.Hash[:], PlaintextSize: len(entry.Data), PayloadOffset: offset, PayloadLength: len(entry.Data)})
+		entry := b.entries[entryIndex]
+		// Opening against the catalogued identity also compares the content hash.
+		// For an encrypted format this is the last read with the data key.
+		plaintext, err := b.format.OpenBlock(entry.BlockRef, uploaded.Payload, b.dataKey)
+		if err != nil || len(plaintext) != entry.plaintextSize {
+			return errors.New("remote pack catalog mismatch")
+		}
+		block := db.BackupPackBlock{Hash: entry.Hash[:], PlaintextSize: entry.plaintextSize, PayloadOffset: offset, PayloadLength: len(uploaded.Payload)}
+		if b.format.Encrypted() {
+			block.PackBlockID, block.DataKeyID = entry.ID[:], b.dataKey.ID()
+		}
+		blocks = append(blocks, block)
 		entryIndex++
 		return nil
 	})
@@ -1438,13 +1580,13 @@ func (b *packBuilder) flush(ctx context.Context) error {
 		delete(b.pending, hash)
 	}
 	b.entries = nil
-	b.encodedSize = 16 + 20
+	b.encodedSize = b.format.EmptyPackSize()
 	return nil
 }
 
-func ensureFormat(ctx context.Context, target packWriterTarget, root, repositoryID string) error {
-	format := fmt.Sprintf("{\"repository_id\":%q,\"format_version\":1,\"block_size\":4194304,\"target_pack_size\":67108864,\"compression\":\"none\"}\n", repositoryID)
-	formatPath, err := repositoryPath(root, "format-v1.json")
+func ensureFormat(ctx context.Context, format backuprepo.Format, target packWriterTarget, root, repositoryID string) error {
+	marker := format.Marker(repositoryID)
+	formatPath, err := repositoryPath(root, backuprepo.MarkerName)
 	if err != nil {
 		return err
 	}
@@ -1456,9 +1598,9 @@ func ensureFormat(ctx context.Context, target packWriterTarget, root, repository
 		if err := target.CreateParentDirectories(ctx, "files", formatPath); err != nil {
 			return err
 		}
-		return target.StreamUpload(ctx, "files", formatPath, strings.NewReader(format), int64(len(format)))
+		return target.StreamUpload(ctx, "files", formatPath, bytes.NewReader(marker), int64(len(marker)))
 	}
-	if size != int64(len(format)) {
+	if size != int64(len(marker)) {
 		return errors.New("unexpected backup repository format size")
 	}
 	reader, err := target.StreamDownload(ctx, "files", formatPath)
@@ -1466,8 +1608,8 @@ func ensureFormat(ctx context.Context, target packWriterTarget, root, repository
 		return err
 	}
 	defer reader.Close()
-	content, err := io.ReadAll(io.LimitReader(reader, int64(len(format))+1))
-	if err != nil || string(content) != format {
+	content, err := io.ReadAll(io.LimitReader(reader, int64(len(marker))+1))
+	if err != nil || !bytes.Equal(content, marker) {
 		return errors.New("unsupported backup repository format")
 	}
 	return nil

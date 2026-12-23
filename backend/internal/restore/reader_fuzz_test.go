@@ -45,7 +45,7 @@ func FuzzReconstructFileWithRanges(f *testing.F) {
 
 		var output bytes.Buffer
 		err := ReconstructFileWithRanges(
-			context.Background(),
+			context.Background(), mustFormatV1(t),
 			&output,
 			recipes,
 			int64(len(payload)),

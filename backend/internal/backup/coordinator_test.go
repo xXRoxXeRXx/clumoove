@@ -93,8 +93,17 @@ func TestFailureCodeForState(t *testing.T) {
 	}
 }
 
+func mustFormatV1(t *testing.T) backuprepo.Format {
+	t.Helper()
+	format, err := backuprepo.FormatForVersion(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return format
+}
+
 func TestPackBuilderDeduplicatesPendingBlocksAndPreservesCatalogIDs(t *testing.T) {
-	builder := newPackBuilder(nil, nil, nil)
+	builder := newPackBuilder(nil, nil, nil, mustFormatV1(t), nil)
 	entry := backuprepo.Entry{Data: []byte("repeated backup data")}
 	entry.Hash = sha256.Sum256(entry.Data)
 	hashKey := string(entry.Hash[:])
@@ -958,7 +967,7 @@ func TestCoordinatorAcceptsMinimalBackupSourceAndTarget(t *testing.T) {
 	if err := ensureDedicatedTarget(context.Background(), tgt, "/backup", "repo-1"); err != nil {
 		t.Fatalf("ensureDedicatedTarget() error = %v", err)
 	}
-	if err := ensureFormat(context.Background(), tgt, "/backup", "repo-1"); err != nil {
+	if err := ensureFormat(context.Background(), mustFormatV1(t), tgt, "/backup", "repo-1"); err != nil {
 		t.Fatalf("ensureFormat() error = %v", err)
 	}
 	if err := deleteRemotePack(context.Background(), tgt, db.BackupPack{RemotePath: "/backup/packs/p1.pack"}); err != nil {

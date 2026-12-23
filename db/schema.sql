@@ -435,6 +435,15 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     target_dir TEXT NOT NULL,
     repository_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
     repository_root TEXT NOT NULL,
+    format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1),
+    -- Repository key pair of an encrypted backup. The private key is stored only
+    -- encrypted with a key derived from the user's passphrase (Argon2id).
+    encryption_public_key BYTEA,
+    encrypted_private_key BYTEA,
+    private_key_salt BYTEA,
+    private_key_kdf_time INT CHECK (private_key_kdf_time > 0),
+    private_key_kdf_memory_kib INT CHECK (private_key_kdf_memory_kib > 0),
+    private_key_kdf_threads INT CHECK (private_key_kdf_threads BETWEEN 1 AND 255),
     cron_expression TEXT NOT NULL,
     timezone TEXT NOT NULL,
     retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1),
@@ -452,7 +461,8 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     error_code TEXT,
     deletion_state TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (deletion_state IN ('ACTIVE','REQUESTED','DELETING','DELETED')),
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_backup_jobs_encryption_keys CHECK (num_nonnulls(encryption_public_key, encrypted_private_key, private_key_salt, private_key_kdf_time, private_key_kdf_memory_kib, private_key_kdf_threads) = CASE WHEN format_version = 1 THEN 0 ELSE 6 END)
 );
 CREATE INDEX IF NOT EXISTS idx_backup_jobs_user_created ON backup_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_backup_jobs_status ON backup_jobs(status);
@@ -523,6 +533,19 @@ CREATE TABLE IF NOT EXISTS backup_packs (
     UNIQUE (backup_job_id, sha256)
 );
 CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state);
+CREATE INDEX IF NOT EXISTS idx_backup_packs_delete_pending ON backup_packs(backup_job_id) WHERE state = 'DELETE_PENDING';
+
+-- Data key of one backup run, wrapped with the repository's public key. Blocks
+-- keep a key alive for as long as they reference it, even without its run.
+CREATE TABLE IF NOT EXISTS backup_data_keys (
+    id UUID PRIMARY KEY,
+    backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE,
+    backup_run_id UUID REFERENCES backup_runs(id) ON DELETE SET NULL,
+    wrapped_key BYTEA NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (backup_job_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_backup_data_keys_run ON backup_data_keys(backup_run_id);
 
 CREATE TABLE IF NOT EXISTS backup_blocks (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -531,13 +554,21 @@ CREATE TABLE IF NOT EXISTS backup_blocks (
     plaintext_size INT NOT NULL CHECK (plaintext_size BETWEEN 1 AND 4194304),
     backup_pack_id UUID NOT NULL,
     payload_offset BIGINT NOT NULL CHECK (payload_offset >= 0),
-    payload_length INT NOT NULL CHECK (payload_length BETWEEN 1 AND 4194304),
+    payload_length INT NOT NULL,
+    -- Random identity inside the pack and data key of an encrypted block.
+    pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16),
+    data_key_id UUID,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (backup_job_id, sha256),
     UNIQUE (backup_job_id, id),
-    FOREIGN KEY (backup_job_id, backup_pack_id) REFERENCES backup_packs(backup_job_id, id) ON DELETE RESTRICT
+    -- One 4 MiB block plus the nonce and tag of AES-GCM.
+    CONSTRAINT chk_backup_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
+    CONSTRAINT chk_backup_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL)),
+    FOREIGN KEY (backup_job_id, backup_pack_id) REFERENCES backup_packs(backup_job_id, id) ON DELETE RESTRICT,
+    CONSTRAINT fk_backup_blocks_data_key FOREIGN KEY (backup_job_id, data_key_id) REFERENCES backup_data_keys(backup_job_id, id)
 );
+CREATE INDEX IF NOT EXISTS idx_backup_blocks_data_key ON backup_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_backup_blocks_job_pack ON backup_blocks(backup_job_id, backup_pack_id);
 
 CREATE TABLE IF NOT EXISTS backup_snapshot_items (
@@ -709,6 +740,9 @@ CREATE TABLE IF NOT EXISTS restore_runs (
     target_token_expires_at TIMESTAMP WITH TIME ZONE,
     target_mega_session_id_encrypted TEXT,
     target_mega_master_key_encrypted TEXT,
+    -- Data keys of an encrypted backup by ID, each encrypted with
+    -- ENCRYPTION_SECRET_KEY. Cleared with the target credentials.
+    data_keys_encrypted JSONB,
     coordinator_generation INT NOT NULL DEFAULT 0 CHECK (coordinator_generation >= 0),
     coordinator_lease_until TIMESTAMP WITH TIME ZONE,
     worker_hash TEXT,
@@ -772,11 +806,17 @@ CREATE TABLE IF NOT EXISTS restore_item_blocks (
     pack_sha256 BYTEA NOT NULL CHECK (octet_length(pack_sha256) = 32),
     pack_size_bytes BIGINT NOT NULL CHECK (pack_size_bytes > 0),
     payload_offset BIGINT NOT NULL CHECK (payload_offset >= 0),
-    payload_length INT NOT NULL CHECK (payload_length BETWEEN 1 AND 4194304),
+    payload_length INT NOT NULL,
     block_sha256 BYTEA NOT NULL CHECK (octet_length(block_sha256) = 32),
     plaintext_size INT NOT NULL CHECK (plaintext_size BETWEEN 1 AND 4194304),
-    PRIMARY KEY (restore_item_id, ordinal)
+    -- Copied from the block. Like the pack locator, they are not foreign keys.
+    pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16),
+    data_key_id UUID,
+    PRIMARY KEY (restore_item_id, ordinal),
+    CONSTRAINT chk_restore_item_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
+    CONSTRAINT chk_restore_item_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL))
 );
+CREATE INDEX IF NOT EXISTS idx_restore_item_blocks_data_key ON restore_item_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS restore_pack_pins (
     restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE,

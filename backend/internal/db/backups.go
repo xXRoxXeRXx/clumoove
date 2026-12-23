@@ -40,6 +40,8 @@ type BackupJob struct {
 	TargetDir                    string         `json:"target_dir"`
 	RepositoryID                 string         `json:"-"`
 	RepositoryRoot               string         `json:"-"`
+	FormatVersion                int            `json:"-"` // fixed at creation; alone selects the repository format
+	EncryptionPublicKey          []byte         `json:"-"` // set only for encrypted repositories; the protected private key is never loaded here
 	CronExpression               string         `json:"cron_expression"`
 	Timezone                     string         `json:"timezone"`
 	RetentionCount               int            `json:"retention_count"`
@@ -174,6 +176,8 @@ type BackupPack struct {
 // repository packs. It intentionally excludes the backup source credentials.
 type BackupRepositoryConnection struct {
 	BackupJobID            string
+	FormatVersion          int
+	RepositoryID           string
 	UserID                 string
 	Provider               string
 	URL                    string
@@ -187,7 +191,7 @@ type BackupRepositoryConnection struct {
 
 func getBackupRepositoryConnectionContext(ctx context.Context, database *sql.DB, jobID string) (*BackupRepositoryConnection, error) {
 	connection := &BackupRepositoryConnection{}
-	err := database.QueryRowContext(ctx, `SELECT id, user_id, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted FROM backup_jobs WHERE id = $1 AND deletion_state = 'ACTIVE'`, jobID).Scan(&connection.BackupJobID, &connection.UserID, &connection.Provider, &connection.URL, &connection.Username, &connection.PasswordEncrypted, &connection.RefreshTokenEncrypted, &connection.TokenExpiresAt, &connection.MegaSessionIDEncrypted, &connection.MegaMasterKeyEncrypted)
+	err := database.QueryRowContext(ctx, `SELECT id, format_version, repository_id, user_id, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted FROM backup_jobs WHERE id = $1 AND deletion_state = 'ACTIVE'`, jobID).Scan(&connection.BackupJobID, &connection.FormatVersion, &connection.RepositoryID, &connection.UserID, &connection.Provider, &connection.URL, &connection.Username, &connection.PasswordEncrypted, &connection.RefreshTokenEncrypted, &connection.TokenExpiresAt, &connection.MegaSessionIDEncrypted, &connection.MegaMasterKeyEncrypted)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +318,9 @@ type BackupLiveBlock struct {
 	ID   string
 	Hash []byte
 	Size int
+	// PackBlockID identifies an encrypted block inside its pack, which holds no
+	// content hash. It is nil for v1.
+	PackBlockID []byte
 }
 
 type BackupVerifyTarget struct {
@@ -456,7 +463,7 @@ func markBackupVerifyTargetReadContext(ctx context.Context, database *sql.DB, le
 }
 
 func advanceBackupVerifyCursorContext(ctx context.Context, database *sql.DB, maintenanceID, targetID string) error {
-	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET cursor = jsonb_build_object('last_completed_target_id', $2), claim_deadline = CURRENT_TIMESTAMP + INTERVAL '10 minutes', coordinator_lease_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes' WHERE id = $1 AND state = 'RUNNING'`, maintenanceID, targetID)
+	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET cursor = jsonb_build_object('last_completed_target_id', $2::text), claim_deadline = CURRENT_TIMESTAMP + INTERVAL '10 minutes', coordinator_lease_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes' WHERE id = $1 AND state = 'RUNNING'`, maintenanceID, targetID)
 	return err
 }
 
@@ -579,7 +586,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
 			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
-			j.error_code, j.deletion_state, j.created_at, j.updated_at,
+			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
 			r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state, r.total_files, r.total_bytes, r.processed_files,
 			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
@@ -594,7 +601,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 		&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles,
 		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 	)
@@ -668,6 +675,27 @@ type BackupPackBlock struct {
 	PlaintextSize int
 	PayloadOffset int64
 	PayloadLength int
+	// PackBlockID and DataKeyID are set together, and only for encrypted blocks.
+	PackBlockID []byte
+	DataKeyID   string
+}
+
+// createBackupDataKeyContext stores a run's wrapped data key. It is fenced like
+// other run writes, so a superseded worker cannot add keys.
+func createBackupDataKeyContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID, dataKeyID string, wrappedKey []byte) error {
+	result, err := database.ExecContext(ctx, `
+		INSERT INTO backup_data_keys (id, backup_job_id, backup_run_id, wrapped_key)
+		SELECT $4, r.backup_job_id, r.id, $5
+		FROM backup_runs r JOIN backup_jobs j ON j.id = r.backup_job_id
+		WHERE r.id = $1 AND r.backup_job_id = $2 AND r.generation = $3 AND r.state = 'RUNNING'
+			AND j.run_generation = r.generation AND j.status = r.state`, runID, jobID, generation, dataKeyID, wrappedKey)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("backup run is no longer active")
+	}
+	return nil
 }
 
 // recordBackupPackAndBlocksContext records a fully validated immutable pack and
@@ -690,7 +718,7 @@ func recordBackupPackAndBlocksContext(ctx context.Context, database *sql.DB, job
 	ids := make(map[string]string, len(blocks))
 	for _, block := range blocks {
 		var blockID string
-		err = tx.QueryRowContext(ctx, `INSERT INTO backup_blocks (backup_job_id, sha256, plaintext_size, backup_pack_id, payload_offset, payload_length) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, jobID, block.Hash, block.PlaintextSize, packID, block.PayloadOffset, block.PayloadLength).Scan(&blockID)
+		err = tx.QueryRowContext(ctx, `INSERT INTO backup_blocks (backup_job_id, sha256, plaintext_size, backup_pack_id, payload_offset, payload_length, pack_block_id, data_key_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, jobID, block.Hash, block.PlaintextSize, packID, block.PayloadOffset, block.PayloadLength, block.PackBlockID, nullableBackupString(block.DataKeyID)).Scan(&blockID)
 		if err != nil {
 			return nil, err
 		}
@@ -1135,6 +1163,9 @@ func claimNextBackupMaintenanceForWorkerContext(ctx context.Context, database *s
 	if _, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET state = 'PENDING', claim_deadline = NULL, coordinator_lease_until = NULL, worker_hash = NULL, error_code = 'REPOSITORY_CHECK_RECOVERED' WHERE kind = 'VERIFY' AND state = 'RUNNING' AND (coordinator_lease_until < CURRENT_TIMESTAMP OR (coordinator_lease_until IS NULL AND claim_deadline < CURRENT_TIMESTAMP))`); err != nil {
 		return nil, err
 	}
+	if err := enqueueOverdueBackupPackReclamationContext(ctx, tx); err != nil {
+		return nil, err
+	}
 	maintenance := &BackupMaintenance{}
 	err = tx.QueryRowContext(ctx, `
 		SELECT m.id, m.backup_job_id, j.user_id, j.lock_id, m.kind, m.state, m.byte_budget, m.verify_mode, m.processed_bytes, m.coordinator_generation, m.coordinator_lease_until, m.worker_hash
@@ -1274,6 +1305,26 @@ func markBackupPackDeletedContext(ctx context.Context, database *sql.DB, jobID, 
 	return tx.Commit()
 }
 
+// deleteUnusedBackupDataKeysContext removes the wrapped data keys of a job that
+// neither a block nor an unfinished restore references. Restored blocks have no
+// foreign key to their data key, so they are checked here. The caller holds the
+// repository lock; a run that is still active keeps its key even if it lost
+// that lock before recording a first block.
+func deleteUnusedBackupDataKeysContext(ctx context.Context, database *sql.DB, jobID string) error {
+	_, err := database.ExecContext(ctx, `
+		DELETE FROM backup_data_keys k
+		WHERE k.backup_job_id = $1
+			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.data_key_id = k.id)
+			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING'))
+			AND NOT EXISTS (
+				SELECT 1 FROM restore_item_blocks rb
+				JOIN restore_items i ON i.id = rb.restore_item_id
+				JOIN restore_runs r ON r.id = i.restore_run_id
+				WHERE rb.data_key_id = k.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')
+			)`, jobID)
+	return err
+}
+
 func enqueueBackupMaintenanceContext(ctx context.Context, database *sql.DB, jobID, kind string) error {
 	_, err := database.ExecContext(ctx, `INSERT INTO backup_maintenance (backup_job_id, kind, byte_budget) VALUES ($1, $2, CASE WHEN $2 = 'COMPACTION' THEN 536870912 ELSE NULL END)`, jobID, kind)
 	return err
@@ -1294,12 +1345,10 @@ func expireBackupSnapshotsContext(ctx context.Context, database *sql.DB, jobID s
 	return err
 }
 
-func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jobID string, limit int) ([]BackupPack, error) {
-	rows, err := database.QueryContext(ctx, `
-		SELECT p.id, p.remote_rel_path, p.sha256, p.size_bytes, p.state, p.last_checked_at
-		FROM backup_packs p
-		WHERE p.backup_job_id = $1 AND p.state IN ('READY', 'DELETE_PENDING')
-			AND NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
+// backupPackUnneeded holds for a pack p that no active restore, active check or
+// visible snapshot needs.
+const backupPackUnneeded = `
+			NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
 			AND NOT EXISTS (
 				SELECT 1 FROM backup_verify_targets t
 				JOIN backup_maintenance m ON m.id = t.backup_maintenance_id
@@ -1312,7 +1361,31 @@ func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jo
 				JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
 				JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 				WHERE b.backup_pack_id = p.id AND s.state IN ('READY', 'PARTIAL')
-			)
+			)`
+
+// enqueueOverdueBackupPackReclamationContext queues RETENTION for jobs with a
+// compacted pack that was still needed when it was replaced, but no longer is.
+// It uses the condition by which RETENTION selects packs, so a task that ends
+// leaves nothing to queue again. A worker that died in RUNNING does not block it.
+func enqueueOverdueBackupPackReclamationContext(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO backup_maintenance (backup_job_id, kind)
+		SELECT j.id, 'RETENTION' FROM backup_jobs j JOIN users u ON u.id = j.user_id
+		WHERE u.active AND j.deletion_state = 'ACTIVE'
+			AND EXISTS (SELECT 1 FROM backup_packs p WHERE p.backup_job_id = j.id AND p.state = 'DELETE_PENDING' AND `+backupPackUnneeded+`)
+			AND NOT EXISTS (
+				SELECT 1 FROM backup_maintenance queued
+				WHERE queued.backup_job_id = j.id AND queued.kind IN ('RETENTION', 'COMPACTION')
+				AND (queued.state IN ('PENDING', 'RETRY_WAIT') OR (queued.state = 'RUNNING' AND queued.claim_deadline > CURRENT_TIMESTAMP))
+			)`)
+	return err
+}
+
+func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jobID string, limit int) ([]BackupPack, error) {
+	rows, err := database.QueryContext(ctx, `
+		SELECT p.id, p.remote_rel_path, p.sha256, p.size_bytes, p.state, p.last_checked_at
+		FROM backup_packs p
+		WHERE p.backup_job_id = $1 AND p.state IN ('READY', 'DELETE_PENDING') AND `+backupPackUnneeded+`
 		ORDER BY p.created_at LIMIT $2`, jobID, limit)
 	if err != nil {
 		return nil, err
@@ -1331,7 +1404,7 @@ func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jo
 
 func listBackupLiveBlocksContext(ctx context.Context, database *sql.DB, jobID, packID string) ([]BackupLiveBlock, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT b.id, b.sha256, b.plaintext_size FROM backup_blocks b
+		SELECT b.id, b.sha256, b.plaintext_size, b.pack_block_id FROM backup_blocks b
 		WHERE b.backup_job_id = $1 AND b.backup_pack_id = $2 AND EXISTS (
 			SELECT 1 FROM backup_snapshot_item_blocks ib
 			JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
@@ -1346,7 +1419,7 @@ func listBackupLiveBlocksContext(ctx context.Context, database *sql.DB, jobID, p
 	var blocks []BackupLiveBlock
 	for rows.Next() {
 		var block BackupLiveBlock
-		if err := rows.Scan(&block.ID, &block.Hash, &block.Size); err != nil {
+		if err := rows.Scan(&block.ID, &block.Hash, &block.Size, &block.PackBlockID); err != nil {
 			return nil, err
 		}
 		blocks = append(blocks, block)
@@ -1382,6 +1455,13 @@ func replaceBackupPackLocatorsContext(ctx context.Context, database *sql.DB, job
 		return "", err
 	}
 	defer tx.Rollback()
+	// Restore planning holds this lock while it reads locators and pins packs. A
+	// plan either has its pins committed before this swap, which keeps the old
+	// pack, or it reads the new locators afterwards.
+	var locked bool
+	if err := tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_jobs WHERE id = $1 FOR UPDATE`, jobID).Scan(&locked); err != nil {
+		return "", err
+	}
 	var replacementID string
 	if err := tx.QueryRowContext(ctx, `INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state, generation) VALUES ($1, $2, $3, $4, 'READY', 1) RETURNING id`, jobID, remotePath, packHash, packSize).Scan(&replacementID); err != nil {
 		return "", err
@@ -1424,12 +1504,33 @@ func replaceBackupPackLocatorsContext(ctx context.Context, database *sql.DB, job
 }
 
 func deleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, database *sql.DB, jobID string) (bool, error) {
-	result, err := database.ExecContext(ctx, `DELETE FROM backup_jobs WHERE id = $1 AND status = 'DELETING' AND NOT EXISTS (SELECT 1 FROM backup_packs WHERE backup_job_id = $1 AND state <> 'DELETED')`, jobID)
+	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	n, err := result.RowsAffected()
-	return n == 1, err
+	defer tx.Rollback()
+	var encrypted bool
+	err = tx.QueryRowContext(ctx, `SELECT format_version = 2 FROM backup_jobs WHERE id = $1 AND status = 'DELETING' AND NOT EXISTS (SELECT 1 FROM backup_packs WHERE backup_job_id = $1 AND state <> 'DELETED') FOR UPDATE`, jobID).Scan(&encrypted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if encrypted {
+		// Damaged snapshots never expire, so their blocks are still here and
+		// would block the cascade from the job to its packs and data keys.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_snapshots WHERE backup_job_id = $1`, jobID); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks WHERE backup_job_id = $1`, jobID); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_jobs WHERE id = $1`, jobID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // NormalizeBackupSnapshotPath accepts the catalog's slash-separated relative
@@ -1467,7 +1568,7 @@ func getBackupJobForOwnerContext(ctx context.Context, database *sql.DB, jobID, u
 			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
 			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
 			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at
+			error_code, deletion_state, created_at, updated_at, format_version, encryption_public_key
 		FROM backup_jobs WHERE id = $1 AND user_id = $2
 	`, jobID, userID).Scan(
 		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
@@ -1476,7 +1577,7 @@ func getBackupJobForOwnerContext(ctx context.Context, database *sql.DB, jobID, u
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 	)
 	if err != nil {
 		return nil, err
@@ -1562,7 +1663,7 @@ func listBackupJobsForOwnerContext(ctx context.Context, database *sql.DB, userID
 			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
 			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
 			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at
+			error_code, deletion_state, created_at, updated_at, format_version, encryption_public_key
 		FROM backup_jobs WHERE user_id = $1 ORDER BY created_at DESC
 	`, userID)
 	if err != nil {
@@ -1596,7 +1697,7 @@ func scanBackupJob(row backupJobScanner, job *BackupJob) error {
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 	)
 }
 

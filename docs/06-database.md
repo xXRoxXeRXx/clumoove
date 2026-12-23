@@ -190,6 +190,9 @@ migration whose current notification generation has no event, protecting histori
 | source/target endpoint, provider, username, password, OAuth expiry/refresh, and MEGA session/master-key snapshots | TEXT / TIMESTAMPTZ | encrypted execution snapshots retained independently from profile edits/deletion |
 | `selected_paths` | JSONB NOT NULL | array of source paths to back up |
 | `target_dir` / `repository_id` / `repository_root` | TEXT / UUID / TEXT | target folder and immutable repository identity/root |
+| `format_version` | INT NOT NULL DEFAULT 1 | repository format, fixed at creation; the only input for choosing the pack and marker format, so an unknown version stops with `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` |
+| `encryption_public_key` | BYTEA | public key of an encrypted (v2) repository; `NULL` for v1 |
+| `encrypted_private_key` / `private_key_salt` / `private_key_kdf_time` / `private_key_kdf_memory_kib` / `private_key_kdf_threads` | BYTEA / INT | private key encrypted with an Argon2id key derived from the user's passphrase, with its salt and parameters; all key columns are set for v2 and `NULL` for v1 |
 | `cron_expression` / `timezone` | TEXT NOT NULL | required five-field cron and IANA timezone |
 | `retention_count` | INT NOT NULL DEFAULT 30 | DDL constraint is at least 1; API constrains user input to 1–365 |
 | `threads` | INT NOT NULL DEFAULT 8 | CHECK `1..16` |
@@ -199,18 +202,19 @@ migration whose current notification generation has no event, protecting histori
 | `deletion_state` | TEXT NOT NULL DEFAULT `ACTIVE` | `ACTIVE`, `REQUESTED`, `DELETING`, `DELETED` |
 | `created_at` / `updated_at` | TIMESTAMPTZ | |
 
-### `backup_runs`, `backup_snapshots`, `backup_packs`, `backup_blocks`
+### `backup_runs`, `backup_snapshots`, `backup_packs`, `backup_data_keys`, `backup_blocks`
 - `backup_runs`: Execution record for a fenced `generation`, trigger, lifecycle state (`QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`), timestamps, progress counters, and `error_code`.
 - `backup_snapshots`: Immutable catalog keyed by `backup_run_id`, with state, selected roots, file/directory/byte counters, omission counters, integrity state, and lifecycle timestamps. It has no root-manifest-hash column.
-- `backup_packs`: Immutable v1 pack metadata (`id`, `remote_rel_path`, `sha256`, `size_bytes`, state, generation, last check).
-- `backup_blocks`: Content-addressed blocks using the actual locator columns `sha256`, `backup_pack_id`, `payload_offset`, `payload_length`, and `plaintext_size`.
+- `backup_packs`: Immutable pack metadata (`id`, `remote_rel_path`, `sha256`, `size_bytes`, state, generation, last check).
+- `backup_data_keys`: Data key of an encrypted backup run, stored only wrapped with the repository's public key. Retention and compaction delete a key once no block, unfinished restore, or active run needs it. A key cannot be deleted while a block references it and outlives its run (`backup_run_id` becomes `NULL`).
+- `backup_blocks`: Content-addressed blocks using the actual locator columns `sha256`, `backup_pack_id`, `payload_offset`, `payload_length`, and `plaintext_size`. Encrypted blocks also have `pack_block_id` (random ID bound into the ciphertext) and `data_key_id`; `payload_length` allows 4 MiB plus 28 bytes for nonce and tag. `restore_item_blocks` copies both fields without a foreign key.
 - `backup_snapshot_items` & `backup_snapshot_item_blocks`: File metadata index (path, mode, size, mtime) and block assembly mapping for each snapshot.
 - `backup_maintenance` & `backup_verify_targets`: Coordination leases and target pack catalogs for retention pruning and repository verification passes.
 
 ### `restore_previews`, `restore_jobs`, `restore_runs`, `restore_items`
 - `restore_previews`: Transient (30-minute TTL) read-only conflict analysis calculating expected skips, overwrites, renames, and type collisions; holds its encrypted target credential snapshot, including MEGA material when applicable.
 - `restore_jobs`: Immutable non-secret restore configuration history.
-- `restore_runs`: Execution runs claiming restore tasks with worker heartbeats, streaming block readers, and an encrypted active target credential snapshot, including MEGA material when applicable.
+- `restore_runs`: Execution runs claiming restore tasks with worker heartbeats, streaming block readers, and an encrypted active target credential snapshot, including MEGA material when applicable. For an encrypted backup, `data_keys_encrypted` (JSONB) holds the data keys that the selected files need, by ID and each encrypted with `ENCRYPTION_SECRET_KEY`; it is cleared together with the credential snapshot when the run ends.
 - `restore_items`: Queue of files being restored with epoch-fenced worker claims.
 - `restore_path_reservations`, `restore_item_blocks`, `restore_pack_pins`: Concurrency safeguards preventing case collisions, pin active packs against retention deletion during restore, and hold compact-safe block locators.
 
@@ -308,7 +312,7 @@ Administrator-managed OAuth2 client credentials (no environment variables). `cli
 | `idx_backup_jobs_user_created`, `idx_backup_jobs_status` | `backup_jobs(user_id, created_at DESC)`; `backup_jobs(status)` | backup ownership/listing and lifecycle work |
 | `idx_backup_runs_scheduled_local_key`, `idx_backup_runs_queued`, `idx_backup_runs_job_created` | `backup_runs` schedule key, queued rows, and job chronology | deduplicated scheduled runs, worker claims, and history |
 | `idx_backup_snapshots_job_created`, `idx_backup_snapshots_visible` | `backup_snapshots` chronology and visible-state subset | snapshot listing |
-| `idx_backup_packs_job_state`, `idx_backup_blocks_job_pack` | pack state and block-to-pack locators | repository maintenance and block reads |
+| `idx_backup_packs_job_state`, `idx_backup_packs_delete_pending`, `idx_backup_blocks_job_pack` | pack state, packs awaiting deletion, and block-to-pack locators | repository maintenance and block reads |
 | `idx_backup_snapshot_items_snapshot`, `idx_backup_snapshot_item_blocks_block` | snapshot item paths and block mappings | catalog browsing and retention safety |
 | `idx_backup_maintenance_pending`, `idx_backup_maintenance_job`, `idx_backup_maintenance_active_verify` | maintenance claim queue, job history, and active verification | fenced retention/repository checks |
 | `idx_backup_verify_targets_claim` | `backup_verify_targets(backup_maintenance_id, state)` | repository-check worker claims |
@@ -337,7 +341,8 @@ durable queue with `claim_epoch`, `worker_hash`, and `claim_deadline`; it is not
 Repository verification uses `backup_maintenance` (`VERIFY`) as a fenced coordinator record and
 `backup_verify_targets` as one copied pack catalog per check. A target's live pack foreign key is retained
 until terminalization, so retention, compaction, repository deletion, account cleanup, and restores cannot
-delete an object with active restore/check evidence. Confirmed pack damage propagates only to snapshots
+delete an object with active restore/check evidence. Compaction leaves such a pack `DELETE_PENDING`; workers
+queue `RETENTION` for it once nothing protects it anymore. Confirmed pack damage propagates only to snapshots
 referencing that pack.
 
 ---

@@ -30,6 +30,9 @@ type RestoreStore interface {
 	RecoverStaleRestoreItemsContext(ctx context.Context) (int64, error)
 	SkipBlockedRestoreItemsContext(ctx context.Context) (int64, error)
 	ListRestoreItemBlocksContext(ctx context.Context, itemID, runID string) ([]RestoreItemBlock, error)
+	// GetRestoreRunDataKeysContext returns the temporary keys of an encrypted
+	// restore, or none once the run has ended.
+	GetRestoreRunDataKeysContext(ctx context.Context, runID string) (RestoreDataKeys, error)
 	SetRestoreItemTargetPathContext(ctx context.Context, lease Lease, runID, targetPath string) error
 	SetRestoreDirectoryTargetPathContext(ctx context.Context, lease Lease, runID, snapshotPath, targetPath string) error
 	ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, targetPath string) (bool, error)
@@ -130,6 +133,10 @@ func (s postgresRestoreStore) SkipBlockedRestoreItemsContext(ctx context.Context
 
 func (s postgresRestoreStore) ListRestoreItemBlocksContext(ctx context.Context, itemID, runID string) ([]RestoreItemBlock, error) {
 	return listRestoreItemBlocksContext(ctx, s.db, itemID, runID)
+}
+
+func (s postgresRestoreStore) GetRestoreRunDataKeysContext(ctx context.Context, runID string) (RestoreDataKeys, error) {
+	return getRestoreRunDataKeysContext(ctx, s.db, runID)
 }
 
 func (s postgresRestoreStore) SetRestoreItemTargetPathContext(ctx context.Context, lease Lease, runID, targetPath string) error {

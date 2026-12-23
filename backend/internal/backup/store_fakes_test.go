@@ -69,6 +69,9 @@ func (stubStore) GetBackupSnapshotFileCatalogContext(context.Context, string) (m
 func (stubStore) FindBackupBlockContext(context.Context, string, []byte) (string, bool, error) {
 	panic("unexpected call to Store.FindBackupBlockContext")
 }
+func (stubStore) CreateBackupDataKeyContext(context.Context, string, int, string, string, []byte) error {
+	panic("unexpected call to Store.CreateBackupDataKeyContext")
+}
 func (stubStore) RecordBackupPackAndBlocksContext(context.Context, string, string, []byte, int64, []db.BackupPackBlock) (map[string]string, error) {
 	panic("unexpected call to Store.RecordBackupPackAndBlocksContext")
 }
@@ -116,6 +119,9 @@ func (stubStore) ReplaceBackupPackLocatorsContext(context.Context, string, strin
 }
 func (stubStore) MarkBackupPackDeletedContext(context.Context, string, string) error {
 	panic("unexpected call to Store.MarkBackupPackDeletedContext")
+}
+func (stubStore) DeleteUnusedBackupDataKeysContext(context.Context, string) error {
+	panic("unexpected call to Store.DeleteUnusedBackupDataKeysContext")
 }
 func (stubStore) MarkBackupPacksCheckedContext(context.Context, string, []string) error {
 	panic("unexpected call to Store.MarkBackupPacksCheckedContext")

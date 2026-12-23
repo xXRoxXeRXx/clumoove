@@ -36,6 +36,7 @@ type BackupStore interface {
 	GetLatestValidBackupSnapshotIDContext(ctx context.Context, jobID string) (string, error)
 	GetBackupSnapshotFileCatalogContext(ctx context.Context, snapshotID string) (map[string]BackupSnapshotCatalogItem, error)
 	FindBackupBlockContext(ctx context.Context, jobID string, hash []byte) (string, bool, error)
+	CreateBackupDataKeyContext(ctx context.Context, jobID string, generation int, runID, dataKeyID string, wrappedKey []byte) error
 	RecordBackupPackAndBlocksContext(ctx context.Context, jobID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock) (map[string]string, error)
 	BatchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, snapshotID string, items []BatchSnapshotItem) error
 	PublishBackupSnapshotAndFinalizeContext(ctx context.Context, jobID string, generation int, runID, snapshotID, snapshotState, runState string, totalFiles, totalDirs int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, unstableFiles, failedFiles int) (bool, error)
@@ -54,6 +55,7 @@ type BackupStore interface {
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*BackupPack, error)
 	ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock, blockIDs []string) (string, error)
 	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
+	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
 	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
 	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
 	SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error
@@ -153,6 +155,10 @@ func (s postgresBackupStore) FindBackupBlockContext(ctx context.Context, jobID s
 	return findBackupBlockContext(ctx, s.db, jobID, hash)
 }
 
+func (s postgresBackupStore) CreateBackupDataKeyContext(ctx context.Context, jobID string, generation int, runID, dataKeyID string, wrappedKey []byte) error {
+	return createBackupDataKeyContext(ctx, s.db, jobID, generation, runID, dataKeyID, wrappedKey)
+}
+
 func (s postgresBackupStore) RecordBackupPackAndBlocksContext(ctx context.Context, jobID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock) (map[string]string, error) {
 	return recordBackupPackAndBlocksContext(ctx, s.db, jobID, remotePath, packHash, packSize, blocks)
 }
@@ -215,6 +221,10 @@ func (s postgresBackupStore) ReplaceBackupPackLocatorsContext(ctx context.Contex
 
 func (s postgresBackupStore) MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error {
 	return markBackupPackDeletedContext(ctx, s.db, jobID, packID)
+}
+
+func (s postgresBackupStore) DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error {
+	return deleteUnusedBackupDataKeysContext(ctx, s.db, jobID)
 }
 
 func (s postgresBackupStore) MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error {

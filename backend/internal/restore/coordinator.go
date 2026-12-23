@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/backuprepo"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
@@ -104,6 +105,7 @@ type Store interface {
 	RecoverStaleRestoreItemsContext(ctx context.Context) (int64, error)
 	SkipBlockedRestoreItemsContext(ctx context.Context) (int64, error)
 	ListRestoreItemBlocksContext(ctx context.Context, itemID, runID string) ([]db.RestoreItemBlock, error)
+	GetRestoreRunDataKeysContext(ctx context.Context, runID string) (db.RestoreDataKeys, error)
 	SetRestoreItemTargetPathContext(ctx context.Context, lease db.Lease, runID, targetPath string) error
 	SetRestoreDirectoryTargetPathContext(ctx context.Context, lease db.Lease, runID, snapshotPath, targetPath string) error
 	ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, targetPath string) (bool, error)
@@ -140,6 +142,10 @@ type Coordinator struct {
 	oauthCredentials        *oauth.CredentialSource
 	oauthRefresher          *oauth.Refresher
 }
+
+// codeKeyUnavailable reports a restore without the keys of its encrypted
+// backup. It says nothing about the state of the backup.
+const codeKeyUnavailable = "RESTORE_KEY_UNAVAILABLE"
 
 var ErrRestoreTypeConflict = errors.New("restore target type conflict")
 
@@ -259,7 +265,11 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	}
 	if run != nil {
 		if _, err := c.store.PlanRestoreRunContext(ctx, job, run); err != nil {
-			if _, failErr := c.store.FailRestoreRunPlanningContext(context.Background(), job.ID, run.ID, run.Generation, "RESTORE_PLANNING_FAILED"); failErr != nil {
+			errorCode := "RESTORE_PLANNING_FAILED"
+			if errors.Is(err, db.ErrRestoreDataKeysMissing) {
+				errorCode = codeKeyUnavailable
+			}
+			if _, failErr := c.store.FailRestoreRunPlanningContext(context.Background(), job.ID, run.ID, run.Generation, errorCode); failErr != nil {
 				return true, fmt.Errorf("plan restore run: %w; persist failure: %v", err, failErr)
 			}
 			return true, nil
@@ -289,6 +299,12 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 		errorCode := "RESTORE_TRANSFER_FAILED"
 		if errors.Is(err, ErrRestoreTypeConflict) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
+		}
+		if errors.Is(err, backuprepo.ErrUnsupportedFormat) {
+			errorCode = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
+		}
+		if backuprepo.IsKeyError(err) {
+			errorCode = codeKeyUnavailable
 		}
 		if isPermanentRestoreError(err) {
 			_ = c.store.FailRestoreItemContext(failureCtx, item.Lease(), item.RestoreRunID, errorCode)
@@ -497,6 +513,8 @@ func (c *Coordinator) heartbeatPreview(ctx context.Context, preview *db.RestoreP
 func isPermanentRestoreError(err error) bool {
 	return errors.Is(err, ErrRepositoryCorrupt) ||
 		errors.Is(err, ErrRestoreTypeConflict) ||
+		errors.Is(err, backuprepo.ErrUnsupportedFormat) ||
+		backuprepo.IsKeyError(err) ||
 		errors.Is(err, storage.ErrAuth) ||
 		errors.Is(err, storage.ErrPermanentTransfer) ||
 		errors.Is(err, storage.ErrUnsupportedResourceType) ||
@@ -677,6 +695,17 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 	if err != nil {
 		return err
 	}
+	format, err := backuprepo.FormatForVersion(repository.FormatVersion)
+	if err != nil {
+		return err
+	}
+	var dataKeys map[string]*backuprepo.DataKey
+	if format.Encrypted() && !item.IsDir {
+		if dataKeys, err = c.openDataKeys(ctx, item.RestoreRunID, repository.RepositoryID); err != nil {
+			return err
+		}
+		defer destroyDataKeys(dataKeys)
+	}
 	repository.PasswordEncrypted, err = c.ensureFreshRepositoryOAuthToken(ctx, repository)
 	if err != nil {
 		return err
@@ -829,6 +858,17 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 		copy(recipes[i].PackSHA256[:], block.PackSHA256)
 		copy(recipes[i].BlockSHA256[:], block.BlockSHA256)
 		recipes[i].PackPath, recipes[i].PayloadOffset, recipes[i].PayloadLength, recipes[i].PlaintextSize = block.PackPath, block.PayloadOffset, block.PayloadLength, block.PlaintextSize
+		if !format.Encrypted() {
+			continue
+		}
+		if len(block.PackBlockID) != len(recipes[i].BlockID) {
+			return errors.New("invalid restore block ID")
+		}
+		copy(recipes[i].BlockID[:], block.PackBlockID)
+		// Fail before the upload starts, because it may replace a file.
+		if recipes[i].Key = dataKeys[block.DataKeyID]; recipes[i].Key == nil {
+			return backuprepo.ErrDataKeyUnavailable
+		}
 	}
 	var expected [sha256.Size]byte
 	if len(item.FileSHA256) != sha256.Size {
@@ -856,7 +896,7 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 			}
 		}
 		sha1Hasher := sha1.New()
-		err := ReconstructFileWithRanges(ctx, io.MultiWriter(writer, sha1Hasher), recipes, item.SizeBytes, expected, openRange, func(ctx context.Context, packPath string) (io.ReadCloser, error) {
+		err := ReconstructFileWithRanges(ctx, format, io.MultiWriter(writer, sha1Hasher), recipes, item.SizeBytes, expected, openRange, func(ctx context.Context, packPath string) (io.ReadCloser, error) {
 			if err := c.packReaders.Acquire(ctx); err != nil {
 				return nil, err
 			}
