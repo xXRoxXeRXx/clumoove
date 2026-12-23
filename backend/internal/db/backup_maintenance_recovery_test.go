@@ -156,3 +156,46 @@ func TestCancelledCheckOfADeadWorkerReleasesItsPacks(t *testing.T) {
 		t.Errorf("check = %s (finished %v) with %d deletable packs, want CANCELLED and 1", check.State, check.FinishedAt.Valid, deletable())
 	}
 }
+
+// A superseded worker may still claim a target. Its check is not complete then.
+func TestCheckIsNotCompletedWhileATargetIsClaimed(t *testing.T) {
+	database := newBackupTestDatabase(t)
+	ctx, store, api := context.Background(), NewBackupStore(database.DB), NewBackupAPIStore(database.DB)
+	jobID := database.createJob(t)
+	path, hash, size, _ := testPack("pack")
+	database.mustExec(t, `INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state) VALUES ($1, $2, $3, $4, 'READY')`, jobID, path, hash, size)
+	checkID, err := api.CreateBackupVerifyContext(ctx, jobID, database.userID, BackupVerifyFull, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := database.claimMaintenance(t, "worker-1")
+	database.mustExec(t, `INSERT INTO backup_verify_targets (backup_maintenance_id, backup_pack_id, pack_remote_path, pack_sha256, pack_size_bytes) SELECT $1, id, remote_rel_path, sha256, size_bytes FROM backup_packs`, checkID)
+	stale, err := store.ClaimNextBackupVerifyTargetContext(ctx, checkID, "worker-0")
+	if err != nil || stale == nil {
+		t.Fatalf("claim target = (%v, %v)", stale, err)
+	}
+	if done, err := store.CompleteBackupVerifyContext(ctx, check.Lease()); err != nil || done {
+		t.Fatalf("complete with a claimed target = (%v, %v), want it refused", done, err)
+	}
+
+	// Resuming the check frees the target, also from its previous owner.
+	if err := store.SnapshotBackupVerifyTargetsContext(ctx, check.Lease(), jobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CompleteBackupVerifyTargetContext(ctx, stale.Lease(), true, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := store.CompleteBackupVerifyContext(ctx, check.Lease()); err != nil || done {
+		t.Fatalf("complete with a pending target = (%v, %v), want it refused", done, err)
+	}
+	target, err := store.ClaimNextBackupVerifyTargetContext(ctx, checkID, "worker-1")
+	if err != nil || target == nil {
+		t.Fatalf("claim target again = (%v, %v)", target, err)
+	}
+	if _, err := store.CompleteBackupVerifyTargetContext(ctx, target.Lease(), true, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := store.CompleteBackupVerifyContext(ctx, check.Lease()); err != nil || !done {
+		t.Fatalf("complete = (%v, %v)", done, err)
+	}
+}

@@ -357,8 +357,10 @@ func nullableBackupString(value string) any {
 	return value
 }
 
-// snapshotBackupVerifyTargetsContext copies the packs a check covers. It fails if
-// the caller no longer holds the check, whose packs it would pin again.
+// snapshotBackupVerifyTargetsContext starts or resumes a check: it copies the
+// packs to cover, and frees the targets an earlier owner was still working on,
+// raising their epoch to fence it off. It fails if the caller no longer holds the
+// check, whose packs it would pin again.
 func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, lease Lease, backupJobID string) error {
 	if err := lease.validate(); err != nil {
 		return err
@@ -386,6 +388,9 @@ func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, l
 		)
 		ON CONFLICT (backup_maintenance_id, pack_remote_path) DO NOTHING`, lease.ID, backupJobID)
 	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_verify_targets SET state = 'PENDING', claim_epoch = claim_epoch + 1, worker_hash = NULL, claim_deadline = NULL WHERE backup_maintenance_id = $1 AND state = 'RUNNING'`, lease.ID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET total_packs = (SELECT COUNT(*) FROM backup_verify_targets WHERE backup_maintenance_id = $1) WHERE id = $1 AND state = 'RUNNING'`, lease.ID); err != nil {
@@ -450,27 +455,30 @@ func completeBackupVerifyTargetContext(ctx context.Context, database *sql.DB, le
 	return state, err
 }
 
-// completeBackupVerifyContext ends a check with its counters and releases its packs.
-func completeBackupVerifyContext(ctx context.Context, database *sql.DB, lease Lease) error {
+// completeBackupVerifyContext ends a check with its counters and releases its
+// packs. It reports false, and changes nothing, while a target is unfinished or
+// if the caller no longer holds the claim. Only a cancelled check ends early.
+func completeBackupVerifyContext(ctx context.Context, database *sql.DB, lease Lease) (bool, error) {
 	if err := lease.validate(); err != nil {
-		return err
+		return false, err
 	}
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE backup_maintenance m SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'COMPLETED' END, finished_at = CURRENT_TIMESTAMP, claim_deadline = NULL, checked_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'COMPLETED'), missing_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'MISSING'), damaged_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'DAMAGED') WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2`, lease.ID, lease.Epoch)
+	result, err := tx.ExecContext(ctx, `UPDATE backup_maintenance m SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'COMPLETED' END, finished_at = CURRENT_TIMESTAMP, claim_deadline = NULL, checked_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'COMPLETED'), missing_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'MISSING'), damaged_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'DAMAGED') WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2
+		AND (state = 'CANCELLING' OR NOT EXISTS (SELECT 1 FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state IN ('PENDING', 'RUNNING')))`, lease.ID, lease.Epoch)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return errors.New("repository check changed during finalization")
+		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE backup_verify_targets SET backup_pack_id = NULL WHERE backup_maintenance_id = $1`, lease.ID); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return true, tx.Commit()
 }
 
 func markBackupVerifyTargetDamagedContext(ctx context.Context, database *sql.DB, lease Lease) error {

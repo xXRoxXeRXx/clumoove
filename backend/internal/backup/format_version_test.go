@@ -183,7 +183,9 @@ func (s *maintenanceStore) AdvanceBackupVerifyCursorContext(context.Context, db.
 func (s *maintenanceStore) AddBackupVerifyProcessedBytesContext(context.Context, db.Lease, int64) error {
 	return nil
 }
-func (s *maintenanceStore) CompleteBackupVerifyContext(context.Context, db.Lease) error { return nil }
+func (s *maintenanceStore) CompleteBackupVerifyContext(context.Context, db.Lease) (bool, error) {
+	return true, nil
+}
 func (s *maintenanceStore) MarkBackupPacksCheckedContext(_ context.Context, _ string, ids []string) error {
 	s.checked = append(s.checked, ids...)
 	return nil

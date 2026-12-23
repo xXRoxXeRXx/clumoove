@@ -67,7 +67,7 @@ type BackupStore interface {
 	MarkBackupVerifyTargetDamagedContext(ctx context.Context, lease Lease) error
 	AdvanceBackupVerifyCursorContext(ctx context.Context, lease Lease, targetID string) error
 	AddBackupVerifyProcessedBytesContext(ctx context.Context, lease Lease, bytes int64) error
-	CompleteBackupVerifyContext(ctx context.Context, lease Lease) error
+	CompleteBackupVerifyContext(ctx context.Context, lease Lease) (bool, error)
 }
 
 type postgresBackupStore struct {
@@ -272,6 +272,6 @@ func (s postgresBackupStore) AddBackupVerifyProcessedBytesContext(ctx context.Co
 	return addBackupVerifyProcessedBytesContext(ctx, s.db, lease, bytes)
 }
 
-func (s postgresBackupStore) CompleteBackupVerifyContext(ctx context.Context, lease Lease) error {
+func (s postgresBackupStore) CompleteBackupVerifyContext(ctx context.Context, lease Lease) (bool, error) {
 	return completeBackupVerifyContext(ctx, s.db, lease)
 }

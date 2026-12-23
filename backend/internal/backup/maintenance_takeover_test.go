@@ -80,6 +80,28 @@ func (i *restoreTestInstallation) startCheck() *db.BackupMaintenance {
 	return task
 }
 
+func TestCheckCoversThePackItsKilledWorkerWasReading(t *testing.T) {
+	forEachFormat(t, func(t *testing.T, version int) {
+		i := newRestoreTestInstallation(t, version)
+		i.backUpOnly(map[string]string{"x.txt": "x"})
+		i.repository.files[i.packOf([]byte("x"))][40] ^= 1
+		check := i.startCheck()
+		if target, err := db.NewBackupStore(i.DB).ClaimNextBackupVerifyTargetContext(context.Background(), check.ID, "worker-1"); err != nil || target == nil {
+			t.Fatalf("claim target = (%v, %v)", target, err)
+		}
+		i.lapseClaims()
+
+		i.maintain()
+
+		var state string
+		var damaged int
+		i.scan(`SELECT state, damaged_packs FROM backup_maintenance WHERE id = $1`, []any{check.ID}, &state, &damaged)
+		if state != "COMPLETED" || damaged != 1 {
+			t.Errorf("check = (%s, damaged %d), want the damage to be found", state, damaged)
+		}
+	})
+}
+
 func TestSupersededCheckWorkerDoesNotTouchTheCheck(t *testing.T) {
 	forEachFormat(t, func(t *testing.T, version int) {
 		i := newRestoreTestInstallation(t, version)

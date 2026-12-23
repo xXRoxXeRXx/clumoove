@@ -209,7 +209,9 @@ func (s *maintainedStore) AdvanceBackupVerifyCursorContext(context.Context, db.L
 func (s *maintainedStore) AddBackupVerifyProcessedBytesContext(context.Context, db.Lease, int64) error {
 	return nil
 }
-func (s *maintainedStore) CompleteBackupVerifyContext(context.Context, db.Lease) error { return nil }
+func (s *maintainedStore) CompleteBackupVerifyContext(context.Context, db.Lease) (bool, error) {
+	return true, nil
+}
 
 func (s *maintainedStore) ListBackupPacksForDeletionContext(context.Context, string, int) ([]db.BackupPack, error) {
 	return slices.Collect(maps.Values(s.packs)), nil

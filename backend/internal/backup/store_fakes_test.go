@@ -156,7 +156,7 @@ func (stubStore) AdvanceBackupVerifyCursorContext(context.Context, db.Lease, str
 func (stubStore) AddBackupVerifyProcessedBytesContext(context.Context, db.Lease, int64) error {
 	panic("unexpected call to Store.AddBackupVerifyProcessedBytesContext")
 }
-func (stubStore) CompleteBackupVerifyContext(context.Context, db.Lease) error {
+func (stubStore) CompleteBackupVerifyContext(context.Context, db.Lease) (bool, error) {
 	panic("unexpected call to Store.CompleteBackupVerifyContext")
 }
 

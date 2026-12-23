@@ -146,7 +146,7 @@ type Store interface {
 	MarkBackupVerifyTargetDamagedContext(ctx context.Context, lease db.Lease) error
 	AdvanceBackupVerifyCursorContext(ctx context.Context, lease db.Lease, targetID string) error
 	AddBackupVerifyProcessedBytesContext(ctx context.Context, lease db.Lease, bytes int64) error
-	CompleteBackupVerifyContext(ctx context.Context, lease db.Lease) error
+	CompleteBackupVerifyContext(ctx context.Context, lease db.Lease) (bool, error)
 }
 
 // AuditStore is the narrow audit-log seam required by Coordinator.
@@ -596,7 +596,11 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 			return err
 		}
 	}
-	return c.store.CompleteBackupVerifyContext(ctx, maintenance.Lease())
+	completed, err := c.store.CompleteBackupVerifyContext(ctx, maintenance.Lease())
+	if err == nil && !completed {
+		return errVerifyMoreWork
+	}
+	return err
 }
 
 // packDownload records the size and checksum of what was read from a pack.
