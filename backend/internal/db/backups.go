@@ -707,9 +707,38 @@ func createBackupDataKeyContext(ctx context.Context, database *sql.DB, jobID str
 	return nil
 }
 
+// lockBackupCatalogTx makes a change of block locators wait for restore planning,
+// which holds this lock while it reads locators and pins packs. A plan either has
+// its pins committed before the change, or it reads the new locators afterwards.
+func lockBackupCatalogTx(ctx context.Context, tx *sql.Tx, jobID string) error {
+	var locked bool
+	return tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_jobs WHERE id = $1 FOR UPDATE`, jobID).Scan(&locked)
+}
+
+// recordBackupPackTx catalogs a pack that was just uploaded and validated. The
+// path follows from the contents, so an unencrypted pack can return where an
+// earlier one was deleted or damaged. The upload has replaced that object, and
+// the new pack takes over its row.
+func recordBackupPackTx(ctx context.Context, tx *sql.Tx, jobID, remotePath string, packHash []byte, packSize int64, generation int) (string, error) {
+	var id string
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state, generation) VALUES ($1, $2, $3, $4, 'READY', $5)
+		ON CONFLICT (backup_job_id, remote_rel_path) DO UPDATE
+			SET sha256 = EXCLUDED.sha256, size_bytes = EXCLUDED.size_bytes, state = 'READY', generation = EXCLUDED.generation,
+				last_checked_at = NULL, created_at = CURRENT_TIMESTAMP
+		RETURNING id`, jobID, remotePath, packHash, packSize, generation).Scan(&id)
+	return id, err
+}
+
 // recordBackupPackAndBlocksContext records a fully validated immutable pack and
 // every block it contains. Payload offsets are offsets in the remote pack, not
 // assumptions about a one-entry pack.
+//
+// The catalog may still hold a block whose own pack is damaged or deleted. Its
+// row then moves to the new pack, with the identity and data key it has there.
+// Damaged snapshots that reference the block stay damaged: they are a record of
+// what a check found, and nothing has checked their other blocks since. A data
+// key that loses its last block this way is deleted by the next maintenance.
 func recordBackupPackAndBlocksContext(ctx context.Context, database *sql.DB, jobID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock) (map[string]string, error) {
 	if len(blocks) == 0 {
 		return nil, errors.New("backup pack must contain blocks")
@@ -719,15 +748,22 @@ func recordBackupPackAndBlocksContext(ctx context.Context, database *sql.DB, job
 		return nil, err
 	}
 	defer tx.Rollback()
-	var packID string
-	err = tx.QueryRowContext(ctx, `INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state) VALUES ($1, $2, $3, $4, 'READY') RETURNING id`, jobID, remotePath, packHash, packSize).Scan(&packID)
+	if err := lockBackupCatalogTx(ctx, tx, jobID); err != nil {
+		return nil, err
+	}
+	packID, err := recordBackupPackTx(ctx, tx, jobID, remotePath, packHash, packSize, 0)
 	if err != nil {
 		return nil, err
 	}
 	ids := make(map[string]string, len(blocks))
 	for _, block := range blocks {
 		var blockID string
-		err = tx.QueryRowContext(ctx, `INSERT INTO backup_blocks (backup_job_id, sha256, plaintext_size, backup_pack_id, payload_offset, payload_length, pack_block_id, data_key_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, jobID, block.Hash, block.PlaintextSize, packID, block.PayloadOffset, block.PayloadLength, block.PackBlockID, nullableBackupString(block.DataKeyID)).Scan(&blockID)
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO backup_blocks (backup_job_id, sha256, plaintext_size, backup_pack_id, payload_offset, payload_length, pack_block_id, data_key_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (backup_job_id, sha256) DO UPDATE
+				SET plaintext_size = EXCLUDED.plaintext_size, backup_pack_id = EXCLUDED.backup_pack_id, payload_offset = EXCLUDED.payload_offset,
+					payload_length = EXCLUDED.payload_length, pack_block_id = EXCLUDED.pack_block_id, data_key_id = EXCLUDED.data_key_id
+			RETURNING id`, jobID, block.Hash, block.PlaintextSize, packID, block.PayloadOffset, block.PayloadLength, block.PackBlockID, nullableBackupString(block.DataKeyID)).Scan(&blockID)
 		if err != nil {
 			return nil, err
 		}
@@ -1527,15 +1563,11 @@ func replaceBackupPackLocatorsContext(ctx context.Context, database *sql.DB, job
 		return "", err
 	}
 	defer tx.Rollback()
-	// Restore planning holds this lock while it reads locators and pins packs. A
-	// plan either has its pins committed before this swap, which keeps the old
-	// pack, or it reads the new locators afterwards.
-	var locked bool
-	if err := tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_jobs WHERE id = $1 FOR UPDATE`, jobID).Scan(&locked); err != nil {
+	if err := lockBackupCatalogTx(ctx, tx, jobID); err != nil {
 		return "", err
 	}
-	var replacementID string
-	if err := tx.QueryRowContext(ctx, `INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state, generation) VALUES ($1, $2, $3, $4, 'READY', 1) RETURNING id`, jobID, remotePath, packHash, packSize).Scan(&replacementID); err != nil {
+	replacementID, err := recordBackupPackTx(ctx, tx, jobID, remotePath, packHash, packSize, 1)
+	if err != nil {
 		return "", err
 	}
 	for index, block := range blocks {

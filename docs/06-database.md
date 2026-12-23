@@ -344,7 +344,7 @@ Repository verification uses `backup_maintenance` (`VERIFY`) as a fenced coordin
 until terminalization, so retention, compaction, repository deletion, account cleanup, and restores cannot
 delete an object with active restore/check evidence. Compaction leaves such a pack `DELETE_PENDING`; workers
 queue `RETENTION` for it once nothing protects it anymore. Confirmed pack damage propagates only to snapshots
-referencing that pack.
+referencing that pack, and is not taken back when a later run stores the affected blocks again.
 
 ---
 
