@@ -89,6 +89,8 @@ services:
       - PORT=8000
       # Umbrel's app gateway and the bundled nginx each add one forwarding entry.
       - TRUSTED_PROXY=2
+      # Serve the default http://<host>:8380 install. Remove once only HTTPS is used.
+      - ALLOW_INSECURE_HTTP_COOKIES=1
       - LOCAL_STORAGE_ROOT=/clumoove
     volumes:
       - ${APP_DATA_DIR}/data/storage:/clumoove

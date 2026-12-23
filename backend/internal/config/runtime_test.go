@@ -29,19 +29,23 @@ func TestLoadAPIDefaultsAndOverrides(t *testing.T) {
 	if cfg.TrustedProxy {
 		t.Fatal("TrustedProxy = true, want false by default")
 	}
+	if cfg.AllowInsecureHTTPCookies {
+		t.Fatal("AllowInsecureHTTPCookies = true, want false by default")
+	}
 	if cfg.IndexingTimeout != DefaultIndexingTimeout {
 		t.Fatalf("IndexingTimeout = %v, want %v", cfg.IndexingTimeout, DefaultIndexingTimeout)
 	}
 
 	cfg, err = LoadAPI(mapEnv(map[string]string{
-		"DATABASE_URL":             "postgres://db.example/clumoove",
-		"REDIS_URL":                "redis://redis.example:6379",
-		"REDIS_PASSWORD":           "secret",
-		"ENCRYPTION_SECRET_KEY":    "enc-secret-key-at-least-32-bytes-long",
-		"JWT_SECRET_KEY":           "jwt-secret-key-at-least-32-bytes-long",
-		"PORT":                     "9090",
-		"TRUSTED_PROXY":            "true",
-		"INDEXING_TIMEOUT_MINUTES": "15",
+		"ALLOW_INSECURE_HTTP_COOKIES": "1",
+		"DATABASE_URL":                "postgres://db.example/clumoove",
+		"REDIS_URL":                   "redis://redis.example:6379",
+		"REDIS_PASSWORD":              "secret",
+		"ENCRYPTION_SECRET_KEY":       "enc-secret-key-at-least-32-bytes-long",
+		"JWT_SECRET_KEY":              "jwt-secret-key-at-least-32-bytes-long",
+		"PORT":                        "9090",
+		"TRUSTED_PROXY":               "true",
+		"INDEXING_TIMEOUT_MINUTES":    "15",
 	}))
 	if err != nil {
 		t.Fatalf("LoadAPI(configured) error = %v", err)
@@ -49,7 +53,7 @@ func TestLoadAPIDefaultsAndOverrides(t *testing.T) {
 	if cfg.DatabaseURL != "postgres://db.example/clumoove" || cfg.DatabaseURLDefaulted {
 		t.Fatalf("DatabaseURL = (%q, %t), want configured", cfg.DatabaseURL, cfg.DatabaseURLDefaulted)
 	}
-	if cfg.RedisPassword != "secret" || cfg.Port != "9090" || !cfg.TrustedProxy || cfg.IndexingTimeout != 15*time.Minute {
+	if cfg.RedisPassword != "secret" || cfg.Port != "9090" || !cfg.TrustedProxy || !cfg.AllowInsecureHTTPCookies || cfg.IndexingTimeout != 15*time.Minute {
 		t.Fatalf("LoadAPI(configured) = %+v, unexpected values", cfg)
 	}
 }

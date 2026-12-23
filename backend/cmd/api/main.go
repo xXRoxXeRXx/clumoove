@@ -55,6 +55,9 @@ type APIServer struct {
 	trustedProxy bool
 	// trustedProxyHops is the number of trusted proxies in front of the API.
 	trustedProxyHops int
+	// allowInsecureHTTPCookies permits non-Secure session cookies on requests
+	// that arrive over plain HTTP.
+	allowInsecureHTTPCookies bool
 	// providerFactory is nil in production, where storage.NewProvider is used.
 	// It lets handler tests exercise provider behavior without external egress.
 	providerFactory profileProviderFactory
@@ -160,6 +163,9 @@ func main() {
 	if !apiCfg.TrustedProxy {
 		slog.Warn("trusted_proxy_not_configured", slog.String("component", "api"))
 	}
+	if apiCfg.AllowInsecureHTTPCookies {
+		slog.Warn("insecure_http_cookies_allowed", slog.String("component", "api"))
+	}
 
 	migrationsStore := db.NewMigrationStore(database)
 	tasksStore := db.NewTaskStore(database)
@@ -196,18 +202,19 @@ func main() {
 	})
 	go syncEng.SubscribeToCancelEvents(ctx)
 	server, err := newAPIGateway(gatewayConfig{
-		DB:                database,
-		Queue:             q,
-		Indexer:           idx,
-		SyncPass:          syncEng.Pass(),
-		EncryptionKey:     apiCfg.EncryptionKey,
-		JWTSecret:         apiCfg.JWTSecret,
-		BackgroundCtx:     ctx,
-		RateLimiter:       &distributedRateLimiter{client: q.RedisClient()},
-		DummyPasswordHash: dummyPasswordHash,
-		TrustedProxy:      apiCfg.TrustedProxy,
-		TrustedProxyHops:  apiCfg.TrustedProxyHops,
-		OAuthCredentials:  oauthCreds,
+		DB:                       database,
+		Queue:                    q,
+		Indexer:                  idx,
+		SyncPass:                 syncEng.Pass(),
+		EncryptionKey:            apiCfg.EncryptionKey,
+		JWTSecret:                apiCfg.JWTSecret,
+		BackgroundCtx:            ctx,
+		RateLimiter:              &distributedRateLimiter{client: q.RedisClient()},
+		DummyPasswordHash:        dummyPasswordHash,
+		TrustedProxy:             apiCfg.TrustedProxy,
+		TrustedProxyHops:         apiCfg.TrustedProxyHops,
+		AllowInsecureHTTPCookies: apiCfg.AllowInsecureHTTPCookies,
+		OAuthCredentials:         oauthCreds,
 	})
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "api"), slog.String("error_kind", "configuration"), slog.String("reason", err.Error()))

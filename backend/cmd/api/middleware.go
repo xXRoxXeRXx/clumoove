@@ -117,10 +117,10 @@ func corsMiddleware(next http.Handler) http.Handler {
 
 // requireTrustedCookieOrigin protects endpoints authenticated by the refresh
 // cookie. CORS does not prevent a browser from sending a cross-site request;
-// require a whitelisted browser Origin before it can rotate or revoke a session.
-func requireTrustedCookieOrigin(w http.ResponseWriter, r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if !allowedOrigins[origin] {
+// require a same-origin or whitelisted browser Origin before it can rotate or
+// revoke a session.
+func (api *accountAPI) requireTrustedCookieOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if !api.isTrustedOrigin(r, r.Header.Get("Origin")) {
 		writeError(w, http.StatusForbidden, ErrCorsOriginUntrusted)
 		return false
 	}

@@ -169,24 +169,34 @@ func GenerateRefreshToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// SetRefreshTokenCookie sets the refresh token in an HTTP-only Secure, SameSite=None
-// cookie. Secure is intentionally unconditional: refresh tokens must never be sent
-// over HTTP, including when TLS is terminated upstream.
-func SetRefreshTokenCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
+// CookieSameSite returns the SameSite mode matching a cookie's Secure attribute.
+// Secure cookies use None so a separately hosted SPA can send them; browsers
+// reject None without Secure, so plain-HTTP cookies use Lax.
+func CookieSameSite(secure bool) http.SameSite {
+	if secure {
+		return http.SameSiteNoneMode
+	}
+	return http.SameSiteLaxMode
+}
+
+// SetRefreshTokenCookie sets the refresh token in an HTTP-only cookie. secure must
+// be true unless the operator explicitly allowed cookies over plain HTTP and the
+// request arrived that way.
+func SetRefreshTokenCookie(w http.ResponseWriter, token string, expiresAt time.Time, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "refresh_token",
 		Value:    token,
 		Path:     "/api/auth", // Restricted to auth endpoints for security
 		Expires:  expiresAt,
 		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteNoneMode,
+		Secure:   secure,
+		SameSite: CookieSameSite(secure),
 	})
 }
 
 // ClearRefreshTokenCookie clears the refresh-token cookie, using the same Secure and
 // SameSite attributes as SetRefreshTokenCookie.
-func ClearRefreshTokenCookie(w http.ResponseWriter) {
+func ClearRefreshTokenCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "refresh_token",
 		Value:    "",
@@ -194,7 +204,7 @@ func ClearRefreshTokenCookie(w http.ResponseWriter) {
 		Expires:  time.Unix(0, 0),
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteNoneMode,
+		Secure:   secure,
+		SameSite: CookieSameSite(secure),
 	})
 }

@@ -198,7 +198,7 @@ func (api *accountAPI) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *accountAPI) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	if !requireTrustedCookieOrigin(w, r) {
+	if !api.requireTrustedCookieOrigin(w, r) {
 		return
 	}
 	cookie, err := r.Cookie("refresh_token")
@@ -222,7 +222,7 @@ func (api *accountAPI) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case outcome == db.RefreshUserDisabled:
 		// The presented token is dead whether or not the cleanup succeeded.
-		auth.ClearRefreshTokenCookie(w)
+		auth.ClearRefreshTokenCookie(w, api.secureCookies(r))
 		if err != nil {
 			api.logf(r, "Error cleaning up refresh tokens of a suspended user: %v\n", err)
 			writeError(w, http.StatusInternalServerError, ErrInternalError)
@@ -235,12 +235,12 @@ func (api *accountAPI) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	case outcome == db.RefreshTokenInvalid:
-		auth.ClearRefreshTokenCookie(w)
+		auth.ClearRefreshTokenCookie(w, api.secureCookies(r))
 		writeError(w, http.StatusUnauthorized, ErrRefreshTokenInvalid)
 		return
 	}
 
-	auth.SetRefreshTokenCookie(w, newRefreshToken, newExpiresAt)
+	auth.SetRefreshTokenCookie(w, newRefreshToken, newExpiresAt, api.secureCookies(r))
 
 	accessToken, err := auth.GenerateAccessToken(u, api.jwtSecret)
 	if err != nil {
@@ -254,7 +254,7 @@ func (api *accountAPI) handleRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *accountAPI) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if !requireTrustedCookieOrigin(w, r) {
+	if !api.requireTrustedCookieOrigin(w, r) {
 		return
 	}
 	cookie, err := r.Cookie("refresh_token")
@@ -263,7 +263,7 @@ func (api *accountAPI) handleLogout(w http.ResponseWriter, r *http.Request) {
 		_ = api.tokens.DeleteRefreshToken(tokenHash)
 	}
 
-	auth.ClearRefreshTokenCookie(w)
+	auth.ClearRefreshTokenCookie(w, api.secureCookies(r))
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 }
 

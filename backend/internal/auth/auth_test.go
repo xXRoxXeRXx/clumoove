@@ -175,7 +175,7 @@ func TestRefreshToken(t *testing.T) {
 func TestRefreshTokenCookieAttributes(t *testing.T) {
 	expiresAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	rec := httptest.NewRecorder()
-	SetRefreshTokenCookie(rec, "refresh-value", expiresAt)
+	SetRefreshTokenCookie(rec, "refresh-value", expiresAt, true)
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 {
 		t.Fatalf("expected one cookie, got %d", len(cookies))
@@ -186,7 +186,7 @@ func TestRefreshTokenCookieAttributes(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	ClearRefreshTokenCookie(rec)
+	ClearRefreshTokenCookie(rec, true)
 	cookies = rec.Result().Cookies()
 	if len(cookies) != 1 {
 		t.Fatalf("expected one cleared cookie, got %d", len(cookies))
@@ -194,5 +194,15 @@ func TestRefreshTokenCookieAttributes(t *testing.T) {
 	cookie = cookies[0]
 	if cookie.Name != "refresh_token" || cookie.Path != "/api/auth" || cookie.MaxAge >= 0 || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteNoneMode {
 		t.Fatalf("unexpected cleared refresh cookie: %+v", cookie)
+	}
+
+	// Browsers reject SameSite=None without Secure, so plain HTTP must use Lax.
+	rec = httptest.NewRecorder()
+	SetRefreshTokenCookie(rec, "refresh-value", expiresAt, false)
+	ClearRefreshTokenCookie(rec, false)
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Secure || cookie.SameSite != http.SameSiteLaxMode || !cookie.HttpOnly {
+			t.Fatalf("unexpected plain-HTTP refresh cookie: %+v", cookie)
+		}
 	}
 }

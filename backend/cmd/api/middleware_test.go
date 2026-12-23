@@ -127,7 +127,7 @@ func TestRequireTrustedCookieOrigin(t *testing.T) {
 	t.Run("allows trusted origin", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
 		req.Header.Set("Origin", "http://localhost:5173")
-		if !requireTrustedCookieOrigin(httptest.NewRecorder(), req) {
+		if !(&APIServer{}).accounts().requireTrustedCookieOrigin(httptest.NewRecorder(), req) {
 			t.Fatal("trusted origin was rejected")
 		}
 	})
@@ -136,7 +136,7 @@ func TestRequireTrustedCookieOrigin(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
 		req.Header.Set("Origin", "https://evil.example.test")
 		rec := httptest.NewRecorder()
-		if requireTrustedCookieOrigin(rec, req) {
+		if (&APIServer{}).accounts().requireTrustedCookieOrigin(rec, req) {
 			t.Fatal("untrusted origin was allowed")
 		}
 		if rec.Code != http.StatusForbidden {
@@ -147,7 +147,7 @@ func TestRequireTrustedCookieOrigin(t *testing.T) {
 	t.Run("rejects missing origin", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
 		rec := httptest.NewRecorder()
-		if requireTrustedCookieOrigin(rec, req) {
+		if (&APIServer{}).accounts().requireTrustedCookieOrigin(rec, req) {
 			t.Fatal("request without an origin was allowed")
 		}
 		if rec.Code != http.StatusForbidden {

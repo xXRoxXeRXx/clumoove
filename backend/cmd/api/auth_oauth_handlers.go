@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/auth"
 	"backend/internal/oauth"
 	"backend/internal/observability"
 )
@@ -45,7 +46,7 @@ func (api *accountAPI) handleOAuthAuth(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrOauthOriginInvalid)
 		return
 	}
-	if !allowedOrigins[origin] {
+	if !api.isTrustedOrigin(r, origin) {
 		logger.WarnContext(r.Context(), "oauth_authorization_rejected", slog.String("operation", "authorize"), slog.String("error_kind", "authorization"))
 		writeError(w, http.StatusBadRequest, ErrOauthOriginUntrusted)
 		return
@@ -63,15 +64,17 @@ func (api *accountAPI) handleOAuthAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	secure := api.secureCookies(r)
 	cookie := &http.Cookie{
 		Name:     "oauth_state",
 		Value:    stateToken,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
-		// SameSite=None is required because the OAuth provider redirects here
-		// from a cross-site origin; Strict/Lax would suppress this CSRF cookie.
-		SameSite: http.SameSiteNoneMode,
+		Secure:   secure,
+		// The OAuth provider redirects here from a cross-site origin, so Strict
+		// would suppress this CSRF cookie. Lax, used over plain HTTP, still
+		// accompanies that top-level GET navigation.
+		SameSite: auth.CookieSameSite(secure),
 		MaxAge:   300,
 	}
 	http.SetCookie(w, cookie)
@@ -101,14 +104,14 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 
 	if state == "" {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthGenerationFailed)
 		return
 	}
 
 	parts := strings.SplitN(state, ":", 4)
 	if len(parts) < 3 {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthGenerationFailed)
 		return
 	}
 	stateToken := parts[0]
@@ -119,29 +122,30 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 		purpose = parts[2]
 	}
 
-	if !allowedOrigins[origin] {
+	if !api.isTrustedOrigin(r, origin) {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "authorization"))
 		// Never reflect an untrusted origin into the callback document. Besides not
 		// being a valid postMessage target, it would be embedded in an inline script.
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthOriginUntrusted)
+		api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthOriginUntrusted)
 		return
 	}
 
 	cookie, err := r.Cookie("oauth_state")
 	if err != nil || cookie.Value == "" || cookie.Value != stateToken {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "authorization"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", origin, nil, ErrOauthGenerationFailed)
 		return
 	}
 
+	secure := api.secureCookies(r)
 	clearCookie := &http.Cookie{
 		Name:     "oauth_state",
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   secure,
 		// Must match the attributes used when setting oauth_state above.
-		SameSite: http.SameSiteNoneMode,
+		SameSite: auth.CookieSameSite(secure),
 		MaxAge:   -1,
 	}
 	http.SetCookie(w, clearCookie)
@@ -159,13 +163,13 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 			apiCode = ErrOauthCancelled
 		}
 		logger.WarnContext(r.Context(), "oauth_callback_provider_error", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_code", string(apiCode)))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, apiCode)
+		api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", origin, nil, apiCode)
 		return
 	}
 
 	if code == "" {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", origin, nil, ErrOauthGenerationFailed)
 		return
 	}
 
@@ -177,7 +181,7 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		apiCode := oauthExchangeErrorCode(err)
 		logger.ErrorContext(r.Context(), "oauth_exchange_failed", slog.String("operation", "exchange_code"), slog.String("provider", provider), slog.String("error_code", string(apiCode)), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", origin, nil, apiCode)
+		api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", origin, nil, apiCode)
 		return
 	}
 
@@ -188,7 +192,7 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 	}
 
 	logger.InfoContext(r.Context(), "oauth_callback_completed", slog.String("operation", "callback"), slog.String("provider", provider))
-	api.renderOAuthResultHTML(w, provider, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, username, purpose, origin, tokenResp.GrantedScopes())
+	api.renderOAuthResultHTML(w, r, provider, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn, username, purpose, origin, tokenResp.GrantedScopes())
 }
 
 func oauthExchangeErrorCode(err error) APIErrorCode {
@@ -202,11 +206,11 @@ func oauthExchangeErrorCode(err error) APIErrorCode {
 	}
 }
 
-func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, token, refreshToken string, expiresIn int, username, purpose, targetOrigin string, scopes []string, errorCode ...APIErrorCode) {
+func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, r *http.Request, provider, token, refreshToken string, expiresIn int, username, purpose, targetOrigin string, scopes []string, errorCode ...APIErrorCode) {
 	// targetOrigin is embedded in the callback's inline script. Keep this
 	// sink-level guard even though callback callers validate the state origin,
 	// so future call paths cannot reflect an untrusted value into JavaScript.
-	if !allowedOrigins[targetOrigin] {
+	if !api.isTrustedOrigin(r, targetOrigin) {
 		targetOrigin = fallbackPostMessageOrigin()
 	}
 

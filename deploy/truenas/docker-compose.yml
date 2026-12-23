@@ -44,6 +44,8 @@ services:
       - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY:?set a random secret of 32+ characters}
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?set a different random secret of 32+ characters}
       - TRUSTED_PROXY=1
+      # Needed for http://<host>:8380. Set to 0 once only HTTPS is used.
+      - ALLOW_INSECURE_HTTP_COOKIES=${ALLOW_INSECURE_HTTP_COOKIES:-1}
       - LOCAL_STORAGE_ROOT=/clumoove
     volumes:
       # TrueNAS Host Path / Dataset recommendation: /mnt/poolname/apps/clumoove/storage or NAS pool dataset

@@ -16,8 +16,8 @@
 - **Refresh Tokens & Sessions**:
   - Stored as hashes only, mapped to public session IDs and capped User-Agent strings.
   - Revocation by ID does not disclose whether a cross-account session exists.
-  - Stored in HTTP-only `Secure; SameSite=None` cookies.
-  - Refresh and logout endpoints require an explicit origin match against `allowedOrigins` whitelist to prevent CSRF.
+  - Stored in HTTP-only `Secure; SameSite=None` cookies. Only `ALLOW_INSECURE_HTTP_COOKIES` (default off) permits non-`Secure` `SameSite=Lax` cookies, and only on plain-HTTP requests; use `api.secureCookies(r)`.
+  - Refresh, logout and OAuth endpoints require the API's own public origin or an `allowedOrigins` match (`api.isTrustedOrigin`) to prevent CSRF.
 
 ## Egress Validation & SSRF Protection
 All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`, `ftp`, `immich`, `seafile`, custom S3) are validated via `storage/ssrf.go`:

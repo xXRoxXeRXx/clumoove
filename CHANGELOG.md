@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Implemented SHA-1 (`SHA1:<hex>`) cryptographic integrity verification, a `50,000,000`-byte (50 MB) single-request vs. chunked upload-session switch, and non-atomic `OVERWRITE` via new-version uploads (`SupportsAtomicRename() == false`).
   - Added ranged pack downloads (`RangeDownloader`), SSRF-checked download redirects with `Authorization` header stripping, filename sanitization (case-insensitive, `/`, `\`, spaces, `.`/`..`, max 255 chars), `.boxnote`/`.boxcanvas`/`web_link` index-time skips, permanent failure on download-blocked (HTTP 403) files, native server-side copy/move/rename/delete, and thumbnail retrieval with `202 Accepted` / `Retry-After` (`429`) handling.
 
+### Fixed
+- **Sessions and OAuth on CasaOS, TrueNAS and Umbrel**:
+  - Session refresh, logout and OAuth sign-in now accept the API's own origin without `CORS_ALLOWED_ORIGIN`. Other origins are still rejected unless configured.
+  - The bundled nginx preserves the port in `Host` and the scheme reported by an upstream proxy. Derived OAuth redirect URIs can therefore change, for example by gaining a port: compare the URI under **Administration → System** with the one registered at the provider.
+  - Added `ALLOW_INSECURE_HTTP_COOKIES` (off by default, enabled in the three packages) so sessions can be renewed over plain HTTP on a LAN.
+
 ## [0.19.0] - 2026-09-16
 
 ### Added

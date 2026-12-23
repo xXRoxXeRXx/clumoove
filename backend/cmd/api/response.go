@@ -354,10 +354,57 @@ func (s *APIServer) isSecure(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	if s.trustedProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	return s.trustedProxy && strings.EqualFold(forwardedProto(r), "https")
+}
+
+// forwardedProto returns the scheme the browser used according to
+// X-Forwarded-Proto. Chained proxies may append their own value, so only the
+// first entry describes the browser's connection.
+func forwardedProto(r *http.Request) string {
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.TrimSpace(proto)
+}
+
+// secureCookies reports whether session cookies for this request must carry the
+// Secure attribute. Only an explicit opt-in on a plain-HTTP request drops it. An
+// https Origin overrides the detected scheme, so a TLS proxy that does not report
+// X-Forwarded-Proto cannot downgrade the cookie.
+func (s *APIServer) secureCookies(r *http.Request) bool {
+	return !s.allowInsecureHTTPCookies ||
+		s.requestScheme(r) != "http" ||
+		strings.HasPrefix(r.Header.Get("Origin"), "https://")
+}
+
+// isTrustedOrigin reports whether a browser origin may use cookie-authenticated
+// endpoints and receive OAuth results.
+func (s *APIServer) isTrustedOrigin(r *http.Request, origin string) bool {
+	return trustedOriginFor(r, origin, s.trustedProxy)
+}
+
+// trustedOriginFor accepts whitelisted origins and the request's own public
+// origin. The latter is safe because a page on another site cannot choose the
+// Host header, nor send forwarding headers without a CORS preflight.
+func trustedOriginFor(r *http.Request, origin string, trustedProxy bool) bool {
+	if allowedOrigins[origin] {
 		return true
 	}
-	return false
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || origin != u.Scheme+"://"+u.Host {
+		return false
+	}
+	scheme := requestSchemeFor(r, trustedProxy)
+	return u.Scheme == scheme &&
+		withoutDefaultPort(u.Host, scheme) == withoutDefaultPort(publicHostFor(r, trustedProxy), scheme)
+}
+
+// withoutDefaultPort lowercases host and drops the port implied by scheme, which
+// browsers omit from Origin but proxies may keep.
+func withoutDefaultPort(host, scheme string) string {
+	host = strings.ToLower(host)
+	if scheme == "https" {
+		return strings.TrimSuffix(host, ":443")
+	}
+	return strings.TrimSuffix(host, ":80")
 }
 
 // writeAudit appends an audit-log entry for the current request.
@@ -424,7 +471,7 @@ func requestSchemeFor(r *http.Request, trustedProxy bool) string {
 		return "https"
 	}
 	if trustedProxy {
-		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+		if proto := forwardedProto(r); proto != "" {
 			if strings.EqualFold(proto, "http") {
 				return "http"
 			}

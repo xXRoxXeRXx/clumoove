@@ -45,6 +45,7 @@ services:
 
       # Security & Reverse Proxy
       - TRUSTED_PROXY=${TRUSTED_PROXY:-0}
+      - ALLOW_INSECURE_HTTP_COOKIES=${ALLOW_INSECURE_HTTP_COOKIES:-0}
       - MIGRATION_BLOCK_PRIVATE=${MIGRATION_BLOCK_PRIVATE:-0}
 
       # Mailer & Frontend

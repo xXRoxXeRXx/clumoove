@@ -88,6 +88,8 @@ services:
     environment:
       - PORT=8000
       - TRUSTED_PROXY=1
+      # Serve the default http://<host>:8380 install. Remove once only HTTPS is used.
+      - ALLOW_INSECURE_HTTP_COOKIES=1
       - LOCAL_STORAGE_ROOT=/clumoove
     volumes:
       - type: bind

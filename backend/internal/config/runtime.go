@@ -50,6 +50,9 @@ type API struct {
 	// TrustedProxyHops is the number of trusted proxies that append to
 	// X-Forwarded-For before a request reaches the API; 0 when none is trusted.
 	TrustedProxyHops int
+	// AllowInsecureHTTPCookies permits session cookies without the Secure
+	// attribute on requests that arrive over plain HTTP.
+	AllowInsecureHTTPCookies bool
 }
 
 // Worker holds startup configuration for the background worker process.
@@ -155,12 +158,14 @@ func LoadAPI(getenv func(string) string) (API, error) {
 		port = DefaultAPIPort
 	}
 	trustedProxyHops := parseTrustedProxyHops(getenv("TRUSTED_PROXY"))
+	allowInsecureHTTPCookies := getenv("ALLOW_INSECURE_HTTP_COOKIES")
 	return API{
-		Runtime:          runtimeCfg,
-		JWTSecret:        jwtSecret,
-		Port:             port,
-		TrustedProxy:     trustedProxyHops > 0,
-		TrustedProxyHops: trustedProxyHops,
+		Runtime:                  runtimeCfg,
+		JWTSecret:                jwtSecret,
+		Port:                     port,
+		TrustedProxy:             trustedProxyHops > 0,
+		TrustedProxyHops:         trustedProxyHops,
+		AllowInsecureHTTPCookies: allowInsecureHTTPCookies == "1" || strings.EqualFold(allowInsecureHTTPCookies, "true"),
 	}, nil
 }
 

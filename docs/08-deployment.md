@@ -29,7 +29,7 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 | `DATABASE_URL` | Full DB connection URL. If unset, defaults to `sslmode=require` localhost. | localhost fallback |
 | `REDIS_URL` | Redis connection (`redis://:pw@host:6379`). | `localhost:6379` |
 | `REDIS_PASSWORD` | Redis password fallback; Docker Compose also uses it to configure its Redis service. The effective password must be non-empty, strong, and not a known default. | – |
-| `CORS_ALLOWED_ORIGIN` | Allowed CORS origin for production. When set, it replaces the built-in localhost origins. | localhost development origins |
+| `CORS_ALLOWED_ORIGIN` | Origin of a frontend hosted separately from the API. When set, it replaces the built-in localhost origins. The API's own public origin is always accepted. | localhost development origins |
 | `CLUMOOVE_API_URL` | Origin-only API URL injected by the frontend nginx container at startup; unset for same-origin proxying. | unset |
 | `POSTGRES_MAX_CONNECTIONS` | PostgreSQL connection limit for the production Compose stack; increase when scaling workers. | `300` |
 | `VITE_ALLOWED_HOSTS` | Allowed hosts for the Vite dev server. | – |
@@ -40,6 +40,7 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 | `MAX_RESTORE_PACK_READERS` | Concurrent full-pack readers shared by restore execution and repository checks; values outside `1..4` refuse worker startup. | `1` |
 | `MIGRATION_BLOCK_PRIVATE` | If `1`/`true`, also block RFC1918/ULA and CGNAT (`100.64.0.0/10`) egress (SSRF). | off |
 | `TRUSTED_PROXY` | Set to the number of trusted proxies (`1`, `2`, …; `true` means `1`) that append to `X-Forwarded-For` in front of the API. Count the bundled frontend nginx. Example: `2` for Traefik → frontend nginx → API. The client address is read that many entries from the right, so client-supplied entries are ignored. Too low a value makes all users share one rate limit; too high a value lets clients spoof their address. It also derives the OAuth callback host/scheme from the proxy context, so the proxy must set a trustworthy `X-Forwarded-Proto`. The API port must not be reachable except through the proxies (see `API_BIND_ADDRESS`). | off |
+| `ALLOW_INSECURE_HTTP_COOKIES` | `1`/`true` issues session cookies without `Secure` (and with `SameSite=Lax`) for requests that arrive over plain HTTP. See [Plain-HTTP LAN access](#plain-http-lan-access). | off (on in the CasaOS, TrueNAS and Umbrel packages) |
 | `API_BIND_ADDRESS` | Host address on which Compose publishes the API port `8001`. Use `127.0.0.1` when all traffic goes through the frontend or a local proxy. | `0.0.0.0` |
 | `CLUMOOVE_VERSION` | Image tag used by `docker-compose.prod.yml`. Pin a release for reproducible deployments. | `latest` |
 | `FRONTEND_URL` | Frontend base URL (used in reset/email-change links). | `http://localhost:5173` |
@@ -127,7 +128,7 @@ docker compose up --build -d
 This builds the api/worker/frontend `prod` images locally from source and starts all
 services in the background. Suitable for running behind a reverse proxy with HTTPS. The
 With `TRUSTED_PROXY=1`, the API derives the public OAuth host and scheme from trustworthy forwarding
-headers. CORS is not auto-detected: set `CORS_ALLOWED_ORIGIN` explicitly for every cross-origin SPA.
+headers, and accepts requests from that same origin. Set `CORS_ALLOWED_ORIGIN` explicitly for every cross-origin SPA.
 Set `FRONTEND_URL` for reset and email-change links.
 
 > Note: the first `docker compose up --build` compiles the Go binaries and the frontend
@@ -156,7 +157,10 @@ container from starting.
 Use one of these modes:
 
 - **Same origin (recommended):** leave `CLUMOOVE_API_URL` unset and proxy `/api` through the public
-  frontend origin. The CSP remains `connect-src 'self'`; no CORS configuration is needed.
+  frontend origin. The CSP remains `connect-src 'self'`; no CORS configuration is needed. The API accepts
+  its own origin by comparing the browser's `Origin` with the request's scheme and host. Proxies must
+  therefore preserve `Host` including a non-default port (or set `X-Forwarded-Host`). Behind a TLS proxy
+  they must also set `X-Forwarded-Proto: https`, and `TRUSTED_PROXY` must be set.
 - **Cross origin:** set `CLUMOOVE_API_URL=https://api.example.test` on the frontend service and set
   `CORS_ALLOWED_ORIGIN=https://app.example.test` on the API. The browser permits fetch and authenticated
   SSE connections only to that API origin (and the frontend origin).
@@ -164,6 +168,21 @@ Use one of these modes:
 `VITE_API_URL` remains available for Vite development, but it is not a production runtime configuration
 mechanism. When neither runtime nor Vite configuration is set, `App.tsx` falls back to same-origin
 custom-domain proxying, then `http://<hostname>:8001` locally.
+
+### Plain-HTTP LAN access
+
+HTTPS is recommended. Browsers discard `Secure` cookies on `http://` addresses other than localhost, so
+by default a plain-HTTP session ends when the 15-minute access token expires or the page is reloaded.
+
+`ALLOW_INSECURE_HTTP_COOKIES=1` supports plain HTTP on a trusted LAN. The CasaOS, TrueNAS and Umbrel
+packages set it because they are served at `http://<host>:8380`. Things to know:
+
+- Passwords and session tokens cross the network unencrypted. Do not use it over the internet.
+- Requests that arrive over HTTPS still get `Secure` cookies. Turn the option off once only HTTPS is used.
+- After using HTTPS on the same hostname, sign out there first: browsers do not let an HTTP page replace
+  a `Secure` cookie.
+- Most OAuth providers accept `http://` redirect URIs only for localhost. Connecting such accounts needs
+  an HTTPS address even though the authorization request itself starts over HTTP.
 
 ---
 
@@ -227,7 +246,8 @@ When fronting the API with a reverse proxy (e.g. nginx):
   `X-Forwarded-For`, then set `TRUSTED_PROXY` to the number of proxies in front of the API so per-IP rate limiting and lockout
   accounting use the real client IP.
 - Do **not** expose PostgreSQL/Redis; keep them on the internal Docker network.
-- Ensure `CORS_ALLOWED_ORIGIN` matches the public frontend origin.
+- Preserve the `Host` header including its port, for example `proxy_set_header Host $http_host` in nginx.
+- If the frontend is hosted on a different origin than the API, set `CORS_ALLOWED_ORIGIN` to it.
 - For SSE routes, disable response buffering (for nginx: `proxy_buffering off`) and configure proxy
   read/send timeouts longer than the expected idle period; the API sends a 15-second SSE heartbeat.
 

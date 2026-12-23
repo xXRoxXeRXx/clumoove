@@ -23,6 +23,8 @@ type accountDependencies struct {
 	rateLimiter       rateLimiter
 	dummyPasswordHash string
 	getRedirectURI    func(*http.Request) string
+	isTrustedOrigin   func(*http.Request, string) bool
+	secureCookies     func(*http.Request) bool
 	requestEnv
 }
 
@@ -44,6 +46,12 @@ func newAccountAPI(deps accountDependencies) *accountAPI {
 	if deps.getRedirectURI == nil {
 		deps.getRedirectURI = defaultRedirectURI
 	}
+	if deps.isTrustedOrigin == nil {
+		deps.isTrustedOrigin = defaultTrustedOrigin
+	}
+	if deps.secureCookies == nil {
+		deps.secureCookies = defaultSecureCookies
+	}
 	return &accountAPI{accountDependencies: deps}
 }
 
@@ -60,6 +68,8 @@ func (s *APIServer) accounts() *accountAPI {
 		rateLimiter:       s.rateLimiter,
 		dummyPasswordHash: s.dummyPasswordHash,
 		getRedirectURI:    s.getRedirectURI,
+		isTrustedOrigin:   s.isTrustedOrigin,
+		secureCookies:     s.secureCookies,
 	})
 }
 

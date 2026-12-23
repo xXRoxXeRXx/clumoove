@@ -303,7 +303,7 @@ func TestRenderOAuthResultHTMLIncludesScopes(t *testing.T) {
 	server := &APIServer{}
 	rec := httptest.NewRecorder()
 	scopes := []string{"User.Read", "Files.ReadWrite.All", "Calendars.Read", "Contacts.Read"}
-	server.accounts().renderOAuthResultHTML(rec, "onedrive", "tok", "ref", 3600, "ada@contoso.test", "connect", "http://localhost:5173", scopes)
+	server.accounts().renderOAuthResultHTML(rec, httptest.NewRequest(http.MethodGet, "/api/oauth/callback", nil), "onedrive", "tok", "ref", 3600, "ada@contoso.test", "connect", "http://localhost:5173", scopes)
 
 	body := rec.Body.String()
 	wantJSON := `"scopes":["User.Read","Files.ReadWrite.All","Calendars.Read","Contacts.Read"]`

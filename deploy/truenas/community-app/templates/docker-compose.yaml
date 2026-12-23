@@ -33,6 +33,7 @@
 {% do api.environment.add_env("ENCRYPTION_SECRET_KEY", values.clumoove.encryption_secret_key) %}
 {% do api.environment.add_env("JWT_SECRET_KEY", values.clumoove.jwt_secret_key) %}
 {% do api.environment.add_env("TRUSTED_PROXY", "1") %}
+{% do api.environment.add_env("ALLOW_INSECURE_HTTP_COOKIES", "1") %}
 {% do api.environment.add_env("LOCAL_STORAGE_ROOT", "/clumoove") %}
 {% do api.add_storage("/clumoove", values.storage.local_storage) %}
 

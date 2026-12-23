@@ -67,3 +67,11 @@ func defaultClientIP(r *http.Request) string { return clientIPFor(r, 0) }
 // defaultRedirectURI derives the OAuth callback URL without trusting proxy
 // headers; the gateway injects its trusted-proxy-aware resolver.
 func defaultRedirectURI(r *http.Request) string { return redirectURIFor(r, false) }
+
+// defaultTrustedOrigin applies the origin policy without trusting proxy headers.
+func defaultTrustedOrigin(r *http.Request, origin string) bool {
+	return trustedOriginFor(r, origin, false)
+}
+
+// defaultSecureCookies never permits cookies over plain HTTP.
+func defaultSecureCookies(*http.Request) bool { return true }

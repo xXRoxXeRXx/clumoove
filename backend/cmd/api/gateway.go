@@ -30,19 +30,20 @@ type routeSpec struct {
 }
 
 type gatewayConfig struct {
-	DB                *sql.DB
-	Queue             *queue.Queue
-	Indexer           *indexer.Indexer
-	SyncPass          appSync.Pass
-	EncryptionKey     string
-	JWTSecret         string
-	BackgroundCtx     context.Context
-	RateLimiter       rateLimiter
-	DummyPasswordHash string
-	TrustedProxy      bool
-	TrustedProxyHops  int
-	AuthStateLookup   auth.AuthStateLookup
-	OAuthCredentials  *oauth.CredentialSource
+	DB                       *sql.DB
+	Queue                    *queue.Queue
+	Indexer                  *indexer.Indexer
+	SyncPass                 appSync.Pass
+	EncryptionKey            string
+	JWTSecret                string
+	BackgroundCtx            context.Context
+	RateLimiter              rateLimiter
+	DummyPasswordHash        string
+	TrustedProxy             bool
+	TrustedProxyHops         int
+	AllowInsecureHTTPCookies bool
+	AuthStateLookup          auth.AuthStateLookup
+	OAuthCredentials         *oauth.CredentialSource
 }
 
 // storeFor returns a PostgreSQL store built from database, or the zero value
@@ -96,21 +97,22 @@ func newAPIGateway(cfg gatewayConfig) (*APIServer, error) {
 	}
 
 	return &APIServer{
-		db:                cfg.DB,
-		audit:             storeFor(cfg.DB, db.NewAuditStore),
-		queue:             cfg.Queue,
-		indexer:           idx,
-		syncPass:          cfg.SyncPass,
-		encryptionKey:     cfg.EncryptionKey,
-		jwtSecret:         cfg.JWTSecret,
-		backgroundCtx:     bgCtx,
-		rateLimiter:       rl,
-		dummyPasswordHash: cfg.DummyPasswordHash,
-		streams:           newDefaultUserStreamPool(),
-		trustedProxy:      cfg.TrustedProxy,
-		trustedProxyHops:  cfg.TrustedProxyHops,
-		authStateLookup:   cfg.AuthStateLookup,
-		oauthCredentials:  oauthCreds,
+		db:                       cfg.DB,
+		audit:                    storeFor(cfg.DB, db.NewAuditStore),
+		queue:                    cfg.Queue,
+		indexer:                  idx,
+		syncPass:                 cfg.SyncPass,
+		encryptionKey:            cfg.EncryptionKey,
+		jwtSecret:                cfg.JWTSecret,
+		backgroundCtx:            bgCtx,
+		rateLimiter:              rl,
+		dummyPasswordHash:        cfg.DummyPasswordHash,
+		streams:                  newDefaultUserStreamPool(),
+		trustedProxy:             cfg.TrustedProxy,
+		trustedProxyHops:         cfg.TrustedProxyHops,
+		allowInsecureHTTPCookies: cfg.AllowInsecureHTTPCookies,
+		authStateLookup:          cfg.AuthStateLookup,
+		oauthCredentials:         oauthCreds,
 	}, nil
 }
 

@@ -444,7 +444,7 @@ func (api *accountAPI) startSession(w http.ResponseWriter, r *http.Request, u *d
 		return "", false
 	}
 
-	auth.SetRefreshTokenCookie(w, refreshToken, expiresAt)
+	auth.SetRefreshTokenCookie(w, refreshToken, expiresAt, api.secureCookies(r))
 	return accessToken, true
 }
 

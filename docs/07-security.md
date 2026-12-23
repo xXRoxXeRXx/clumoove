@@ -59,10 +59,12 @@ Connection failures can embed URLs with credentials (`https://user:pass@host/…
   only the caller's active session metadata, never token hashes or token values.
 - `DELETE /api/auth/sessions/{id}` scopes deletion to the caller's user ID and returns no cross-account
   existence information, allowing a user to revoke a lost-device session.
-- The HTTP-only refresh cookie is always `Secure; SameSite=None` so a separately hosted SPA can include it.
-  Consequently, `POST /api/auth/refresh` and `POST /api/auth/logout` require a non-empty `Origin` that exactly
-  matches the `allowedOrigins` whitelist before they read the cookie. CORS response headers alone are not CSRF
-  protection.
+- The HTTP-only refresh cookie is `Secure; SameSite=None` so a separately hosted SPA can include it.
+  Consequently, `POST /api/auth/refresh` and `POST /api/auth/logout` require a non-empty `Origin` that is
+  either the API's own public origin (same scheme, host and port) or in the `allowedOrigins` whitelist before
+  they read the cookie. CORS response headers alone are not CSRF protection.
+- The only exception is `ALLOW_INSECURE_HTTP_COOKIES`, off by default: for requests that arrive over plain
+  HTTP, the refresh and OAuth state cookies are then issued without `Secure` and with `SameSite=Lax`.
 
 ---
 
@@ -100,7 +102,7 @@ All SSE stream routes (`/api/migration/stream`, `/api/migration/{id}/stream`, `/
   development origins. Unknown origins receive **no** `Access-Control-Allow-Origin` header.
 - `corsMiddleware` reflects credentials (`Access-Control-Allow-Credentials: true`) **only** for
   whitelisted origins; it never reflects the incoming `Origin` for unknown hosts (no wildcard +
-  credentials).
+  credentials). Same-origin requests need no CORS headers and get none.
 
 ---
 

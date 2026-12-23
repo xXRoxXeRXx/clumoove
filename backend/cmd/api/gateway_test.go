@@ -295,6 +295,8 @@ var gatewayMethodAllowlist = map[string]string{
 	"getRedirectURI":            "OAuth callback URL resolution from public host",
 	"requestScheme":             "externally visible scheme resolution",
 	"publicHost":                "externally visible host resolution",
+	"isTrustedOrigin":           "trusted-proxy-aware browser origin policy",
+	"secureCookies":             "Secure attribute policy for session cookies",
 }
 
 // APIServer carries composition and cross-cutting HTTP policy only; any other
