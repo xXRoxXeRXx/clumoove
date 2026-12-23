@@ -47,7 +47,7 @@ frontend/src/
 │   ├── ConnectForm.tsx      # Source/target provider selection + connection test
 │   ├── FileBrowser.tsx      # Path/calendar/contact selection before start
 │   ├── BackupDashboard.tsx  # Backup-job list and global backup SSE stream
-│   ├── BackupOptionsForm.tsx # Backup schedule (cron/timezone), retention count, compression
+│   ├── BackupOptionsForm.tsx # Backup schedule (cron/timezone), retention count, threads
 │   ├── BackupSnapshotBrowser.tsx # Snapshot tree, verification, and restore-preview workflow
 │   ├── Dashboard.tsx        # Live migration progress (SSE)
 │   ├── EditBackupModal.tsx  # Edit backup schedule and retention settings
@@ -227,12 +227,28 @@ half the width.
 ### 8.1 Restore and Repository-Check UI
 
 Starting a restore of an encrypted backup asks for its passphrase once the preview is ready. The browser keeps it
-only while the restore dialog is open. The snapshot browser supports a saved target profile or a direct files target. Direct passwords/access
+only while the restore dialog is open. After a wrong passphrase, the user can try again with the same preview.
+
+The snapshot browser supports a saved target profile or a direct files target. Direct passwords/access
 tokens and OAuth refresh tokens exist only in component state until preview submission, then the browser
 clears them. Immich is omitted from both pickers. The mandatory preview dialog presents point-in-time
 conflict counts, type conflicts, expected skips/renames, unavailable items, metadata warnings, and a bounded
 example list before the one-time start action. Restore and repository-check history expose cancellation,
 progress, reports, and damage counters; all progress state is safe to refresh after a reconnect.
+
+### 8.2 Encrypted Backups
+
+The setup form creates encrypted backups by default. It asks for the passphrase twice, can generate a strong one, and
+requires the user to acknowledge that a lost passphrase cannot be reset. It also explains what stays visible to the
+target and the operator, and that a restore needs the Clumoove database. Turning encryption off shows the warning about
+unencrypted contents instead. Encryption cannot be changed when a job is edited.
+
+Every job is labelled "Encrypted" or "Not encrypted", based on `encrypted` in the job response. Unencrypted jobs
+explain how to move to an encrypted one. Encrypted jobs offer testing and changing the passphrase, and their repository
+check says that it proves unchanged packs, not the right passphrase. Passphrases are never written to browser storage.
+
+See [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality) for what the texts
+have to convey.
 
 ---
 

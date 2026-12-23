@@ -19,12 +19,15 @@ and describes the system in detail for developers, operators, and architects.
 | 04 | [API Reference](./04-api-reference.md) | Full REST/SSE endpoint list with protection and semantics |
 | 05 | [Storage Providers](./05-storage-providers.md) | `StorageProvider` interface, supported providers, factory, SSRF protection |
 | 06 | [Database Schema](./06-database.md) | Tables, columns, indexes, triggers, auto-migration |
-| 07 | [Security Model](./07-security.md) | Key segregation, encryption, OAuth, CORS, rate limiting, audit log |
-| 08 | [Deployment & Operations](./08-deployment.md) | Docker Compose, env vars, scaling, ops tasks |
+| 07 | [Security Model](./07-security.md) | Key segregation, encryption, encrypted backups and their passphrase, OAuth, CORS, rate limiting, audit log |
+| 08 | [Deployment & Operations](./08-deployment.md) | Docker Compose, env vars, scaling, ops tasks, database backup, upgrading to encrypted backups |
 | 09 | [Development](./09-development.md) | Local setup without Docker, code quality, conventions |
 
 There is also a conceptual document:
 [Service Comparison (Migration/Sync/Backup)](./service_comparison.md).
+
+Design decisions are recorded separately, for example
+[ADR 0001: Encrypted backup repository format (v2)](./adr/0001-encrypted-backup-repository-v2.md).
 
 ---
 
