@@ -136,11 +136,12 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 
 ## 4. Backup & Snapshot Catalog
 
-All backup routes are JWT-protected and owner-scoped.
+All backup routes are JWT-protected and owner-scoped. Requests other than starting a restore work without the passphrase of an encrypted
+backup, unless they concern the passphrase itself.
 
 | Method | Path | Protection | Description |
 | :----- | :--- | :--------- | :---------- |
-| `GET` | `/backup` | JWT | List the user's backup jobs. |
+| `GET` | `/backup` | JWT | List the user's backup jobs, with the same fields as `GET /backup/{id}`. |
 | `GET` | `/backup/stream` | JWT | SSE stream of the caller's `backup_jobs` updates, with keepalives; this is not a WebSocket. |
 | `POST` | `/backup` | JWT | Create a new backup job (profile IDs, selected paths, cron schedule, timezone, retention). |
 | `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents; key material is never returned. |
@@ -149,7 +150,7 @@ All backup routes are JWT-protected and owner-scoped.
 | `POST` | `/backup/{id}/run` | JWT (own) | Manually queue a backup run. |
 | `POST` | `/backup/{id}/pause` | JWT (own) | Pause an active backup job/run. |
 | `POST` | `/backup/{id}/resume` | JWT (own) | Resume a paused backup job. |
-| `DELETE` | `/backup/{id}` | JWT (own) | Delete a backup job, snapshots, and cascaded pack references. |
+| `DELETE` | `/backup/{id}` | JWT (own) | Queue the deletion of a backup job, its snapshots, and its recorded packs at the target (`202`). Needs no passphrase. |
 | `GET` | `/backup/{id}/snapshots` | JWT (own) | List completed point-in-time snapshots for the backup job. |
 | `GET` | `/backup/{id}/snapshots/{snapshotID}/items` | JWT (own) | Browse files and directories within a specific point-in-time snapshot. |
 
@@ -164,7 +165,7 @@ All restore routes are JWT-protected and owner-scoped. An unknown or foreign pre
 | `POST` | `/backup/{id}/snapshots/{snapshotID}/restore/previews` | JWT (own) | Queues a mandatory async preview. Body accepts selected paths, target profile/credentials, root, conflict strategy, `threads` (`1..16`), `bandwidth_mbps` (`0..1000`). |
 | `GET` | `/restore/previews/{previewID}` | JWT (own) | Reads preview status and conflict counts. Ready previews expire after 30 minutes. |
 | `POST` | `/restore/previews/{previewID}/cancel` | JWT (own) | Cancels an unconsumed preview. |
-| `POST` | `/restore/previews/{previewID}/consume` | JWT (own) | Consumes one ready preview and creates a queued restore run. For an encrypted backup the body must be `{ "passphrase" }`; unencrypted ones need no body. `BACKUP_PASSPHRASE_REQUIRED` and `BACKUP_PASSPHRASE_WRONG` (`400`) and `BACKUP_PASSPHRASE_BUSY` (`503`) leave the preview ready for another attempt. |
+| `POST` | `/restore/previews/{previewID}/consume` | JWT (own) | Consumes one ready preview and creates a queued restore run. For an encrypted backup the body must be `{ "passphrase" }`; unencrypted ones need no body. `BACKUP_PASSPHRASE_REQUIRED` and `BACKUP_PASSPHRASE_WRONG` (`400`), `RATE_LIMITED` (`429`), and `BACKUP_PASSPHRASE_BUSY` (`503`) leave the preview ready for another attempt. `BACKUP_KEY_INVALID` (`409`) means that the stored keys are unusable. |
 | `GET` | `/restore` or `/restore/runs` | JWT | Lists restore-run history for the caller. |
 | `GET` | `/restore/runs/{runID}` | JWT (own) | Reads one restore run and progress counters. |
 | `GET` | `/restore/runs/{runID}/stream` | JWT (own) | SSE stream for owner-scoped live run progress, including initial event and keepalives. |
@@ -174,6 +175,10 @@ All restore routes are JWT-protected and owner-scoped. An unknown or foreign pre
 | `GET` | `/restore/runs/{runID}/report` | JWT (own) | Downloads a terminal run CSV report. |
 
 The server computes a versioned SHA-256 restore configuration fingerprint from the immutable snapshot, normalized selected paths, target provider/profile identity/root, and conflict strategy. Resource limits and credentials are excluded, so future retry runs can require the same data-placement configuration while receiving fresh credentials.
+
+A run of an encrypted backup that lacks a usable data key fails with `RESTORE_KEY_UNAVAILABLE`, for example after
+`ENCRYPTION_SECRET_KEY` was replaced during the restore. This does not mean that the backup is damaged. A new attempt needs a
+new preview and the passphrase again.
 
 ---
 
@@ -186,6 +191,10 @@ The server computes a versioned SHA-256 restore configuration fingerprint from t
 | `GET` | `/backup/{id}/verify/{verifyID}` | JWT (own) | Reads one owner-scoped repository check. |
 | `GET` | `/backup/{id}/verify/{verifyID}/stream` | JWT (own) | SSE stream for owner-scoped repository-check progress and keepalives. |
 | `POST` | `/backup/{id}/verify/{verifyID}/cancel` | JWT (own) | Cancels a queued or running repository check. |
+
+`METADATA` compares only the existence and size of packs. `FULL` also reads every pack and compares checksums, and
+`BUDGETED` does so until its byte budget is used up. None of them needs the passphrase of an encrypted backup or proves
+that the user still has the right one.
 
 ---
 
