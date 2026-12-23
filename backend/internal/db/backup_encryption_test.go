@@ -32,6 +32,7 @@ func TestBackupEncryptionDDLIsInSchemaAndMigration(t *testing.T) {
 			"CREATE TABLE IF NOT EXISTS backup_data_keys (",
 			"CONSTRAINT chk_backup_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332)",
 			"CONSTRAINT chk_restore_item_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332)",
+			"format_checked BOOLEAN NOT NULL DEFAULT FALSE", "FUNCTION require_backup_format_check()", "TRIGGER require_backup_runs_format_check",
 			"CONSTRAINT chk_backup_blocks_encryption", "CONSTRAINT chk_restore_item_blocks_encryption",
 			"CONSTRAINT fk_backup_blocks_data_key FOREIGN KEY (backup_job_id, data_key_id) REFERENCES backup_data_keys(backup_job_id, id)",
 		} {
@@ -57,6 +58,37 @@ func (d backupTestDatabase) startRun(t *testing.T, jobID string) (*BackupJob, *B
 		t.Fatalf("start run = (%v, %v)", ok, err)
 	}
 	return job, run
+}
+
+// A worker from before encrypted backups claims runs without format_checked.
+func TestAWorkerThatIgnoresTheFormatCannotClaimAnEncryptedRun(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted=%v", encrypted), func(t *testing.T) {
+			database := newBackupTestDatabase(t)
+			ctx, store := context.Background(), NewBackupStore(database.DB)
+			jobID := database.createJob(t)
+			if encrypted {
+				database.encryptJob(t, jobID, "public")
+			}
+			claim, err := store.ClaimBackupJobPassContext(ctx, jobID, "manual", nil)
+			if err != nil || claim.Run == nil {
+				t.Fatalf("queue run = (%+v, %v)", claim, err)
+			}
+			_, err = database.Exec(`UPDATE backup_runs SET state = 'SCANNING', started_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'QUEUED'`, claim.Run.ID)
+			if !encrypted {
+				if err != nil {
+					t.Errorf("claim of an unencrypted run by an old worker: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("an old worker claimed an encrypted run")
+			}
+			if _, run, err := store.ClaimNextQueuedBackupRunContext(ctx); err != nil || run == nil || run.ID != claim.Run.ID {
+				t.Errorf("claim by a current worker = (%+v, %v), want the run", run, err)
+			}
+		})
+	}
 }
 
 func testPack(name string, blocks ...BackupPackBlock) (string, []byte, int64, []BackupPackBlock) {

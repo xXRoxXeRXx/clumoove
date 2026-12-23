@@ -1165,7 +1165,10 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (backup_blocks index): %v\n", err)
 			}
 			// Encrypted repositories (format v2). Constraints are added only once,
-			// so a restart does not scan the block catalog again.
+			// so a restart does not scan the block catalog again. The trigger on
+			// backup_runs fails the claim of a worker from before encrypted backups,
+			// which would upload plaintext. It belongs to this statement so that no
+			// encrypted job can be created without it.
 			_, err = db.Exec(`
 				ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS encryption_public_key BYTEA, ADD COLUMN IF NOT EXISTS encrypted_private_key BYTEA, ADD COLUMN IF NOT EXISTS private_key_salt BYTEA, ADD COLUMN IF NOT EXISTS private_key_kdf_time INT CHECK (private_key_kdf_time > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_memory_kib INT CHECK (private_key_kdf_memory_kib > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_threads INT CHECK (private_key_kdf_threads BETWEEN 1 AND 255);
 				CREATE TABLE IF NOT EXISTS backup_data_keys (
@@ -1173,6 +1176,17 @@ $$ language 'plpgsql'`)
 					UNIQUE (backup_job_id, id)
 				);
 				CREATE INDEX IF NOT EXISTS idx_backup_data_keys_run ON backup_data_keys(backup_run_id);
+				ALTER TABLE backup_runs ADD COLUMN IF NOT EXISTS format_checked BOOLEAN NOT NULL DEFAULT FALSE;
+				CREATE OR REPLACE FUNCTION require_backup_format_check() RETURNS TRIGGER AS $$
+				BEGIN
+					IF NOT NEW.format_checked AND EXISTS (SELECT 1 FROM backup_jobs j WHERE j.id = NEW.backup_job_id AND j.format_version > 1) THEN
+						RAISE EXCEPTION 'this worker version cannot run encrypted backups; upgrade it';
+					END IF;
+					RETURN NEW;
+				END;
+				$$ LANGUAGE plpgsql;
+				DROP TRIGGER IF EXISTS require_backup_runs_format_check ON backup_runs;
+				CREATE TRIGGER require_backup_runs_format_check BEFORE UPDATE OF state ON backup_runs FOR EACH ROW WHEN (OLD.state = 'QUEUED' AND NEW.state = 'SCANNING') EXECUTE FUNCTION require_backup_format_check();
 				ALTER TABLE backup_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID;
 				CREATE INDEX IF NOT EXISTS idx_backup_blocks_data_key ON backup_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
 				DO $$

@@ -334,8 +334,9 @@ An older worker does not know encrypted repositories:
 
 - Its `BUDGETED` and `FULL` repository checks do not recognize the new pack format and mark the packs and their
   snapshots as damaged. Damaged snapshots can no longer be restored, and Clumoove has no function to undo this.
-- Its backup runs stop with `BACKUP_REPOSITORY_FORMAT_INVALID` if the repository has already been set up. If it gets the
-  **first** run of an encrypted job, it sets up the repository in the old format and uploads **unencrypted** contents.
+- It cannot run encrypted backups. The database rejects its claim, so that it never uploads unencrypted contents. The
+  run stays queued until an upgraded worker takes it. Until then the old worker logs errors and may take no other
+  backup work.
 
 **Rolling back is not supported once an encrypted job exists**, for the same reasons. If a rollback is unavoidable,
 restore the database copy from before the upgrade. The encrypted backups made since then are lost with it.

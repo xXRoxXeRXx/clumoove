@@ -203,7 +203,7 @@ migration whose current notification generation has no event, protecting histori
 | `created_at` / `updated_at` | TIMESTAMPTZ | |
 
 ### `backup_runs`, `backup_snapshots`, `backup_packs`, `backup_data_keys`, `backup_blocks`
-- `backup_runs`: Execution record for a fenced `generation`, trigger, lifecycle state (`QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`), timestamps, progress counters, and `error_code`.
+- `backup_runs`: Execution record for a fenced `generation`, trigger, lifecycle state (`QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`), timestamps, progress counters, and `error_code`. `format_checked` is set by the claim of a worker that knows repository formats; the trigger `require_backup_runs_format_check` rejects the claim of an encrypted job without it, so that a worker from before encrypted backups cannot write plaintext.
 - `backup_snapshots`: Immutable catalog keyed by `backup_run_id`, with state, selected roots, file/directory/byte counters, omission counters, integrity state, and lifecycle timestamps. It has no root-manifest-hash column.
 - `backup_packs`: Immutable pack metadata (`id`, `remote_rel_path`, `sha256`, `size_bytes`, state, generation, last check).
 - `backup_data_keys`: Data key of an encrypted backup run, stored only wrapped with the repository's public key. Retention and compaction delete a key once no block, unfinished restore, or active run needs it. A key cannot be deleted while a block references it and outlives its run (`backup_run_id` becomes `NULL`).
@@ -379,7 +379,7 @@ API/worker instances) safely share the same PostgreSQL queue without a broker.
 `MIGRATION_RESUMED`, `MIGRATION_CANCELLED`, `MIGRATION_DELETED`, `BACKUP_CREATED`,
 `BACKUP_DELETED`, `BACKUP_STARTED`, `BACKUP_COMPLETED`, `BACKUP_PARTIAL`, `BACKUP_FAILED`, `BACKUP_SNAPSHOT_DAMAGED`,
 `BACKUP_PASSPHRASE_TESTED`, `BACKUP_PASSPHRASE_CHANGED`, `BACKUP_PASSPHRASE_REJECTED` (a wrong passphrase when testing or
-changing it; `details.operation` is `test` or `change`),
+changing it or starting a restore; `details.operation` is `test`, `change` or `restore`),
 `RESTORE_PREVIEW_CREATED`, `RESTORE_STARTED`, `RESTORE_COMPLETED`, `RESTORE_CANCELLED`,
 `REPOSITORY_CHECK_CREATED`, `REPOSITORY_CHECK_COMPLETED`, `SETTING_UPDATED`, `USER_SUSPENDED`,
 `USER_REACTIVATED`, `USER_DELETED`, `USER_ROLE_CHANGED`, `2FA_ENABLED`, `2FA_DISABLED`,

@@ -653,7 +653,9 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 	if err != nil {
 		return nil, nil, fmt.Errorf("select queued backup run: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'SCANNING', started_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'QUEUED'`, run.ID); err != nil {
+	// format_checked promises that this worker handles the format of the job. The
+	// database refuses to give encrypted jobs to workers that do not set it.
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'SCANNING', format_checked = TRUE, started_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'QUEUED'`, run.ID); err != nil {
 		return nil, nil, fmt.Errorf("mark backup run scanning: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'SCANNING' WHERE id = $1 AND run_generation = $2 AND status = 'QUEUED'`, job.ID, run.Generation)
