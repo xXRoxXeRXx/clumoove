@@ -585,7 +585,7 @@ describe("FileBrowser backup encryption", () => {
 
   it.each(["de", "en"])("explains what encryption does not hide (%s)", async (language) => {
     await act(async () => { await i18n.changeLanguage(language); });
-    for (const key of ["visibilityTarget", "visibilityOperator", "databaseNeededTitle", "databaseNeeded", "acknowledgeLoss"] as const) {
+    for (const key of ["visibilityTarget", "visibilityOperator", "recoveryCopyTitle", "recoveryCopy", "acknowledgeLoss"] as const) {
       const text = i18n.t(`backup.${key}`);
       expect(text).not.toContain("backup.");
       expect(container.textContent).toContain(text);

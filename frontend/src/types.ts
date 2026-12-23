@@ -193,6 +193,12 @@ export interface BackupJob {
   last_run_at: string | null;
   last_run_status: string | null;
   error_code: string | null;
+  /** When the target last received a copy of the catalog, from which another instance can restore. */
+  catalog_copied_at?: string | null;
+  /** Oldest backup points that the copy leaves out because it would become too large. */
+  catalog_omitted_snapshots?: number;
+  /** Taken over from another instance to restore from it. It never runs and never changes its target. */
+  imported?: boolean;
   created_at: string;
 }
 

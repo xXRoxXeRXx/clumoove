@@ -60,6 +60,10 @@ type BackupJob struct {
 	FailedFiles                  int            `json:"failed_files"`
 	ErrorCode                    sql.NullString `json:"error_code,omitempty"`
 	DeletionState                string         `json:"-"`
+	CatalogCopySequence          int64          `json:"-"`
+	CatalogCopiedAt              sql.NullTime   `json:"catalog_copied_at,omitempty"`
+	CatalogOmittedSnapshots      int            `json:"catalog_omitted_snapshots"` // too old to fit into the last copy
+	Imported                     bool           `json:"imported"`                  // restore only; the repository may belong to another installation
 	CreatedAt                    time.Time      `json:"created_at"`
 	UpdatedAt                    time.Time      `json:"updated_at"`
 }
@@ -84,6 +88,7 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		LastRunAt            *string     `json:"last_run_at,omitempty"`
 		LastRunStatus        *string     `json:"last_run_status,omitempty"`
 		ErrorCode            *string     `json:"error_code,omitempty"`
+		CatalogCopiedAt      *string     `json:"catalog_copied_at,omitempty"`
 		AllowedActions       []JobAction `json:"allowed_actions"`
 		Encrypted            *bool       `json:"encrypted"`
 	}{
@@ -95,6 +100,7 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		SourceTokenExpiresAt: nullTimeISO(b.SourceTokenExpiresAt),
 		TargetTokenExpiresAt: nullTimeISO(b.TargetTokenExpiresAt),
 		LastRunAt:            nullTimeISO(b.LastRunAt),
+		CatalogCopiedAt:      nullTimeISO(b.CatalogCopiedAt),
 		LastRunStatus:        nullStringPtr(b.LastRunStatus),
 		ErrorCode:            nullStringPtr(b.ErrorCode),
 	})
@@ -1560,12 +1566,25 @@ const backupPackUnneeded = `
 // compacted pack that was still needed when it was replaced, but no longer is.
 // It uses the condition by which RETENTION selects packs, so a task that ends
 // leaves nothing to queue again.
+//
+// RETENTION also stores the catalog copy of encrypted backups. Jobs that have a
+// snapshot but no copy yet, as after an upgrade, are therefore queued as well. So
+// are jobs whose target may still hold a copy that accepts an old passphrase, at
+// most once a day after an attempt that could not delete it.
 func enqueueOverdueBackupPackReclamationContext(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO backup_maintenance (backup_job_id, kind)
 		SELECT j.id, 'RETENTION' FROM backup_jobs j JOIN users u ON u.id = j.user_id
-		WHERE u.active AND j.deletion_state = 'ACTIVE'
-			AND EXISTS (SELECT 1 FROM backup_packs p WHERE p.backup_job_id = j.id AND p.state = 'DELETE_PENDING' AND `+backupPackUnneeded+`)
+		WHERE u.active AND j.deletion_state = 'ACTIVE' AND NOT j.imported
+			AND (
+				EXISTS (SELECT 1 FROM backup_packs p WHERE p.backup_job_id = j.id AND p.state = 'DELETE_PENDING' AND `+backupPackUnneeded+`)
+				OR (j.encryption_public_key IS NOT NULL AND j.catalog_copy_sequence = 0 AND EXISTS (SELECT 1 FROM backup_snapshots s WHERE s.backup_job_id = j.id AND `+visibleUndamagedSnapshot+`))
+				OR (j.catalog_copy_outdated_at IS NOT NULL AND j.catalog_copy_sequence > 0 AND NOT EXISTS (
+					SELECT 1 FROM backup_maintenance done
+					WHERE done.backup_job_id = j.id AND done.kind = 'RETENTION' AND done.state = 'COMPLETED'
+						AND done.finished_at > GREATEST(j.catalog_copy_outdated_at, CURRENT_TIMESTAMP - INTERVAL '1 day')
+				))
+			)
 			AND NOT EXISTS (
 				SELECT 1 FROM backup_maintenance queued
 				WHERE queued.backup_job_id = j.id AND queued.kind IN ('RETENTION', 'COMPACTION')
@@ -1808,7 +1827,7 @@ func updateBackupJobContext(ctx context.Context, database *sql.DB, backupJobID, 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE backup_jobs
 		SET cron_expression = $3, timezone = $4, retention_count = $5, threads = $6, updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1 AND user_id = $2 AND deletion_state = 'ACTIVE'
+		WHERE id = $1 AND user_id = $2 AND deletion_state = 'ACTIVE' AND NOT imported
 	`, backupJobID, userID, cronExpression, timezone, retentionCount, threads)
 	if err != nil {
 		return err
@@ -1870,7 +1889,8 @@ const backupJobColumns = `j.id, j.user_id, j.lock_id, j.source_profile_id, j.tar
 			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
 			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
-			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key`
+			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
+			j.catalog_copy_sequence, j.catalog_copied_at, j.catalog_copy_omitted, j.imported`
 
 // backupJobFields are the scan destinations for backupJobColumns.
 func backupJobFields(job *BackupJob) []any {
@@ -1882,6 +1902,7 @@ func backupJobFields(job *BackupJob) []any {
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
 		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
+		&job.CatalogCopySequence, &job.CatalogCopiedAt, &job.CatalogOmittedSnapshots, &job.Imported,
 	}
 }
 

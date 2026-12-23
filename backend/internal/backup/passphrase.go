@@ -51,12 +51,17 @@ func TestPassphrase(ctx context.Context, store PassphraseStore, derivations *bac
 
 // ChangePassphrase protects the private key with replacement instead of
 // current. The key pair stays the same, so packs, data keys, scheduled backups
-// and running restores are not affected. On every error the stored key is
-// unchanged by this call.
+// and running restores are not affected. Maintenance then replaces the catalog
+// copies at the target. On every error the stored key is unchanged by this call.
 func ChangePassphrase(ctx context.Context, store PassphraseStore, derivations *backuprepo.DerivationLimiter, jobID, userID string, current, replacement []byte) error {
 	keys, release, err := beginPassphraseOperation(ctx, store, derivations, jobID, userID)
 	if err != nil {
 		return err
+	}
+	if keys.Imported {
+		// The catalog copies at the target would keep the old passphrase.
+		release()
+		return ErrImported
 	}
 	changed, err := keys.KeyPair.ChangePassphrase(keys.RepositoryID, current, replacement)
 	release()

@@ -45,6 +45,14 @@ type uploadHookTarget struct {
 	minimalBackupTarget
 	onUpload   func(path string, data []byte) ([]byte, error)
 	onDownload func(data []byte) []byte
+	onDelete   func(path string)
+}
+
+func (t *uploadHookTarget) DeleteFile(ctx context.Context, resourceType, path string) error {
+	if t.onDelete != nil {
+		t.onDelete(path)
+	}
+	return t.minimalBackupTarget.DeleteFile(ctx, resourceType, path)
 }
 
 func (t *uploadHookTarget) StreamDownload(ctx context.Context, resourceType, path string) (io.ReadCloser, error) {
@@ -119,7 +127,9 @@ func (b *encryptedBackup) mustRun() {
 }
 
 func (b *encryptedBackup) packPaths() []string {
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(b.target.files)), func(path string) bool { return path == formatTestMarkerPath })
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(b.target.files)), func(name string) bool {
+		return name == formatTestMarkerPath || strings.HasSuffix(name, ".catalog")
+	})
 }
 
 func (b *encryptedBackup) dataKeys() map[string]*backuprepo.DataKey {

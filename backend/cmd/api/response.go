@@ -226,19 +226,31 @@ const (
 	ErrBackupVerifyInvalid       APIErrorCode = "BACKUP_VERIFY_INVALID"
 
 	// Encrypted backups
-	ErrBackupPassphraseRequired APIErrorCode = "BACKUP_PASSPHRASE_REQUIRED"
-	ErrBackupPassphraseWrong    APIErrorCode = "BACKUP_PASSPHRASE_WRONG"
-	ErrBackupPassphraseTooShort APIErrorCode = "BACKUP_PASSPHRASE_TOO_SHORT"
-	ErrBackupPassphraseBusy     APIErrorCode = "BACKUP_PASSPHRASE_BUSY"
-	ErrBackupPassphraseConflict APIErrorCode = "BACKUP_PASSPHRASE_CONFLICT"
-	ErrBackupNotEncrypted       APIErrorCode = "BACKUP_NOT_ENCRYPTED"
-	ErrBackupKeyInvalid         APIErrorCode = "BACKUP_KEY_INVALID"
+	ErrBackupPassphraseRequired  APIErrorCode = "BACKUP_PASSPHRASE_REQUIRED"
+	ErrBackupPassphraseWrong     APIErrorCode = "BACKUP_PASSPHRASE_WRONG"
+	ErrBackupPassphraseTooShort  APIErrorCode = "BACKUP_PASSPHRASE_TOO_SHORT"
+	ErrBackupPassphraseTooSimple APIErrorCode = "BACKUP_PASSPHRASE_TOO_SIMPLE"
+	ErrBackupPassphraseBusy      APIErrorCode = "BACKUP_PASSPHRASE_BUSY"
+	ErrBackupPassphraseConflict  APIErrorCode = "BACKUP_PASSPHRASE_CONFLICT"
+	ErrBackupNotEncrypted        APIErrorCode = "BACKUP_NOT_ENCRYPTED"
+	ErrBackupKeyInvalid          APIErrorCode = "BACKUP_KEY_INVALID"
 
 	// A new encrypted backup needs the acknowledgement that a lost passphrase
 	// cannot be reset.
 	ErrBackupPassphraseLossNotAcknowledged APIErrorCode = "BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED"
 	// A new backup was asked to be both encrypted and unencrypted.
 	ErrBackupEncryptionChoiceInvalid APIErrorCode = "BACKUP_ENCRYPTION_CHOICE_INVALID"
+
+	// Import of a backup from its target. Workers and the suspension of a user record the last three.
+	ErrBackupImportNoCopy      APIErrorCode = "BACKUP_IMPORT_NO_COPY"
+	ErrBackupImportExists      APIErrorCode = "BACKUP_IMPORT_EXISTS"
+	ErrBackupImportReadFailed  APIErrorCode = "BACKUP_IMPORT_READ_FAILED"
+	ErrBackupImportRestoreOnly APIErrorCode = "BACKUP_IMPORT_RESTORE_ONLY"
+	ErrBackupImportDamaged     APIErrorCode = "BACKUP_IMPORT_DAMAGED"
+	ErrBackupImportFailed      APIErrorCode = "BACKUP_IMPORT_FAILED"
+	ErrBackupImportOutdated    APIErrorCode = "BACKUP_IMPORT_OUTDATED"
+	ErrBackupImportTooLarge    APIErrorCode = "BACKUP_IMPORT_TOO_LARGE"
+	ErrBackupImportInterrupted APIErrorCode = "BACKUP_IMPORT_INTERRUPTED"
 
 	// Restore
 	ErrRestoreNotFound            APIErrorCode = "RESTORE_NOT_FOUND"

@@ -532,6 +532,15 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 	`, id); err != nil {
 		return nil, err
 	}
+	// An import cannot continue without its temporary keys, which must not outlive
+	// the suspension. The user can import the backup again.
+	if _, err := tx.Exec(`
+		UPDATE backup_jobs
+		SET status = 'IMPORT_FAILED', import_copies = NULL, error_code = 'BACKUP_IMPORT_INTERRUPTED', updated_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1 AND status = 'IMPORTING'
+	`, id); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(`
 		UPDATE backup_runs
 		SET state = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP

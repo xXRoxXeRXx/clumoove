@@ -193,10 +193,16 @@ migration whose current notification generation has no event, protecting histori
 | `format_version` | INT NOT NULL DEFAULT 1 | repository format, fixed at creation: `1` unencrypted, `2` encrypted; the only input for choosing the pack and marker format, so an unknown version stops with `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` |
 | `encryption_public_key` | BYTEA | public key of an encrypted (v2) repository; `NULL` for v1 |
 | `encrypted_private_key` / `private_key_salt` / `private_key_kdf_time` / `private_key_kdf_memory_kib` / `private_key_kdf_threads` | BYTEA / INT | private key encrypted with an Argon2id key derived from the user's passphrase, with its salt and parameters; all key columns are set for v2 and `NULL` for v1 |
+| `catalog_copy_sequence` / `catalog_copied_at` | BIGINT / TIMESTAMPTZ | number and time of the last catalog copy at the target of an encrypted backup; `0` and `NULL` before the first |
+| `catalog_copy_hash` / `catalog_copy_omitted` | BYTEA / INT NOT NULL DEFAULT 0 | checksum of the contents of that copy, so that an equal one is not stored again, and the number of snapshots that did not fit into it |
+| `catalog_copy_outdated_at` | TIMESTAMPTZ | set by a passphrase change until no copy at the target accepts the old passphrase |
+| `imported` | BOOLEAN NOT NULL DEFAULT FALSE | restore-only job imported from a catalog copy; it has no source and schedule, and its target is never changed |
+| `import_copies` | JSONB | copies a running import may read, with their keys encrypted with `ENCRYPTION_SECRET_KEY`; `NULL` as soon as the import ends |
+| `import_size` | BIGINT NOT NULL DEFAULT 0 | size of the imported catalog, counted towards the limit of 4 GiB per user |
 | `cron_expression` / `timezone` | TEXT NOT NULL | required five-field cron and IANA timezone |
 | `retention_count` | INT NOT NULL DEFAULT 30 | DDL constraint is at least 1; API constrains user input to 1–365 |
 | `threads` | INT NOT NULL DEFAULT 8 | CHECK `1..16` |
-| `status` | TEXT NOT NULL DEFAULT `IDLE` | `IDLE`, `QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `PAUSED`, `FAILED`, `DELETING` |
+| `status` | TEXT NOT NULL DEFAULT `IDLE` | `IDLE`, `QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `PAUSED`, `FAILED`, `DELETING`, and for imported jobs `IMPORTING`, `IMPORTED`, `IMPORT_FAILED` |
 | `run_generation` | INT NOT NULL DEFAULT 0 | fenced run generation |
 | `last_run_at` / `last_run_status` / progress counters / `error_code` | TIMESTAMPTZ / TEXT / INT / BIGINT | persistent outcome and progress state |
 | `deletion_state` | TEXT NOT NULL DEFAULT `ACTIVE` | `ACTIVE`, `REQUESTED`, `DELETING`, `DELETED` |
@@ -209,7 +215,7 @@ migration whose current notification generation has no event, protecting histori
 - `backup_data_keys`: Data key of an encrypted backup run, stored only wrapped with the repository's public key. Retention and compaction delete a key once no block, unfinished restore, or active run needs it. A key cannot be deleted while a block references it and outlives its run (`backup_run_id` becomes `NULL`).
 - `backup_blocks`: Content-addressed blocks using the actual locator columns `sha256`, `backup_pack_id`, `payload_offset`, `payload_length`, and `plaintext_size`. Encrypted blocks also have `pack_block_id` (random ID bound into the ciphertext) and `data_key_id`; `payload_length` allows 4 MiB plus 28 bytes for nonce and tag. `restore_item_blocks` copies both fields without a foreign key.
 - `backup_snapshot_items` & `backup_snapshot_item_blocks`: File metadata index (path, mode, size, mtime) and block assembly mapping for each snapshot.
-- `backup_maintenance` & `backup_verify_targets`: Coordination leases and target pack catalogs for retention pruning, compaction, repository deletion, and repository verification passes. `coordinator_generation` fences each claim.
+- `backup_maintenance` & `backup_verify_targets`: Coordination leases and target pack catalogs for retention pruning, compaction, catalog copies, imports (`IMPORT`), repository deletion, and repository verification passes. `coordinator_generation` fences each claim.
 
 ### `restore_previews`, `restore_jobs`, `restore_runs`, `restore_items`
 - `restore_previews`: Transient (30-minute TTL) read-only conflict analysis calculating expected skips, overwrites, renames, and type collisions; holds its encrypted target credential snapshot, including MEGA material when applicable.
@@ -379,7 +385,8 @@ API/worker instances) safely share the same PostgreSQL queue without a broker.
 `MIGRATION_RESUMED`, `MIGRATION_CANCELLED`, `MIGRATION_DELETED`, `BACKUP_CREATED`,
 `BACKUP_DELETED`, `BACKUP_STARTED`, `BACKUP_COMPLETED`, `BACKUP_PARTIAL`, `BACKUP_FAILED`, `BACKUP_SNAPSHOT_DAMAGED`,
 `BACKUP_PASSPHRASE_TESTED`, `BACKUP_PASSPHRASE_CHANGED`, `BACKUP_PASSPHRASE_REJECTED` (a wrong passphrase when testing or
-changing it or starting a restore; `details.operation` is `test`, `change` or `restore`),
+changing it, starting a restore, or importing; `details.operation` is `test`, `change`, `restore` or `import`),
+`BACKUP_IMPORT_STARTED`, `BACKUP_IMPORTED`,
 `RESTORE_PREVIEW_CREATED`, `RESTORE_STARTED`, `RESTORE_COMPLETED`, `RESTORE_CANCELLED`,
 `REPOSITORY_CHECK_CREATED`, `REPOSITORY_CHECK_COMPLETED`, `SETTING_UPDATED`, `USER_SUSPENDED`,
 `USER_REACTIVATED`, `USER_DELETED`, `USER_ROLE_CHANGED`, `2FA_ENABLED`, `2FA_DISABLED`,

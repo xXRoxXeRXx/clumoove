@@ -27,7 +27,8 @@ There is also a conceptual document:
 [Service Comparison (Migration/Sync/Backup)](./service_comparison.md).
 
 Design decisions are recorded separately, for example
-[ADR 0001: Encrypted backup repository format (v2)](./adr/0001-encrypted-backup-repository-v2.md).
+[ADR 0001: Encrypted backup repository format (v2)](./adr/0001-encrypted-backup-repository-v2.md) and
+[ADR 0002: Encrypted catalog copy at the backup target](./adr/0002-encrypted-catalog-copy.md).
 
 ---
 

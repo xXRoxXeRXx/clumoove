@@ -96,6 +96,14 @@ export function StatusBadge({
           label={t('sync.statusIdle')}
         />
       );
+    case 'IMPORTING':
+      return (
+        <Badge size={size} variant="info" pulse label={t('status.importing')} />
+      );
+    case 'IMPORTED':
+      return (
+        <Badge size={size} variant="success" label={t('status.imported')} />
+      );
     case 'PENDING':
       return (
         <Badge size={size} variant="muted" label={t('status.pending')} />

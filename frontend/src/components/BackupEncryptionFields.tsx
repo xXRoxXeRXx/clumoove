@@ -85,6 +85,12 @@ export function BackupEncryptionFields({ value, onChange, failedAttempts, disabl
             <>
               <p className="max-w-prose text-sm text-[var(--color-text-secondary)]">{t('backup.encryptionHint')}</p>
               <div className="max-w-md space-y-4">
+                <Button variant="primary" size="sm" disabled={disabled} onClick={generate}>
+                  <KeyIcon className="size-4" aria-hidden="true" />
+                  <span>{t('backup.generatePassphrase')}</span>
+                </Button>
+                <p className="text-xs text-[var(--color-text-secondary)]">{t('backup.generatePassphraseHint')}</p>
+                {generated !== '' && generated === value.passphrase && <GeneratedPassphrase key={generated} passphrase={generated} />}
                 <NewPassphraseFields
                   value={value}
                   onChange={(entry) => onChange({ ...value, ...entry })}
@@ -93,14 +99,9 @@ export function BackupEncryptionFields({ value, onChange, failedAttempts, disabl
                   showProblems={showProblems}
                   disabled={disabled}
                 />
-                <Button variant="secondary" size="sm" disabled={disabled} onClick={generate}>
-                  <KeyIcon className="size-4" aria-hidden="true" />
-                  <span>{t('backup.generatePassphrase')}</span>
-                </Button>
-                {generated !== '' && generated === value.passphrase && <GeneratedPassphrase key={generated} passphrase={generated} />}
               </div>
               <div role="note">
-                <Banner status="warning" title={t('backup.databaseNeededTitle')} description={t('backup.databaseNeeded')} />
+                <Banner status="info" title={t('backup.recoveryCopyTitle')} description={t('backup.recoveryCopy')} />
               </div>
               <div className="max-w-prose space-y-1 text-sm text-[var(--color-text-secondary)]">
                 <h5 className="font-semibold text-[var(--color-text-primary)]">{t('backup.visibilityTitle')}</h5>
@@ -127,8 +128,9 @@ export function BackupEncryptionFields({ value, onChange, failedAttempts, disabl
               </div>
             </>
           ) : (
-            <div role="note">
+            <div role="note" className="space-y-3">
               <Banner status="warning" title={t('backup.unencryptedTitle')} description={t('backup.unencryptedHint')} />
+              <Banner status="warning" title={t('backup.databaseNeededTitle')} description={t('backup.databaseNeeded')} />
             </div>
           )}
         </div>

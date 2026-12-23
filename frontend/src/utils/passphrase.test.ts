@@ -8,10 +8,19 @@ describe('newPassphraseProblem', () => {
     expect(problem('elevenchars')).toBe('tooShort');
     expect(problem('twelve chars')).toBeNull();
     expect(problem('ü'.repeat(11))).toBe('tooShort');
-    expect(problem('ü'.repeat(12))).toBeNull();
+    expect(problem('üöäßéè'.repeat(2) + 'x')).toBeNull();
     expect(problem('u\u0308'.repeat(6))).toBe('tooShort');
     expect(problem('🔑'.repeat(6))).toBe('tooShort');
     expect(problem('')).toBe('tooShort');
+  });
+
+  it('refuses what is guessed first, like the backend', () => {
+    for (const simple of ['aaaaaaaaaaaa', 'ababababcdcd', '123456789012', 'passwordpassword', 'passwort passwort ', 'ü'.repeat(12)]) {
+      expect(problem(simple)).toBe('tooSimple');
+    }
+    for (const accepted of ['twelve chars', 'correct horse battery staple', 'k7m2q-x9w4r']) {
+      expect(problem(accepted + '!')).toBeNull();
+    }
   });
 
   it('requires the same entry twice', () => {

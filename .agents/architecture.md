@@ -29,6 +29,7 @@ Run by the worker runtime (`cmd/worker/runtime.go`, `runWorker`) alongside `Proc
   - Writes immutable packs of up to 64 MiB to `.clumoove-backup/<repository-id>/packs/`. v1 packs are plaintext (integrity hashes only), v2 packs encrypt each block. Select the format only with `backuprepo.FormatForVersion` and the job's recorded version, also in `internal/db`; never compare versions directly; see `docs/adr/0001-encrypted-backup-repository-v2.md`.
   - Indexes `backup_snapshot_items`, transitions to `READY`/`PARTIAL` after pack validation.
   - Prunes oldest snapshots exceeding `retention_count` (1–365) via `backup_maintenance`.
+  - Encrypted jobs: stores an encrypted catalog copy at the target (`internal/backup/catalog.go`) before it deletes any pack. A change to what a restore needs from the catalog must also go into `internal/db/backup_catalog.go`. Imported jobs (`imported`) are restore-only: nothing may write to or delete from their target. See `docs/adr/0002-encrypted-catalog-copy.md`.
 - **Restore Coordinator (`restore.Coordinator`)**:
   - Two-phase restore workflow:
     1. **Preview (`POST /api/backup/{id}/snapshots/{snapshotID}/restore/previews`)**: Mandatory read-only preview with conflict counters, fingerprinting, and sample conflict items.

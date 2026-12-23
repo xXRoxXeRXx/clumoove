@@ -354,6 +354,42 @@ describe('BackupDashboard', () => {
       expect(container.textContent).not.toContain(i18n.t('backup.moveToEncryption'));
     });
 
+    it('says whether another instance could restore the backup', async () => {
+      await open({ catalog_copied_at: null });
+      expect(container.textContent).toContain(i18n.t('backup.recoveryCopyMissing'));
+    });
+
+    it('says that an unencrypted backup needs the database', async () => {
+      await open({ encrypted: false });
+      expect(container.textContent).toContain(i18n.t('backup.databaseNeeded'));
+    });
+
+    it('shows when the recovery copy was stored', async () => {
+      await open({ catalog_copied_at: '2026-08-20T02:05:00Z' });
+      expect(container.textContent).toContain('Recovery copy at the target:');
+      expect(container.textContent).not.toContain(i18n.t('backup.recoveryCopyMissing'));
+      expect(container.textContent).not.toContain(i18n.t('backup.databaseNeeded'));
+      expect(container.textContent).not.toContain('too large');
+    });
+
+    it('says how many backup points the recovery copy leaves out', async () => {
+      await open({ catalog_copied_at: '2026-08-20T02:05:00Z', catalog_omitted_snapshots: 3 });
+      expect(container.textContent).toContain(i18n.t('backup.recoveryCopyOmitted', { count: 3 }));
+    });
+
+    it('offers only restoring and testing for an imported backup, and removes just the import', async () => {
+      confirmMock.mockClear();
+      await open({ imported: true, status: 'IMPORTED', cron_expression: '' });
+      expect(container.textContent).toContain(i18n.t('backup.importedHint'));
+      for (const label of ['Run now', 'Pause backup', 'Edit settings', 'Change passphrase', 'Delete repository']) {
+        expect(button(label), label).toBeUndefined();
+      }
+      expect(container.textContent).not.toContain(i18n.t('backup.scheduleSummary'));
+      expect(button('Test passphrase')).toBeDefined();
+      await click('Remove import');
+      expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ message: i18n.t('backup.removeImportConfirm') }));
+    });
+
     it.each([true, false])('says when editing that encryption is fixed (encrypted: %s)', async (encrypted) => {
       await open({ encrypted });
       await click('Edit settings');

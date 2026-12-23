@@ -17,6 +17,7 @@ describe('backupBadgeStatus', () => {
     expect(backupBadgeStatus('QUEUED')).toBe('PENDING');
     expect(backupBadgeStatus('SCANNING')).toBe('INDEXING');
     expect(backupBadgeStatus('RUNNING')).toBe('RUNNING');
+    expect(backupBadgeStatus('IMPORT_FAILED')).toBe('FAILED');
     expect(backupBadgeStatus('PAUSED')).toBe('PAUSED');
     expect(backupBadgeStatus('COMPLETED')).toBe('COMPLETED');
   });

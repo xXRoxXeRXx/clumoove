@@ -30,6 +30,8 @@ const (
 	DomainNotificationConfig = "clumoove:notification-config"
 	// DomainRestoreDataKey binds the temporary data keys of a restore run.
 	DomainRestoreDataKey = "clumoove:restore-data-key"
+	// DomainBackupCatalogKey binds the temporary keys of a backup import.
+	DomainBackupCatalogKey = "clumoove:backup-catalog-key"
 	// DomainFileManagerReference and DomainFileManagerCursor bind opaque file
 	// manager state to a dedicated, stable envelope domain.
 	DomainFileManagerReference = "clumoove:file-manager-reference"

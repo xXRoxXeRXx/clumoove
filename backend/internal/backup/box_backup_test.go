@@ -774,7 +774,7 @@ func TestBackupIntoBoxRetentionDeletesExpiredPacks(t *testing.T) {
 	store.reclaimable = []db.BackupPack{{ID: "pack-expired", RemotePath: packPath}}
 
 	coord := mustNewTestCoordinator(t, Config{Store: store})
-	if err := coord.applyRetention(context.Background(), db.Lease{ID: "maintenance", Epoch: 1}, job, boxTarget); err != nil {
+	if err := coord.applyRetention(context.Background(), db.Lease{ID: "maintenance", Epoch: 1}, job, mustFormatV1(t), boxTarget); err != nil {
 		t.Fatalf("applyRetention(Box): %v", err)
 	}
 	if exists, _, err := boxTarget.FileExists(context.Background(), "files", packPath); err != nil || exists {

@@ -18,7 +18,7 @@ import (
 
 const (
 	// Attempts are counted per user and shared by every operation that checks an
-	// existing passphrase (test, change, restore), so that switching the operation
+	// existing passphrase (test, change, restore, import), so that switching the operation
 	// or the address gives no more. Creating a job is not counted: it sets a
 	// passphrase, so there is nothing to guess.
 	passphraseRateLimit  = 10
@@ -100,6 +100,8 @@ func (c backupEncryptionChoice) validate(w http.ResponseWriter) bool {
 		writeValidationError(w, ErrBackupPassphraseRequired)
 	case !backuprepo.PassphraseLongEnough(c.Passphrase):
 		writeValidationError(w, ErrBackupPassphraseTooShort)
+	case backuprepo.PassphraseTooSimple(c.Passphrase):
+		writeValidationError(w, ErrBackupPassphraseTooSimple)
 	case !c.PassphraseLossAcknowledged:
 		writeValidationError(w, ErrBackupPassphraseLossNotAcknowledged)
 	default:
@@ -186,6 +188,10 @@ func (api *backupAPI) handleChangeBackupPassphrase(w http.ResponseWriter, r *htt
 		writeValidationError(w, ErrBackupPassphraseTooShort)
 		return
 	}
+	if backuprepo.PassphraseTooSimple(req.NewPassphrase) {
+		writeValidationError(w, ErrBackupPassphraseTooSimple)
+		return
+	}
 	if !api.allowPassphraseAttempt(w, r, userID) {
 		return
 	}
@@ -224,6 +230,8 @@ func (api *backupAPI) finishPassphraseOperation(w http.ResponseWriter, r *http.R
 	case api.writePassphraseError(w, r, err):
 	case errors.Is(err, backup.ErrNotEncrypted):
 		writeConflictError(w, ErrBackupNotEncrypted)
+	case errors.Is(err, backup.ErrImported):
+		writeConflictError(w, ErrBackupImportRestoreOnly)
 	case errors.Is(err, backup.ErrPassphraseConflict):
 		writeConflictError(w, ErrBackupPassphraseConflict)
 	case errors.Is(err, sql.ErrNoRows):

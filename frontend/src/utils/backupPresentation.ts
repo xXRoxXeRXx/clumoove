@@ -17,6 +17,7 @@ export function isActiveBackupStatus(status: string): status is ActiveBackupStat
 const BACKUP_BADGE_STATUS: Record<string, string> = {
   QUEUED: 'PENDING',
   SCANNING: 'INDEXING',
+  IMPORT_FAILED: 'FAILED',
 };
 
 /**
