@@ -214,7 +214,7 @@ migration whose current notification generation has no event, protecting histori
 ### `restore_previews`, `restore_jobs`, `restore_runs`, `restore_items`
 - `restore_previews`: Transient (30-minute TTL) read-only conflict analysis calculating expected skips, overwrites, renames, and type collisions; holds its encrypted target credential snapshot, including MEGA material when applicable.
 - `restore_jobs`: Immutable non-secret restore configuration history.
-- `restore_runs`: Execution runs claiming restore tasks with worker heartbeats, streaming block readers, and an encrypted active target credential snapshot, including MEGA material when applicable.
+- `restore_runs`: Execution runs claiming restore tasks with worker heartbeats, streaming block readers, and an encrypted active target credential snapshot, including MEGA material when applicable. For an encrypted backup, `data_keys_encrypted` (JSONB) holds the data keys that the selected files need, by ID and each encrypted with `ENCRYPTION_SECRET_KEY`; it is cleared together with the credential snapshot when the run ends.
 - `restore_items`: Queue of files being restored with epoch-fenced worker claims.
 - `restore_path_reservations`, `restore_item_blocks`, `restore_pack_pins`: Concurrency safeguards preventing case collisions, pin active packs against retention deletion during restore, and hold compact-safe block locators.
 

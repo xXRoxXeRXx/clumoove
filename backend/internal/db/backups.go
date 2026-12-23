@@ -177,6 +177,7 @@ type BackupPack struct {
 type BackupRepositoryConnection struct {
 	BackupJobID            string
 	FormatVersion          int
+	RepositoryID           string
 	UserID                 string
 	Provider               string
 	URL                    string
@@ -190,7 +191,7 @@ type BackupRepositoryConnection struct {
 
 func getBackupRepositoryConnectionContext(ctx context.Context, database *sql.DB, jobID string) (*BackupRepositoryConnection, error) {
 	connection := &BackupRepositoryConnection{}
-	err := database.QueryRowContext(ctx, `SELECT id, format_version, user_id, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted FROM backup_jobs WHERE id = $1 AND deletion_state = 'ACTIVE'`, jobID).Scan(&connection.BackupJobID, &connection.FormatVersion, &connection.UserID, &connection.Provider, &connection.URL, &connection.Username, &connection.PasswordEncrypted, &connection.RefreshTokenEncrypted, &connection.TokenExpiresAt, &connection.MegaSessionIDEncrypted, &connection.MegaMasterKeyEncrypted)
+	err := database.QueryRowContext(ctx, `SELECT id, format_version, repository_id, user_id, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted FROM backup_jobs WHERE id = $1 AND deletion_state = 'ACTIVE'`, jobID).Scan(&connection.BackupJobID, &connection.FormatVersion, &connection.RepositoryID, &connection.UserID, &connection.Provider, &connection.URL, &connection.Username, &connection.PasswordEncrypted, &connection.RefreshTokenEncrypted, &connection.TokenExpiresAt, &connection.MegaSessionIDEncrypted, &connection.MegaMasterKeyEncrypted)
 	if err != nil {
 		return nil, err
 	}

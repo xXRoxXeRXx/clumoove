@@ -19,10 +19,15 @@ type RestoreAPIStore interface {
 	// Previews. ConsumeRestorePreviewContext turns a ready preview into a job and
 	// run, or returns one of ErrRestorePreviewNotFound, ErrRestorePreviewExpired,
 	// ErrRestorePreviewStale, ErrRestoreSnapshotUnavailable or ErrRestoreRetryMismatch.
+	// An encrypted backup needs dataKeys, otherwise it returns
+	// ErrRestoreDataKeysMissing; use restore.StartRun, which provides them.
 	CreateRestorePreviewContext(ctx context.Context, preview *RestorePreview) (string, error)
 	GetRestorePreviewForOwnerContext(ctx context.Context, previewID, userID string) (*RestorePreview, error)
 	CancelRestorePreviewForOwnerContext(ctx context.Context, previewID, userID string) (bool, error)
-	ConsumeRestorePreviewContext(ctx context.Context, previewID, userID string) (*RestoreJob, *RestoreRun, error)
+	ConsumeRestorePreviewContext(ctx context.Context, previewID, userID string, dataKeys RestoreDataKeys) (*RestoreJob, *RestoreRun, error)
+	// GetRestorePreviewKeysContext returns the stored key material that starting
+	// the preview's restore needs, with the same errors for an unusable preview.
+	GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*RestorePreviewKeys, error)
 	// GetRestoreRetrySourceContext returns sql.ErrNoRows for an absent or foreign job.
 	GetRestoreRetrySourceContext(ctx context.Context, restoreJobID, userID string) (*RestoreRetrySource, error)
 
@@ -59,8 +64,12 @@ func (s postgresRestoreAPIStore) CancelRestorePreviewForOwnerContext(ctx context
 	return cancelRestorePreviewForOwnerContext(ctx, s.db, previewID, userID)
 }
 
-func (s postgresRestoreAPIStore) ConsumeRestorePreviewContext(ctx context.Context, previewID, userID string) (*RestoreJob, *RestoreRun, error) {
-	return consumeRestorePreviewContext(ctx, s.db, previewID, userID)
+func (s postgresRestoreAPIStore) ConsumeRestorePreviewContext(ctx context.Context, previewID, userID string, dataKeys RestoreDataKeys) (*RestoreJob, *RestoreRun, error) {
+	return consumeRestorePreviewContext(ctx, s.db, previewID, userID, dataKeys)
+}
+
+func (s postgresRestoreAPIStore) GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*RestorePreviewKeys, error) {
+	return getRestorePreviewKeysContext(ctx, s.db, previewID, userID)
 }
 
 func (s postgresRestoreAPIStore) GetRestoreRetrySourceContext(ctx context.Context, restoreJobID, userID string) (*RestoreRetrySource, error) {

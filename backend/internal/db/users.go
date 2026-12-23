@@ -498,7 +498,7 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 	}
 	if _, err := tx.Exec(`
 		UPDATE restore_runs r
-		SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP,
+		SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, data_keys_encrypted = NULL,
 		    target_password_encrypted = NULL, target_refresh_token_encrypted = NULL,
 		    target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL,
 		    target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL,

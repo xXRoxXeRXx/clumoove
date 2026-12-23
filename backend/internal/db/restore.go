@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"backend/internal/backuprepo"
 )
 
 const restorePreviewLifetime = 30 * time.Minute
@@ -24,6 +26,9 @@ var (
 	ErrRestoreSnapshotUnavailable = errors.New("restore snapshot unavailable")
 	ErrRestoreRetryMismatch       = errors.New("restore retry mismatch")
 	ErrRestoreRetryActive         = errors.New("restore retry active")
+	// ErrRestoreDataKeysMissing reports an encrypted backup whose restore run
+	// has no data keys, or not all of them. It is not about damaged data.
+	ErrRestoreDataKeysMissing = errors.New("restore data keys missing")
 )
 
 func normalizeRestorePath(p string) string {
@@ -200,6 +205,9 @@ type RestoreItemBlock struct {
 	PayloadLength int
 	BlockSHA256   []byte
 	PlaintextSize int
+	// PackBlockID and DataKeyID are set together, and only for encrypted blocks.
+	PackBlockID []byte
+	DataKeyID   string
 }
 
 // RestorePreviewStats is intentionally aggregate-only: target trees can be
@@ -244,7 +252,7 @@ func listRestorePreviewItemsContext(ctx context.Context, database *sql.DB, previ
 	items := make([]RestorePreviewItem, 0)
 	for rows.Next() {
 		var item RestorePreviewItem
-		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.State, &item.SourceMTime, &item.Metadata); err != nil {
+		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.State, &item.SourceMTime, (*[]byte)(&item.Metadata)); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -274,7 +282,7 @@ func claimNextRestoreItemForWorkerContext(ctx context.Context, database *sql.DB,
 			AND i.snapshot_relative_path LIKE parent.snapshot_relative_path || '/%'
 		)
 		ORDER BY i.is_dir DESC, length(i.snapshot_relative_path), i.created_at FOR UPDATE OF i, r SKIP LOCKED LIMIT 1`).Scan(
-		&item.ID, &item.RestoreRunID, &item.ParentItemID, &item.SnapshotRelativePath, &item.IsDir, &item.SizeBytes, &item.FileSHA256, &item.SourceMTime, &item.SourceMetadata, &item.TargetPath, &item.ResolvedTargetPath, &item.Status, &item.VerificationKind, &item.OutcomeCode, &item.Attempts, &item.NextRetryAt, &item.ClaimEpoch, &item.WorkerHash, &item.ClaimDeadline, &item.ErrorCode)
+		&item.ID, &item.RestoreRunID, &item.ParentItemID, &item.SnapshotRelativePath, &item.IsDir, &item.SizeBytes, &item.FileSHA256, &item.SourceMTime, (*[]byte)(&item.SourceMetadata), &item.TargetPath, &item.ResolvedTargetPath, &item.Status, &item.VerificationKind, &item.OutcomeCode, &item.Attempts, &item.NextRetryAt, &item.ClaimEpoch, &item.WorkerHash, &item.ClaimDeadline, &item.ErrorCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -297,7 +305,7 @@ func claimNextRestoreItemForWorkerContext(ctx context.Context, database *sql.DB,
 
 func listRestoreItemBlocksContext(ctx context.Context, database *sql.DB, itemID, runID string) ([]RestoreItemBlock, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT ordinal, pack_remote_path, pack_sha256, pack_size_bytes, payload_offset, payload_length, block_sha256, plaintext_size
+		SELECT ordinal, pack_remote_path, pack_sha256, pack_size_bytes, payload_offset, payload_length, block_sha256, plaintext_size, pack_block_id, COALESCE(data_key_id::text, '')
 		FROM restore_item_blocks b JOIN restore_items i ON i.id = b.restore_item_id
 		WHERE b.restore_item_id = $1 AND i.restore_run_id = $2 ORDER BY ordinal`, itemID, runID)
 	if err != nil {
@@ -307,7 +315,7 @@ func listRestoreItemBlocksContext(ctx context.Context, database *sql.DB, itemID,
 	blocks := make([]RestoreItemBlock, 0)
 	for rows.Next() {
 		var block RestoreItemBlock
-		if err := rows.Scan(&block.Ordinal, &block.PackPath, &block.PackSHA256, &block.PackSizeBytes, &block.PayloadOffset, &block.PayloadLength, &block.BlockSHA256, &block.PlaintextSize); err != nil {
+		if err := rows.Scan(&block.Ordinal, &block.PackPath, &block.PackSHA256, &block.PackSizeBytes, &block.PayloadOffset, &block.PayloadLength, &block.BlockSHA256, &block.PlaintextSize, &block.PackBlockID, &block.DataKeyID); err != nil {
 			return nil, err
 		}
 		blocks = append(blocks, block)
@@ -612,15 +620,15 @@ func finalizeCompletedRestoreRunsContext(ctx context.Context, database *sql.DB) 
 		if err := rows.Scan(&value.id, &value.userID); err != nil {
 			return 0, err
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE status IN ('COMPLETED','WARNING')), COUNT(*) FILTER (WHERE status IN ('FAILED','SKIPPED','WARNING','CANCELLED')), COALESCE(SUM(size_bytes) FILTER (WHERE status IN ('COMPLETED','WARNING')), 0) FROM restore_items WHERE restore_run_id = $1`, value.id).Scan(&value.completed, &value.imperfect, &value.bytes); err != nil {
-			return 0, err
-		}
 		summaries = append(summaries, value)
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	for _, value := range summaries {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE status IN ('COMPLETED','WARNING')), COUNT(*) FILTER (WHERE status IN ('FAILED','SKIPPED','WARNING','CANCELLED')), COALESCE(SUM(size_bytes) FILTER (WHERE status IN ('COMPLETED','WARNING')), 0) FROM restore_items WHERE restore_run_id = $1`, value.id).Scan(&value.completed, &value.imperfect, &value.bytes); err != nil {
+			return 0, err
+		}
 		status := "COMPLETED"
 		if value.imperfect > 0 && value.completed > 0 {
 			status = "PARTIAL"
@@ -634,7 +642,7 @@ func finalizeCompletedRestoreRunsContext(ctx context.Context, database *sql.DB) 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1`, value.id); err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status IN ('COMPLETED','PARTIAL','FAILED')`, value.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET data_keys_encrypted = NULL, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status IN ('COMPLETED','PARTIAL','FAILED')`, value.id); err != nil {
 			return 0, err
 		}
 		if err := createRestoreNotificationEventTx(tx, value.id); err != nil {
@@ -685,7 +693,7 @@ func finalizeCancellingRestoreRunsContext(ctx context.Context, database *sql.DB)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1`, value.id); err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status = 'CANCELLED'`, value.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET data_keys_encrypted = NULL, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status = 'CANCELLED'`, value.id); err != nil {
 			return 0, err
 		}
 	}
@@ -733,7 +741,7 @@ func listRestoreItemsForRunOwnerContext(ctx context.Context, database *sql.DB, r
 	items := make([]RestoreItem, 0)
 	for rows.Next() {
 		var item RestoreItem
-		if err := rows.Scan(&item.ID, &item.RestoreRunID, &item.ParentItemID, &item.SnapshotRelativePath, &item.IsDir, &item.SizeBytes, &item.FileSHA256, &item.SourceMTime, &item.SourceMetadata, &item.TargetPath, &item.ResolvedTargetPath, &item.Status, &item.VerificationKind, &item.OutcomeCode, &item.Attempts, &item.NextRetryAt, &item.ErrorCode); err != nil {
+		if err := rows.Scan(&item.ID, &item.RestoreRunID, &item.ParentItemID, &item.SnapshotRelativePath, &item.IsDir, &item.SizeBytes, &item.FileSHA256, &item.SourceMTime, (*[]byte)(&item.SourceMetadata), &item.TargetPath, &item.ResolvedTargetPath, &item.Status, &item.VerificationKind, &item.OutcomeCode, &item.Attempts, &item.NextRetryAt, &item.ErrorCode); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -762,7 +770,7 @@ func cancelRestoreRunForOwnerContext(ctx context.Context, database *sql.DB, runI
 	if _, err := tx.ExecContext(ctx, `UPDATE restore_items SET status = 'CANCELLED', error_code = 'RESTORE_CANCELLED' WHERE restore_run_id = $1 AND status = 'PENDING'`, runID); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status = 'CANCELLING' AND NOT EXISTS (SELECT 1 FROM restore_items WHERE restore_run_id = $1 AND status = 'RUNNING')`, runID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, data_keys_encrypted = NULL, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status = 'CANCELLING' AND NOT EXISTS (SELECT 1 FROM restore_items WHERE restore_run_id = $1 AND status = 'RUNNING')`, runID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1 AND EXISTS (SELECT 1 FROM restore_runs WHERE id = $1 AND status = 'CANCELLED')`, runID); err != nil {
@@ -914,8 +922,8 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 		return false, fmt.Errorf("link restore item directory hierarchy: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO restore_item_blocks (restore_item_id, ordinal, pack_remote_path, pack_sha256, pack_size_bytes, payload_offset, payload_length, block_sha256, plaintext_size)
-		SELECT ri.id, sib.ordinal, p.remote_rel_path, p.sha256, p.size_bytes, b.payload_offset, b.payload_length, b.sha256, b.plaintext_size
+		INSERT INTO restore_item_blocks (restore_item_id, ordinal, pack_remote_path, pack_sha256, pack_size_bytes, payload_offset, payload_length, block_sha256, plaintext_size, pack_block_id, data_key_id)
+		SELECT ri.id, sib.ordinal, p.remote_rel_path, p.sha256, p.size_bytes, b.payload_offset, b.payload_length, b.sha256, b.plaintext_size, b.pack_block_id, b.data_key_id
 		FROM restore_items ri
 		JOIN backup_snapshot_items si ON si.relative_path = ri.snapshot_relative_path AND si.backup_snapshot_id = $1
 		JOIN backup_snapshot_item_blocks sib ON sib.backup_snapshot_item_id = si.id
@@ -926,9 +934,20 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 	if err != nil {
 		return false, fmt.Errorf("freeze restore block locators: %w", err)
 	}
+	var keysMissing bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM restore_item_blocks b JOIN restore_items i ON i.id = b.restore_item_id JOIN restore_runs r ON r.id = i.restore_run_id
+			WHERE r.id = $1 AND b.data_key_id IS NOT NULL AND NOT COALESCE(r.data_keys_encrypted ? b.data_key_id::text, FALSE)
+		)`, run.ID).Scan(&keysMissing); err != nil {
+		return false, fmt.Errorf("check restore data keys: %w", err)
+	}
+	if keysMissing {
+		return false, ErrRestoreDataKeysMissing
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO restore_pack_pins (restore_run_id, backup_pack_id)
-		SELECT DISTINCT $1, b.backup_pack_id
+		SELECT DISTINCT $1::uuid, b.backup_pack_id
 		FROM restore_items ri
 		JOIN backup_snapshot_items si ON si.relative_path = ri.snapshot_relative_path AND si.backup_snapshot_id = $2
 		JOIN backup_snapshot_item_blocks sib ON sib.backup_snapshot_item_id = si.id
@@ -963,7 +982,7 @@ func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, jobID,
 	defer tx.Rollback()
 	var userID string
 	result, err := tx.ExecContext(ctx, `
-		UPDATE restore_runs SET status = 'FAILED', error_code = $4, finished_at = CURRENT_TIMESTAMP,
+		UPDATE restore_runs SET status = 'FAILED', error_code = $4, finished_at = CURRENT_TIMESTAMP, data_keys_encrypted = NULL,
 			target_password_encrypted = NULL, target_refresh_token_encrypted = NULL,
 			target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL,
 			target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL
@@ -1134,7 +1153,7 @@ func getRestorePreviewForOwnerContext(ctx context.Context, database *sql.DB, pre
 // queued run in one transaction. The live snapshot check intentionally happens
 // here as well as during preview generation because retention or damage can
 // change the repository between the two operations.
-func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, previewID, userID string) (*RestoreJob, *RestoreRun, error) {
+func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, previewID, userID string, dataKeys RestoreDataKeys) (*RestoreJob, *RestoreRun, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin restore preview consume: %w", err)
@@ -1152,24 +1171,23 @@ func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, preview
 		}
 		return nil, nil, err
 	}
-	if preview.Status == "EXPIRED" || (preview.ExpiresAt.Valid && !preview.ExpiresAt.Time.After(time.Now())) {
-		return nil, nil, ErrRestorePreviewExpired
-	}
-	if preview.Status != "READY" {
-		return nil, nil, ErrRestorePreviewInvalidState
+	if err := checkRestorePreviewStartable(preview.Status, preview.ExpiresAt); err != nil {
+		return nil, nil, err
 	}
 
-	var restorable bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM backup_snapshots s JOIN backup_jobs j ON j.id = s.backup_job_id
+	var formatVersion int
+	err = tx.QueryRowContext(ctx, `
+		SELECT j.format_version FROM backup_snapshots s JOIN backup_jobs j ON j.id = s.backup_job_id
 		WHERE s.id = $1 AND s.backup_job_id = $2 AND j.user_id = $3 AND j.deletion_state = 'ACTIVE'
-		AND s.state IN ('READY','PARTIAL') AND s.integrity_state <> 'DAMAGED'
-	)`, preview.BackupSnapshotID, preview.BackupJobID, userID).Scan(&restorable)
+		AND s.state IN ('READY','PARTIAL') AND s.integrity_state <> 'DAMAGED'`, preview.BackupSnapshotID, preview.BackupJobID, userID).Scan(&formatVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrRestoreSnapshotUnavailable
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("check restore snapshot: %w", err)
 	}
-	if !restorable {
-		return nil, nil, ErrRestoreSnapshotUnavailable
+	if formatVersion != int(backuprepo.FormatVersion) && dataKeys == nil {
+		return nil, nil, ErrRestoreDataKeysMissing
 	}
 
 	job := &RestoreJob{}
@@ -1205,10 +1223,10 @@ func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, preview
 	}
 	run := &RestoreRun{}
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO restore_runs (restore_job_id, generation, threads, bandwidth_mbps, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted)
-		VALUES ($1, COALESCE((SELECT MAX(generation) + 1 FROM restore_runs WHERE restore_job_id = $1), 1), $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO restore_runs (restore_job_id, generation, threads, bandwidth_mbps, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, data_keys_encrypted)
+		VALUES ($1, COALESCE((SELECT MAX(generation) + 1 FROM restore_runs WHERE restore_job_id = $1), 1), $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id, restore_job_id, generation, status, threads, bandwidth_mbps, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, coordinator_generation, coordinator_lease_until, worker_hash, total_files, total_bytes, processed_files, processed_bytes, failed_files, error_code, started_at, finished_at, created_at, updated_at`,
-		job.ID, preview.Threads, preview.BandwidthMbps, preview.TargetPasswordEncrypted, preview.TargetRefreshTokenEncrypted, preview.TargetTokenExpiresAt, preview.TargetMegaSessionIDEncrypted, preview.TargetMegaMasterKeyEncrypted).Scan(
+		job.ID, preview.Threads, preview.BandwidthMbps, preview.TargetPasswordEncrypted, preview.TargetRefreshTokenEncrypted, preview.TargetTokenExpiresAt, preview.TargetMegaSessionIDEncrypted, preview.TargetMegaMasterKeyEncrypted, dataKeys).Scan(
 		&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.Threads, &run.BandwidthMbps, &run.TargetPasswordEncrypted, &run.TargetRefreshTokenEncrypted, &run.TargetTokenExpiresAt, &run.TargetMegaSessionIDEncrypted, &run.TargetMegaMasterKeyEncrypted, &run.CoordinatorGeneration, &run.CoordinatorLeaseUntil, &run.WorkerHash, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt)
 	if err != nil {
 		return nil, nil, fmt.Errorf("create restore run: %w", err)

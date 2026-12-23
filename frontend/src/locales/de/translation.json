@@ -879,6 +879,7 @@
     "RESTORE_PACK_CORRUPT": "Ein benötigtes Sicherungspaket fehlt oder ist beschädigt.",
     "RESTORE_CREDENTIAL_EXPIRED": "Die Zugangsdaten der Wiederherstellungsverbindung sind abgelaufen.",
     "RESTORE_CANCELLED": "Die Wiederherstellung wurde abgebrochen.",
+    "RESTORE_KEY_UNAVAILABLE": "Die Schlüssel dieser verschlüsselten Sicherung stehen der Wiederherstellung nicht zur Verfügung. Die Sicherung selbst ist nicht betroffen. Starte eine neue Wiederherstellung.",
     "BACKUP_VERIFY_LIMIT_INVALID": "Das Budget der Repository-Prüfung liegt außerhalb des erlaubten Bereichs.",
     "BACKUP_VERIFY_CANCELLED": "Die Repository-Prüfung wurde abgebrochen.",
     "BACKUP_MAINTENANCE_FAILED": "Die Wartung des Sicherungs-Repositorys ist fehlgeschlagen.",

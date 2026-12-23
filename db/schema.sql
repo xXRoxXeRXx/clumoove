@@ -739,6 +739,9 @@ CREATE TABLE IF NOT EXISTS restore_runs (
     target_token_expires_at TIMESTAMP WITH TIME ZONE,
     target_mega_session_id_encrypted TEXT,
     target_mega_master_key_encrypted TEXT,
+    -- Data keys of an encrypted backup by ID, each encrypted with
+    -- ENCRYPTION_SECRET_KEY. Cleared with the target credentials.
+    data_keys_encrypted JSONB,
     coordinator_generation INT NOT NULL DEFAULT 0 CHECK (coordinator_generation >= 0),
     coordinator_lease_until TIMESTAMP WITH TIME ZONE,
     worker_hash TEXT,

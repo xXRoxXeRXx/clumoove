@@ -19,8 +19,7 @@ func mustFormatV1(t *testing.T) backuprepo.Format {
 }
 
 func TestUnsupportedFormatVersionFailsRestoreItemWithoutReadingPacks(t *testing.T) {
-	// Version 2 can be written, but not restored yet.
-	for _, version := range []int{0, 2, 99} {
+	for _, version := range []int{0, 99} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			repoSrv := newBoxRestoreFakeServer("box-repo-token")
 			defer repoSrv.close()

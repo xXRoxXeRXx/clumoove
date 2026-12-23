@@ -1691,12 +1691,15 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		restorable := ok && sn.backupJobID == asString(args[1].Value) && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{restorable}}, columns: 1}, nil
 
-	case strings.Contains(query, "SELECT EXISTS (") && strings.Contains(query, "FROM backup_snapshots s JOIN backup_jobs j"):
+	case strings.Contains(query, "SELECT j.format_version FROM backup_snapshots s JOIN backup_jobs j"):
 		snapID, jobID, userID := asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)
 		sn, ok := s.snapshots[snapID]
 		j := s.jobs[jobID]
 		restorable := ok && j != nil && j.userID == userID && j.deletionState == "ACTIVE" && sn.backupJobID == jobID && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
-		return &backupProfileConnectionRows{rows: [][]driver.Value{{restorable}}, columns: 1}, nil
+		if !restorable {
+			return &backupProfileConnectionRows{columns: 1}, nil
+		}
+		return &backupProfileConnectionRows{rows: [][]driver.Value{{int64(1)}}, columns: 1}, nil
 
 	case strings.Contains(query, "SELECT j.config_fingerprint, j.source_backup_ref, j.source_snapshot_ref"):
 		rj, ok := s.restoreJobs[asString(args[0].Value)]
