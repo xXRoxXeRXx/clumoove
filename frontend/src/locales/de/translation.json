@@ -78,7 +78,7 @@
   "delivery": {
     "notification": { "subject": "Clumoove-Benachrichtigung", "kind": { "migration": "Migration", "sync": "Synchronisierung", "restore": "Wiederherstellung", "backup": "Sicherung", "test": "Test" }, "status": "Status", "processed": "Verarbeitet", "failed": "Fehlgeschlagen", "skipped": "Übersprungen" },
     "passwordReset": { "subject": "Clumoove — Passwort zurücksetzen", "title": "Passwort zurücksetzen", "message": "Du hast eine Anfrage zum Zurücksetzen deines Passworts erhalten. Klicke auf den Button unten, um ein neues Passwort festzulegen.", "action": "Passwort zurücksetzen", "note": "Der Link ist 4 Stunden gültig. Falls du diese E-Mail nicht angefordert hast, kannst du sie ignorieren." },
-    "emailChange": { "subject": "Clumoove — E-Mail-Adresse ändern", "title": "E-Mail-Adresse ändern", "message": "Du hast eine Änderung deiner E-Mail-Adresse auf <strong>{{email}}</strong> angefordert.", "action": "E-Mail-Adresse bestätigen", "note": "Der Link ist 4 Stunden gültig. Falls du diese Änderung nicht angefordert hast, kannst du diese E-Mail ignorieren." },
+    "emailChange": { "subject": "Clumoove — E-Mail-Adresse ändern", "title": "E-Mail-Adresse ändern", "message": "Du hast eine Änderung deiner E-Mail-Adresse auf <strong>{{email}}</strong> angefordert.", "action": "E-Mail-Adresse bestätigen", "note": "Die Änderung wird erst wirksam, wenn die Links an die aktuelle und die neue Adresse bestätigt wurden. Der Link ist 4 Stunden gültig. Falls du diese Änderung nicht angefordert hast, kannst du diese E-Mail ignorieren." },
     "emailChanged": { "subject": "Clumoove — E-Mail-Adresse geändert", "title": "E-Mail-Adresse geändert", "message": "Deine Clumoove-Konto-E-Mail-Adresse ist nun <strong>{{email}}</strong>." },
     "smtpTest": { "subject": "Clumoove — SMTP-Test erfolgreich", "title": "SMTP-Test", "message": "Deine SMTP-Einstellungen sind korrekt konfiguriert. Du wirst bei Abschluss von Migrationen per E-Mail benachrichtigt." }
   },
@@ -588,7 +588,7 @@
       "passwordError": "Fehler beim Ändern des Passworts.",
       "emailValid": "Bitte gib eine gültige E-Mail-Adresse ein.",
       "emailSame": "Die neue Adresse entspricht deiner aktuellen E-Mail-Adresse.",
-      "emailSent": "Bestätigungslink an deine aktuelle Adresse gesendet. Bitte prüfe dein Postfach.",
+      "emailSent": "Bestätigungslinks an deine aktuelle und deine neue E-Mail-Adresse gesendet. Bitte bestätige beide, um die Änderung abzuschließen.",
       "emailInUse": "Diese E-Mail-Adresse wird bereits verwendet.",
       "emailInvalid": "Ungültige Anfrage oder E-Mail-Service nicht eingerichtet.",
       "emailFailed": "E-Mail-Änderung fehlgeschlagen. Bitte versuche es erneut.",
@@ -628,9 +628,11 @@
     }
   },
   "confirmEmail": {
-    "changing": "E-Mail-Adresse wird geändert...",
+    "changing": "E-Mail-Änderung wird bestätigt...",
     "pleaseWait": "Bitte einen Moment Geduld...",
     "changed": "E-Mail-Adresse erfolgreich geändert!",
+    "pending": "Noch eine Bestätigung nötig",
+    "pendingHint": "Diese Adresse ist bestätigt. Öffne zum Abschluss auch den Link, den wir an deine andere E-Mail-Adresse gesendet haben. Du kannst diese Seite schließen.",
     "invalid": "Link ungültig",
     "invalidDefault": "Dieser Bestätigungslink ist ungültig oder bereits abgelaufen.",
     "failed": "Die E-Mail-Änderung ist fehlgeschlagen.",

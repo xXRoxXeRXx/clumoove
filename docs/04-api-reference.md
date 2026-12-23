@@ -74,8 +74,8 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 | `PUT` | `/auth/me/language` | JWT | Persist the user's notification and email language (`de` or `en`). |
 | `POST` | `/auth/reset-password` | public | Set new password via token. |
 | `GET` | `/auth/email-change-available` | public | Whether email-change is available. |
-| `POST` | `/auth/change-email` | JWT | Request email change (confirmation to old address). |
-| `POST` | `/auth/confirm-email-change` | public | Confirm email change via token. |
+| `POST` | `/auth/change-email` | JWT | Request email change (separate confirmation links to the current and the new address). Rate-limited per IP, account (5/hour), and new address (3/hour). |
+| `POST` | `/auth/confirm-email-change` | public | Confirm one of the two email-change links. Returns `completed: false` until both addresses have confirmed. |
 
 ---
 

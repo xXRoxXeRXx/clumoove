@@ -34,13 +34,13 @@ type PasswordResetToken struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-type EmailChangeToken struct {
-	TokenHash string    `json:"token_hash"`
-	UserID    string    `json:"user_id"`
-	NewEmail  string    `json:"new_email"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Used      bool      `json:"used"`
-	CreatedAt time.Time `json:"created_at"`
+// EmailChangeConfirmation is the state of an email change after one of its two
+// links was confirmed. Completed reports whether the account now uses NewEmail;
+// otherwise the other address still has to confirm.
+type EmailChangeConfirmation struct {
+	UserID    string
+	NewEmail  string
+	Completed bool
 }
 
 var ErrEmailTaken = errors.New("email already taken")
@@ -231,64 +231,74 @@ func deleteExpiredPasswordResetTokens(db *sql.DB) error {
 	return err
 }
 
-func createEmailChangeToken(db *sql.DB, tokenHash, userID, newEmail string, expiresAt time.Time) error {
+func createEmailChangeToken(db *sql.DB, currentTokenHash, newTokenHash, userID, newEmail string, expiresAt time.Time) error {
 	if _, err := db.Exec(`DELETE FROM email_change_tokens WHERE user_id = $1`, userID); err != nil {
 		return err
 	}
 	query := `
-		INSERT INTO email_change_tokens (token_hash, user_id, new_email, expires_at)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO email_change_tokens (token_hash, new_token_hash, user_id, new_email, expires_at)
+		VALUES ($1, $2, $3, $4, $5)
 	`
-	_, err := db.Exec(query, tokenHash, userID, newEmail, expiresAt)
+	_, err := db.Exec(query, currentTokenHash, newTokenHash, userID, newEmail, expiresAt)
 	return err
 }
 
-func claimEmailChangeToken(db *sql.DB, ctx context.Context, tokenHash string) (userID, newEmail string, err error) {
+// claimEmailChangeToken records the confirmation of the address tokenHash was
+// sent to and applies the change once both addresses have confirmed. Confirming
+// the same link again while the change is pending has no further effect.
+func claimEmailChangeToken(db *sql.DB, ctx context.Context, tokenHash string) (EmailChangeConfirmation, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", "", err
+		return EmailChangeConfirmation{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var uid, newMail string
+	// The row lock serializes simultaneous confirmations, so the later one sees
+	// the earlier one and completes the change.
+	var change EmailChangeConfirmation
 	err = tx.QueryRow(`
-		SELECT user_id, new_email
-		FROM email_change_tokens
-		WHERE token_hash = $1 AND used = FALSE AND expires_at > NOW()
-	`, tokenHash).Scan(&uid, &newMail)
+		UPDATE email_change_tokens
+		SET current_confirmed = current_confirmed OR token_hash = $1,
+			new_confirmed = new_confirmed OR new_token_hash = $1
+		WHERE (token_hash = $1 OR new_token_hash = $1)
+			AND new_token_hash IS NOT NULL AND used = FALSE AND expires_at > NOW()
+		RETURNING user_id, new_email, current_confirmed AND new_confirmed
+	`, tokenHash).Scan(&change.UserID, &change.NewEmail, &change.Completed)
 	if err != nil {
-		return "", "", err
+		return EmailChangeConfirmation{}, err
 	}
 
 	var taken string
-	err = tx.QueryRow(`SELECT id FROM users WHERE email = $1 AND id <> $2 LIMIT 1`, newMail, uid).Scan(&taken)
+	err = tx.QueryRow(`SELECT id FROM users WHERE email = $1 AND id <> $2 LIMIT 1`, change.NewEmail, change.UserID).Scan(&taken)
 	if err == nil {
-		return "", "", ErrEmailTaken
+		return EmailChangeConfirmation{}, ErrEmailTaken
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", "", err
+		return EmailChangeConfirmation{}, err
 	}
 
-	if _, err := tx.Exec(`
-		UPDATE email_change_tokens
-		SET used = TRUE
-		WHERE token_hash = $1
-	`, tokenHash); err != nil {
-		return "", "", err
-	}
+	if change.Completed {
+		if _, err := tx.Exec(`
+			UPDATE email_change_tokens
+			SET used = TRUE
+			WHERE token_hash = $1 OR new_token_hash = $1
+		`, tokenHash); err != nil {
+			return EmailChangeConfirmation{}, err
+		}
 
-	if _, err := tx.Exec(`UPDATE users SET email = $1, token_version = token_version + 1 WHERE id = $2`, newMail, uid); err != nil {
-		return "", "", err
-	}
+		if _, err := tx.Exec(`UPDATE users SET email = $1, token_version = token_version + 1 WHERE id = $2`, change.NewEmail, change.UserID); err != nil {
+			return EmailChangeConfirmation{}, err
+		}
 
-	if _, err := tx.Exec(`DELETE FROM refresh_tokens WHERE user_id = $1`, uid); err != nil {
-		return "", "", err
+		if _, err := tx.Exec(`DELETE FROM refresh_tokens WHERE user_id = $1`, change.UserID); err != nil {
+			return EmailChangeConfirmation{}, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return "", "", err
+		return EmailChangeConfirmation{}, err
 	}
-	return uid, newMail, nil
+	return change, nil
 }
 
 func deleteExpiredEmailChangeTokens(db *sql.DB) error {

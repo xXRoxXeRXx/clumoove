@@ -252,9 +252,11 @@ Administrator-managed OAuth2 client credentials (no environment variables). `cli
 ### `password_reset_tokens` / `email_change_tokens`
 | Column | Type | Notes |
 | :----- | :--- | :---- |
-| `token_hash` | TEXT PK | |
+| `token_hash` | TEXT PK | For email_change: link sent to the current address |
 | `user_id` | UUID FK → `users` ON DELETE CASCADE | |
 | (`new_email` for email_change) | TEXT | |
+| (`new_token_hash` for email_change) | TEXT UNIQUE | Link sent to the new address |
+| (`current_confirmed`, `new_confirmed` for email_change) | BOOLEAN NOT NULL DEFAULT FALSE | The change is applied only when both are true |
 | `expires_at` | TIMESTAMPTZ NOT NULL | |
 | `used` | BOOLEAN NOT NULL DEFAULT FALSE | |
 | `created_at` | TIMESTAMPTZ | |

@@ -4,6 +4,8 @@ import { apiJson, trackCookieRequest, type ApiJsonResult } from '../utils/apiCli
 export type AuthSettings = { registrations_enabled?: boolean | string; needs_setup?: boolean };
 export type PasswordResetAvailability = { available: boolean };
 export type EmailChangeAvailability = { available: boolean };
+/** `completed` is false while the other address still has to confirm. */
+export type EmailChangeConfirmation = { completed: boolean };
 export type TotpStatus = { totp_enabled: boolean };
 export type TotpSetupData = { otpauth_uri: string; qr_png: string; secret: string };
 export type TotpEnableResponse = { backup_codes?: string[] };
@@ -184,8 +186,8 @@ export function requestEmailChange(request: { newEmail: string }): Promise<ApiJs
   });
 }
 
-export function confirmEmailChange(request: { token: string }): Promise<ApiJsonResult<void>> {
-  return apiJson('/api/auth/confirm-email-change', {
+export function confirmEmailChange(request: { token: string }): Promise<ApiJsonResult<EmailChangeConfirmation>> {
+  return apiJson<EmailChangeConfirmation>('/api/auth/confirm-email-change', {
     method: 'POST',
     headers: json,
     body: JSON.stringify({ token: request.token }),

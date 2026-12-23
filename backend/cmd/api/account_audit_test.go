@@ -54,13 +54,18 @@ type auditTokens struct {
 	fakeTokenStore
 	resetUser string
 	resetErr  error
+
+	emailChangeHashes [2]string // current address, new address
 }
 
 func (f *auditTokens) ClaimPasswordResetToken(context.Context, string, string) (string, error) {
 	return f.resetUser, f.resetErr
 }
 
-func (f *auditTokens) CreateEmailChangeToken(string, string, string, time.Time) error { return nil }
+func (f *auditTokens) CreateEmailChangeToken(currentHash, newHash, _, _ string, _ time.Time) error {
+	f.emailChangeHashes = [2]string{currentHash, newHash}
+	return nil
+}
 
 func newAuditedAccountAPI(users db.UserStore, tokens db.AuthTokenStore, settings db.SettingsStore) (*accountAPI, chan auditedEvent) {
 	events := make(chan auditedEvent, 10)
@@ -180,21 +185,75 @@ func TestEmailChangeIsAudited(t *testing.T) {
 		}
 		// The loopback host is refused before any connection, so delivery fails
 		// after the token exists; the request must be audited regardless.
+		tokens := &auditTokens{}
 		settings := &fakeSettingsStore{smtp: &db.InstanceSMTPSettings{SMTPHost: "127.0.0.1", SMTPPort: 587, SMTPPasswordEnc: password}}
-		api, events := newAuditedAccountAPI(users, &auditTokens{}, settings)
+		api, events := newAuditedAccountAPI(users, tokens, settings)
 		assertAPIError(t, postAudited(api.handleChangeEmail, `{"new_email":"new@example.test"}`, "user-1"), http.StatusInternalServerError, ErrInternalError)
 		assertAudited(t, events, auditedEvent{db.AuditEmailChangeRequested, "user-1", "user-1",
 			map[string]interface{}{"old_email": "a@example.test", "new_email": "new@example.test"}})
+		if h := tokens.emailChangeHashes; h[0] == "" || h[1] == "" || h[0] == h[1] {
+			t.Fatalf("token hashes = %q, want a separate token for each address", h)
+		}
+	})
+
+	t.Run("a pending confirmation is not a change", func(t *testing.T) {
+		tokens := &auditTokens{fakeTokenStore: fakeTokenStore{emailChange: db.EmailChangeConfirmation{UserID: "user-1", NewEmail: "new@example.test"}}}
+		api, events := newAuditedAccountAPI(users, tokens, &fakeSettingsStore{})
+		if rec := postAudited(api.handleConfirmEmailChange, `{"token":"raw-email-token"}`, ""); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+		}
+		assertNotAudited(t, events)
 	})
 
 	t.Run("confirmation", func(t *testing.T) {
-		tokens := &auditTokens{fakeTokenStore: fakeTokenStore{claimedEmailUser: "user-1", claimedEmail: "new@example.test"}}
+		tokens := &auditTokens{fakeTokenStore: fakeTokenStore{emailChange: db.EmailChangeConfirmation{UserID: "user-1", NewEmail: "new@example.test", Completed: true}}}
 		api, events := newAuditedAccountAPI(users, tokens, &fakeSettingsStore{})
 		if rec := postAudited(api.handleConfirmEmailChange, `{"token":"raw-email-token"}`, ""); rec.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", rec.Code, rec.Body)
 		}
 		assertAudited(t, events, auditedEvent{db.AuditEmailChanged, "user-1", "user-1", map[string]interface{}{"new_email": "new@example.test"}})
 	})
+}
+
+// scopeRateLimiter refuses one scope and records every check.
+type scopeRateLimiter struct {
+	refuse string
+	checks [][2]string // scope, key
+}
+
+func (l *scopeRateLimiter) Allow(_ context.Context, scope, key string, _ int, _ time.Duration) bool {
+	l.checks = append(l.checks, [2]string{scope, key})
+	return scope != l.refuse
+}
+
+func TestEmailChangeIsLimitedPerAccountAndRecipient(t *testing.T) {
+	password, err := crypto.EncryptWithDomain("smtp-password", totpVerificationTestEncryptionKey, crypto.DomainSMTPPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &auditUsers{fakeUserStore: newFakeUserStore()}
+	users.add(&db.User{ID: "user-1", Email: "a@example.test", Active: true})
+	settings := &fakeSettingsStore{smtp: &db.InstanceSMTPSettings{SMTPHost: "127.0.0.1", SMTPPort: 587, SMTPPasswordEnc: password}}
+
+	for scope, wantKey := range map[string]string{
+		"change-email-user":      "user-1",
+		"change-email-recipient": hashToken("new@example.test"),
+	} {
+		t.Run(scope, func(t *testing.T) {
+			tokens := &auditTokens{}
+			limiter := &scopeRateLimiter{refuse: scope}
+			api, events := newAuditedAccountAPI(users, tokens, settings)
+			api.rateLimiter = limiter
+			assertAPIError(t, postAudited(api.handleChangeEmail, `{"new_email":"New@example.test"}`, "user-1"), http.StatusTooManyRequests, ErrRateLimited)
+			if last := limiter.checks[len(limiter.checks)-1]; last != [2]string{scope, wantKey} {
+				t.Fatalf("last check = %v, want %s keyed by %s and nothing after it", last, scope, wantKey)
+			}
+			if tokens.emailChangeHashes != [2]string{} {
+				t.Fatal("a refused request replaced the pending change")
+			}
+			assertNotAudited(t, events)
+		})
+	}
 }
 
 func TestLoginSecondFactorIsAudited(t *testing.T) {

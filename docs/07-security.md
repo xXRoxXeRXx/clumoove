@@ -153,6 +153,9 @@ endpoint group from consuming another group's request budget. Limits:
 | Restore preview / consume | 10 / 1 min |
 | TOTP | 10 / 1 min |
 | Change password (per user) | 5 / 5 min |
+| Email change (per IP) | 3 / 1 min |
+| Email change (per user) | 5 / 1 h |
+| Email change (per new address) | 3 / 1 h |
 | SSE streams (migration / sync / restore / verify) | 60 / 1 min, max 10 concurrent streams per user |
 
 All JSON request bodies pass through `http.MaxBytesReader` before decoding. Normal API requests are limited to 1 MiB; avatar JSON is limited to 3 MiB to support its existing 2 MiB decoded-image cap; authentication and TOTP requests are limited to 64 KiB. Malformed, oversized, trailing-data, and otherwise invalid JSON bodies return `INVALID_BODY`, except password-reset requests preserve their generic success response for anti-enumeration.

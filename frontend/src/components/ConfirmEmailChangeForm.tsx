@@ -28,6 +28,7 @@ export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeF
   const [attempt, setAttempt] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [success, setSuccess] = useState<boolean>(false);
+  const [pending, setPending] = useState<boolean>(false);
   const onSuccessRef = useRef(onSuccess);
 
   useEffect(() => {
@@ -61,7 +62,11 @@ export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeF
           return;
         }
 
-        if (!cancelled) {
+        if (cancelled) return;
+        // Nothing has changed yet, so the session stays valid and there is no redirect.
+        if (result.data?.completed === false) {
+          setPending(true);
+        } else {
           setSuccess(true);
           redirectTimer = window.setTimeout(() => onSuccessRef.current(), 1800);
         }
@@ -105,6 +110,23 @@ export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeF
             </h1>
             <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
               {t('reset.redirecting')}
+            </p>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  if (pending) {
+    return (
+      <div className="max-w-md w-full mx-auto my-8 px-4">
+        <Card padding={6} elevation="low">
+          <div className="flex flex-col items-center gap-3 py-4 text-center">
+            <h1 className="font-display font-semibold text-xl text-[var(--color-text-primary)] tracking-tight">
+              {t('confirmEmail.pending')}
+            </h1>
+            <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
+              {t('confirmEmail.pendingHint')}
             </p>
           </div>
         </Card>

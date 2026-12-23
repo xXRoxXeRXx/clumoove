@@ -45,6 +45,7 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
   - TOTP: 10/min.
   - SSE Stream: 60/min (max 10 concurrent streams per user).
   - Change password: 5 per 5 min per user.
+  - Email change: 3/min per IP, 5/h per user, 3/h per new address (hashed key).
   - `TRUSTED_PROXY` is the number of trusted proxies; the client IP is read that many `X-Forwarded-For` entries from the right. Never use the leftmost entry.
 - **Account Lockouts**: 5 failed logins or 5 failed TOTP attempts result in an atomic 15-minute lockout in DB.
 - **Security Headers**: `securityHeadersMiddleware` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and strict CSP (`default-src 'none'; frame-ancestors 'none'`). HSTS applied over HTTPS.

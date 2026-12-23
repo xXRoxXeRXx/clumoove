@@ -5,7 +5,7 @@ var translations = map[string]map[string]string{
 	"de": {
 		"delivery.emailChange.action":          "E-Mail-Adresse bestätigen",
 		"delivery.emailChange.message":         "Du hast eine Änderung deiner E-Mail-Adresse auf <strong>{{email}}</strong> angefordert.",
-		"delivery.emailChange.note":            "Der Link ist 4 Stunden gültig. Falls du diese Änderung nicht angefordert hast, kannst du diese E-Mail ignorieren.",
+		"delivery.emailChange.note":            "Die Änderung wird erst wirksam, wenn die Links an die aktuelle und die neue Adresse bestätigt wurden. Der Link ist 4 Stunden gültig. Falls du diese Änderung nicht angefordert hast, kannst du diese E-Mail ignorieren.",
 		"delivery.emailChange.subject":         "Clumoove — E-Mail-Adresse ändern",
 		"delivery.emailChange.title":           "E-Mail-Adresse ändern",
 		"delivery.emailChanged.message":        "Deine Clumoove-Konto-E-Mail-Adresse ist nun <strong>{{email}}</strong>.",
@@ -33,7 +33,7 @@ var translations = map[string]map[string]string{
 	"en": {
 		"delivery.emailChange.action":          "Confirm email address",
 		"delivery.emailChange.message":         "You requested to change your email address to <strong>{{email}}</strong>.",
-		"delivery.emailChange.note":            "This link is valid for 4 hours. If you did not request this change, you can ignore this email.",
+		"delivery.emailChange.note":            "The change only takes effect once the links sent to both the current and the new address have been confirmed. This link is valid for 4 hours. If you did not request this change, you can ignore this email.",
 		"delivery.emailChange.subject":         "Clumoove — Change email address",
 		"delivery.emailChange.title":           "Change email address",
 		"delivery.emailChanged.message":        "Your Clumoove account email address is now <strong>{{email}}</strong>.",

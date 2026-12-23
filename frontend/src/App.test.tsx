@@ -426,6 +426,21 @@ describe('App one-time token links', () => {
     vi.mocked(apiJson).mockImplementation(() => Promise.resolve({ ok: true, status: 200, data: [] }) as ReturnType<typeof apiJson>);
   }, 15000);
 
+  it('asks for the other confirmation without logging out while the change is pending', async () => {
+    vi.mocked(apiJson).mockImplementation((url) => Promise.resolve(
+      { ok: true, status: 200, data: String(url).endsWith('/confirm-email-change') ? { completed: false } : [] },
+    ) as ReturnType<typeof apiJson>);
+    await renderAt('/?email-change-token=email-secret');
+    await waitUntil(() => container.textContent?.includes(i18n.t('confirmEmail.pending')) ?? false);
+    expect(container.textContent).toContain(i18n.t('confirmEmail.pendingHint'));
+
+    // Longer than the redirect that follows a completed change.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); });
+    expect(container.textContent).toContain(i18n.t('confirmEmail.pending'));
+    expect(container.querySelector('#auth-email')).toBeNull();
+    vi.mocked(apiJson).mockImplementation(() => Promise.resolve({ ok: true, status: 200, data: [] }) as ReturnType<typeof apiJson>);
+  }, 15000);
+
   it('strips the email-change token from the URL on load and still confirms the change', async () => {
     await renderAt('/?email-change-token=email-secret');
     expect(window.location.href).not.toContain('email-secret');

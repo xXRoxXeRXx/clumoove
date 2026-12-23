@@ -34,8 +34,7 @@ type fakeTokenStore struct {
 	deleted      []string    // token hashes removed by logout
 	deleteTokErr error
 
-	claimedEmailUser string
-	claimedEmail     string
+	emailChange      db.EmailChangeConfirmation
 	claimEmailErr    error
 	claimedEmailHash string
 	deletedAllUser   string
@@ -62,9 +61,9 @@ func (f *fakeTokenStore) DeleteRefreshToken(tokenHash string) error {
 	return f.deleteTokErr
 }
 
-func (f *fakeTokenStore) ClaimEmailChangeToken(_ context.Context, tokenHash string) (string, string, error) {
+func (f *fakeTokenStore) ClaimEmailChangeToken(_ context.Context, tokenHash string) (db.EmailChangeConfirmation, error) {
 	f.claimedEmailHash = tokenHash
-	return f.claimedEmailUser, f.claimedEmail, f.claimEmailErr
+	return f.emailChange, f.claimEmailErr
 }
 
 func (f *fakeTokenStore) DeleteAllRefreshTokensForUser(userID string) error {
@@ -261,7 +260,7 @@ func TestConfirmEmailChangeUsesTokenStore(t *testing.T) {
 	}
 
 	t.Run("valid token claims email change by hash and revokes refresh tokens", func(t *testing.T) {
-		store := &fakeTokenStore{claimedEmailUser: "user-1", claimedEmail: "new@example.test"}
+		store := &fakeTokenStore{emailChange: db.EmailChangeConfirmation{UserID: "user-1", NewEmail: "new@example.test", Completed: true}}
 		rec := serve(store, `{"token":"raw-email-token"}`)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
@@ -271,6 +270,20 @@ func TestConfirmEmailChangeUsesTokenStore(t *testing.T) {
 		}
 		if store.deletedAllUser != "user-1" {
 			t.Fatalf("deletedAllUser = %q, want user-1", store.deletedAllUser)
+		}
+		if !strings.Contains(rec.Body.String(), `"completed":true`) {
+			t.Fatalf("body = %s, want a completed change", rec.Body)
+		}
+	})
+
+	t.Run("a first confirmation reports a pending change and keeps the sessions", func(t *testing.T) {
+		store := &fakeTokenStore{emailChange: db.EmailChangeConfirmation{UserID: "user-1", NewEmail: "new@example.test"}}
+		rec := serve(store, `{"token":"raw-email-token"}`)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"completed":false`) {
+			t.Fatalf("status = %d: %s, want a pending change", rec.Code, rec.Body)
+		}
+		if store.deletedAllUser != "" {
+			t.Fatalf("sessions of %q were revoked by a pending change", store.deletedAllUser)
 		}
 	})
 
@@ -296,7 +309,7 @@ func (s *blockingSMTPSettings) GetInstanceSMTPSettings() (*db.InstanceSMTPSettin
 
 func TestConfirmEmailChangeRespondsBeforeSendingMail(t *testing.T) {
 	settings := &blockingSMTPSettings{started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
-	api := newFakeTokenStoreAccountAPI(&fakeTokenStore{claimedEmailUser: "user-1", claimedEmail: "new@example.test"})
+	api := newFakeTokenStoreAccountAPI(&fakeTokenStore{emailChange: db.EmailChangeConfirmation{UserID: "user-1", NewEmail: "new@example.test", Completed: true}})
 	api.settings = settings
 
 	rec := httptest.NewRecorder()

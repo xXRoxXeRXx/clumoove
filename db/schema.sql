@@ -244,15 +244,20 @@ CREATE TABLE IF NOT EXISTS password_reset_tokens (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
--- Email change tokens (confirm new email via link sent to old address)
+-- Email change tokens. A change completes only after both links are confirmed:
+-- token_hash belongs to the current address, new_token_hash to the new one.
 CREATE TABLE IF NOT EXISTS email_change_tokens (
     token_hash TEXT PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     new_email TEXT NOT NULL,
+    new_token_hash TEXT,
+    current_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+    new_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
     expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
     used BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_email_change_tokens_new_token_hash ON email_change_tokens(new_token_hash);
 
 -- Per-folder indexing errors (resilient indexing: skipped folders are recorded, not fatal)
 CREATE TABLE IF NOT EXISTS indexing_errors (

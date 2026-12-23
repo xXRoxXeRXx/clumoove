@@ -409,6 +409,15 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (email_change_tokens): %v\n", err)
 			}
+			// Requests from before the new address had to be verified keep a NULL
+			// new_token_hash and can no longer be confirmed.
+			_, err = db.Exec(`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_token_hash TEXT;
+				ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS current_confirmed BOOLEAN NOT NULL DEFAULT FALSE;
+				ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_confirmed BOOLEAN NOT NULL DEFAULT FALSE;
+				CREATE UNIQUE INDEX IF NOT EXISTS idx_email_change_tokens_new_token_hash ON email_change_tokens(new_token_hash)`)
+			if err != nil {
+				log.Printf("Failed schema migration (email_change_tokens new address confirmation): %v\n", err)
+			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS audit_log (
 				id BIGSERIAL PRIMARY KEY,

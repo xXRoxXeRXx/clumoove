@@ -37,6 +37,14 @@ const passwordResetSendTimeout = time.Minute
 // emailChangedSendTimeout bounds the detached email-changed notification.
 const emailChangedSendTimeout = time.Minute
 
+// An email change mails an address the account has not proven to own, so requests
+// are limited per account and per recipient in addition to the per-IP limit.
+const (
+	emailChangeUserLimit      = 5
+	emailChangeRecipientLimit = 3
+	emailChangeMailWindow     = time.Hour
+)
+
 func (api *accountAPI) instanceSMTPConfig() (email.SMTPConfig, error) {
 	settings, err := api.settings.GetInstanceSMTPSettings()
 	if err != nil {
@@ -259,16 +267,25 @@ func (api *accountAPI) handleChangeEmail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	rawToken := generateRandomString(32)
-	if rawToken == "" {
+	// Checked before the token is stored, so a refused request leaves a pending
+	// change intact. The account limit comes first: an exhausted account must not
+	// use up the recipient's quota. The recipient is hashed to keep addresses out
+	// of Redis keys.
+	if !api.rateLimiter.Allow(r.Context(), "change-email-user", userID, emailChangeUserLimit, emailChangeMailWindow) ||
+		!api.rateLimiter.Allow(r.Context(), "change-email-recipient", hashToken(req.NewEmail), emailChangeRecipientLimit, emailChangeMailWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+
+	currentToken, newToken := generateRandomString(32), generateRandomString(32)
+	if currentToken == "" || newToken == "" {
 		api.logf(r, "handleChangeEmail: failed to generate token\n")
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
-	tokenHash := hashToken(rawToken)
 	expiresAt := time.Now().Add(4 * time.Hour)
 
-	if err := api.tokens.CreateEmailChangeToken(tokenHash, userID, req.NewEmail, expiresAt); err != nil {
+	if err := api.tokens.CreateEmailChangeToken(hashToken(currentToken), hashToken(newToken), userID, req.NewEmail, expiresAt); err != nil {
 		api.logf(r, "handleChangeEmail: error storing token: %v\n", err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
@@ -279,17 +296,20 @@ func (api *accountAPI) handleChangeEmail(w http.ResponseWriter, r *http.Request)
 	if frontendURL == "" {
 		frontendURL = "http://localhost:5173"
 	}
-	confirmURL := fmt.Sprintf("%s/?email-change-token=%s", strings.TrimRight(frontendURL, "/"), rawToken)
-
-	htmlBody := email.BuildEmailChangeEmailLocalized(confirmURL, req.NewEmail, u.Language)
-	if err := email.SendMail(smtpCfg, u.Email, email.EmailChangeSubject(u.Language), htmlBody); err != nil {
-		api.logf(r, "handleChangeEmail: error sending email: %v\n", err)
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
+	// The new address goes first: it is the one a mail server may reject, and
+	// then the current address gets no link that could never complete the change.
+	for _, link := range []struct{ to, token string }{{req.NewEmail, newToken}, {u.Email, currentToken}} {
+		confirmURL := fmt.Sprintf("%s/?email-change-token=%s", strings.TrimRight(frontendURL, "/"), link.token)
+		htmlBody := email.BuildEmailChangeEmailLocalized(confirmURL, req.NewEmail, u.Language)
+		if err := email.SendMail(smtpCfg, link.to, email.EmailChangeSubject(u.Language), htmlBody); err != nil {
+			api.logf(r, "handleChangeEmail: error sending email: %v\n", err)
+			writeError(w, http.StatusInternalServerError, ErrInternalError)
+			return
+		}
 	}
 
 	emailHash := sha256.Sum256([]byte(u.Email))
-	api.infof(r, "handleChangeEmail: confirmation email sent to %x", emailHash[:8])
+	api.infof(r, "handleChangeEmail: confirmation emails sent for account %x", emailHash[:8])
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 }
 
@@ -313,7 +333,7 @@ func (api *accountAPI) handleConfirmEmailChange(w http.ResponseWriter, r *http.R
 	}
 
 	tokenHash := hashToken(req.Token)
-	userID, newEmail, err := api.tokens.ClaimEmailChangeToken(r.Context(), tokenHash)
+	change, err := api.tokens.ClaimEmailChangeToken(r.Context(), tokenHash)
 	if err != nil {
 		if errorsIsEmailTaken(err) {
 			writeError(w, http.StatusConflict, ErrEmailAlreadyExists)
@@ -327,6 +347,11 @@ func (api *accountAPI) handleConfirmEmailChange(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
+	if !change.Completed {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "completed": false})
+		return
+	}
+	userID, newEmail := change.UserID, change.NewEmail
 	api.writeAudit(r, db.AuditEmailChanged, userID, userID, map[string]interface{}{"new_email": newEmail})
 
 	if err := api.tokens.DeleteAllRefreshTokensForUser(userID); err != nil {
@@ -338,7 +363,7 @@ func (api *accountAPI) handleConfirmEmailChange(w http.ResponseWriter, r *http.R
 	background := r.WithContext(context.WithoutCancel(r.Context()))
 	go api.sendEmailChangedNotification(background, userID, newEmail)
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "completed": true})
 }
 
 // sendEmailChangedNotification tells the new address about the completed change.

@@ -56,8 +56,10 @@ type AuthTokenStore interface {
 	// unknown, used or expired token.
 	CreatePasswordResetToken(tokenHash, userID string, expiresAt time.Time) error
 	ClaimPasswordResetToken(ctx context.Context, tokenHash, newPasswordHash string) (string, error)
-	CreateEmailChangeToken(tokenHash, userID, newEmail string, expiresAt time.Time) error
-	ClaimEmailChangeToken(ctx context.Context, tokenHash string) (userID, newEmail string, err error)
+	// An email change has one token per address and completes only once both the
+	// current and the new address have claimed theirs.
+	CreateEmailChangeToken(currentTokenHash, newTokenHash, userID, newEmail string, expiresAt time.Time) error
+	ClaimEmailChangeToken(ctx context.Context, tokenHash string) (EmailChangeConfirmation, error)
 	DeleteExpiredPasswordResetTokens() error
 	DeleteExpiredEmailChangeTokens() error
 }
@@ -106,11 +108,11 @@ func (s postgresAuthTokenStore) ClaimPasswordResetToken(ctx context.Context, tok
 	return claimPasswordResetToken(s.db, ctx, tokenHash, newPasswordHash)
 }
 
-func (s postgresAuthTokenStore) CreateEmailChangeToken(tokenHash, userID, newEmail string, expiresAt time.Time) error {
-	return createEmailChangeToken(s.db, tokenHash, userID, newEmail, expiresAt)
+func (s postgresAuthTokenStore) CreateEmailChangeToken(currentTokenHash, newTokenHash, userID, newEmail string, expiresAt time.Time) error {
+	return createEmailChangeToken(s.db, currentTokenHash, newTokenHash, userID, newEmail, expiresAt)
 }
 
-func (s postgresAuthTokenStore) ClaimEmailChangeToken(ctx context.Context, tokenHash string) (string, string, error) {
+func (s postgresAuthTokenStore) ClaimEmailChangeToken(ctx context.Context, tokenHash string) (EmailChangeConfirmation, error) {
 	return claimEmailChangeToken(s.db, ctx, tokenHash)
 }
 
