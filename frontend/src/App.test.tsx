@@ -162,6 +162,16 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve };
 }
 
+/** Screens are lazy-loaded, so poll for the condition instead of assuming a fixed import time. */
+async function waitUntil(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 4000;
+  while (!condition() && Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+  }
+}
+
 describe('App openFileManagerAtPath race condition', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -179,6 +189,9 @@ describe('App openFileManagerAtPath race condition', () => {
       }
       return Promise.resolve(new Response(JSON.stringify({})));
     }));
+    // Never run the idle prefetch: its imports could outlive the test and fail the run at teardown.
+    vi.stubGlobal('requestIdleCallback', vi.fn(() => 1));
+    vi.stubGlobal('cancelIdleCallback', vi.fn());
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -229,12 +242,11 @@ describe('App openFileManagerAtPath race condition', () => {
     });
 
     // Wait for auth initialization to complete and render MigrationsDashboard (overview)
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 50));
-    });
+    const findButtonA = () => container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('files.openSource')}"]`);
+    await waitUntil(() => findButtonA() !== null);
 
     // Find the quick-access buttons for profile-a (source) and profile-b (target)
-    const buttonA = container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('files.openSource')}"]`);
+    const buttonA = findButtonA();
     const buttonB = container.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t('files.openTarget')}"]`);
 
     expect(buttonA).not.toBeNull();
@@ -247,15 +259,14 @@ describe('App openFileManagerAtPath race condition', () => {
     });
 
     // Wait for FileManager to mount and start resolving profile-a
-    for (let i = 0; i < 10; i++) {
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 25));
-      });
-    }
+    const findProfileBButton = () => Array.from(container.querySelectorAll<HTMLButtonElement>('aside button'))
+      .find((button) => button.textContent?.includes('Profile B'));
+    const requestAStarted = () => vi.mocked(resolveFilePath).mock.calls.some(([profileId]) => profileId === 'profile-a');
+    await waitUntil(() => requestAStarted() && findProfileBButton() !== undefined);
+    expect(requestAStarted()).toBe(true);
 
     // 2. Switch to Profile B in the FileManager sidebar while request A is still pending
-    const profileBButton = Array.from(container.querySelectorAll<HTMLButtonElement>('aside button'))
-      .find((button) => button.textContent?.includes('Profile B'));
+    const profileBButton = findProfileBButton();
     expect(profileBButton).not.toBeUndefined();
 
     await act(async () => {
@@ -263,12 +274,8 @@ describe('App openFileManagerAtPath race condition', () => {
       await Promise.resolve();
     });
 
-    // Flush async profile switch
-    for (let i = 0; i < 10; i++) {
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 25));
-      });
-    }
+    // Wait for the async profile switch
+    await waitUntil(() => container.querySelector('[aria-current="page"]')?.textContent?.includes('Profile B') ?? false);
 
     // Verify we navigated to FileManager with profile-b active
     const profileBItem = container.querySelector('[aria-current="page"]');
@@ -289,6 +296,7 @@ describe('App openFileManagerAtPath race condition', () => {
       await Promise.resolve();
     });
 
+    // Fixed settling time on purpose: nothing should change, so there is no condition to wait for.
     for (let i = 0; i < 10; i++) {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 25));
@@ -299,5 +307,5 @@ describe('App openFileManagerAtPath race condition', () => {
     const profileItemAfterLateResolve = container.querySelector('[aria-current="page"]');
     expect(profileItemAfterLateResolve).not.toBeNull();
     expect(profileItemAfterLateResolve?.textContent).toContain('Profile B');
-  });
+  }, 15000);
 });
