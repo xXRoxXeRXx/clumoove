@@ -53,8 +53,12 @@ type CredentialSource struct {
 // NewCredentialSource builds a CredentialSource backed by loader and the AES
 // encryptionKey (ENCRYPTION_SECRET_KEY) used to decrypt client secrets at the
 // moment of use.
-func NewCredentialSource(loader CredentialLoader, encryptionKey string) *CredentialSource {
-	return newCredentialSourceWithClient(loader, encryptionKey, nil, providerConfigs)
+func NewCredentialSource(loader CredentialLoader, encryptionKey string, opts ...CredentialSourceOption) *CredentialSource {
+	source := newCredentialSourceWithClient(loader, encryptionKey, nil, providerConfigs)
+	for _, opt := range opts {
+		opt(source)
+	}
+	return source
 }
 
 func newCredentialSourceWithClient(loader CredentialLoader, encryptionKey string, httpClient *http.Client, configs map[string]ProviderConfig) *CredentialSource {

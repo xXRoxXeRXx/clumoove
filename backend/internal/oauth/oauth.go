@@ -265,36 +265,73 @@ func (s *CredentialSource) ExchangeCode(ctx context.Context, provider, code, red
 	data.Set("client_secret", clientSecret)
 	data.Set("redirect_uri", redirectURI)
 
-	req, err := http.NewRequestWithContext(ctx, "POST", config.TokenURL, strings.NewReader(data.Encode()))
+	tr, status, body, err := s.requestToken(ctx, provider, config.TokenURL, data)
 	if err != nil {
 		return nil, err
+	}
+	if tr == nil {
+		classified := ClassifyProviderError(provider, body.Error, body.SubError, body.ErrorDescription, body.ErrorCodes)
+		return nil, &exchangeError{status: status, sentinel: classified}
+	}
+	return tr, nil
+}
+
+// tokenErrorBody holds the token endpoint error fields used for classification.
+// It is controlled by the provider and must never reach callers or logs.
+type tokenErrorBody struct {
+	Error            string `json:"error"`
+	SubError         string `json:"suberror"`
+	ErrorDescription string `json:"error_description"`
+	ErrorCodes       []int  `json:"error_codes"`
+}
+
+// requestToken posts data to the token endpoint. A nil TokenResponse with a nil
+// error means the provider rejected the request with the returned status and
+// error body. Microsoft app registrations limited to personal accounts reject
+// the /common endpoint (AADSTS9002331), so those requests are repeated once
+// against /consumers.
+func (s *CredentialSource) requestToken(ctx context.Context, provider, tokenURL string, data url.Values) (*TokenResponse, int, tokenErrorBody, error) {
+	tr, status, body, err := s.postTokenRequest(ctx, tokenURL, data)
+	if err != nil || tr != nil || !isMicrosoftProvider(provider) || !isPersonalAccountsOnlyError(body) {
+		return tr, status, body, err
+	}
+	consumersURL := withMicrosoftTenant(tokenURL, MicrosoftTenantConsumers)
+	if consumersURL == tokenURL {
+		return tr, status, body, err
+	}
+	return s.postTokenRequest(ctx, consumersURL, data)
+}
+
+func (s *CredentialSource) postTokenRequest(ctx context.Context, tokenURL string, data url.Values) (*TokenResponse, int, tokenErrorBody, error) {
+	var body tokenErrorBody
+	req, err := http.NewRequestWithContext(ctx, "POST", tokenURL, strings.NewReader(data.Encode()))
+	if err != nil {
+		return nil, 0, body, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := s.client().Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, body, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		var errResp struct {
-			Error            string `json:"error"`
-			SubError         string `json:"suberror"`
-			ErrorDescription string `json:"error_description"`
-			ErrorCodes       []int  `json:"error_codes"`
+		// OAuth error bodies are controlled by an external provider and can include
+		// credential hints. Callers use them only for classification. If the
+		// bounded decode fails, drop partial fields: a malformed or oversized error
+		// must not turn into a terminal failure based on an untrusted body.
+		if err := decodeOAuthResponse(resp.Body, &body); err != nil {
+			body = tokenErrorBody{}
 		}
-		_ = decodeOAuthResponse(resp.Body, &errResp)
-		classified := ClassifyProviderError(provider, errResp.Error, errResp.SubError, errResp.ErrorDescription, errResp.ErrorCodes)
-		return nil, &exchangeError{status: resp.StatusCode, sentinel: classified}
+		return nil, resp.StatusCode, body, nil
 	}
 
 	var tr TokenResponse
 	if err := decodeOAuthResponse(resp.Body, &tr); err != nil {
-		return nil, err
+		return nil, resp.StatusCode, body, err
 	}
-
-	return &tr, nil
+	return &tr, resp.StatusCode, body, nil
 }
 
 // GetUserInfo fetches the display name or account identifier for an access token.
@@ -503,7 +540,7 @@ func (e *exchangeError) HTTPStatus() int { return e.status }
 // registration or admin-consent failures to typed sentinel errors. Raw provider
 // text is only inspected here and never returned.
 func ClassifyProviderError(provider, errCode, subError, errDescription string, errorCodes []int) error {
-	if provider != "onedrive" && provider != "sharepoint" {
+	if !isMicrosoftProvider(provider) {
 		return nil
 	}
 
@@ -574,6 +611,10 @@ func classifyMicrosoftDescription(descUpper string) error {
 type refreshError struct {
 	status int
 	code   string
+	// registrationMismatch marks errors caused by the operator's Microsoft app
+	// registration. The refresh token itself is still valid, so these must stay
+	// retryable until the registration is corrected.
+	registrationMismatch bool
 }
 
 func (e *refreshError) Error() string {
@@ -581,6 +622,9 @@ func (e *refreshError) Error() string {
 }
 
 func (e *refreshError) Unwrap() error {
+	if e.registrationMismatch {
+		return ErrAccountTypeNotAllowed
+	}
 	if e.status == http.StatusUnauthorized || (e.status == http.StatusBadRequest && isInvalidRefreshCode(e.code)) {
 		return ErrRefreshTokenInvalid
 	}
@@ -632,36 +676,16 @@ func (s *CredentialSource) RefreshToken(ctx context.Context, provider, refreshTo
 	data.Set("client_id", clientID)
 	data.Set("client_secret", clientSecret)
 
-	req, err := http.NewRequestWithContext(ctx, "POST", config.TokenURL, strings.NewReader(data.Encode()))
+	tr, status, body, err := s.requestToken(ctx, provider, config.TokenURL, data)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := s.client().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		// OAuth error bodies are controlled by an external provider and can include
-		// credential hints. Do not surface their contents to callers, logs, or the
-		// persisted migration status. Read only the standard error code to classify
-		// an invalid refresh credential as permanent.
-		var errResp struct {
-			Error string `json:"error"`
+	if tr == nil {
+		return nil, &refreshError{
+			status:               status,
+			code:                 body.Error,
+			registrationMismatch: isMicrosoftProvider(provider) && isRegistrationMismatchError(body),
 		}
-		// If the bounded decode fails, leave code empty and classify this as
-		// retryable. A malformed or oversized provider error must not turn into a
-		// terminal migration failure based on an untrusted response body.
-		_ = decodeOAuthResponse(resp.Body, &errResp)
-		return nil, &refreshError{status: resp.StatusCode, code: errResp.Error}
-	}
-
-	var tr TokenResponse
-	if err := decodeOAuthResponse(resp.Body, &tr); err != nil {
-		return nil, err
 	}
 
 	// Google and some providers don't return a new refresh_token on every refresh;
@@ -674,7 +698,7 @@ func (s *CredentialSource) RefreshToken(ctx context.Context, provider, refreshTo
 		tr.ExpiresIn = 3600
 	}
 
-	return &tr, nil
+	return tr, nil
 }
 
 func decodeOAuthResponse(body io.Reader, destination any) error {

@@ -46,6 +46,7 @@ func TestLoadAPIDefaultsAndOverrides(t *testing.T) {
 		"PORT":                        "9090",
 		"TRUSTED_PROXY":               "true",
 		"INDEXING_TIMEOUT_MINUTES":    "15",
+		"MICROSOFT_OAUTH_TENANT":      "consumers",
 	}))
 	if err != nil {
 		t.Fatalf("LoadAPI(configured) error = %v", err)
@@ -53,7 +54,7 @@ func TestLoadAPIDefaultsAndOverrides(t *testing.T) {
 	if cfg.DatabaseURL != "postgres://db.example/clumoove" || cfg.DatabaseURLDefaulted {
 		t.Fatalf("DatabaseURL = (%q, %t), want configured", cfg.DatabaseURL, cfg.DatabaseURLDefaulted)
 	}
-	if cfg.RedisPassword != "secret" || cfg.Port != "9090" || !cfg.TrustedProxy || !cfg.AllowInsecureHTTPCookies || cfg.IndexingTimeout != 15*time.Minute {
+	if cfg.RedisPassword != "secret" || cfg.Port != "9090" || !cfg.TrustedProxy || !cfg.AllowInsecureHTTPCookies || cfg.IndexingTimeout != 15*time.Minute || cfg.MicrosoftOAuthTenant != "consumers" {
 		t.Fatalf("LoadAPI(configured) = %+v, unexpected values", cfg)
 	}
 }

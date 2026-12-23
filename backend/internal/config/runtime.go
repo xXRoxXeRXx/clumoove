@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"backend/internal/oauth"
 )
 
 const (
@@ -53,6 +55,9 @@ type API struct {
 	// AllowInsecureHTTPCookies permits session cookies without the Secure
 	// attribute on requests that arrive over plain HTTP.
 	AllowInsecureHTTPCookies bool
+	// MicrosoftOAuthTenant is the Microsoft sign-in tenant for OneDrive and
+	// SharePoint.
+	MicrosoftOAuthTenant string
 }
 
 // Worker holds startup configuration for the background worker process.
@@ -159,12 +164,17 @@ func LoadAPI(getenv func(string) string) (API, error) {
 	}
 	trustedProxyHops := parseTrustedProxyHops(getenv("TRUSTED_PROXY"))
 	allowInsecureHTTPCookies := getenv("ALLOW_INSECURE_HTTP_COOKIES")
+	microsoftTenant, err := oauth.ParseMicrosoftTenant(getenv("MICROSOFT_OAUTH_TENANT"))
+	if err != nil {
+		return API{}, fmt.Errorf("MICROSOFT_OAUTH_TENANT %w", err)
+	}
 	return API{
 		Runtime:                  runtimeCfg,
 		JWTSecret:                jwtSecret,
 		Port:                     port,
 		TrustedProxy:             trustedProxyHops > 0,
 		TrustedProxyHops:         trustedProxyHops,
+		MicrosoftOAuthTenant:     microsoftTenant,
 		AllowInsecureHTTPCookies: allowInsecureHTTPCookies == "1" || strings.EqualFold(allowInsecureHTTPCookies, "true"),
 	}, nil
 }

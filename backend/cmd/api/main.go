@@ -147,7 +147,7 @@ func main() {
 	// 1b. Construct the administrator-managed OAuth credential source. Credentials
 	// live in instance_oauth_providers and are decrypted only when a token is
 	// requested; the cache holds ciphertext only.
-	oauthCreds := oauth.NewCredentialSource(oauth.NewDBLoader(database), apiCfg.EncryptionKey)
+	oauthCreds := oauth.NewCredentialSource(oauth.NewDBLoader(database), apiCfg.EncryptionKey, oauth.WithMicrosoftTenant(apiCfg.MicrosoftOAuthTenant))
 
 	// 2. Initialize Redis Queue
 	q, err := queue.NewQueue(apiCfg.RedisURL, apiCfg.RedisPassword)
