@@ -25,11 +25,11 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 | :------- | :------ | :------ |
 | `ENCRYPTION_SECRET_KEY` | AES-256-GCM key for credentials (required). | – |
 | `JWT_SECRET_KEY` | HMAC key for JWT signing (required, ≠ encryption key, ≥ 32 bytes). | – |
-| `DB_USER` / `DB_PASSWORD` | PostgreSQL credentials. | `postgres` |
+| `DB_USER` / `DB_PASSWORD` | PostgreSQL credentials. `DB_PASSWORD` is required by the production Compose files; an existing installation that never set it must use `postgres` or change the database role first. | `postgres` / – |
 | `DATABASE_URL` | Full DB connection URL. If unset, defaults to `sslmode=require` localhost. | localhost fallback |
 | `REDIS_URL` | Redis connection (`redis://:pw@host:6379`). | `localhost:6379` |
 | `REDIS_PASSWORD` | Redis password fallback; Docker Compose also uses it to configure its Redis service. The effective password must be non-empty, strong, and not a known default. | – |
-| `CORS_ALLOWED_ORIGIN` | Allowed CORS origin for production. | – |
+| `CORS_ALLOWED_ORIGIN` | Allowed CORS origin for production. When set, it replaces the built-in localhost origins. | localhost development origins |
 | `CLUMOOVE_API_URL` | Origin-only API URL injected by the frontend nginx container at startup; unset for same-origin proxying. | unset |
 | `POSTGRES_MAX_CONNECTIONS` | PostgreSQL connection limit for the production Compose stack; increase when scaling workers. | `300` |
 | `VITE_ALLOWED_HOSTS` | Allowed hosts for the Vite dev server. | – |
@@ -38,8 +38,10 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 | `MAX_THREADS` | Global max parallel tasks per worker process (also sizes DB pool). Integer from `1` to `256`; the worker refuses to start otherwise. | `16` (`50` in production Compose) |
 | `MAX_BACKUP_PACK_WRITERS` | Worker-only limit for concurrent immutable backup-pack writers; values outside `1..4` refuse worker startup. | `1` |
 | `MAX_RESTORE_PACK_READERS` | Concurrent full-pack readers shared by restore execution and repository checks; values outside `1..4` refuse worker startup. | `1` |
-| `MIGRATION_BLOCK_PRIVATE` | If `1`/`true`, also block RFC1918/ULA egress (SSRF). | off |
-| `TRUSTED_PROXY` | Set `1`/`true` only when a trusted reverse proxy strips client-supplied `X-Forwarded-*`; this enables real client IP for rate limiting and derives the OAuth callback host/scheme from the proxy context. For an HTTPS callback behind TLS termination, set this value and configure the proxy to set a trustworthy `X-Forwarded-Proto`. Without it, forwarded headers are ignored and the callback uses the direct request host and scheme. | off |
+| `MIGRATION_BLOCK_PRIVATE` | If `1`/`true`, also block RFC1918/ULA and CGNAT (`100.64.0.0/10`) egress (SSRF). | off |
+| `TRUSTED_PROXY` | Set to the number of trusted proxies (`1`, `2`, …; `true` means `1`) that append to `X-Forwarded-For` in front of the API. Count the bundled frontend nginx. Example: `2` for Traefik → frontend nginx → API. The client address is read that many entries from the right, so client-supplied entries are ignored. Too low a value makes all users share one rate limit; too high a value lets clients spoof their address. It also derives the OAuth callback host/scheme from the proxy context, so the proxy must set a trustworthy `X-Forwarded-Proto`. The API port must not be reachable except through the proxies (see `API_BIND_ADDRESS`). | off |
+| `API_BIND_ADDRESS` | Host address on which Compose publishes the API port `8001`. Use `127.0.0.1` when all traffic goes through the frontend or a local proxy. | `0.0.0.0` |
+| `CLUMOOVE_VERSION` | Image tag used by `docker-compose.prod.yml`. Pin a release for reproducible deployments. | `latest` |
 | `FRONTEND_URL` | Frontend base URL (used in reset/email-change links). | `http://localhost:5173` |
 | `LOG_LEVEL` | Minimum JSON `slog` level. Valid values: `DEBUG`, `INFO`, `WARN`, `ERROR` (case-insensitive). | `INFO` |
 | `LOG_ENVIRONMENT` | Optional deployment label included in each log record, such as `development`, `staging`, or `production`. | unset |
@@ -222,7 +224,7 @@ of 300 is suitable for up to two 50-thread workers; set it to at least `500` bef
 When fronting the API with a reverse proxy (e.g. nginx):
 
 - Terminate TLS at the proxy and set `X-Forwarded-Proto: https` + strip client-supplied
-  `X-Forwarded-For`, then set `TRUSTED_PROXY=1` on the API so per-IP rate limiting and lockout
+  `X-Forwarded-For`, then set `TRUSTED_PROXY` to the number of proxies in front of the API so per-IP rate limiting and lockout
   accounting use the real client IP.
 - Do **not** expose PostgreSQL/Redis; keep them on the internal Docker network.
 - Ensure `CORS_ALLOWED_ORIGIN` matches the public frontend origin.

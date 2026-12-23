@@ -29,7 +29,7 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
 
 ## Network & Redis Security
 - **Redis Security**: Requires non-empty, non-default password in `REDIS_URL` or `REDIS_PASSWORD`. Rejects known development defaults (`redis_secret`, `dev_redis_secure_pass_999`). Redis must not be exposed to the host network.
-- **CORS Whitelist**: Never reflect incoming `Origin` headers or permit wildcards with credentials. Validated against static localhost variants and `CORS_ALLOWED_ORIGIN`.
+- **CORS Whitelist**: Never reflect incoming `Origin` headers or permit wildcards with credentials. Validated against `CORS_ALLOWED_ORIGIN`, or the localhost development origins when it is unset.
 
 ## API Guardrails, Rate Limiting & Lockouts
 - **Request Body Limits**: Enforced via `http.MaxBytesReader`:
@@ -44,7 +44,8 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
   - Migration / Sync create/start: 10/min.
   - TOTP: 10/min.
   - SSE Stream: 60/min (max 10 concurrent streams per user).
-  - Respects `X-Forwarded-For` only when `TRUSTED_PROXY` is configured.
+  - Change password: 5 per 5 min per user.
+  - `TRUSTED_PROXY` is the number of trusted proxies; the client IP is read that many `X-Forwarded-For` entries from the right. Never use the leftmost entry.
 - **Account Lockouts**: 5 failed logins or 5 failed TOTP attempts result in an atomic 15-minute lockout in DB.
 - **Security Headers**: `securityHeadersMiddleware` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and strict CSP (`default-src 'none'; frame-ancestors 'none'`). HSTS applied over HTTPS.
 - **Server Timeouts**: Read 30 s, Write 60 s, Idle 120 s. Long-running SSE endpoints reset their write deadline using `http.ResponseController`.
@@ -55,6 +56,7 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
 - **Audit Log**: Best-effort asynchronous audit logging for authentication, lifecycle, 2FA, and settings changes. Client IPs are sanitized against CR-LF injection (CWE-117).
 
 ## 2FA / TOTP & Admin Bootstrap
-- **TOTP**: Verification required to enable; backup codes are single-use and consumed upon use.
+- **TOTP**: Verification required to enable; backup codes are single-use and consumed upon use. TOTP codes are single-use too (`users.totp_last_used_step`).
+- **Token version**: Every credential change must increment `users.token_version`, which invalidates all issued JWTs.
 - **Admin Setup**: Initial setup is allowed only when `COUNT(*) == 0` users exist (`POST /api/auth/setup-admin`). Permanently locked thereafter with `403 SETUP_ALREADY_COMPLETED`.
 - **User Suspension**: Pauses active migrations and syncs, terminates running transfers, and deactivates schedules.

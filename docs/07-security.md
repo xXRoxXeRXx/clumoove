@@ -96,8 +96,8 @@ All SSE stream routes (`/api/migration/stream`, `/api/migration/{id}/stream`, `/
 
 ## 6. CORS & Cookie Security
 
-- `allowedOrigins` is a **static whitelist** (hardcoded localhost variants + `CORS_ALLOWED_ORIGIN` env
-  var). Unknown origins receive **no** `Access-Control-Allow-Origin` header.
+- `allowedOrigins` is a **static whitelist**: `CORS_ALLOWED_ORIGIN` when set, otherwise the localhost
+  development origins. Unknown origins receive **no** `Access-Control-Allow-Origin` header.
 - `corsMiddleware` reflects credentials (`Access-Control-Allow-Credentials: true`) **only** for
   whitelisted origins; it never reflects the incoming `Origin` for unknown hosts (no wildcard +
   credentials).
@@ -130,6 +130,7 @@ endpoint group from consuming another group's request budget. Limits:
 | Backup create / trigger run | 10 / 1 min |
 | Restore preview / consume | 10 / 1 min |
 | TOTP | 10 / 1 min |
+| Change password (per user) | 5 / 5 min |
 | SSE streams (migration / sync / restore / verify) | 60 / 1 min, max 10 concurrent streams per user |
 
 All JSON request bodies pass through `http.MaxBytesReader` before decoding. Normal API requests are limited to 1 MiB; avatar JSON is limited to 3 MiB to support its existing 2 MiB decoded-image cap; authentication and TOTP requests are limited to 64 KiB. Malformed, oversized, trailing-data, and otherwise invalid JSON bodies return `INVALID_BODY`, except password-reset requests preserve their generic success response for anti-enumeration.
@@ -138,6 +139,17 @@ The API's normal HTTP timeouts are read 30 seconds, write 60 seconds, and idle 1
 
 **Account lockouts** (mirror the TOTP lockout): 5 failed logins → 15-minute lockout; 5 failed TOTP
 attempts → 15-minute lockout. Both are enforced in `db` with single-statement atomic increments.
+
+Each TOTP code is accepted once: the last used time step is stored per user and earlier or equal steps are
+rejected.
+
+**Token revocation:** JWTs carry the account's `token_version`. Password changes, password resets and
+email changes increment it, which immediately invalidates all issued tokens. Logout and revoking a single
+session delete the refresh token only; an access token already issued stays valid for up to 15 minutes.
+
+**Key warnings:** the API and worker log `insecure_key_configuration` at error level when a key is a
+publicly known manifest default or `ENCRYPTION_SECRET_KEY` is shorter than 32 bytes. They still start,
+because replacing the encryption key makes stored credentials unreadable.
 
 TOTP setup returns recovery backup codes only once and stores bcrypt hashes. They are single-use: a code presented to disable TOTP is removed before the disable flow continues.
 

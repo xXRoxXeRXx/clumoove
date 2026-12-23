@@ -159,7 +159,7 @@ Key environment variables (full list in [`docs/08-deployment.md`](./docs/08-depl
 | `DATABASE_URL` / `DB_USER` / `DB_PASSWORD` | PostgreSQL connection. |
 | `LOCAL_STORAGE_HOST_PATH` | Host path mounted to `/clumoove` (`./local-storage`). On Linux hosts, grant write ownership to container UID `10001` (`chown -R 10001:10001 ./local-storage`). |
 | `MAX_THREADS` | Global max parallelism per worker process. Code default: `16`; Docker Compose production: `50`; Docker Compose development: `16`. |
-| `TRUSTED_PROXY` | Set to `1`/`true` behind a trusted reverse proxy that strips client-supplied `X-Forwarded-*` headers; required for correct client-IP accounting and the proxy-derived OAuth callback host/scheme. |
+| `TRUSTED_PROXY` | Set to the number of trusted proxies (`1`, `2`, …; `true` means `1`) that append to `X-Forwarded-For` in front of the API. Count the bundled frontend nginx. Required for correct client-IP accounting and the proxy-derived OAuth callback host/scheme. |
 
 > **OAuth providers** (Google, OneDrive, Dropbox, HiDrive, Box) are configured by an administrator under **Administration → System**, not via environment variables. The OAuth redirect URI is always `<scheme>://<host>/api/oauth/callback` and is shown read-only in the admin UI.
 
