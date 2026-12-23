@@ -2,214 +2,16 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"os"
 	"testing"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
-func setupNotificationsTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping notifications DB test")
-	}
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { database.Close() })
-	database.SetMaxOpenConns(1)
-	if err := database.Ping(); err != nil {
-		t.Fatal(err)
-	}
-	statements := []string{
-		`CREATE TEMP TABLE users (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			email TEXT,
-			language TEXT NOT NULL DEFAULT 'de'
-		)`,
-		`CREATE TEMP TABLE migrations (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL,
-			status TEXT NOT NULL,
-			notification_generation INT NOT NULL DEFAULT 0,
-			total_files INT NOT NULL DEFAULT 0,
-			processed_files INT NOT NULL DEFAULT 0,
-			failed_files INT NOT NULL DEFAULT 0,
-			skipped_files INT NOT NULL DEFAULT 0,
-			processed_bytes BIGINT NOT NULL DEFAULT 0,
-			live_bytes BIGINT NOT NULL DEFAULT 0,
-			error_message TEXT,
-			verification_generation INT NOT NULL DEFAULT 0,
-			verification_lease_until TIMESTAMPTZ,
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TEMP TABLE sync_jobs (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL,
-			source_url TEXT NOT NULL DEFAULT '',
-			source_username TEXT NOT NULL DEFAULT '',
-			source_password_encrypted TEXT NOT NULL DEFAULT '',
-			target_url TEXT NOT NULL DEFAULT '',
-			target_username TEXT NOT NULL DEFAULT '',
-			target_password_encrypted TEXT NOT NULL DEFAULT '',
-			status TEXT NOT NULL DEFAULT 'IDLE',
-			run_generation INT NOT NULL DEFAULT 0,
-			verification_lease_until TIMESTAMPTZ,
-			target_dir TEXT NOT NULL DEFAULT '/',
-			last_run_at TIMESTAMPTZ,
-			last_run_status TEXT,
-			error_message TEXT,
-			total_files INT NOT NULL DEFAULT 0,
-			processed_files INT NOT NULL DEFAULT 0,
-			changed_files INT NOT NULL DEFAULT 0,
-			deleted_files INT NOT NULL DEFAULT 0,
-			failed_files INT NOT NULL DEFAULT 0,
-			processed_bytes BIGINT NOT NULL DEFAULT 0,
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TEMP TABLE backup_jobs (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL,
-			lock_id BIGSERIAL UNIQUE,
-			source_url TEXT NOT NULL DEFAULT '',
-			source_username TEXT NOT NULL DEFAULT '',
-			source_password_encrypted TEXT NOT NULL DEFAULT '',
-			target_url TEXT NOT NULL DEFAULT '',
-			target_username TEXT NOT NULL DEFAULT '',
-			target_password_encrypted TEXT NOT NULL DEFAULT '',
-			source_provider TEXT NOT NULL DEFAULT 'webdav',
-			target_provider TEXT NOT NULL DEFAULT 'webdav',
-			target_dir TEXT NOT NULL DEFAULT '/',
-			repository_root TEXT NOT NULL DEFAULT '/',
-			cron_expression TEXT NOT NULL DEFAULT '* * * * *',
-			timezone TEXT NOT NULL DEFAULT 'UTC',
-			status TEXT NOT NULL DEFAULT 'IDLE',
-			run_generation INT NOT NULL DEFAULT 0,
-			last_run_at TIMESTAMPTZ,
-			last_run_status TEXT,
-			error_message TEXT,
-			total_files INT NOT NULL DEFAULT 0,
-			total_bytes BIGINT NOT NULL DEFAULT 0,
-			processed_files INT NOT NULL DEFAULT 0,
-			processed_bytes BIGINT NOT NULL DEFAULT 0,
-			deduplicated_bytes BIGINT NOT NULL DEFAULT 0,
-			failed_files INT NOT NULL DEFAULT 0,
-			error_code TEXT,
-			deletion_state TEXT NOT NULL DEFAULT 'ACTIVE',
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TEMP TABLE backup_runs (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			backup_job_id UUID NOT NULL,
-			generation INT NOT NULL DEFAULT 1,
-			trigger TEXT NOT NULL DEFAULT 'manual',
-			scheduled_local_key TEXT,
-			state TEXT NOT NULL DEFAULT 'QUEUED',
-			total_files INT NOT NULL DEFAULT 0,
-			total_bytes BIGINT NOT NULL DEFAULT 0,
-			processed_files INT NOT NULL DEFAULT 0,
-			processed_bytes BIGINT NOT NULL DEFAULT 0,
-			deduplicated_bytes BIGINT NOT NULL DEFAULT 0,
-			failed_files INT NOT NULL DEFAULT 0,
-			error_code TEXT,
-			started_at TIMESTAMPTZ,
-			finished_at TIMESTAMPTZ,
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TEMP TABLE backup_snapshots (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			backup_job_id UUID NOT NULL,
-			backup_run_id UUID NOT NULL,
-			state TEXT NOT NULL DEFAULT 'PUBLISHING',
-			total_files INT NOT NULL DEFAULT 0,
-			total_dirs INT NOT NULL DEFAULT 0,
-			total_bytes BIGINT NOT NULL DEFAULT 0,
-			omitted_unstable_count INT NOT NULL DEFAULT 0,
-			omitted_error_count INT NOT NULL DEFAULT 0,
-			integrity_state TEXT NOT NULL DEFAULT 'VALID',
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TEMP TABLE backup_maintenance (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			backup_job_id UUID NOT NULL,
-			kind TEXT NOT NULL
-		)`,
-		`CREATE TEMP TABLE notification_channels (
-			user_id UUID NOT NULL,
-			type TEXT NOT NULL,
-			enabled BOOLEAN NOT NULL DEFAULT TRUE,
-			config_encrypted TEXT NOT NULL DEFAULT '',
-			PRIMARY KEY (user_id, type)
-		)`,
-		`CREATE TEMP TABLE notification_events (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL,
-			kind TEXT NOT NULL,
-			sync_job_id UUID,
-			migration_id UUID,
-			restore_run_id UUID,
-			backup_run_id UUID,
-			run_generation INT NOT NULL DEFAULT 0,
-			run_at TIMESTAMPTZ NOT NULL,
-			payload JSONB NOT NULL,
-			UNIQUE (sync_job_id, run_at)
-		)`,
-		// Partial unique indexes cannot be declared inline on TEMP TABLEs;
-		// create them separately. This mirrors the production constraint that
-		// createMigrationNotificationEvent relies on for ON CONFLICT idempotency.
-		`CREATE UNIQUE INDEX notification_events_migration_gen
-			ON notification_events (migration_id, run_generation)
-			WHERE migration_id IS NOT NULL`,
-		`CREATE UNIQUE INDEX notification_events_backup_uniq
-			ON notification_events (backup_run_id)
-			WHERE backup_run_id IS NOT NULL`,
-		`CREATE TEMP TABLE notification_deliveries (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			event_id UUID NOT NULL REFERENCES notification_events(id) ON DELETE CASCADE,
-			channel_type TEXT NOT NULL,
-			config_encrypted TEXT NOT NULL DEFAULT '',
-			state TEXT NOT NULL DEFAULT 'PENDING',
-			attempts INT NOT NULL DEFAULT 0,
-			next_retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			last_error_code TEXT,
-			sent_at TIMESTAMPTZ,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			UNIQUE (event_id, channel_type)
-		)`,
-		`CREATE TEMP TABLE instance_smtp_settings (id INT PRIMARY KEY)`,
-		`CREATE TEMP TABLE schedules (
-			task_type TEXT NOT NULL,
-			task_id UUID NOT NULL,
-			is_active BOOLEAN NOT NULL DEFAULT TRUE,
-			next_run_at TIMESTAMPTZ
-		)`,
-		`CREATE TEMP TABLE tasks (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(), migration_id UUID NOT NULL, status TEXT NOT NULL,
-			claim_epoch BIGINT NOT NULL DEFAULT 0, file_size BIGINT NOT NULL DEFAULT 0,
-			next_retry_at TIMESTAMPTZ, error_message TEXT, checksum_verified BOOLEAN NOT NULL DEFAULT FALSE,
-			updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)`,
-		`CREATE TEMP TABLE indexing_errors (migration_id UUID NOT NULL)`,
-	}
-	for _, stmt := range statements {
-		if _, err := database.Exec(stmt); err != nil {
-			t.Fatalf("setup statement failed: %v\nstmt: %s", err, stmt)
-		}
-	}
-	return database
-}
-
 func TestCreateSyncNotificationEvent_SuccessfulRun(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
 	// Create user
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -221,7 +23,7 @@ func TestCreateSyncNotificationEvent_SuccessfulRun(t *testing.T) {
 	// Create a completed sync job pass
 	syncJobID := "00000000-0000-0000-0000-000000000010"
 	runAt := time.Now().Truncate(time.Millisecond)
-	if _, err := db.Exec(`INSERT INTO sync_jobs (id, user_id, status, last_run_status, last_run_at, total_files, processed_files, changed_files)
+	if _, err := db.Exec(`INSERT INTO fixture.sync_jobs (id, user_id, status, last_run_status, last_run_at, total_files, processed_files, changed_files)
 		VALUES ($1, $2, 'IDLE', 'COMPLETED', $3, 10, 10, 2)`, syncJobID, testUserUUID, runAt); err != nil {
 		t.Fatal(err)
 	}
@@ -258,10 +60,10 @@ func TestCreateSyncNotificationEvent_SuccessfulRun(t *testing.T) {
 }
 
 func TestCreateSyncNotificationEvent_FailedRun(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
 	// Create user
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -273,7 +75,7 @@ func TestCreateSyncNotificationEvent_FailedRun(t *testing.T) {
 	// Create a failed sync job pass
 	syncJobID := "00000000-0000-0000-0000-000000000011"
 	runAt := time.Now().Truncate(time.Millisecond)
-	if _, err := db.Exec(`INSERT INTO sync_jobs (id, user_id, status, last_run_status, last_run_at, total_files, processed_files, failed_files, error_message)
+	if _, err := db.Exec(`INSERT INTO fixture.sync_jobs (id, user_id, status, last_run_status, last_run_at, total_files, processed_files, failed_files, error_message)
 		VALUES ($1, $2, 'FAILED', 'FAILED', $3, 5, 2, 3, 'Network connection reset')`, syncJobID, testUserUUID, runAt); err != nil {
 		t.Fatal(err)
 	}
@@ -317,9 +119,9 @@ func TestCreateSyncNotificationEvent_FailedRun(t *testing.T) {
 }
 
 func TestCreateSyncNotificationEvent_Idempotency(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "discord", true, "enc_discord_config"); err != nil {
@@ -328,7 +130,7 @@ func TestCreateSyncNotificationEvent_Idempotency(t *testing.T) {
 
 	syncJobID := "00000000-0000-0000-0000-000000000012"
 	runAt := time.Now().Truncate(time.Millisecond)
-	if _, err := db.Exec(`INSERT INTO sync_jobs (id, user_id, status, last_run_status, last_run_at)
+	if _, err := db.Exec(`INSERT INTO fixture.sync_jobs (id, user_id, status, last_run_status, last_run_at)
 		VALUES ($1, $2, 'IDLE', 'COMPLETED', $3)`, syncJobID, testUserUUID, runAt); err != nil {
 		t.Fatal(err)
 	}
@@ -366,15 +168,15 @@ func TestCreateSyncNotificationEvent_Idempotency(t *testing.T) {
 // notification_generation) produces exactly one event and one delivery row,
 // exercising the partial unique index on (migration_id, run_generation).
 func TestCreateMigrationNotificationEvent_Idempotency(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "gotify", true, "enc_config"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO migrations (id, user_id, status, notification_generation) VALUES ($1, $2, 'COMPLETED', 1)`, testMigrationID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.migrations (id, user_id, status, notification_generation) VALUES ($1, $2, 'COMPLETED', 1)`, testMigrationID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -406,17 +208,17 @@ func TestCreateMigrationNotificationEvent_Idempotency(t *testing.T) {
 }
 
 func TestFailMigrationForAuthentication_FinalizesCountersBeforeOutbox(t *testing.T) {
-	db := setupNotificationsTestDB(t)
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	db := newTestDatabase(t)
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "gotify", true, "enc"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO migrations (id,user_id,status,total_files) VALUES ($1,$2,'RUNNING',3)`, testMigrationID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.migrations (id,user_id,status,total_files) VALUES ($1,$2,'RUNNING',3)`, testMigrationID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO tasks (id,migration_id,status,claim_epoch,file_size) VALUES
+	if _, err := db.Exec(`INSERT INTO fixture.tasks (id,migration_id,status,claim_epoch,file_size) VALUES
 		($1,$2,'RUNNING',7,10), ('00000000-0000-0000-0000-000000000004',$2,'PENDING',0,20), ('00000000-0000-0000-0000-000000000005',$2,'COMPLETED',0,30)`, testTaskID, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
@@ -439,14 +241,14 @@ func TestFailMigrationForAuthentication_FinalizesCountersBeforeOutbox(t *testing
 }
 
 func TestFailMigrationForAuthentication_DoesNotOverwriteCancellation(t *testing.T) {
-	db := setupNotificationsTestDB(t)
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	db := newTestDatabase(t)
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO migrations (id,user_id,status) VALUES ($1,$2,'CANCELLED')`, testMigrationID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.migrations (id,user_id,status) VALUES ($1,$2,'CANCELLED')`, testMigrationID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO tasks (id,migration_id,status,claim_epoch) VALUES ($1,$2,'RUNNING',7)`, testTaskID, testMigrationID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.tasks (id,migration_id,status,claim_epoch) VALUES ($1,$2,'RUNNING',7)`, testTaskID, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
 	finalized, err := failMigrationForAuthentication(db, context.Background(), &Task{ID: testTaskID, MigrationID: testMigrationID, ClaimEpoch: 7}, "authentication failed")
@@ -466,14 +268,14 @@ func TestFailMigrationForAuthentication_DoesNotOverwriteCancellation(t *testing.
 }
 
 func TestReconcileMigrationProgress_TerminalStateIsSticky(t *testing.T) {
-	db := setupNotificationsTestDB(t)
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	db := newTestDatabase(t)
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO migrations (id,user_id,status) VALUES ($1,$2,'FAILED')`, testMigrationID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.migrations (id,user_id,status) VALUES ($1,$2,'FAILED')`, testMigrationID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO tasks (migration_id,status,file_size,checksum_verified) VALUES ($1,'COMPLETED',10,FALSE)`, testMigrationID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.tasks (migration_id,status,file_size,checksum_verified) VALUES ($1,'COMPLETED',10,FALSE)`, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcileMigrationProgressUnfenced(db, testMigrationID); err != nil {
@@ -489,11 +291,11 @@ func TestReconcileMigrationProgress_TerminalStateIsSticky(t *testing.T) {
 }
 
 func TestRepairMissingMigrationNotificationEvents(t *testing.T) {
-	db := setupNotificationsTestDB(t)
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	db := newTestDatabase(t)
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO migrations (id,user_id,status,notification_generation) VALUES ($1,$2,'COMPLETED',4)`, testMigrationID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.migrations (id,user_id,status,notification_generation) VALUES ($1,$2,'COMPLETED',4)`, testMigrationID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	count, err := repairMissingMigrationNotificationEvents(db, 10)
@@ -513,9 +315,9 @@ func TestFinalizeAndFailSyncJobPass_NotificationEvents(t *testing.T) {
 	// Each sub-test gets its own isolated DB connection and temp tables so
 	// state from one scenario cannot bleed into the other.
 	t.Run("FinalizeSyncJobPass", func(t *testing.T) {
-		db := setupNotificationsTestDB(t)
+		db := newTestDatabase(t)
 
-		if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+		if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 			t.Fatal(err)
 		}
 		if err := upsertNotificationChannel(db, testUserUUID, "ntfy", true, "enc_ntfy_config"); err != nil {
@@ -523,7 +325,7 @@ func TestFinalizeAndFailSyncJobPass_NotificationEvents(t *testing.T) {
 		}
 
 		syncJob1 := "00000000-0000-0000-0000-000000000021"
-		if _, err := db.Exec(`INSERT INTO sync_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'RUNNING', 1)`, syncJob1, testUserUUID); err != nil {
+		if _, err := db.Exec(`INSERT INTO fixture.sync_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'RUNNING', 1)`, syncJob1, testUserUUID); err != nil {
 			t.Fatal(err)
 		}
 
@@ -550,9 +352,9 @@ func TestFinalizeAndFailSyncJobPass_NotificationEvents(t *testing.T) {
 	})
 
 	t.Run("FailSyncJobPass", func(t *testing.T) {
-		db := setupNotificationsTestDB(t)
+		db := newTestDatabase(t)
 
-		if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+		if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 			t.Fatal(err)
 		}
 		if err := upsertNotificationChannel(db, testUserUUID, "ntfy", true, "enc_ntfy_config"); err != nil {
@@ -560,7 +362,7 @@ func TestFinalizeAndFailSyncJobPass_NotificationEvents(t *testing.T) {
 		}
 
 		syncJob2 := "00000000-0000-0000-0000-000000000022"
-		if _, err := db.Exec(`INSERT INTO sync_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'RUNNING', 1)`, syncJob2, testUserUUID); err != nil {
+		if _, err := db.Exec(`INSERT INTO fixture.sync_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'RUNNING', 1)`, syncJob2, testUserUUID); err != nil {
 			t.Fatal(err)
 		}
 
@@ -588,9 +390,9 @@ func TestFinalizeAndFailSyncJobPass_NotificationEvents(t *testing.T) {
 }
 
 func TestCreateBackupNotificationEvent_SuccessfulRun(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "gotify", true, "enc_gotify"); err != nil {
@@ -599,10 +401,10 @@ func TestCreateBackupNotificationEvent_SuccessfulRun(t *testing.T) {
 
 	backupJobID := "00000000-0000-0000-0000-000000000030"
 	backupRunID := "00000000-0000-0000-0000-000000000031"
-	if _, err := db.Exec(`INSERT INTO backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'IDLE', 1)`, backupJobID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'IDLE', 1)`, backupJobID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO backup_runs (id, backup_job_id, generation, state, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files)
+	if _, err := db.Exec(`INSERT INTO fixture.backup_runs (id, backup_job_id, generation, state, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files)
 		VALUES ($1, $2, 1, 'COMPLETED', 100, 1048576, 100, 1048576, 524288, 0)`, backupRunID, backupJobID); err != nil {
 		t.Fatal(err)
 	}
@@ -646,9 +448,9 @@ func TestCreateBackupNotificationEvent_SuccessfulRun(t *testing.T) {
 }
 
 func TestCreateBackupNotificationEvent_FailedRun(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "discord", true, "enc_discord"); err != nil {
@@ -657,10 +459,10 @@ func TestCreateBackupNotificationEvent_FailedRun(t *testing.T) {
 
 	backupJobID := "00000000-0000-0000-0000-000000000032"
 	backupRunID := "00000000-0000-0000-0000-000000000033"
-	if _, err := db.Exec(`INSERT INTO backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'FAILED', 2)`, backupJobID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'FAILED', 2)`, backupJobID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO backup_runs (id, backup_job_id, generation, state, total_files, processed_files, failed_files, error_code)
+	if _, err := db.Exec(`INSERT INTO fixture.backup_runs (id, backup_job_id, generation, state, total_files, processed_files, failed_files, error_code)
 		VALUES ($1, $2, 2, 'FAILED', 50, 10, 5, 'BACKUP_TARGET_UNAVAILABLE')`, backupRunID, backupJobID); err != nil {
 		t.Fatal(err)
 	}
@@ -687,9 +489,9 @@ func TestCreateBackupNotificationEvent_FailedRun(t *testing.T) {
 }
 
 func TestCreateBackupNotificationEvent_Idempotency(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "telegram", true, "enc_tg"); err != nil {
@@ -698,10 +500,10 @@ func TestCreateBackupNotificationEvent_Idempotency(t *testing.T) {
 
 	backupJobID := "00000000-0000-0000-0000-000000000034"
 	backupRunID := "00000000-0000-0000-0000-000000000035"
-	if _, err := db.Exec(`INSERT INTO backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'IDLE', 1)`, backupJobID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'IDLE', 1)`, backupJobID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO backup_runs (id, backup_job_id, generation, state) VALUES ($1, $2, 1, 'COMPLETED')`, backupRunID, backupJobID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_runs (id, backup_job_id, generation, state) VALUES ($1, $2, 1, 'COMPLETED')`, backupRunID, backupJobID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -722,9 +524,9 @@ func TestCreateBackupNotificationEvent_Idempotency(t *testing.T) {
 }
 
 func TestPublishBackupSnapshotAndFinalizeContext_CreatesNotification(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "gotify", true, "enc_gotify"); err != nil {
@@ -735,13 +537,13 @@ func TestPublishBackupSnapshotAndFinalizeContext_CreatesNotification(t *testing.
 	runID := "00000000-0000-0000-0000-000000000037"
 	snapID := "00000000-0000-0000-0000-000000000038"
 
-	if _, err := db.Exec(`INSERT INTO backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'VERIFYING', 1)`, jobID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'VERIFYING', 1)`, jobID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO backup_runs (id, backup_job_id, generation, state) VALUES ($1, $2, 1, 'VERIFYING')`, runID, jobID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_runs (id, backup_job_id, generation, state) VALUES ($1, $2, 1, 'VERIFYING')`, runID, jobID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO backup_snapshots (id, backup_job_id, backup_run_id, state) VALUES ($1, $2, $3, 'PUBLISHING')`, snapID, jobID, runID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_snapshots (id, backup_job_id, backup_run_id, state) VALUES ($1, $2, $3, 'PUBLISHING')`, snapID, jobID, runID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -760,9 +562,9 @@ func TestPublishBackupSnapshotAndFinalizeContext_CreatesNotification(t *testing.
 }
 
 func TestFailBackupRunContext_CreatesNotification(t *testing.T) {
-	db := setupNotificationsTestDB(t)
+	db := newTestDatabase(t)
 
-	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'backup-user@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
 	if err := upsertNotificationChannel(db, testUserUUID, "ntfy", true, "enc_ntfy"); err != nil {
@@ -772,10 +574,10 @@ func TestFailBackupRunContext_CreatesNotification(t *testing.T) {
 	jobID := "00000000-0000-0000-0000-000000000039"
 	runID := "00000000-0000-0000-0000-000000000040"
 
-	if _, err := db.Exec(`INSERT INTO backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'RUNNING', 1)`, jobID, testUserUUID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_jobs (id, user_id, status, run_generation) VALUES ($1, $2, 'RUNNING', 1)`, jobID, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO backup_runs (id, backup_job_id, generation, state) VALUES ($1, $2, 1, 'RUNNING')`, runID, jobID); err != nil {
+	if _, err := db.Exec(`INSERT INTO fixture.backup_runs (id, backup_job_id, generation, state) VALUES ($1, $2, 1, 'RUNNING')`, runID, jobID); err != nil {
 		t.Fatal(err)
 	}
 

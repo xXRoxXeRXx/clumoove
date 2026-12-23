@@ -1023,17 +1023,13 @@ $$ language 'plpgsql'`)
 					log.Printf("Failed schema cleanup (user_smtp_settings): %v\n", err)
 				}
 			}
+			// The columns for restores and backups follow further down, after the tables
+			// they reference, together with the checks on kind and parent.
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS notification_events (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-				kind TEXT NOT NULL CHECK (kind IN ('migration','sync','restore','backup')), migration_id UUID REFERENCES migrations(id) ON DELETE CASCADE, run_generation INT NOT NULL DEFAULT 0,
-				sync_job_id UUID REFERENCES sync_jobs(id) ON DELETE CASCADE, restore_run_id UUID REFERENCES restore_runs(id) ON DELETE CASCADE, backup_run_id UUID REFERENCES backup_runs(id) ON DELETE CASCADE, run_at TIMESTAMP WITH TIME ZONE NOT NULL, payload JSONB NOT NULL,
+				kind TEXT NOT NULL, migration_id UUID REFERENCES migrations(id) ON DELETE CASCADE, run_generation INT NOT NULL DEFAULT 0,
+				sync_job_id UUID REFERENCES sync_jobs(id) ON DELETE CASCADE, run_at TIMESTAMP WITH TIME ZONE NOT NULL, payload JSONB NOT NULL,
 				created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-				CHECK (
-					(kind = 'migration' AND migration_id IS NOT NULL AND sync_job_id IS NULL AND restore_run_id IS NULL AND backup_run_id IS NULL) OR
-					(kind = 'sync'      AND sync_job_id  IS NOT NULL AND migration_id IS NULL AND restore_run_id IS NULL AND backup_run_id IS NULL) OR
-					(kind = 'restore'   AND restore_run_id IS NOT NULL AND migration_id IS NULL AND sync_job_id IS NULL AND backup_run_id IS NULL) OR
-					(kind = 'backup'    AND backup_run_id IS NOT NULL AND migration_id IS NULL AND sync_job_id IS NULL AND restore_run_id IS NULL)
-				),
 				UNIQUE (sync_job_id, run_at))`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_events): %v\n", err)

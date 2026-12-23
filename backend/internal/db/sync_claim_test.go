@@ -3,236 +3,135 @@ package db
 import (
 	"context"
 	"database/sql"
-	"os"
 	"sync"
 	"testing"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
-// setupSyncClaimTestDB uses a per-connection temporary table so the claim
-// queries exercise PostgreSQL without touching the application's sync_jobs.
-func setupSyncClaimTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping sync claim DB test")
-	}
-
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	// A temporary table belongs to one connection. One connection also makes
-	// the concurrent claim test deterministic while still exercising the same
-	// atomic UPDATE used in production.
-	database.SetMaxOpenConns(1)
-	if err := database.Ping(); err != nil {
-		database.Close()
-		t.Fatalf("ping db: %v", err)
-	}
-	if _, err := database.Exec(`
-		CREATE TEMP TABLE sync_jobs (
-			id TEXT PRIMARY KEY,
-			status TEXT NOT NULL,
-			run_generation INTEGER NOT NULL DEFAULT 0,
-			verification_generation INTEGER NOT NULL DEFAULT 0,
-			verification_lease_until TIMESTAMP WITH TIME ZONE,
-			last_run_status TEXT,
-			error_message TEXT,
-			last_run_at TIMESTAMP WITH TIME ZONE,
-			total_files INTEGER NOT NULL DEFAULT 0,
-			processed_files INTEGER NOT NULL DEFAULT 0,
-			changed_files INTEGER NOT NULL DEFAULT 0,
-			deleted_files INTEGER NOT NULL DEFAULT 0,
-			failed_files INTEGER NOT NULL DEFAULT 0,
-			updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)
-	`); err != nil {
-		database.Close()
-		t.Fatalf("create temp sync_jobs: %v", err)
-	}
-	if _, err := database.Exec(`
-		CREATE TEMP TABLE schedules (
-			task_type TEXT NOT NULL,
-			task_id TEXT NOT NULL,
-			is_active BOOLEAN NOT NULL DEFAULT TRUE,
-			next_run_at TIMESTAMP WITH TIME ZONE,
-			updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)
-	`); err != nil {
-		database.Close()
-		t.Fatalf("create temp schedules: %v", err)
-	}
-	if _, err := database.Exec(`
-		CREATE TEMP TABLE sync_state (
-			sync_job_id TEXT NOT NULL,
-			side TEXT NOT NULL,
-			rel_path TEXT NOT NULL,
-			size BIGINT NOT NULL CHECK (size >= 0),
-			mtime TIMESTAMP WITH TIME ZONE,
-			source_hash TEXT NOT NULL DEFAULT '',
-			target_hash TEXT NOT NULL DEFAULT '',
-			etag TEXT,
-			PRIMARY KEY (sync_job_id, side, rel_path)
-		)
-	`); err != nil {
-		database.Close()
-		t.Fatalf("create temp sync_state: %v", err)
-	}
-	if _, err := database.Exec(`
-		CREATE TEMP TABLE tasks (
-			id TEXT PRIMARY KEY,
-			sync_job_id TEXT NOT NULL,
-			pass_generation INTEGER NOT NULL,
-			file_path TEXT NOT NULL,
-			file_size BIGINT NOT NULL DEFAULT 0,
-			source_hash TEXT,
-			worker_hash TEXT,
-			target_hash TEXT,
-			status TEXT NOT NULL,
-			error_message TEXT,
-			attempts INTEGER NOT NULL DEFAULT 0,
-			next_retry_at TIMESTAMP WITH TIME ZONE,
-			checksum_verified BOOLEAN NOT NULL DEFAULT FALSE,
-			resource_type TEXT NOT NULL DEFAULT 'files',
-			metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)
-	`); err != nil {
-		database.Close()
-		t.Fatalf("create temp tasks: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	return database
-}
-
 func TestPauseResumeSyncLifecycleFencesScheduleAndTasks(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "pause-resume-fence", "IDLE")
-	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 4 WHERE id = 'pause-resume-fence'`); err != nil {
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("pause-resume-fence"), "IDLE")
+	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 4 WHERE id = md5('pause-resume-fence')::uuid`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Exec(`
-		INSERT INTO schedules (task_type, task_id, is_active, next_run_at)
-		VALUES ('sync', 'pause-resume-fence', TRUE, NOW() + INTERVAL '1 hour');
-		INSERT INTO tasks (id, sync_job_id, pass_generation, file_path, status, next_retry_at) VALUES
-			('paused-pending', 'pause-resume-fence', 4, '/pending', 'PENDING', NULL),
-			('paused-retry', 'pause-resume-fence', 4, '/retry', 'FAILED', NOW()),
-			('other-pass', 'pause-resume-fence', 5, '/new', 'PENDING', NULL)
+		INSERT INTO fixture.schedules (task_type, task_id, is_active, next_run_at)
+		VALUES ('sync', md5('pause-resume-fence')::uuid, TRUE, NOW() + INTERVAL '1 hour');
+		INSERT INTO fixture.tasks (id, sync_job_id, pass_generation, file_path, status, next_retry_at) VALUES
+			(md5('paused-pending')::uuid, md5('pause-resume-fence')::uuid, 4, '/pending', 'PENDING', NULL),
+			(md5('paused-retry')::uuid, md5('pause-resume-fence')::uuid, 4, '/retry', 'FAILED', NOW()),
+			(md5('other-pass')::uuid, md5('pause-resume-fence')::uuid, 5, '/new', 'PENDING', NULL)
 	`); err != nil {
 		t.Fatal(err)
 	}
 
-	generation, paused, err := pauseSyncJobAndDeactivateSchedules(context.Background(), database, "pause-resume-fence", nil)
+	generation, paused, err := pauseSyncJobAndDeactivateSchedules(context.Background(), database, testID("pause-resume-fence"), nil)
 	if err != nil || !paused || generation != 4 {
 		t.Fatalf("pause lifecycle = generation %d, paused %v, err %v; want 4, true, nil", generation, paused, err)
 	}
 	var inactive bool
-	if err := database.QueryRow(`SELECT NOT is_active FROM schedules WHERE task_id = 'pause-resume-fence'`).Scan(&inactive); err != nil || !inactive {
+	if err := database.QueryRow(`SELECT NOT is_active FROM schedules WHERE task_id = md5('pause-resume-fence')::uuid`).Scan(&inactive); err != nil || !inactive {
 		t.Fatalf("schedule inactive = %v, err %v; want true, nil", inactive, err)
 	}
 	var cancelled, preserved int
-	if err := database.QueryRow(`SELECT COUNT(*) FROM tasks WHERE sync_job_id = 'pause-resume-fence' AND pass_generation = 4 AND status = 'CANCELLED'`).Scan(&cancelled); err != nil || cancelled != 2 {
+	if err := database.QueryRow(`SELECT COUNT(*) FROM tasks WHERE sync_job_id = md5('pause-resume-fence')::uuid AND pass_generation = 4 AND status = 'CANCELLED'`).Scan(&cancelled); err != nil || cancelled != 2 {
 		t.Fatalf("cancelled paused tasks = %d, err %v; want 2, nil", cancelled, err)
 	}
-	if err := database.QueryRow(`SELECT COUNT(*) FROM tasks WHERE id = 'other-pass' AND status = 'PENDING'`).Scan(&preserved); err != nil || preserved != 1 {
+	if err := database.QueryRow(`SELECT COUNT(*) FROM tasks WHERE id = md5('other-pass')::uuid AND status = 'PENDING'`).Scan(&preserved); err != nil || preserved != 1 {
 		t.Fatalf("preserved other pass tasks = %d, err %v; want 1, nil", preserved, err)
 	}
 
-	resumed, err := resumeSyncJobAndReactivateSchedules(context.Background(), database, "pause-resume-fence", nil, time.Now())
-	if err != nil || !resumed || syncClaimStatus(t, database, "pause-resume-fence") != "IDLE" {
-		t.Fatalf("resume lifecycle = %v, %v, status %s; want true, nil, IDLE", resumed, err, syncClaimStatus(t, database, "pause-resume-fence"))
+	resumed, err := resumeSyncJobAndReactivateSchedules(context.Background(), database, testID("pause-resume-fence"), nil, time.Now())
+	if err != nil || !resumed || syncClaimStatus(t, database, testID("pause-resume-fence")) != "IDLE" {
+		t.Fatalf("resume lifecycle = %v, %v, status %s; want true, nil, IDLE", resumed, err, syncClaimStatus(t, database, testID("pause-resume-fence")))
 	}
 	var active bool
-	if err := database.QueryRow(`SELECT is_active FROM schedules WHERE task_id = 'pause-resume-fence'`).Scan(&active); err != nil || !active {
+	if err := database.QueryRow(`SELECT is_active FROM schedules WHERE task_id = md5('pause-resume-fence')::uuid`).Scan(&active); err != nil || !active {
 		t.Fatalf("schedule active = %v, err %v; want true, nil", active, err)
 	}
 }
 
 func TestSyncPassGenerationFencesVerificationReconciliationAndReporting(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "generation-fence", "VERIFYING")
-	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 2, verification_generation = 7, verification_lease_until = NOW() + INTERVAL '1 minute' WHERE id = 'generation-fence'`); err != nil {
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("generation-fence"), "VERIFYING")
+	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 2, verification_generation = 7, verification_lease_until = NOW() + INTERVAL '1 minute' WHERE id = md5('generation-fence')::uuid`); err != nil {
 		t.Fatal(err)
 	}
 
 	// Generation 1 intentionally contains an unverified completion and a
 	// failure on the same path that generation 2 successfully completes.
 	if _, err := database.Exec(`
-		INSERT INTO tasks (id, sync_job_id, pass_generation, file_path, status, checksum_verified, error_message) VALUES
-			('old-unverified', 'generation-fence', 1, '/same-path', 'COMPLETED', FALSE, NULL),
-			('old-failed', 'generation-fence', 1, '/old-path', 'FAILED', FALSE, 'old failure'),
-			('current-completed', 'generation-fence', 2, '/same-path', 'COMPLETED', FALSE, NULL),
-			('current-failed', 'generation-fence', 2, '/current-path', 'FAILED', FALSE, 'current failure')
+		INSERT INTO fixture.tasks (id, sync_job_id, pass_generation, file_path, status, checksum_verified, error_message) VALUES
+			(md5('old-unverified')::uuid, md5('generation-fence')::uuid, 1, '/same-path', 'COMPLETED', FALSE, NULL),
+			(md5('old-failed')::uuid, md5('generation-fence')::uuid, 1, '/old-path', 'FAILED', FALSE, 'old failure'),
+			(md5('current-completed')::uuid, md5('generation-fence')::uuid, 2, '/same-path', 'COMPLETED', FALSE, NULL),
+			(md5('current-failed')::uuid, md5('generation-fence')::uuid, 2, '/current-path', 'FAILED', FALSE, 'current failure')
 	`); err != nil {
 		t.Fatal(err)
 	}
 
-	verified, err := markSyncTaskChecksumVerifiedWhileVerifying(database, context.Background(), "current-completed", "", 2, 7)
+	verified, err := markSyncTaskChecksumVerifiedWhileVerifying(database, context.Background(), testID("current-completed"), "", 2, 7)
 	if err != nil || !verified {
 		t.Fatalf("mark current task verified = %v, %v; want true, nil", verified, err)
 	}
 	var historicalVerified, currentVerified bool
-	if err := database.QueryRow(`SELECT checksum_verified FROM tasks WHERE id = 'old-unverified'`).Scan(&historicalVerified); err != nil {
+	if err := database.QueryRow(`SELECT checksum_verified FROM tasks WHERE id = md5('old-unverified')::uuid`).Scan(&historicalVerified); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.QueryRow(`SELECT checksum_verified FROM tasks WHERE id = 'current-completed'`).Scan(&currentVerified); err != nil {
+	if err := database.QueryRow(`SELECT checksum_verified FROM tasks WHERE id = md5('current-completed')::uuid`).Scan(&currentVerified); err != nil {
 		t.Fatal(err)
 	}
 	if historicalVerified || !currentVerified {
 		t.Fatalf("verification fence = historical %v, current %v; want false, true", historicalVerified, currentVerified)
 	}
 
-	unverified, err := getUnverifiedCompletedSyncTasks(database, context.Background(), "generation-fence", 2)
+	unverified, err := getUnverifiedCompletedSyncTasks(database, context.Background(), testID("generation-fence"), 2)
 	if err != nil || len(unverified) != 0 {
 		t.Fatalf("current unverified tasks = %d, %v; want 0, nil", len(unverified), err)
 	}
 
-	if _, err := database.Exec(`UPDATE sync_jobs SET status = 'RUNNING' WHERE id = 'generation-fence'`); err != nil {
+	if _, err := database.Exec(`UPDATE sync_jobs SET status = 'RUNNING' WHERE id = md5('generation-fence')::uuid`); err != nil {
 		t.Fatal(err)
 	}
-	if err := reconcileSyncJobProgress(database, "generation-fence", 2); err != nil {
+	if err := reconcileSyncJobProgress(database, testID("generation-fence"), 2); err != nil {
 		t.Fatalf("reconcile current pass: %v", err)
 	}
 	var status string
 	var result sql.NullString
 	var total, processed, failed int
-	if err := database.QueryRow(`SELECT status, last_run_status, total_files, processed_files, failed_files FROM sync_jobs WHERE id = 'generation-fence'`).Scan(&status, &result, &total, &processed, &failed); err != nil {
+	if err := database.QueryRow(`SELECT status, last_run_status, total_files, processed_files, failed_files FROM sync_jobs WHERE id = md5('generation-fence')::uuid`).Scan(&status, &result, &total, &processed, &failed); err != nil {
 		t.Fatal(err)
 	}
 	if status != "RUNNING" || result.Valid || total != 0 || processed != 1 || failed != 1 {
 		t.Fatalf("reconciled current pass = status=%s result=%#v total=%d processed=%d failed=%d; want RUNNING/NULL/0/1/1", status, result, total, processed, failed)
 	}
 
-	reportTasks, err := getFailedSyncTasksForReport(database, "generation-fence", 2)
-	if err != nil || len(reportTasks) != 1 || reportTasks[0].ID != "current-failed" {
+	reportTasks, err := getFailedSyncTasksForReport(database, testID("generation-fence"), 2)
+	if err != nil || len(reportTasks) != 1 || reportTasks[0].ID != testID("current-failed") {
 		t.Fatalf("current pass report = %#v, %v; want only current-failed", reportTasks, err)
 	}
 }
 
 func TestReconcileSyncJobProgressDoesNotFinalizeUnverifiedPass(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "unverified-reconcile", "RUNNING")
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("unverified-reconcile"), "RUNNING")
 	if _, err := database.Exec(`
-		INSERT INTO sync_state (sync_job_id, side, rel_path, size) VALUES
-			('unverified-reconcile', 'source', '/previous-baseline', 1);
-		INSERT INTO tasks (id, sync_job_id, pass_generation, file_path, status, checksum_verified) VALUES
-			('unverified-completed', 'unverified-reconcile', 0, '/changed', 'COMPLETED', FALSE)
+		INSERT INTO fixture.sync_state (sync_job_id, side, rel_path, size) VALUES
+			(md5('unverified-reconcile')::uuid, 'source', '/previous-baseline', 1);
+		INSERT INTO fixture.tasks (id, sync_job_id, pass_generation, file_path, status, checksum_verified) VALUES
+			(md5('unverified-completed')::uuid, md5('unverified-reconcile')::uuid, 0, '/changed', 'COMPLETED', FALSE)
 	`); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := reconcileSyncJobProgress(database, "unverified-reconcile", 0); err != nil {
+	if err := reconcileSyncJobProgress(database, testID("unverified-reconcile"), 0); err != nil {
 		t.Fatalf("reconcile unverified pass: %v", err)
 	}
 
 	var status string
 	var lastRunStatus sql.NullString
 	var processed int
-	if err := database.QueryRow(`SELECT status, last_run_status, processed_files FROM sync_jobs WHERE id = 'unverified-reconcile'`).Scan(&status, &lastRunStatus, &processed); err != nil {
+	if err := database.QueryRow(`SELECT status, last_run_status, processed_files FROM sync_jobs WHERE id = md5('unverified-reconcile')::uuid`).Scan(&status, &lastRunStatus, &processed); err != nil {
 		t.Fatal(err)
 	}
 	if status != "RUNNING" || lastRunStatus.Valid || processed != 1 {
@@ -240,7 +139,7 @@ func TestReconcileSyncJobProgressDoesNotFinalizeUnverifiedPass(t *testing.T) {
 	}
 
 	var baselineCount int
-	if err := database.QueryRow(`SELECT COUNT(*) FROM sync_state WHERE sync_job_id = 'unverified-reconcile'`).Scan(&baselineCount); err != nil {
+	if err := database.QueryRow(`SELECT COUNT(*) FROM sync_state WHERE sync_job_id = md5('unverified-reconcile')::uuid`).Scan(&baselineCount); err != nil {
 		t.Fatal(err)
 	}
 	if baselineCount != 1 {
@@ -249,22 +148,22 @@ func TestReconcileSyncJobProgressDoesNotFinalizeUnverifiedPass(t *testing.T) {
 }
 
 func TestReconcileSyncJobProgressDoesNotTouchVerifyingPass(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "verifying-reconcile", "VERIFYING")
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("verifying-reconcile"), "VERIFYING")
 	if _, err := database.Exec(`
-		INSERT INTO tasks (id, sync_job_id, pass_generation, file_path, status, checksum_verified) VALUES
-			('verifying-completed', 'verifying-reconcile', 0, '/changed', 'COMPLETED', FALSE)
+		INSERT INTO fixture.tasks (id, sync_job_id, pass_generation, file_path, status, checksum_verified) VALUES
+			(md5('verifying-completed')::uuid, md5('verifying-reconcile')::uuid, 0, '/changed', 'COMPLETED', FALSE)
 	`); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := reconcileSyncJobProgress(database, "verifying-reconcile", 0); err != nil {
+	if err := reconcileSyncJobProgress(database, testID("verifying-reconcile"), 0); err != nil {
 		t.Fatalf("reconcile verifying pass: %v", err)
 	}
 
 	var status string
 	var processed int
-	if err := database.QueryRow(`SELECT status, processed_files FROM sync_jobs WHERE id = 'verifying-reconcile'`).Scan(&status, &processed); err != nil {
+	if err := database.QueryRow(`SELECT status, processed_files FROM sync_jobs WHERE id = md5('verifying-reconcile')::uuid`).Scan(&status, &processed); err != nil {
 		t.Fatal(err)
 	}
 	if status != "VERIFYING" || processed != 0 {
@@ -273,21 +172,21 @@ func TestReconcileSyncJobProgressDoesNotTouchVerifyingPass(t *testing.T) {
 }
 
 func TestFinalizeSyncJobPassWithStatesRollsBackLifecycleOnStateFailure(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "atomic-state-failure", "RUNNING")
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("atomic-state-failure"), "RUNNING")
 
 	// The test table rejects this state row. The lifecycle update must roll back
 	// too, leaving the pass recoverable instead of falsely exposing SUCCESS.
-	finalized, err := finalizeRunningSyncPassWithStates(database, "atomic-state-failure", 0, "SUCCESS", nil, 1, 1, 1, 0, 0,
-		[]*SyncState{{SyncJobID: "atomic-state-failure", Side: "source", RelPath: "/dir", Size: -1}}, nil)
+	finalized, err := finalizeRunningSyncPassWithStates(database, testID("atomic-state-failure"), 0, "SUCCESS", nil, 1, 1, 1, 0, 0,
+		[]*SyncState{{SyncJobID: testID("atomic-state-failure"), Side: "invalid", RelPath: "/dir"}}, nil)
 	if err == nil || finalized {
 		t.Fatalf("atomic finalization = finalized=%v, err=%v; want false, error", finalized, err)
 	}
-	if got := syncClaimStatus(t, database, "atomic-state-failure"); got != "RUNNING" {
+	if got := syncClaimStatus(t, database, testID("atomic-state-failure")); got != "RUNNING" {
 		t.Fatalf("status after state failure = %q, want RUNNING", got)
 	}
 	var lastRunStatus sql.NullString
-	if err := database.QueryRow(`SELECT last_run_status FROM sync_jobs WHERE id = $1`, "atomic-state-failure").Scan(&lastRunStatus); err != nil {
+	if err := database.QueryRow(`SELECT last_run_status FROM sync_jobs WHERE id = $1`, testID("atomic-state-failure")).Scan(&lastRunStatus); err != nil {
 		t.Fatal(err)
 	}
 	if lastRunStatus.Valid {
@@ -296,16 +195,16 @@ func TestFinalizeSyncJobPassWithStatesRollsBackLifecycleOnStateFailure(t *testin
 }
 
 func TestFinalizeSyncJobPass(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 
-	insertSyncClaimJob(t, database, "empty-indexing", "INDEXING")
-	finalized, err := finalizeEmptySyncJobPassWithStates(database, "empty-indexing", 0, "SUCCESS", nil, 0, 0, 0, 0, 0, nil, nil)
-	if err != nil || !finalized || syncClaimStatus(t, database, "empty-indexing") != "IDLE" {
+	insertSyncClaimJob(t, database, testID("empty-indexing"), "INDEXING")
+	finalized, err := finalizeEmptySyncJobPassWithStates(database, testID("empty-indexing"), 0, "SUCCESS", nil, 0, 0, 0, 0, 0, nil, nil)
+	if err != nil || !finalized || syncClaimStatus(t, database, testID("empty-indexing")) != "IDLE" {
 		t.Fatalf("finalize empty INDEXING pass: finalized=%v, err=%v", finalized, err)
 	}
 
 	for _, status := range []string{"RUNNING", "VERIFYING"} {
-		id := "finalize-" + status
+		id := testID("finalize-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		finalized, err := finalizeRunningSyncPassWithStates(database, id, 0, "SUCCESS", nil, 2, 2, 1, 0, 0, nil, nil)
 		if err != nil || !finalized {
@@ -328,7 +227,7 @@ func TestFinalizeSyncJobPass(t *testing.T) {
 	}
 
 	for _, status := range []string{"INDEXING", "FAILED", "PAUSED", "PAUSED_CONNECTION_LOSS", "IDLE"} {
-		id := "preserve-" + status
+		id := testID("preserve-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		finalized, err := finalizeRunningSyncPassWithStates(database, id, 0, "SUCCESS", nil, 2, 2, 1, 0, 0, nil, nil)
 		if err != nil || finalized {
@@ -339,21 +238,21 @@ func TestFinalizeSyncJobPass(t *testing.T) {
 		}
 	}
 
-	insertSyncClaimJob(t, database, "superseded", "RUNNING")
-	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 2 WHERE id = 'superseded'`); err != nil {
+	insertSyncClaimJob(t, database, testID("superseded"), "RUNNING")
+	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 2 WHERE id = md5('superseded')::uuid`); err != nil {
 		t.Fatalf("set superseded pass generation: %v", err)
 	}
-	finalized, err = finalizeRunningSyncPassWithStates(database, "superseded", 1, "SUCCESS", nil, 2, 2, 1, 0, 0, nil, nil)
-	if err != nil || finalized || syncClaimStatus(t, database, "superseded") != "RUNNING" {
+	finalized, err = finalizeRunningSyncPassWithStates(database, testID("superseded"), 1, "SUCCESS", nil, 2, 2, 1, 0, 0, nil, nil)
+	if err != nil || finalized || syncClaimStatus(t, database, testID("superseded")) != "RUNNING" {
 		t.Errorf("superseded pass finalization: finalized=%v, err=%v; want false and unchanged", finalized, err)
 	}
 }
 
 func TestFailSyncJobPass(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 
 	for _, status := range []string{"INDEXING", "RUNNING", "VERIFYING"} {
-		id := "fail-" + status
+		id := testID("fail-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		failed, err := failSyncJobPass(database, id, 0, "indexing failed")
 		if err != nil || !failed {
@@ -368,52 +267,52 @@ func TestFailSyncJobPass(t *testing.T) {
 		}
 	}
 
-	insertSyncClaimJob(t, database, "preserve-paused", "PAUSED")
-	failed, err := failSyncJobPass(database, "preserve-paused", 0, "indexing failed")
+	insertSyncClaimJob(t, database, testID("preserve-paused"), "PAUSED")
+	failed, err := failSyncJobPass(database, testID("preserve-paused"), 0, "indexing failed")
 	if err != nil || failed {
 		t.Errorf("fail paused: failed=%v, err=%v; want false, nil", failed, err)
 	}
 
-	insertSyncClaimJob(t, database, "preserve-newer-pass", "INDEXING")
-	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 2 WHERE id = 'preserve-newer-pass'`); err != nil {
+	insertSyncClaimJob(t, database, testID("preserve-newer-pass"), "INDEXING")
+	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 2 WHERE id = md5('preserve-newer-pass')::uuid`); err != nil {
 		t.Fatalf("set newer pass generation: %v", err)
 	}
-	failed, err = failSyncJobPass(database, "preserve-newer-pass", 1, "stale failure")
-	if err != nil || failed || syncClaimStatus(t, database, "preserve-newer-pass") != "INDEXING" {
+	failed, err = failSyncJobPass(database, testID("preserve-newer-pass"), 1, "stale failure")
+	if err != nil || failed || syncClaimStatus(t, database, testID("preserve-newer-pass")) != "INDEXING" {
 		t.Errorf("stale failure: failed=%v, err=%v; want false and unchanged", failed, err)
 	}
 }
 
 func TestUpdateSyncJobTotals(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "totals", "INDEXING")
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("totals"), "INDEXING")
 
-	updated, err := updateSyncJobTotals(database, "totals", 0, 4, 99)
+	updated, err := updateSyncJobTotals(database, testID("totals"), 0, 4, 99)
 	if err != nil || !updated {
 		t.Fatalf("update matching pass totals: updated=%v, err=%v", updated, err)
 	}
-	updated, err = updateSyncJobTotals(database, "totals", 1, 8, 199)
+	updated, err = updateSyncJobTotals(database, testID("totals"), 1, 8, 199)
 	if err != nil || updated {
 		t.Errorf("update stale pass totals: updated=%v, err=%v; want false, nil", updated, err)
 	}
 }
 
 func TestSyncJobLifecycleTransitions(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 
-	insertSyncClaimJob(t, database, "indexing", "INDEXING")
-	transitioned, err := transitionSyncJobToRunning(database, "indexing", 0)
-	if err != nil || !transitioned || syncClaimStatus(t, database, "indexing") != "RUNNING" {
+	insertSyncClaimJob(t, database, testID("indexing"), "INDEXING")
+	transitioned, err := transitionSyncJobToRunning(database, testID("indexing"), 0)
+	if err != nil || !transitioned || syncClaimStatus(t, database, testID("indexing")) != "RUNNING" {
 		t.Fatalf("INDEXING -> RUNNING: transitioned=%v, err=%v", transitioned, err)
 	}
 
-	transitioned, err = transitionSyncJobToVerifying(database, "indexing", 0)
-	if err != nil || !transitioned || syncClaimStatus(t, database, "indexing") != "VERIFYING" {
+	transitioned, err = transitionSyncJobToVerifying(database, testID("indexing"), 0)
+	if err != nil || !transitioned || syncClaimStatus(t, database, testID("indexing")) != "VERIFYING" {
 		t.Fatalf("RUNNING -> VERIFYING: transitioned=%v, err=%v", transitioned, err)
 	}
 
 	for _, status := range []string{"FAILED", "PAUSED", "PAUSED_CONNECTION_LOSS"} {
-		id := "do-not-revive-" + status
+		id := testID("do-not-revive-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		transitioned, err := transitionSyncJobToVerifying(database, id, 0)
 		if err != nil || transitioned {
@@ -427,7 +326,7 @@ func TestSyncJobLifecycleTransitions(t *testing.T) {
 
 func insertSyncClaimJob(t *testing.T, database *sql.DB, id, status string) {
 	t.Helper()
-	if _, err := database.Exec(`INSERT INTO sync_jobs (id, status) VALUES ($1, $2)`, id, status); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.sync_jobs (id, status) VALUES ($1, $2)`, id, status); err != nil {
 		t.Fatalf("insert sync job %q: %v", id, err)
 	}
 }
@@ -442,50 +341,50 @@ func syncClaimStatus(t *testing.T, database *sql.DB, id string) string {
 }
 
 func TestAbortSyncJobVerification(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "verifying", "VERIFYING")
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("verifying"), "VERIFYING")
 
-	aborted, err := abortSyncJobVerification(database, "verifying", 0)
-	if err != nil || !aborted || syncClaimStatus(t, database, "verifying") != "RUNNING" {
+	aborted, err := abortSyncJobVerification(database, testID("verifying"), 0)
+	if err != nil || !aborted || syncClaimStatus(t, database, testID("verifying")) != "RUNNING" {
 		t.Fatalf("VERIFYING -> RUNNING abort: aborted=%v, err=%v", aborted, err)
 	}
 
-	insertSyncClaimJob(t, database, "idle", "IDLE")
-	aborted, err = abortSyncJobVerification(database, "idle", 0)
-	if err != nil || aborted || syncClaimStatus(t, database, "idle") != "IDLE" {
+	insertSyncClaimJob(t, database, testID("idle"), "IDLE")
+	aborted, err = abortSyncJobVerification(database, testID("idle"), 0)
+	if err != nil || aborted || syncClaimStatus(t, database, testID("idle")) != "IDLE" {
 		t.Fatalf("IDLE abort: aborted=%v, err=%v", aborted, err)
 	}
 }
 
 func TestSyncVerificationClaimLeaseAndGeneration(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "verifying-lease", "VERIFYING")
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("verifying-lease"), "VERIFYING")
 
-	first, claimed, err := claimSyncJobVerification(database, context.Background(), "verifying-lease")
+	first, claimed, err := claimSyncJobVerification(database, context.Background(), testID("verifying-lease"))
 	if err != nil || !claimed || first != 1 {
 		t.Fatalf("first claim = (%d, %v, %v), want (1, true, nil)", first, claimed, err)
 	}
-	if _, claimed, err = claimSyncJobVerification(database, context.Background(), "verifying-lease"); err != nil || claimed {
+	if _, claimed, err = claimSyncJobVerification(database, context.Background(), testID("verifying-lease")); err != nil || claimed {
 		t.Fatalf("live lease second claim = (%v, %v), want (false, nil)", claimed, err)
 	}
-	if renewed, err := renewSyncJobVerificationLease(database, context.Background(), "verifying-lease", 0, first); err != nil || !renewed {
+	if renewed, err := renewSyncJobVerificationLease(database, context.Background(), testID("verifying-lease"), 0, first); err != nil || !renewed {
 		t.Fatalf("renew = (%v, %v), want (true, nil)", renewed, err)
 	}
-	if _, err := database.Exec(`UPDATE sync_jobs SET verification_lease_until = NOW() - INTERVAL '1 second' WHERE id = 'verifying-lease'`); err != nil {
+	if _, err := database.Exec(`UPDATE sync_jobs SET verification_lease_until = NOW() - INTERVAL '1 second' WHERE id = md5('verifying-lease')::uuid`); err != nil {
 		t.Fatal(err)
 	}
-	second, claimed, err := claimSyncJobVerification(database, context.Background(), "verifying-lease")
+	second, claimed, err := claimSyncJobVerification(database, context.Background(), testID("verifying-lease"))
 	if err != nil || !claimed || second != 2 {
 		t.Fatalf("expired lease claim = (%d, %v, %v), want (2, true, nil)", second, claimed, err)
 	}
-	if renewed, err := renewSyncJobVerificationLease(database, context.Background(), "verifying-lease", 0, first); err != nil || renewed {
+	if renewed, err := renewSyncJobVerificationLease(database, context.Background(), testID("verifying-lease"), 0, first); err != nil || renewed {
 		t.Fatalf("stale renew = (%v, %v), want (false, nil)", renewed, err)
 	}
-	if aborted, err := abortSyncJobVerification(database, "verifying-lease", 0); err != nil || !aborted {
+	if aborted, err := abortSyncJobVerification(database, testID("verifying-lease"), 0); err != nil || !aborted {
 		t.Fatalf("abort = (%v, %v), want (true, nil)", aborted, err)
 	}
 	var lease sql.NullTime
-	if err := database.QueryRow(`SELECT verification_lease_until FROM sync_jobs WHERE id = 'verifying-lease'`).Scan(&lease); err != nil {
+	if err := database.QueryRow(`SELECT verification_lease_until FROM sync_jobs WHERE id = md5('verifying-lease')::uuid`).Scan(&lease); err != nil {
 		t.Fatal(err)
 	}
 	if lease.Valid {
@@ -494,10 +393,10 @@ func TestSyncVerificationClaimLeaseAndGeneration(t *testing.T) {
 }
 
 func TestClaimSyncJobPass(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 
 	for _, status := range []string{"IDLE", "FAILED"} {
-		id := "runnable-" + status
+		id := testID("runnable-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		generation, claimed, err := claimSyncJobPass(database, id)
 		if err != nil || !claimed {
@@ -512,7 +411,7 @@ func TestClaimSyncJobPass(t *testing.T) {
 	}
 
 	for _, status := range []string{"RUNNING", "INDEXING", "PAUSED", "PAUSED_CONNECTION_LOSS", "VERIFYING"} {
-		id := "blocked-" + status
+		id := testID("blocked-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		_, claimed, err := claimSyncJobPass(database, id)
 		if err != nil || claimed {
@@ -522,10 +421,10 @@ func TestClaimSyncJobPass(t *testing.T) {
 }
 
 func TestManualSyncPauseResumeTransitions(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 
 	for _, status := range []string{"IDLE", "INDEXING", "RUNNING", "VERIFYING"} {
-		id := "pause-" + status
+		id := testID("pause-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		_, paused, err := pauseSyncJobAndDeactivateSchedules(context.Background(), database, id, nil)
 		if err != nil || !paused || syncClaimStatus(t, database, id) != "PAUSED" {
@@ -534,7 +433,7 @@ func TestManualSyncPauseResumeTransitions(t *testing.T) {
 	}
 
 	for _, status := range []string{"PAUSED", "PAUSED_CONNECTION_LOSS", "FAILED"} {
-		id := "pause-blocked-" + status
+		id := testID("pause-blocked-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		_, paused, err := pauseSyncJobAndDeactivateSchedules(context.Background(), database, id, nil)
 		if err != nil || paused || syncClaimStatus(t, database, id) != status {
@@ -542,14 +441,14 @@ func TestManualSyncPauseResumeTransitions(t *testing.T) {
 		}
 	}
 
-	insertSyncClaimJob(t, database, "resume-paused", "PAUSED")
-	resumed, err := resumeSyncJobAndReactivateSchedules(context.Background(), database, "resume-paused", nil, time.Now())
-	if err != nil || !resumed || syncClaimStatus(t, database, "resume-paused") != "IDLE" {
+	insertSyncClaimJob(t, database, testID("resume-paused"), "PAUSED")
+	resumed, err := resumeSyncJobAndReactivateSchedules(context.Background(), database, testID("resume-paused"), nil, time.Now())
+	if err != nil || !resumed || syncClaimStatus(t, database, testID("resume-paused")) != "IDLE" {
 		t.Errorf("resume PAUSED: resumed=%v, err=%v", resumed, err)
 	}
 
 	for _, status := range []string{"IDLE", "RUNNING", "PAUSED_CONNECTION_LOSS"} {
-		id := "resume-blocked-" + status
+		id := testID("resume-blocked-" + status)
 		insertSyncClaimJob(t, database, id, status)
 		resumed, err := resumeSyncJobAndReactivateSchedules(context.Background(), database, id, nil, time.Now())
 		if err != nil || resumed || syncClaimStatus(t, database, id) != status {
@@ -559,93 +458,93 @@ func TestManualSyncPauseResumeTransitions(t *testing.T) {
 }
 
 func TestReleaseUnstartedSyncPass(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "stuck-indexing", "INDEXING")
-	released, err := releaseUnstartedSyncPass(database, "stuck-indexing", 0)
-	if err != nil || !released || syncClaimStatus(t, database, "stuck-indexing") != "IDLE" {
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("stuck-indexing"), "INDEXING")
+	released, err := releaseUnstartedSyncPass(database, testID("stuck-indexing"), 0)
+	if err != nil || !released || syncClaimStatus(t, database, testID("stuck-indexing")) != "IDLE" {
 		t.Errorf("release INDEXING: released=%v, err=%v", released, err)
 	}
 
-	insertSyncClaimJob(t, database, "running", "RUNNING")
-	released, err = releaseUnstartedSyncPass(database, "running", 0)
-	if err != nil || released || syncClaimStatus(t, database, "running") != "RUNNING" {
+	insertSyncClaimJob(t, database, testID("running"), "RUNNING")
+	released, err = releaseUnstartedSyncPass(database, testID("running"), 0)
+	if err != nil || released || syncClaimStatus(t, database, testID("running")) != "RUNNING" {
 		t.Errorf("release RUNNING: released=%v, err=%v; want false and unchanged", released, err)
 	}
 
-	insertSyncClaimJob(t, database, "release-stale", "INDEXING")
-	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 3 WHERE id = 'release-stale'`); err != nil {
+	insertSyncClaimJob(t, database, testID("release-stale"), "INDEXING")
+	if _, err := database.Exec(`UPDATE sync_jobs SET run_generation = 3 WHERE id = md5('release-stale')::uuid`); err != nil {
 		t.Fatalf("set stale release generation: %v", err)
 	}
-	released, err = releaseUnstartedSyncPass(database, "release-stale", 2)
-	if err != nil || released || syncClaimStatus(t, database, "release-stale") != "INDEXING" {
+	released, err = releaseUnstartedSyncPass(database, testID("release-stale"), 2)
+	if err != nil || released || syncClaimStatus(t, database, testID("release-stale")) != "INDEXING" {
 		t.Errorf("stale release: released=%v, err=%v; want false and unchanged", released, err)
 	}
 }
 
 func TestRecoverConnectionLostSyncJob(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "connection-loss", "PAUSED_CONNECTION_LOSS")
-	insertSyncClaimJob(t, database, "manually-paused", "PAUSED")
-	if _, err := database.Exec(`INSERT INTO schedules (task_type, task_id, is_active, next_run_at) VALUES
-		('sync', 'connection-loss', TRUE, NOW() + INTERVAL '1 hour'),
-		('sync', 'manually-paused', TRUE, NOW() + INTERVAL '1 hour')`); err != nil {
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("connection-loss"), "PAUSED_CONNECTION_LOSS")
+	insertSyncClaimJob(t, database, testID("manually-paused"), "PAUSED")
+	if _, err := database.Exec(`INSERT INTO fixture.schedules (task_type, task_id, is_active, next_run_at) VALUES
+		('sync', md5('connection-loss')::uuid, TRUE, NOW() + INTERVAL '1 hour'),
+		('sync', md5('manually-paused')::uuid, TRUE, NOW() + INTERVAL '1 hour')`); err != nil {
 		t.Fatalf("insert schedules: %v", err)
 	}
 
-	recovered, err := recoverConnectionLostSyncJob(database, context.Background(), "connection-loss")
+	recovered, err := recoverConnectionLostSyncJob(database, context.Background(), testID("connection-loss"))
 	if err != nil || !recovered {
 		t.Fatalf("recover connection-loss job: recovered=%v, err=%v", recovered, err)
 	}
-	if got := syncClaimStatus(t, database, "connection-loss"); got != "IDLE" {
+	if got := syncClaimStatus(t, database, testID("connection-loss")); got != "IDLE" {
 		t.Errorf("connection-loss status = %q, want IDLE", got)
 	}
 	var due bool
-	if err := database.QueryRow(`SELECT next_run_at <= NOW() FROM schedules WHERE task_id = 'connection-loss'`).Scan(&due); err != nil || !due {
+	if err := database.QueryRow(`SELECT next_run_at <= NOW() FROM schedules WHERE task_id = md5('connection-loss')::uuid`).Scan(&due); err != nil || !due {
 		t.Errorf("connection-loss schedule not made due: due=%v, err=%v", due, err)
 	}
 	// The compare-and-set recovery is idempotent: a second worker that probes
 	// the same restored connection must not claim it again.
-	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), "connection-loss")
+	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), testID("connection-loss"))
 	if err != nil || recovered {
 		t.Errorf("second recovery: recovered=%v, err=%v; want false, nil", recovered, err)
 	}
 
-	insertSyncClaimJob(t, database, "without-schedule", "PAUSED_CONNECTION_LOSS")
-	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), "without-schedule")
-	if err != nil || !recovered || syncClaimStatus(t, database, "without-schedule") != "IDLE" {
-		t.Errorf("recover without active schedule: recovered=%v, err=%v, status=%s", recovered, err, syncClaimStatus(t, database, "without-schedule"))
+	insertSyncClaimJob(t, database, testID("without-schedule"), "PAUSED_CONNECTION_LOSS")
+	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), testID("without-schedule"))
+	if err != nil || !recovered || syncClaimStatus(t, database, testID("without-schedule")) != "IDLE" {
+		t.Errorf("recover without active schedule: recovered=%v, err=%v, status=%s", recovered, err, syncClaimStatus(t, database, testID("without-schedule")))
 	}
 
-	insertSyncClaimJob(t, database, "inactive-schedule", "PAUSED_CONNECTION_LOSS")
-	if _, err := database.Exec(`INSERT INTO schedules (task_type, task_id, is_active, next_run_at)
-		VALUES ('sync', 'inactive-schedule', FALSE, NOW() + INTERVAL '1 hour')`); err != nil {
+	insertSyncClaimJob(t, database, testID("inactive-schedule"), "PAUSED_CONNECTION_LOSS")
+	if _, err := database.Exec(`INSERT INTO fixture.schedules (task_type, task_id, is_active, next_run_at)
+		VALUES ('sync', md5('inactive-schedule')::uuid, FALSE, NOW() + INTERVAL '1 hour')`); err != nil {
 		t.Fatalf("insert inactive schedule: %v", err)
 	}
-	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), "inactive-schedule")
+	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), testID("inactive-schedule"))
 	if err != nil || !recovered {
 		t.Fatalf("recover inactive schedule: recovered=%v, err=%v", recovered, err)
 	}
-	if err := database.QueryRow(`SELECT next_run_at > NOW() FROM schedules WHERE task_id = 'inactive-schedule'`).Scan(&due); err != nil || !due {
+	if err := database.QueryRow(`SELECT next_run_at > NOW() FROM schedules WHERE task_id = md5('inactive-schedule')::uuid`).Scan(&due); err != nil || !due {
 		t.Errorf("inactive schedule was made due: remainsFuture=%v, err=%v", due, err)
 	}
 
-	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), "manually-paused")
+	recovered, err = recoverConnectionLostSyncJob(database, context.Background(), testID("manually-paused"))
 	if err != nil || recovered {
 		t.Errorf("recover manually paused job: recovered=%v, err=%v; want false, nil", recovered, err)
 	}
-	if got := syncClaimStatus(t, database, "manually-paused"); got != "PAUSED" {
+	if got := syncClaimStatus(t, database, testID("manually-paused")); got != "PAUSED" {
 		t.Errorf("manually paused status = %q, want PAUSED", got)
 	}
-	if err := database.QueryRow(`SELECT next_run_at > NOW() FROM schedules WHERE task_id = 'manually-paused'`).Scan(&due); err != nil || !due {
+	if err := database.QueryRow(`SELECT next_run_at > NOW() FROM schedules WHERE task_id = md5('manually-paused')::uuid`).Scan(&due); err != nil || !due {
 		t.Errorf("manually paused schedule was made due: remainsFuture=%v, err=%v", due, err)
 	}
 }
 
 func TestRecoverConnectionLostSyncJobConcurrent(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "concurrent-recovery", "PAUSED_CONNECTION_LOSS")
-	if _, err := database.Exec(`INSERT INTO schedules (task_type, task_id, is_active, next_run_at)
-		VALUES ('sync', 'concurrent-recovery', TRUE, NOW() + INTERVAL '1 hour')`); err != nil {
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("concurrent-recovery"), "PAUSED_CONNECTION_LOSS")
+	if _, err := database.Exec(`INSERT INTO fixture.schedules (task_type, task_id, is_active, next_run_at)
+		VALUES ('sync', md5('concurrent-recovery')::uuid, TRUE, NOW() + INTERVAL '1 hour')`); err != nil {
 		t.Fatalf("insert schedule: %v", err)
 	}
 
@@ -656,7 +555,7 @@ func TestRecoverConnectionLostSyncJobConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			recovered, err := recoverConnectionLostSyncJob(database, context.Background(), "concurrent-recovery")
+			recovered, err := recoverConnectionLostSyncJob(database, context.Background(), testID("concurrent-recovery"))
 			results <- recovered
 			errs <- err
 		}()
@@ -679,14 +578,14 @@ func TestRecoverConnectionLostSyncJobConcurrent(t *testing.T) {
 	if recoveries != 1 {
 		t.Errorf("recoveries = %d, want 1", recoveries)
 	}
-	if got := syncClaimStatus(t, database, "concurrent-recovery"); got != "IDLE" {
+	if got := syncClaimStatus(t, database, testID("concurrent-recovery")); got != "IDLE" {
 		t.Errorf("concurrent-recovery status = %q, want IDLE", got)
 	}
 }
 
 func TestClaimSyncJobPassConcurrent(t *testing.T) {
-	database := setupSyncClaimTestDB(t)
-	insertSyncClaimJob(t, database, "concurrent", "IDLE")
+	database := newTestDatabaseWithUser(t)
+	insertSyncClaimJob(t, database, testID("concurrent"), "IDLE")
 
 	results := make(chan bool, 2)
 	errs := make(chan error, 2)
@@ -695,7 +594,7 @@ func TestClaimSyncJobPassConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, claimed, err := claimSyncJobPass(database, "concurrent")
+			_, claimed, err := claimSyncJobPass(database, testID("concurrent"))
 			results <- claimed
 			errs <- err
 		}()

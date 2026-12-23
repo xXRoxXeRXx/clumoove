@@ -3,55 +3,14 @@ package db
 import (
 	"context"
 	"database/sql"
-	"os"
 	"testing"
-
-	_ "github.com/lib/pq"
 )
-
-// setupLeaseTestDB creates per-connection temporary tables holding only the
-// columns the claim and fenced-write queries touch, so the tests run the real
-// production SQL against PostgreSQL without touching application tables.
-func setupLeaseTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping lease fencing DB test")
-	}
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Temporary tables belong to one connection.
-	database.SetMaxOpenConns(1)
-	if err := database.Ping(); err != nil {
-		database.Close()
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`CREATE TEMP TABLE backup_packs (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), last_checked_at TIMESTAMPTZ)`,
-		`CREATE TEMP TABLE backup_verify_targets (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), backup_maintenance_id UUID NOT NULL, backup_pack_id UUID, pack_remote_path TEXT NOT NULL, pack_sha256 BYTEA NOT NULL DEFAULT '\x00', pack_size_bytes BIGINT NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'PENDING', bytes_read BIGINT NOT NULL DEFAULT 0, error_code TEXT, claim_epoch BIGINT NOT NULL DEFAULT 0, claim_deadline TIMESTAMPTZ, worker_hash TEXT, cursor JSONB NOT NULL DEFAULT '{}'::jsonb)`,
-		`CREATE TEMP TABLE restore_jobs (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), threads INT NOT NULL DEFAULT 8)`,
-		`CREATE TEMP TABLE restore_runs (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL, status TEXT NOT NULL DEFAULT 'RUNNING', processed_files INT NOT NULL DEFAULT 0, processed_bytes BIGINT NOT NULL DEFAULT 0)`,
-		`CREATE TEMP TABLE restore_items (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_run_id UUID NOT NULL, parent_item_id UUID, snapshot_relative_path TEXT NOT NULL, is_dir BOOLEAN NOT NULL DEFAULT FALSE, size_bytes BIGINT NOT NULL DEFAULT 0, file_sha256 BYTEA, source_mtime TIMESTAMPTZ, source_metadata JSONB, target_path TEXT NOT NULL DEFAULT '/target', resolved_target_path TEXT, status TEXT NOT NULL DEFAULT 'PENDING', verification_kind TEXT, outcome_code TEXT, attempts INT NOT NULL DEFAULT 0, next_retry_at TIMESTAMPTZ, claim_epoch BIGINT NOT NULL DEFAULT 0, worker_hash TEXT, claim_deadline TIMESTAMPTZ, error_code TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-		`CREATE TEMP TABLE migrations (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), status TEXT NOT NULL DEFAULT 'RUNNING', processed_files INT NOT NULL DEFAULT 0, processed_bytes BIGINT NOT NULL DEFAULT 0, live_bytes BIGINT NOT NULL DEFAULT 0, verified_files INT NOT NULL DEFAULT 0, skipped_files INT NOT NULL DEFAULT 0, failed_files INT NOT NULL DEFAULT 0, notification_generation INT NOT NULL DEFAULT 0, error_message TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-		`CREATE TEMP TABLE sync_jobs (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), status TEXT NOT NULL DEFAULT 'RUNNING', run_generation INT NOT NULL DEFAULT 1, processed_files INT NOT NULL DEFAULT 0, processed_bytes BIGINT NOT NULL DEFAULT 0, verified_files INT NOT NULL DEFAULT 0, changed_files INT NOT NULL DEFAULT 0, deleted_files INT NOT NULL DEFAULT 0, failed_files INT NOT NULL DEFAULT 0, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-		`CREATE TEMP TABLE tasks (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), migration_id UUID, sync_job_id UUID, status TEXT NOT NULL DEFAULT 'RUNNING', attempts INT NOT NULL DEFAULT 0, error_message TEXT, next_retry_at TIMESTAMPTZ, worker_hash TEXT, source_hash TEXT, target_hash TEXT, checksum_verified BOOLEAN NOT NULL DEFAULT FALSE, resolved_target_path TEXT, metadata JSONB, claim_epoch BIGINT NOT NULL DEFAULT 0, pass_generation INT NOT NULL DEFAULT 1, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)`,
-	} {
-		if _, err := database.Exec(statement); err != nil {
-			database.Close()
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() { database.Close() })
-	return database
-}
 
 const leaseTestMaintenanceID = "00000000-0000-0000-0000-0000000000a1"
 
 func claimAndReclaimBackupVerifyTarget(t *testing.T, ctx context.Context, database *sql.DB, store BackupStore, remotePath string) (stale, current Lease, targetID string) {
 	t.Helper()
-	if err := database.QueryRow(`INSERT INTO backup_verify_targets (backup_maintenance_id, pack_remote_path) VALUES ($1, $2) RETURNING id`, leaseTestMaintenanceID, remotePath).Scan(&targetID); err != nil {
+	if err := database.QueryRow(`INSERT INTO backup_verify_targets (backup_maintenance_id, pack_remote_path, pack_sha256, pack_size_bytes) VALUES ($1, $2, decode(repeat('00', 32), 'hex'), 1) RETURNING id`, leaseTestMaintenanceID, remotePath).Scan(&targetID); err != nil {
 		t.Fatal(err)
 	}
 	first, err := store.ClaimNextBackupVerifyTargetContext(ctx, leaseTestMaintenanceID, "worker-1")
@@ -79,10 +38,10 @@ func claimAndReclaimBackupVerifyTarget(t *testing.T, ctx context.Context, databa
 func setupRestoreRunForLeaseTest(t *testing.T, database *sql.DB) string {
 	t.Helper()
 	var jobID, runID string
-	if err := database.QueryRow(`INSERT INTO restore_jobs DEFAULT VALUES RETURNING id`).Scan(&jobID); err != nil {
+	if err := database.QueryRow(`INSERT INTO fixture.restore_jobs DEFAULT VALUES RETURNING id`).Scan(&jobID); err != nil {
 		t.Fatal(err)
 	}
-	if err := database.QueryRow(`INSERT INTO restore_runs (restore_job_id) VALUES ($1) RETURNING id`, jobID).Scan(&runID); err != nil {
+	if err := database.QueryRow(`INSERT INTO fixture.restore_runs (restore_job_id, generation, status) VALUES ($1, 1, 'RUNNING') RETURNING id`, jobID).Scan(&runID); err != nil {
 		t.Fatal(err)
 	}
 	return runID
@@ -90,7 +49,7 @@ func setupRestoreRunForLeaseTest(t *testing.T, database *sql.DB) string {
 
 func claimAndReclaimRestoreItem(t *testing.T, ctx context.Context, database *sql.DB, store RestoreStore, runID, snapshotPath string, isDir bool) (stale, current Lease, itemID string) {
 	t.Helper()
-	if err := database.QueryRow(`INSERT INTO restore_items (restore_run_id, snapshot_relative_path, is_dir, source_metadata) VALUES ($1, $2, $3, '{}'::jsonb) RETURNING id`, runID, snapshotPath, isDir).Scan(&itemID); err != nil {
+	if err := database.QueryRow(`INSERT INTO fixture.restore_items (restore_run_id, snapshot_relative_path, is_dir, source_metadata, target_path) VALUES ($1, $2, $3, '{}'::jsonb, '/target') RETURNING id`, runID, snapshotPath, isDir).Scan(&itemID); err != nil {
 		t.Fatal(err)
 	}
 	first, err := store.ClaimNextRestoreItemForWorkerContext(ctx, "worker-1")
@@ -118,10 +77,14 @@ func claimAndReclaimRestoreItem(t *testing.T, ctx context.Context, database *sql
 }
 
 func TestBackupVerifyTargetRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
-	database := setupLeaseTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	store := NewBackupStore(database)
 	ctx := context.Background()
 
+	if _, err := database.Exec(`WITH job AS (INSERT INTO fixture.backup_jobs DEFAULT VALUES RETURNING id)
+		INSERT INTO backup_maintenance (id, backup_job_id, kind, verify_mode) SELECT $1, id, 'VERIFY', 'FULL' FROM job`, leaseTestMaintenanceID); err != nil {
+		t.Fatal(err)
+	}
 	stale, current, targetID := claimAndReclaimBackupVerifyTarget(t, ctx, database, store, "packs/a")
 
 	if _, err := store.CompleteBackupVerifyTargetContext(ctx, stale, true, 1, 1); err != nil {
@@ -171,7 +134,7 @@ func TestBackupVerifyTargetRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T
 
 func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 	t.Run("set target path, heartbeat, complete, and warn", func(t *testing.T) {
-		database := setupLeaseTestDB(t)
+		database := newTestDatabaseWithUser(t)
 		store := NewRestoreStore(database)
 		ctx := context.Background()
 		runID := setupRestoreRunForLeaseTest(t, database)
@@ -233,7 +196,7 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 	})
 
 	t.Run("retry", func(t *testing.T) {
-		database := setupLeaseTestDB(t)
+		database := newTestDatabaseWithUser(t)
 		store := NewRestoreStore(database)
 		ctx := context.Background()
 		runID := setupRestoreRunForLeaseTest(t, database)
@@ -261,7 +224,7 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 	})
 
 	t.Run("fail", func(t *testing.T) {
-		database := setupLeaseTestDB(t)
+		database := newTestDatabaseWithUser(t)
 		store := NewRestoreStore(database)
 		ctx := context.Background()
 		runID := setupRestoreRunForLeaseTest(t, database)
@@ -288,7 +251,7 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 	})
 
 	t.Run("skip", func(t *testing.T) {
-		database := setupLeaseTestDB(t)
+		database := newTestDatabaseWithUser(t)
 		store := NewRestoreStore(database)
 		ctx := context.Background()
 		runID := setupRestoreRunForLeaseTest(t, database)
@@ -315,14 +278,14 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 	})
 
 	t.Run("directory target path and complete", func(t *testing.T) {
-		database := setupLeaseTestDB(t)
+		database := newTestDatabaseWithUser(t)
 		store := NewRestoreStore(database)
 		ctx := context.Background()
 		runID := setupRestoreRunForLeaseTest(t, database)
 		stale, current, dirID := claimAndReclaimRestoreItem(t, ctx, database, store, runID, "dir", true)
 
 		var childID string
-		if err := database.QueryRow(`INSERT INTO restore_items (restore_run_id, parent_item_id, snapshot_relative_path, is_dir, source_metadata) VALUES ($1, $2, 'dir/child.txt', FALSE, '{}'::jsonb) RETURNING id`, runID, dirID).Scan(&childID); err != nil {
+		if err := database.QueryRow(`INSERT INTO fixture.restore_items (restore_run_id, parent_item_id, snapshot_relative_path, is_dir, source_metadata, target_path) VALUES ($1, $2, 'dir/child.txt', FALSE, '{}'::jsonb, '/target') RETURNING id`, runID, dirID).Scan(&childID); err != nil {
 			t.Fatal(err)
 		}
 
@@ -361,16 +324,16 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 
 func TestTaskRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 	t.Run("migration task", func(t *testing.T) {
-		database := setupLeaseTestDB(t)
+		database := newTestDatabaseWithUser(t)
 		taskStore := NewTaskStore(database)
 		migStore := NewMigrationStore(database)
 		ctx := context.Background()
 
 		var migID, taskID string
-		if err := database.QueryRow(`INSERT INTO migrations DEFAULT VALUES RETURNING id`).Scan(&migID); err != nil {
+		if err := database.QueryRow(`INSERT INTO fixture.migrations (status) VALUES ('RUNNING') RETURNING id`).Scan(&migID); err != nil {
 			t.Fatal(err)
 		}
-		if err := database.QueryRow(`INSERT INTO tasks (migration_id, status, claim_epoch) VALUES ($1, 'RUNNING', 2) RETURNING id`, migID).Scan(&taskID); err != nil {
+		if err := database.QueryRow(`INSERT INTO fixture.tasks (migration_id, status, claim_epoch) VALUES ($1, 'RUNNING', 2) RETURNING id`, migID).Scan(&taskID); err != nil {
 			t.Fatal(err)
 		}
 
@@ -410,16 +373,16 @@ func TestTaskRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 	})
 
 	t.Run("sync task", func(t *testing.T) {
-		database := setupLeaseTestDB(t)
+		database := newTestDatabaseWithUser(t)
 		taskStore := NewTaskStore(database)
 		syncStore := NewSyncStore(database)
 		ctx := context.Background()
 
 		var jobID, taskID string
-		if err := database.QueryRow(`INSERT INTO sync_jobs DEFAULT VALUES RETURNING id`).Scan(&jobID); err != nil {
+		if err := database.QueryRow(`INSERT INTO fixture.sync_jobs (status, run_generation) VALUES ('RUNNING', 1) RETURNING id`).Scan(&jobID); err != nil {
 			t.Fatal(err)
 		}
-		if err := database.QueryRow(`INSERT INTO tasks (sync_job_id, status, claim_epoch, pass_generation) VALUES ($1, 'RUNNING', 2, 1) RETURNING id`, jobID).Scan(&taskID); err != nil {
+		if err := database.QueryRow(`INSERT INTO fixture.tasks (sync_job_id, status, claim_epoch, pass_generation) VALUES ($1, 'RUNNING', 2, 1) RETURNING id`, jobID).Scan(&taskID); err != nil {
 			t.Fatal(err)
 		}
 

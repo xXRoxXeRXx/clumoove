@@ -3,120 +3,14 @@ package db
 import (
 	"context"
 	"database/sql"
-	"os"
 	"testing"
 	"time"
-
-	_ "github.com/lib/pq"
 )
-
-// setupTestDB connects to a real PostgreSQL (via DATABASE_URL) and creates the
-// shared schema baseline for database integration tests. It skips tests when no
-// DATABASE_URL is configured, so environments without a database still pass.
-func setupTestDB(t *testing.T) *sql.DB {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping database integration test")
-	}
-
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	if err := db.Ping(); err != nil {
-		t.Fatalf("ping db: %v", err)
-	}
-
-	schema := []string{
-		`CREATE TABLE IF NOT EXISTS users (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			email TEXT UNIQUE NOT NULL,
-			password_hash TEXT NOT NULL DEFAULT '',
-			display_name TEXT NOT NULL DEFAULT '',
-			language TEXT NOT NULL DEFAULT 'en',
-			role TEXT NOT NULL DEFAULT 'USER',
-			active BOOLEAN NOT NULL DEFAULT TRUE,
-			must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
-			created_at TIMESTAMPTZ DEFAULT NOW(),
-			updated_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS refresh_tokens (
-			token_hash TEXT PRIMARY KEY,
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			expires_at TIMESTAMPTZ NOT NULL,
-			created_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS email_change_tokens (
-			token_hash TEXT PRIMARY KEY,
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			new_email TEXT NOT NULL,
-			expires_at TIMESTAMPTZ NOT NULL,
-			used BOOLEAN NOT NULL DEFAULT FALSE,
-			created_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_token_hash TEXT UNIQUE`,
-		`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS current_confirmed BOOLEAN NOT NULL DEFAULT FALSE`,
-		`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_confirmed BOOLEAN NOT NULL DEFAULT FALSE`,
-		`CREATE TABLE IF NOT EXISTS migrations (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			status TEXT NOT NULL DEFAULT 'IDLE',
-			updated_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS sync_jobs (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			status TEXT NOT NULL DEFAULT 'IDLE',
-			updated_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS tasks (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			sync_job_id UUID REFERENCES sync_jobs(id) ON DELETE CASCADE,
-			status TEXT NOT NULL DEFAULT 'PENDING',
-			worker_hash TEXT,
-			next_retry_at TIMESTAMPTZ,
-			updated_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`CREATE TABLE IF NOT EXISTS schedules (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			is_active BOOLEAN NOT NULL DEFAULT TRUE,
-			updated_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-	}
-	for _, s := range schema {
-		if _, err := db.Exec(s); err != nil {
-			t.Fatalf("create schema: %v", err)
-		}
-	}
-	for _, statement := range []string{
-		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
-		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_backup_codes JSONB`,
-		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_failed_attempts INT NOT NULL DEFAULT 0`,
-		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_locked_until TIMESTAMPTZ`,
-		`ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version BIGINT NOT NULL DEFAULT 0`,
-	} {
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("add TOTP test column: %v", err)
-		}
-	}
-
-	// Ensure a clean slate for the test.
-	if _, err := db.Exec(`DELETE FROM email_change_tokens; DELETE FROM refresh_tokens; DELETE FROM tasks; DELETE FROM schedules; DELETE FROM sync_jobs; DELETE FROM migrations; DELETE FROM users;`); err != nil {
-		t.Fatalf("cleanup: %v", err)
-	}
-
-	t.Cleanup(func() {
-		_, _ = db.Exec(`DELETE FROM email_change_tokens; DELETE FROM refresh_tokens; DELETE FROM tasks; DELETE FROM schedules; DELETE FROM sync_jobs; DELETE FROM migrations; DELETE FROM users;`)
-		_ = db.Close()
-	})
-	return db
-}
 
 func createTestUser(t *testing.T, db *sql.DB, email string) string {
 	t.Helper()
 	var id string
-	if err := db.QueryRow(`INSERT INTO users (email) VALUES ($1) RETURNING id`, email).Scan(&id); err != nil {
+	if err := db.QueryRow(`INSERT INTO fixture.users (email) VALUES ($1) RETURNING id`, email).Scan(&id); err != nil {
 		t.Fatalf("create user %q: %v", email, err)
 	}
 	return id
@@ -170,7 +64,7 @@ func tokenUsed(t *testing.T, db *sql.DB, hash string) bool {
 }
 
 func TestClaimEmailChangeToken(t *testing.T) {
-	db := setupTestDB(t)
+	db := newTestDatabase(t)
 
 	t.Run("valid claim updates email and invalidates refresh tokens", func(t *testing.T) {
 		uid := createTestUser(t, db, "old@example.com")
@@ -342,7 +236,7 @@ func TestClaimEmailChangeToken(t *testing.T) {
 }
 
 func TestCreateEmailChangeToken_ReplacesPriorOpenToken(t *testing.T) {
-	db := setupTestDB(t)
+	db := newTestDatabase(t)
 
 	uid := createTestUser(t, db, "single@example.com")
 	insertChangeToken(t, db, "tok-first", uid, "a@example.com", time.Now().Add(4*time.Hour))

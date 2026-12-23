@@ -3,56 +3,17 @@ package db
 import (
 	"context"
 	"database/sql"
-	"os"
 	"testing"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
-func setupVerificationClaimTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping verification claim DB test")
-	}
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Temporary tables are scoped to one PostgreSQL connection, so this helper
-	// deliberately serializes these focused fencing tests.
-	database.SetMaxOpenConns(1)
-	if err := database.Ping(); err != nil {
-		database.Close()
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`CREATE TEMP TABLE migrations (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001'::uuid, status TEXT NOT NULL, verification_generation INT NOT NULL DEFAULT 0, verification_lease_until TIMESTAMPTZ, notification_generation INT NOT NULL DEFAULT 0, total_files INT NOT NULL DEFAULT 0, processed_files INT NOT NULL DEFAULT 0, failed_files INT NOT NULL DEFAULT 0, skipped_files INT NOT NULL DEFAULT 0, processed_bytes BIGINT NOT NULL DEFAULT 0, live_bytes BIGINT NOT NULL DEFAULT 0, error_message TEXT, updated_at TIMESTAMPTZ)`,
-		`CREATE TEMP TABLE tasks (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), migration_id UUID NOT NULL, status TEXT NOT NULL, file_size BIGINT NOT NULL DEFAULT 0, checksum_verified BOOLEAN NOT NULL DEFAULT FALSE, target_hash TEXT, error_message TEXT, next_retry_at TIMESTAMPTZ, updated_at TIMESTAMPTZ)`,
-		`CREATE TEMP TABLE indexing_errors (migration_id UUID NOT NULL)`,
-		`CREATE TEMP TABLE notification_events (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL, kind TEXT NOT NULL, migration_id UUID, run_generation INT NOT NULL, run_at TIMESTAMPTZ NOT NULL, payload JSONB NOT NULL)`,
-		`CREATE UNIQUE INDEX notification_events_migration_generation ON notification_events (migration_id, run_generation) WHERE migration_id IS NOT NULL`,
-		`CREATE TEMP TABLE notification_deliveries (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event_id UUID NOT NULL, channel_type TEXT NOT NULL, config_encrypted TEXT NOT NULL, UNIQUE (event_id, channel_type))`,
-		`CREATE TEMP TABLE notification_channels (user_id UUID NOT NULL, type TEXT NOT NULL, enabled BOOLEAN NOT NULL, config_encrypted TEXT NOT NULL)`,
-		`CREATE TEMP TABLE instance_smtp_settings (id INT PRIMARY KEY)`,
-	} {
-		if _, err := database.Exec(statement); err != nil {
-			database.Close()
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() { database.Close() })
-	return database
-}
-
 func TestChecksumMismatchRetryKeepsMigrationRunnableUntilRecopyIsVerified(t *testing.T) {
-	database := setupVerificationClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	ctx := context.Background()
-	if _, err := database.Exec(`INSERT INTO migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(`INSERT INTO tasks (id, migration_id, status, file_size) VALUES ($1, $2, 'COMPLETED', 42)`, testTaskID, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.tasks (id, migration_id, status, file_size) VALUES ($1, $2, 'COMPLETED', 42)`, testTaskID, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -127,12 +88,12 @@ func TestChecksumMismatchRetryKeepsMigrationRunnableUntilRecopyIsVerified(t *tes
 }
 
 func TestChecksumMismatchWithoutRetryStaysVerifyingUntilTerminalReconciliation(t *testing.T) {
-	database := setupVerificationClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	ctx := context.Background()
-	if _, err := database.Exec(`INSERT INTO migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(`INSERT INTO tasks (id, migration_id, status, file_size) VALUES ($1, $2, 'COMPLETED', 42)`, testTaskID, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.tasks (id, migration_id, status, file_size) VALUES ($1, $2, 'COMPLETED', 42)`, testTaskID, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,12 +121,12 @@ func TestChecksumMismatchWithoutRetryStaysVerifyingUntilTerminalReconciliation(t
 }
 
 func TestMigrationVerificationClaimFencesStaleTaskWrites(t *testing.T) {
-	database := setupVerificationClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	ctx := context.Background()
-	if _, err := database.Exec(`INSERT INTO migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(`INSERT INTO tasks (id, migration_id, status) VALUES ($1, $2, 'COMPLETED')`, testTaskID, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.tasks (id, migration_id, status) VALUES ($1, $2, 'COMPLETED')`, testTaskID, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,12 +151,12 @@ func TestMigrationVerificationClaimFencesStaleTaskWrites(t *testing.T) {
 }
 
 func TestMigrationVerificationWriteRejectsStateChange(t *testing.T) {
-	database := setupVerificationClaimTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	ctx := context.Background()
-	if _, err := database.Exec(`INSERT INTO migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.migrations (id, status) VALUES ($1, 'VERIFYING')`, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(`INSERT INTO tasks (id, migration_id, status) VALUES ($1, $2, 'COMPLETED')`, testTaskID, testMigrationID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.tasks (id, migration_id, status) VALUES ($1, $2, 'COMPLETED')`, testTaskID, testMigrationID); err != nil {
 		t.Fatal(err)
 	}
 	generation, claimed, err := claimMigrationVerification(database, ctx, testMigrationID)

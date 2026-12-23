@@ -4,12 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,83 +13,20 @@ import (
 	"backend/internal/auth"
 	"backend/internal/crypto"
 	"backend/internal/db"
+	"backend/internal/dbtest"
 	"backend/internal/totp2fa"
-
-	_ "github.com/lib/pq"
 )
 
-// setupChangePassword2FATestDB connects to a real PostgreSQL (via DATABASE_URL)
-// and bootstraps the production schema (db/schema.sql plus db.InitDB
-// migrations) inside an isolated, per-test PostgreSQL schema, so fixtures
-// never drift from the real tables.
-// The test is skipped when no DATABASE_URL is configured.
+// setupChangePassword2FATestDB returns a database of its own with the deployed
+// schema.
 func setupChangePassword2FATestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping change-password 2FA DB test")
-	}
-
-	adminDB, err := sql.Open("postgres", dsn)
+	database, err := db.InitDB(dbtest.New(t), db.DefaultMaxConns)
 	if err != nil {
-		t.Fatalf("open db: %v", err)
+		t.Fatal(err)
 	}
-	if err := adminDB.Ping(); err != nil {
-		adminDB.Close()
-		t.Fatalf("ping db: %v", err)
-	}
-
-	schemaName := fmt.Sprintf("api_account_test_%d", time.Now().UnixNano())
-	if _, err := adminDB.Exec("CREATE SCHEMA " + schemaName); err != nil {
-		adminDB.Close()
-		t.Fatalf("create isolated schema: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = adminDB.Exec("DROP SCHEMA " + schemaName + " CASCADE")
-		adminDB.Close()
-	})
-
-	// Mirror production bootstrap: Docker loads db/schema.sql first, then the
-	// API runs InitDB migrations on top. Extensions live in public, so it stays
-	// on the search path behind the isolated schema.
-	if _, err := adminDB.Exec(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`); err != nil {
-		t.Fatalf("create uuid-ossp extension: %v", err)
-	}
-	isolatedDSN := testDSNWithSearchPath(t, dsn, schemaName+",public")
-	schemaSQL, err := os.ReadFile(filepath.Join("..", "..", "..", "db", "schema.sql"))
-	if err != nil {
-		t.Fatalf("read db/schema.sql: %v", err)
-	}
-	bootstrapDB, err := sql.Open("postgres", isolatedDSN)
-	if err != nil {
-		t.Fatalf("open isolated schema: %v", err)
-	}
-	if _, err := bootstrapDB.Exec(string(schemaSQL)); err != nil {
-		bootstrapDB.Close()
-		t.Fatalf("load db/schema.sql: %v", err)
-	}
-	bootstrapDB.Close()
-
-	database, err := db.InitDB(isolatedDSN, db.DefaultMaxConns)
-	if err != nil {
-		t.Fatalf("InitDB() on isolated schema: %v", err)
-	}
+	t.Cleanup(func() { _ = database.Close() })
 	return database
-}
-
-func testDSNWithSearchPath(t *testing.T, dsn, schemaName string) string {
-	t.Helper()
-	if strings.Contains(dsn, "://") {
-		parsed, err := url.Parse(dsn)
-		if err != nil {
-			t.Fatalf("parse DATABASE_URL: %v", err)
-		}
-		query := parsed.Query()
-		query.Set("search_path", schemaName)
-		parsed.RawQuery = query.Encode()
-		return parsed.String()
-	}
-	return dsn + " search_path=" + schemaName
 }
 
 func createChangePasswordTestUser(t *testing.T, database *sql.DB, totpEnabled bool) *db.User {

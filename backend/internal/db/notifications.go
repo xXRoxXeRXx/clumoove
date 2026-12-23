@@ -258,7 +258,7 @@ func createSyncNotificationEvent(database *sql.DB, syncJobID string) error {
 	}
 	payload, _ := json.Marshal(map[string]any{"kind": "sync", "name": syncJobID, "status": status, "total": total, "processed": processed, "failed": failed, "skipped": 0, "changed": changed, "deleted": deleted, "bytes": bytes, "error_message": nullString(errMsg)})
 	var eventID string
-	err = tx.QueryRow(`INSERT INTO notification_events (user_id,kind,sync_job_id,run_at,payload) VALUES ($1,'sync',$2,$3,$4) ON CONFLICT (sync_job_id,run_at) DO NOTHING RETURNING id`, userID, syncJobID, runAt, payload).Scan(&eventID)
+	err = tx.QueryRow(`INSERT INTO notification_events (user_id,kind,sync_job_id,run_at,payload) VALUES ($1,'sync',$2,$3,$4) ON CONFLICT (sync_job_id,run_at) WHERE sync_job_id IS NOT NULL DO NOTHING RETURNING id`, userID, syncJobID, runAt, payload).Scan(&eventID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tx.Commit()
 	}

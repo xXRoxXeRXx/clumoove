@@ -3,12 +3,13 @@ package db
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"testing"
 	"time"
+
+	"backend/internal/dbtest"
 
 	"github.com/google/uuid"
 )
@@ -37,7 +38,7 @@ func TestBackupFormatVersionDefaultsToV1InSchemaAndMigration(t *testing.T) {
 	}
 }
 
-// backupTestDatabase is an isolated schema, loaded from schema.sql and then
+// backupTestDatabase is a database of its own, loaded from schema.sql and then
 // migrated as in a deployment, with one user.
 type backupTestDatabase struct {
 	*sql.DB
@@ -46,36 +47,10 @@ type backupTestDatabase struct {
 
 func newBackupTestDatabase(t *testing.T) backupTestDatabase {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping backup integration test")
-	}
-	adminDB, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = adminDB.Close() })
-	schemaName := fmt.Sprintf("backup_test_%d", time.Now().UnixNano())
-	if _, err := adminDB.Exec("CREATE SCHEMA " + schemaName); err != nil {
-		t.Fatalf("create isolated schema: %v", err)
-	}
-	t.Cleanup(func() { _, _ = adminDB.Exec("DROP SCHEMA " + schemaName + " CASCADE") })
-	test := backupTestDatabase{dsn: dsnWithSearchPath(t, dsn, schemaName)}
-	// Deployments load schema.sql before the first InitDB.
-	bootstrap, err := sql.Open("postgres", test.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer bootstrap.Close()
-	schema, err := os.ReadFile(filepath.Join("..", "..", "..", "db", "schema.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bootstrap.Exec(string(schema)); err != nil {
-		t.Fatalf("load schema.sql: %v", err)
-	}
+	t.Parallel()
+	test := backupTestDatabase{dsn: dbtest.New(t)}
 	test.DB = test.migrate(t)
-	if err := test.QueryRow(`INSERT INTO users (email, password_hash, display_name) VALUES ($1, 'hash', 'Backup Test') RETURNING id`, schemaName+"@example.test").Scan(&test.userID); err != nil {
+	if err := test.QueryRow(`INSERT INTO users (email, password_hash, display_name) VALUES ($1, 'hash', 'Backup Test') RETURNING id`, "backup@example.test").Scan(&test.userID); err != nil {
 		t.Fatal(err)
 	}
 	return test
