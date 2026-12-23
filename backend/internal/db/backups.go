@@ -595,13 +595,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 	job := &BackupJob{}
 	run := &BackupRun{}
 	err = tx.QueryRowContext(ctx, `
-		SELECT j.id, j.user_id, j.lock_id, j.source_profile_id, j.target_profile_id, j.source_url, j.source_username, j.source_password_encrypted,
-			j.source_refresh_token_encrypted, j.source_token_expires_at, j.source_mega_session_id_encrypted, j.source_mega_master_key_encrypted,
-			j.target_url, j.target_username, j.target_password_encrypted, j.target_refresh_token_encrypted, j.target_token_expires_at,
-			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
-			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
-			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
-			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
+		SELECT `+backupJobColumns+`,
 			r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state, r.total_files, r.total_bytes, r.processed_files,
 			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
@@ -609,17 +603,10 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 		WHERE r.state = 'QUEUED' AND j.status = 'QUEUED' AND j.run_generation = r.generation AND j.deletion_state = 'ACTIVE'
 		ORDER BY r.created_at
 		FOR UPDATE OF r SKIP LOCKED
-		LIMIT 1`).Scan(
-		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
-		&job.SourceRefreshTokenEncrypted, &job.SourceTokenExpiresAt, &job.SourceMegaSessionIDEncrypted, &job.SourceMegaMasterKeyEncrypted,
-		&job.TargetURL, &job.TargetUsername, &job.TargetPasswordEncrypted, &job.TargetRefreshTokenEncrypted, &job.TargetTokenExpiresAt,
-		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
-		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
-		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
+		LIMIT 1`).Scan(append(backupJobFields(job),
 		&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles,
 		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
-	)
+	)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -1669,24 +1656,10 @@ const insertBackupJobQuery = `
 
 func getBackupJobForOwnerContext(ctx context.Context, database *sql.DB, jobID, userID string) (*BackupJob, error) {
 	job := &BackupJob{}
-	err := database.QueryRowContext(ctx, `
-		SELECT id, user_id, lock_id, source_profile_id, target_profile_id, source_url, source_username, source_password_encrypted,
-			source_refresh_token_encrypted, source_token_expires_at, source_mega_session_id_encrypted, source_mega_master_key_encrypted,
-			target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at,
-			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
-			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
-			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at, format_version, encryption_public_key
-		FROM backup_jobs WHERE id = $1 AND user_id = $2
-	`, jobID, userID).Scan(
-		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
-		&job.SourceRefreshTokenEncrypted, &job.SourceTokenExpiresAt, &job.SourceMegaSessionIDEncrypted, &job.SourceMegaMasterKeyEncrypted,
-		&job.TargetURL, &job.TargetUsername, &job.TargetPasswordEncrypted, &job.TargetRefreshTokenEncrypted, &job.TargetTokenExpiresAt,
-		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
-		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
-		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
-	)
+	err := scanBackupJob(database.QueryRowContext(ctx, `
+		SELECT `+backupJobColumns+`
+		FROM backup_jobs j WHERE id = $1 AND user_id = $2
+	`, jobID, userID), job)
 	if err != nil {
 		return nil, err
 	}
@@ -1765,14 +1738,8 @@ func updateBackupJobContext(ctx context.Context, database *sql.DB, backupJobID, 
 
 func listBackupJobsForOwnerContext(ctx context.Context, database *sql.DB, userID string) ([]BackupJob, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT id, user_id, lock_id, source_profile_id, target_profile_id, source_url, source_username, source_password_encrypted,
-			source_refresh_token_encrypted, source_token_expires_at, source_mega_session_id_encrypted, source_mega_master_key_encrypted,
-			target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at,
-			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
-			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
-			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at, format_version, encryption_public_key
-		FROM backup_jobs WHERE user_id = $1 ORDER BY created_at DESC
+		SELECT `+backupJobColumns+`
+		FROM backup_jobs j WHERE user_id = $1 ORDER BY created_at DESC
 	`, userID)
 	if err != nil {
 		return nil, err
@@ -1797,8 +1764,18 @@ type backupJobScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanBackupJob(row backupJobScanner, job *BackupJob) error {
-	return row.Scan(
+// backupJobColumns are all columns of a BackupJob, for a query on backup_jobs j.
+const backupJobColumns = `j.id, j.user_id, j.lock_id, j.source_profile_id, j.target_profile_id, j.source_url, j.source_username, j.source_password_encrypted,
+			j.source_refresh_token_encrypted, j.source_token_expires_at, j.source_mega_session_id_encrypted, j.source_mega_master_key_encrypted,
+			j.target_url, j.target_username, j.target_password_encrypted, j.target_refresh_token_encrypted, j.target_token_expires_at,
+			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
+			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
+			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
+			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key`
+
+// backupJobFields are the scan destinations for backupJobColumns.
+func backupJobFields(job *BackupJob) []any {
+	return []any{
 		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
 		&job.SourceRefreshTokenEncrypted, &job.SourceTokenExpiresAt, &job.SourceMegaSessionIDEncrypted, &job.SourceMegaMasterKeyEncrypted,
 		&job.TargetURL, &job.TargetUsername, &job.TargetPasswordEncrypted, &job.TargetRefreshTokenEncrypted, &job.TargetTokenExpiresAt,
@@ -1806,7 +1783,11 @@ func scanBackupJob(row backupJobScanner, job *BackupJob) error {
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
 		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
-	)
+	}
+}
+
+func scanBackupJob(row backupJobScanner, job *BackupJob) error {
+	return row.Scan(backupJobFields(job)...)
 }
 
 func verifyBackupJobOwnershipContext(ctx context.Context, database *sql.DB, jobID, userID string) (bool, error) {
