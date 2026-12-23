@@ -144,7 +144,7 @@ restore of one, and testing or changing its passphrase take the passphrase.
 | `GET` | `/backup` | JWT | List the user's backup jobs, with the same fields as `GET /backup/{id}`. |
 | `GET` | `/backup/stream` | JWT | SSE stream of the caller's `backup_jobs` updates, with keepalives; this is not a WebSocket. |
 | `POST` | `/backup` | JWT | Create a new backup job. Body: `source_profile_id`, `target_profile_id`, `selected_paths`, `target_dir`, `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`), and the [encryption choice](#encryption-of-a-new-backup). Answers `200` with `{ "id" }`. |
-| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents; key material is never returned. |
+| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents, or is `null` if this version does not know the repository format; key material is never returned. |
 | `PUT` | `/backup/{id}` | JWT (own) | Update cron schedule, timezone, retention, and threads. Body: `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`). Encryption cannot be changed; other fields are ignored. |
 | `GET` | `/backup/{id}/runs` | JWT (own) | List run history for a backup job. |
 | `POST` | `/backup/{id}/run` | JWT (own) | Manually queue a backup run. |

@@ -78,7 +78,7 @@ export function BackupTab({
     }
   };
 
-  if (browseJob) return <BackupSnapshotBrowser jobID={browseJob.id} encrypted={browseJob.encrypted} onBack={() => setBrowseJob(null)} />;
+  if (browseJob) return <BackupSnapshotBrowser jobID={browseJob.id} encrypted={browseJob.encrypted === true} onBack={() => setBrowseJob(null)} />;
   if (loading) return <div className="py-20 text-center text-xs text-[var(--color-text-muted)]">{t('common.loading')}</div>;
   if (error) {
     return (

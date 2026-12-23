@@ -69,6 +69,12 @@ type BackupJob struct {
 // receive raw driver structs like {"String":"...","Valid":true}.
 func (b BackupJob) MarshalJSON() ([]byte, error) {
 	type alias BackupJob
+	// null says that this version does not know the repository format.
+	var encrypted *bool
+	if format, err := backuprepo.FormatForVersion(b.FormatVersion); err == nil {
+		value := format.Encrypted()
+		encrypted = &value
+	}
 	return json.Marshal(&struct {
 		*alias
 		SourceProfileID      *string     `json:"source_profile_id,omitempty"`
@@ -79,10 +85,10 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		LastRunStatus        *string     `json:"last_run_status,omitempty"`
 		ErrorCode            *string     `json:"error_code,omitempty"`
 		AllowedActions       []JobAction `json:"allowed_actions"`
-		Encrypted            bool        `json:"encrypted"`
+		Encrypted            *bool       `json:"encrypted"`
 	}{
 		alias:                (*alias)(&b),
-		Encrypted:            b.FormatVersion == int(backuprepo.FormatVersionEncrypted),
+		Encrypted:            encrypted,
 		AllowedActions:       AllowedBackupActions(b.Status),
 		SourceProfileID:      nullStringPtr(b.SourceProfileID),
 		TargetProfileID:      nullStringPtr(b.TargetProfileID),

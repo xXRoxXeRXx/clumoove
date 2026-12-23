@@ -1186,7 +1186,11 @@ func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, preview
 	if err != nil {
 		return nil, nil, fmt.Errorf("check restore snapshot: %w", err)
 	}
-	if formatVersion != int(backuprepo.FormatVersion) && dataKeys == nil {
+	format, err := backuprepo.FormatForVersion(formatVersion)
+	if err != nil {
+		return nil, nil, err
+	}
+	if format.Encrypted() && dataKeys == nil {
 		return nil, nil, ErrRestoreDataKeysMissing
 	}
 

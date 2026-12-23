@@ -340,6 +340,13 @@ describe('BackupDashboard', () => {
       expect(labels.filter((label) => /encrypt|convert|verschl|umwandeln/i.test(label))).toEqual([]);
     });
 
+    it('does not guess the encryption of an unknown format', async () => {
+      await open({ encrypted: null });
+      expect(container.textContent).toContain('does not support the format of this backup');
+      expect(container.textContent).not.toContain('Not encrypted');
+      expect(container.textContent).not.toContain('Test passphrase');
+    });
+
     it('labels an encrypted backup', async () => {
       await open();
       expect(container.textContent).toContain('Encrypted');

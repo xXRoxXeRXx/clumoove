@@ -255,7 +255,7 @@ characters (125 bits) from `crypto.getRandomValues`. It is shown as text
 because copying to the clipboard works only over HTTPS.
 The entry is kept in component state only, and is dropped when encryption is turned off or the form is left.
 
-Every job is labelled "Encrypted" or "Not encrypted", based on `encrypted` in the job response. Unencrypted jobs
+Every job is labelled "Encrypted" or "Not encrypted", based on `encrypted` in the job response; `null` (unknown format) gets no label. Unencrypted jobs
 explain how to move to an encrypted one. Encrypted jobs offer testing and changing the passphrase in the overview of
 their dashboard, and their repository check says that it proves unchanged packs, not the right passphrase. Passphrases are
 never written to browser storage.

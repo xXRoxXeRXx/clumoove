@@ -432,7 +432,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-4">
                       <p className="max-w-prose text-sm text-[var(--color-text-secondary)]">
-                        {t(job.encrypted ? 'backup.passphraseCardHint' : 'backup.moveToEncryption')}
+                        {job.encrypted === null ? translateApiError('BACKUP_REPOSITORY_FORMAT_UNSUPPORTED') : t(job.encrypted ? 'backup.passphraseCardHint' : 'backup.moveToEncryption')}
                       </p>
                       {job.encrypted && (
                         <div className="flex flex-wrap gap-2">
@@ -555,7 +555,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
           <div className="pt-4">
             <BackupSnapshotBrowser
               jobID={backupId}
-              encrypted={job.encrypted}
+              encrypted={job.encrypted === true}
               onBack={() => setActiveTab('overview')}
             />
           </div>
