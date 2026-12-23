@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestOneDriveSkipRules(t *testing.T) {
+func TestSharePointSkipRules(t *testing.T) {
 	t.Run("root listing and inspect flag every skipped category and keep ordinary lookalikes", func(t *testing.T) {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer graph-token" {
@@ -25,7 +25,7 @@ func TestOneDriveSkipRules(t *testing.T) {
 			}
 
 			switch r.URL.Path {
-			case "/v1.0/me/drive/root/children":
+			case "/v1.0/drives/library-1/root/children":
 				_, _ = io.WriteString(w, `{
 					"value": [
 						{"id": "forms-dir", "name": "Forms", "folder": {}},
@@ -49,9 +49,9 @@ func TestOneDriveSkipRules(t *testing.T) {
 						{"id": "docs-dir", "name": "Docs", "folder": {}}
 					]
 				}`)
-			case "/v1.0/me/drive/root:/Docs:":
+			case "/v1.0/drives/library-1/root:/Docs:":
 				_, _ = io.WriteString(w, `{"id": "docs-dir", "name": "Docs", "folder": {}}`)
-			case "/v1.0/me/drive/root:/Docs:/children":
+			case "/v1.0/drives/library-1/root:/Docs:/children":
 				_, _ = io.WriteString(w, `{
 					"value": [
 						{"id": "nested-forms", "name": "Forms", "folder": {}},
@@ -61,17 +61,17 @@ func TestOneDriveSkipRules(t *testing.T) {
 						{"id": "normal-doc", "name": "Report.docx", "size": 1024, "file": {}}
 					]
 				}`)
-			case "/v1.0/me/drive/root:/Forms:":
+			case "/v1.0/drives/library-1/root:/Forms:":
 				_, _ = io.WriteString(w, `{"id": "forms-dir", "name": "Forms", "folder": {}}`)
-			case "/v1.0/me/drive/root:/Docs/Forms:":
+			case "/v1.0/drives/library-1/root:/Docs/Forms:":
 				_, _ = io.WriteString(w, `{"id": "nested-forms", "name": "Forms", "folder": {}}`)
-			case "/v1.0/me/drive/root:/_vti_cnf:":
+			case "/v1.0/drives/library-1/root:/_vti_cnf:":
 				_, _ = io.WriteString(w, `{"id": "vti-cnf", "name": "_vti_cnf", "folder": {}}`)
-			case "/v1.0/me/drive/root:/~$Budget.xlsx:":
+			case "/v1.0/drives/library-1/root:/~$Budget.xlsx:":
 				_, _ = io.WriteString(w, `{"id": "lock-1", "name": "~$Budget.xlsx", "size": 165, "file": {}}`)
-			case "/v1.0/me/drive/root:/Team Notebook:":
+			case "/v1.0/drives/library-1/root:/Team Notebook:":
 				_, _ = io.WriteString(w, `{"id": "onenote-1", "name": "Team Notebook", "size": 0, "folder": {}, "package": {"type": "oneNote"}}`)
-			case "/v1.0/me/drive/root:/Personal Vault:":
+			case "/v1.0/drives/library-1/root:/Personal Vault:":
 				_, _ = io.WriteString(w, `{"id": "vault-1", "name": "Personal Vault", "folder": {}, "specialFolder": {"name": "vault"}}`)
 			default:
 				http.NotFound(w, r)
@@ -79,7 +79,11 @@ func TestOneDriveSkipRules(t *testing.T) {
 		}))
 		defer server.Close()
 
-		var provider StorageProvider = newOneDriveProvider("graph-token", server.URL+"/v1.0/me/drive", server.Client())
+		var provider StorageProvider
+		provider, err := NewSharePointTestProvider("oauth://sharepoint/library-1", "graph-token", server.URL+"/v1.0", server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
 		ctx := context.Background()
 
 		rootEntries, err := provider.GetDirectoryListing(ctx, "files", "/")
@@ -204,4 +208,51 @@ func TestOneDriveSkipRules(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOneDriveKeepsFoldersReservedOnlyInSharePoint(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1.0/me/drive/root/children":
+			_, _ = io.WriteString(w, `{"value": [
+				{"id": "1", "name": "Forms", "folder": {}},
+				{"id": "2", "name": "_vti_notes", "folder": {}},
+				{"id": "3", "name": "~$Budget.xlsx", "size": 165, "file": {}},
+				{"id": "4", "name": "Notebook", "folder": {}, "package": {"type": "oneNote"}}
+			]}`)
+		case "/v1.0/me/drive/root:/Forms:", "/v1.0/me/drive/root:/_vti_notes:":
+			_, _ = io.WriteString(w, `{"id": "x", "folder": {}}`)
+		case "/v1.0/me/drive/root:/Forms/tax-2024.pdf:/content", "/v1.0/me/drive/root:/_vti_notes/a.txt:/content":
+			_, _ = io.WriteString(w, "user data")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	provider := newOneDriveProvider("graph-token", server.URL+"/v1.0/me/drive", server.Client())
+	ctx := context.Background()
+	wantSkipped := map[string]bool{"Forms": false, "_vti_notes": false, "~$Budget.xlsx": true, "Notebook": true}
+
+	entries, err := provider.GetDirectoryListing(ctx, "files", "/")
+	if err != nil || len(entries) != len(wantSkipped) {
+		t.Fatalf("GetDirectoryListing() = %d entries, %v", len(entries), err)
+	}
+	for _, entry := range entries {
+		if reason, skipped := entry.NonTransferableReason(); skipped != wantSkipped[entry.Name] {
+			t.Errorf("%s: skipped = %v (%q), want %v", entry.Name, skipped, reason, wantSkipped[entry.Name])
+		}
+	}
+
+	page, err := provider.ListManager(ctx, ManagerLocator{Path: "/"}, ManagerListOptions{})
+	if err != nil || len(page.Items) != 2 || page.Items[0].Name != "Forms" || page.Items[1].Name != "_vti_notes" {
+		t.Fatalf("ListManager() = %+v, %v, want both user folders", page.Items, err)
+	}
+
+	for _, filePath := range []string{"/Forms/tax-2024.pdf", "/_vti_notes/a.txt"} {
+		stream, err := provider.StreamDownload(ctx, "files", filePath)
+		if err != nil {
+			t.Fatalf("StreamDownload(%s) = %v", filePath, err)
+		}
+		stream.Close()
+	}
 }

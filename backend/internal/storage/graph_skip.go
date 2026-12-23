@@ -4,15 +4,20 @@ import (
 	"strings"
 )
 
-// graphSkipKind classifies Microsoft Graph drive items (OneDrive for Business
-// and SharePoint document libraries) that must not be transferred.
+// graphSkipKind classifies Microsoft Graph drive items that must not be
+// transferred. The reserved Forms and _vti_* folders exist only in SharePoint
+// document libraries; in a OneDrive they are ordinary user folders, so those
+// rules apply only when documentLibrary is true.
 // Personal Vault is tracked separately via onedrive_special_folder="vault" so
 // existing Personal Vault behavior stays intact.
-func graphSkipKind(item oneDriveItem, parentPath string) string {
+func graphSkipKind(item oneDriveItem, parentPath string, documentLibrary bool) string {
 	if isOneNotePackage(item) {
 		return graphNonTransferableOneNote
 	}
 	if item.Folder != nil {
+		if !documentLibrary {
+			return ""
+		}
 		if (parentPath == "" || parentPath == "/") && strings.EqualFold(item.Name, "Forms") {
 			return graphNonTransferableFormsFolder
 		}
@@ -41,20 +46,21 @@ func isGraphOfficeLockFile(name string) bool {
 
 // graphPathSkipReason checks whether a clean file path belongs to a
 // path-identifiable Microsoft Graph skipped category (inside root /Forms,
-// inside any _vti_* version-control folder, or a ~$* Office lock file).
+// inside any _vti_* version-control folder, or a ~$* Office lock file). The
+// folder rules apply only to SharePoint document libraries.
 // Used as defense-in-depth on direct file download paths without extra Graph
 // round-trips.
-func graphPathSkipReason(cleanPath string) (string, bool) {
+func graphPathSkipReason(cleanPath string, documentLibrary bool) (string, bool) {
 	trimmed := strings.Trim(cleanPath, "/")
 	if trimmed == "" {
 		return "", false
 	}
 	segments := strings.Split(trimmed, "/")
-	if len(segments) > 1 && strings.EqualFold(segments[0], "Forms") {
+	if documentLibrary && len(segments) > 1 && strings.EqualFold(segments[0], "Forms") {
 		return graphSkipReasonForKind(graphNonTransferableFormsFolder)
 	}
 	for _, dir := range segments[:len(segments)-1] {
-		if isGraphVersionControlFolder(dir) {
+		if documentLibrary && isGraphVersionControlFolder(dir) {
 			return graphSkipReasonForKind(graphNonTransferableVersionControl)
 		}
 	}
@@ -67,7 +73,7 @@ func graphPathSkipReason(cleanPath string) (string, bool) {
 func graphSkipReasonForKind(kind string) (string, bool) {
 	switch kind {
 	case graphNonTransferableFormsFolder:
-		return "SharePoint/OneDrive reserved Forms folder is skipped", true
+		return "SharePoint reserved Forms folder is skipped", true
 	case graphNonTransferableVersionControl:
 		return "SharePoint version-control system folder (_vti_*) is skipped", true
 	case graphNonTransferableOfficeLock:

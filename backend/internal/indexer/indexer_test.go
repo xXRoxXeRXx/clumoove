@@ -996,7 +996,7 @@ func TestIndexFolderRecordsGraphSkippedContentWithReason(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1.0/me/drive/root/children":
+		case "/v1.0/drives/library-1/root/children":
 			_, _ = io.WriteString(w, `{
 				"value": [
 					{"id": "forms-1", "name": "Forms", "folder": {}},
@@ -1007,9 +1007,9 @@ func TestIndexFolderRecordsGraphSkippedContentWithReason(t *testing.T) {
 					{"id": "docs-1", "name": "Docs", "folder": {}}
 				]
 			}`)
-		case "/v1.0/me/drive/root:/Docs:":
+		case "/v1.0/drives/library-1/root:/Docs:":
 			_, _ = io.WriteString(w, `{"id": "docs-1", "name": "Docs", "folder": {}}`)
-		case "/v1.0/me/drive/root:/Docs:/children":
+		case "/v1.0/drives/library-1/root:/Docs:/children":
 			_, _ = io.WriteString(w, `{
 				"value": [
 					{"id": "nested-forms", "name": "Forms", "folder": {}},
@@ -1017,11 +1017,11 @@ func TestIndexFolderRecordsGraphSkippedContentWithReason(t *testing.T) {
 					{"id": "report-1", "name": "report.docx", "size": 128, "file": {}}
 				]
 			}`)
-		case "/v1.0/me/drive/root:/Docs/Forms:":
+		case "/v1.0/drives/library-1/root:/Docs/Forms:":
 			_, _ = io.WriteString(w, `{"id": "nested-forms", "name": "Forms", "folder": {}}`)
-		case "/v1.0/me/drive/root:/Docs/Forms:/children":
+		case "/v1.0/drives/library-1/root:/Docs/Forms:/children":
 			_, _ = io.WriteString(w, `{"value": []}`)
-		case "/v1.0/me/drive/root:/Forms:/children", "/v1.0/me/drive/root:/_vti_cnf:/children", "/v1.0/me/drive/root:/Docs/_vti_pvt:/children", "/v1.0/me/drive/root:/Personal Vault:/children", "/v1.0/me/drive/root:/Team Notebook:/children":
+		case "/v1.0/drives/library-1/root:/Forms:/children", "/v1.0/drives/library-1/root:/_vti_cnf:/children", "/v1.0/drives/library-1/root:/Docs/_vti_pvt:/children", "/v1.0/drives/library-1/root:/Personal Vault:/children", "/v1.0/drives/library-1/root:/Team Notebook:/children":
 			t.Errorf("skipped folder/package was unexpectedly traversed: %s", r.URL.Path)
 			http.NotFound(w, r)
 		default:
@@ -1030,7 +1030,7 @@ func TestIndexFolderRecordsGraphSkippedContentWithReason(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	odClient, err := storage.NewOneDriveTestProvider("graph-token", srv.URL+"/v1.0/me/drive", srv.Client())
+	odClient, err := storage.NewSharePointTestProvider("oauth://sharepoint/library-1", "graph-token", srv.URL+"/v1.0", srv.Client())
 	if err != nil {
 		t.Fatalf("NewOneDriveTestProvider: %v", err)
 	}
@@ -1039,7 +1039,7 @@ func TestIndexFolderRecordsGraphSkippedContentWithReason(t *testing.T) {
 	database, state := newBatchTestDB(t, false)
 	files, dirs, bytes := 0, 0, int64(0)
 	var indexErrors []db.IndexingErrorInput
-	if err := indexFolder(context.Background(), db.NewMigrationStore(database), odClient, "files", "/", "mig-od-1", "onedrive", "nextcloud", &files, &dirs, &bytes, map[string]bool{}, &indexErrors); err != nil {
+	if err := indexFolder(context.Background(), db.NewMigrationStore(database), odClient, "files", "/", "mig-od-1", "sharepoint", "nextcloud", &files, &dirs, &bytes, map[string]bool{}, &indexErrors); err != nil {
 		t.Fatalf("indexFolder() error = %v", err)
 	}
 	if len(indexErrors) != 0 {

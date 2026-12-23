@@ -569,3 +569,72 @@ func TestRunTransferCoreAbortsStagingOnlyBeforeFinalize(t *testing.T) {
 		})
 	}
 }
+
+func TestRunTransferCoreAcceptsRecordsEditedAfterIndexing(t *testing.T) {
+	for _, resourceType := range []string{"calendars", "contacts"} {
+		for _, indexedSize := range []int64{0, 5, 500} {
+			data := []byte("record edited after indexing")
+			target := &memoryTransferProvider{files: make(map[string][]byte)}
+			_, err := runTransferCore(transferRequest{
+				Context:      context.Background(),
+				Source:       &memoryTransferProvider{download: data},
+				Target:       target,
+				ResourceType: resourceType,
+				SourcePath:   "/source",
+				TargetPath:   "/target",
+				FileSize:     indexedSize,
+			})
+			if err != nil || !bytes.Equal(target.files["/target"], data) {
+				t.Errorf("%s indexed with %d bytes: err = %v, stored %q", resourceType, indexedSize, err, target.files["/target"])
+			}
+		}
+	}
+}
+
+func TestRunTransferCoreToleratesOfficeRewritesOnlyOnSharePoint(t *testing.T) {
+	for _, tc := range []struct {
+		provider, path string
+		data           string
+		wantErr        bool
+	}{
+		{"sharepoint", "/Budget.XLSX", "office", false},
+		{"sharepoint", "/Budget.xlsx", "x", true}, // storeShort leaves an empty file
+		{"sharepoint", "/notes.txt", "plain", true},
+		{"onedrive", "/Budget.xlsx", "office", true},
+	} {
+		_, err := runTransferCore(transferRequest{
+			Context:        context.Background(),
+			Source:         &memoryTransferProvider{download: []byte(tc.data)},
+			Target:         &memoryTransferProvider{files: make(map[string][]byte), storeShort: true},
+			TargetProvider: tc.provider,
+			ResourceType:   "files",
+			SourcePath:     tc.path,
+			TargetPath:     tc.path,
+			FileSize:       int64(len(tc.data)),
+		})
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s %s (%q): err = %v, want error %v", tc.provider, tc.path, tc.data, err, tc.wantErr)
+		}
+	}
+}
+
+type recordTarget struct{ memoryTransferProvider }
+
+func (p *recordTarget) UploadRecord(_ context.Context, _, _ string, stream io.Reader) ([]string, error) {
+	_, err := io.Copy(io.Discard, stream)
+	return []string{"dropped by target"}, err
+}
+
+func TestRunTransferCoreReportsRecordPartsDroppedByTarget(t *testing.T) {
+	result, err := runTransferCore(transferRequest{
+		Context:      context.Background(),
+		Source:       &memoryTransferProvider{download: []byte("event")},
+		Target:       &recordTarget{},
+		ResourceType: "calendars",
+		SourcePath:   "/source",
+		TargetPath:   "/target",
+	})
+	if err != nil || len(result.ConversionWarnings) != 1 || result.ConversionWarnings[0] != "dropped by target" {
+		t.Fatalf("warnings = %q, err = %v", result.ConversionWarnings, err)
+	}
+}

@@ -924,3 +924,32 @@ func TestVerificationPassOneDriveMissingHashFallbackAndLogging(t *testing.T) {
 		t.Fatalf("fallback log entry = %s, want path /coauthored-ok.docx and entity mig-onedrive-fallback", fallbackLogLines[0])
 	}
 }
+
+func TestVerifierToleratesSharePointOfficeRewrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, hash string
+		size             int64
+		want             bool
+	}{
+		{"rewritten office file", "/Budget.xlsx", "SHA1:other", 49004, true},
+		{"rewritten office file without hash", "/Budget.xlsx", "", 49004, true},
+		{"empty office file", "/Budget.xlsx", "SHA1:other", 0, false},
+		{"other file with changed hash", "/notes.txt", "SHA1:other", 48213, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := &db.Task{ID: "t", ResourceType: "files", FilePath: tc.path, FileSize: 48213, SourceHash: sql.NullString{String: "SHA1:source", Valid: true}}
+			verified, mismatched := false, false
+			(&checksumVerifier{}).runPass(context.Background(), verificationPassConfig{
+				EntityType: "Migration", EntityID: "mig", TargetProvider: "sharepoint", Threads: 1,
+				TargetClient:      &minimalVerificationTarget{hash: tc.hash, size: tc.size, mode: storage.VerificationCryptographicHash},
+				GetTasks:          func(context.Context) ([]*db.Task, error) { return []*db.Task{task}, nil },
+				ReconcileProgress: func() error { return nil },
+				MarkVerified:      func(context.Context, *db.Task, string) (bool, error) { verified = true; return true, nil },
+				MarkMismatch:      func(context.Context, *db.Task) (bool, error) { mismatched = true; return true, nil },
+			})
+			if verified != tc.want || mismatched == tc.want {
+				t.Errorf("verified = %v, mismatched = %v, want verified %v", verified, mismatched, tc.want)
+			}
+		})
+	}
+}

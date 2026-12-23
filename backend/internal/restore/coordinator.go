@@ -905,7 +905,7 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 		}
 	}
 	exists, size, err := targetProvider.FileExists(ctx, "files", item.TargetPath)
-	if err != nil || !exists || size != item.SizeBytes {
+	if err != nil || !exists || !storage.TargetSizeMatches(runTarget.TargetProvider, item.TargetPath, size, item.SizeBytes) {
 		return errors.New("restore target size verification failed")
 	}
 	verificationKind := "SIZE_VERIFIED"

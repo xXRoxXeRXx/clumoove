@@ -585,6 +585,13 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 		srcRelTargetDirETags[relDir] = etag
 	}
 
+	// Paths that the other side hides as system content must not enter the delta
+	// or the baseline: once copied they would look deleted on the next pass.
+	dropReservedCounterparts(job.ID, "source", job.TargetProvider, sourceMap, sourceDirMap, sourceDirETags, func(relPath string) string {
+		return getTargetAbsPath(relPath, job.TargetDir)
+	})
+	dropReservedCounterparts(job.ID, "target", job.SourceProvider, targetMap, srcRelTargetDirMap, srcRelTargetDirETags, cleanRelPath)
+
 	// Only delete terminal tasks from the previous pass. PENDING tasks that
 	// survived the drain (e.g. from a prior incomplete pass) are also cleared
 	// now since we are about to re-enqueue a fresh delta.
@@ -606,6 +613,7 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 	renameTasks, tasks := calculateFileDelta(
 		syncJobID, job.Direction, job.ConflictStrategy, job.DeletePropagation,
 		sourceMap, targetMap, prevSource, prevTarget,
+		contentRewriters{source: job.SourceProvider, target: job.TargetProvider},
 	)
 
 	directoryTasks, directoryCleanup := calculateDirectoryDelta(

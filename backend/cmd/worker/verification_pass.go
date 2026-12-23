@@ -305,6 +305,7 @@ func (v *checksumVerifier) verifyTask(
 		msg := strings.ToLower(err.Error())
 		return strings.Contains(msg, "is a directory") || strings.Contains(msg, "is a folder")
 	}
+	rewritten := storage.TargetRewritesContent(cfg.TargetProvider, targetPath)
 	verifySizeAndMark := func(hash string, logSizeOnlyFallback bool) bool {
 		if isDirErr(errHash) {
 			workerLogf("verifier", "[VERIFIER] [DIRECTORY_VERIFIED] %s — target directory confirmed [PASSED]\n", targetPath)
@@ -319,7 +320,7 @@ func (v *checksumVerifier) verifyTask(
 			workerLogf("verifier", "[VERIFIER] Cannot recheck target size for %s: %v\n", targetPath, sizeErr)
 			return false
 		}
-		if !exists || (targetSize != task.FileSize && !(task.FileSize == 0 && task.IsDirectory())) {
+		if !exists || (!storage.TargetSizeMatches(cfg.TargetProvider, targetPath, targetSize, task.FileSize) && !(task.FileSize == 0 && task.IsDirectory())) {
 			workerLogf("verifier", "[VERIFIER] [SIZE_MISMATCH] %s | Got: %d | Expected: %d\n", targetPath, targetSize, task.FileSize)
 			markMismatch(task, fmt.Sprintf("target size mismatch: got %d bytes, expected %d", targetSize, task.FileSize), hash)
 			return true
@@ -327,7 +328,10 @@ func (v *checksumVerifier) verifyTask(
 		if !markVerified(task, hash) {
 			return false
 		}
-		if logSizeOnlyFallback {
+		if logSizeOnlyFallback && rewritten && targetSize != task.FileSize {
+			workerLogf("verifier", "[VERIFIER] [TARGET_REWRITES_CONTENT] %s %s: %s verified by existence only (%d bytes on target, %d bytes on source)\n",
+				cfg.EntityType, cfg.EntityID, targetPath, targetSize, task.FileSize)
+		} else if logSizeOnlyFallback {
 			workerLogf("verifier", "[VERIFIER] [SIZE_ONLY_FALLBACK] %s %s: %s verified by size only (%d bytes)\n",
 				cfg.EntityType, cfg.EntityID, targetPath, task.FileSize)
 		}
@@ -368,6 +372,9 @@ func (v *checksumVerifier) verifyTask(
 				if cmp.Matched {
 					workerLogf("verifier", "[VERIFIER] [MATCH] %s | Algo: %s | Hash: %s\n", targetPath, cmp.TargetAlgo, cmp.TargetValue)
 					_ = markVerified(task, targetHash)
+				} else if rewritten {
+					workerLogf("verifier", "[VERIFIER] [TARGET_REWRITES_CONTENT] %s | The target provider changes this file type after upload — hash not comparable, checking existence only\n", targetPath)
+					_ = verifySizeAndMark(targetHash, false)
 				} else {
 					workerLogf("verifier", "[VERIFIER] [MISMATCH] %s | Expected (%s): %s | Received (%s): %s — marking FAILED for automatic re-copy\n",
 						targetPath, cmp.SourceAlgo, cmp.SourceValue, cmp.TargetAlgo, cmp.TargetValue)

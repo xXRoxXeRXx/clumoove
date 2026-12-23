@@ -34,6 +34,62 @@ type taskToCreate struct {
 	prerequisiteTaskID string
 }
 
+// contentRewriters names the providers of both sides of a sync, some of which
+// change certain files after an upload (see storage.TargetRewritesContent).
+type contentRewriters struct {
+	source, target string
+}
+
+// matchWithoutBaseline reports whether two files with different size or hash
+// are taken as copies of each other when no earlier pass recorded them. That
+// holds if the provider rewrites the file type and its copy is not older than
+// the other side, so the other side has not changed since the copy was made.
+func (r contentRewriters) matchWithoutBaseline(src, tgt fileState) bool {
+	if src.Size <= 0 || tgt.Size <= 0 {
+		return false
+	}
+	notOlder := func(rewritten, other fileState) bool {
+		return rewritten.LastModified.IsZero() || other.LastModified.IsZero() ||
+			other.LastModified.Sub(rewritten.LastModified) < 2*time.Second
+	}
+	if storage.TargetRewritesContent(r.target, tgt.Path) {
+		return notOlder(tgt, src)
+	}
+	return storage.TargetRewritesContent(r.source, src.Path) && notOlder(src, tgt)
+}
+
+// dropReservedCounterparts removes the entries of one side whose path on the
+// other side, given by counterpartPath, is reserved by that side's provider.
+func dropReservedCounterparts(
+	syncJobID, side, counterpartProvider string,
+	files map[string]fileState, dirs map[string]bool, dirETags map[string]string,
+	counterpartPath func(relPath string) string,
+) {
+	skipped, example, reason := 0, "", ""
+	drop := func(relPath string, isDir bool) bool {
+		why, reserved := storage.ReservedTargetPath(counterpartProvider, counterpartPath(relPath), isDir)
+		if reserved {
+			skipped++
+			example, reason = relPath, why
+		}
+		return reserved
+	}
+	for relPath := range files {
+		if drop(relPath, false) {
+			delete(files, relPath)
+		}
+	}
+	for relPath := range dirs {
+		if drop(relPath, true) {
+			delete(dirs, relPath)
+			delete(dirETags, relPath)
+		}
+	}
+	if skipped > 0 {
+		slog.Warn("sync paths reserved by the other provider skipped", "sync_job_id", syncJobID, "side", side, "counterpart_provider", counterpartProvider, "count", skipped, "example_path", example, "reason", reason)
+	}
+}
+
 // calculateFileDelta computes file transfer, conflict-copy, and deletion tasks
 // from the current source/target scans and previous pass baselines.
 func calculateFileDelta(
@@ -41,6 +97,7 @@ func calculateFileDelta(
 	deletePropagation bool,
 	sourceMap, targetMap map[string]fileState,
 	prevSource, prevTarget map[string]db.SyncState,
+	rewriters contentRewriters,
 ) (renameTasks, tasks []taskToCreate) {
 	allKeys := make(map[string]bool, len(sourceMap)+len(targetMap)+len(prevSource)+len(prevTarget))
 	for k := range sourceMap {
@@ -64,6 +121,9 @@ func calculateFileDelta(
 
 		// Direct equality check between source and target file
 		inSyncDirectMatch := hasSrc && hasTgt && isFileMatchingTarget(srcFile, tgtFile)
+		if hasSrc && hasTgt && !hasPrevSrc && !hasPrevTgt && rewriters.matchWithoutBaseline(srcFile, tgtFile) {
+			inSyncDirectMatch = true
+		}
 
 		// Source modified check
 		srcModified := false

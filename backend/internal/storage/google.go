@@ -727,30 +727,11 @@ func (p *GoogleProvider) StreamUploadChunked(ctx context.Context, resourceType, 
 		return wrapGoogleError("google drive upload", err)
 
 	case "calendars":
-		parts := strings.Split(strings.TrimPrefix(filePath, "/"), "/")
-		if len(parts) == 2 {
-			calendarID := parts[0]
-			event, err := parseICS(stream)
-			if err != nil {
-				return fmt.Errorf("failed to parse ICS: %w", err)
-			}
-
-			// Overwrite conflict strategy (Finding 15)
-			if event.ICalUID != "" {
-				existingList, err := p.calendarService.Events.List(calendarID).ICalUID(event.ICalUID).Context(ctx).Do()
-				if err != nil {
-					return wrapGoogleError("google calendar event lookup", err)
-				}
-				if len(existingList.Items) > 0 {
-					_, err = p.calendarService.Events.Update(calendarID, existingList.Items[0].Id, event).Context(ctx).Do()
-					return wrapGoogleError("google calendar update", err)
-				}
-			}
-
-			_, err = p.calendarService.Events.Insert(calendarID, event).Context(ctx).Do()
-			return wrapGoogleError("google calendar insert", err)
+		warnings, err := p.uploadCalendarRecord(ctx, filePath, stream)
+		for _, warning := range warnings {
+			slog.WarnContext(ctx, "google_calendar_conversion_dropped", slog.String("component", "storage"), slog.String("provider", "google"), slog.String("detail", warning))
 		}
-		return fmt.Errorf("invalid calendar event path: %s", filePath)
+		return err
 
 	case "contacts":
 		person, err := parseVCF(stream)
@@ -1075,92 +1056,6 @@ func unfoldLines(r io.Reader) ([]string, error) {
 		lines = append(lines, current.String())
 	}
 	return lines, nil
-}
-
-func parseICS(r io.Reader) (*calendar.Event, error) {
-	event := &calendar.Event{}
-
-	lines, err := unfoldLines(r)
-	if err != nil {
-		return nil, err
-	}
-	var inEvent, inAlarm bool
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "BEGIN:VEVENT" {
-			inEvent = true
-			continue
-		}
-		if line == "END:VEVENT" {
-			inEvent = false
-			inAlarm = false
-			continue
-		}
-		if !inEvent {
-			continue
-		}
-		if line == "BEGIN:VALARM" {
-			inAlarm = true
-			continue
-		}
-		if line == "END:VALARM" {
-			inAlarm = false
-			continue
-		}
-		if inAlarm {
-			continue
-		}
-
-		parts := strings.SplitN(line, ":", 2)
-		if len(parts) < 2 {
-			continue
-		}
-		keyAttr := parts[0]
-		value := parts[1]
-
-		key := keyAttr
-		if idx := strings.Index(keyAttr, ";"); idx != -1 {
-			key = keyAttr[:idx]
-		}
-
-		switch key {
-		case "UID":
-			event.ICalUID = unescapeICSValue(value)
-		case "SUMMARY":
-			event.Summary = unescapeICSValue(value)
-		case "DESCRIPTION":
-			event.Description = unescapeICSValue(value)
-		case "LOCATION":
-			event.Location = unescapeICSValue(value)
-		case "DTSTART":
-			event.Start = parseICSTime(keyAttr, value)
-		case "DTEND":
-			event.End = parseICSTime(keyAttr, value)
-		}
-	}
-	return event, nil
-}
-
-func parseICSTime(keyAttr, value string) *calendar.EventDateTime {
-	edt := &calendar.EventDateTime{}
-	if strings.Contains(keyAttr, "VALUE=DATE") {
-		if len(value) >= 8 {
-			edt.Date = fmt.Sprintf("%s-%s-%s", value[0:4], value[4:6], value[6:8])
-		}
-	} else {
-		if strings.HasSuffix(value, "Z") && len(value) >= 15 {
-			t, err := time.Parse("20060102T150405Z", value)
-			if err == nil {
-				edt.DateTime = t.Format(time.RFC3339)
-			}
-		} else if len(value) >= 15 {
-			t, err := time.Parse("20060102T150405", value[:15])
-			if err == nil {
-				edt.DateTime = t.Format(time.RFC3339)
-			}
-		}
-	}
-	return edt
 }
 
 func formatPersonToVCF(p *people.Person) string {

@@ -108,7 +108,7 @@ func (p *OneDriveProvider) ListManager(ctx context.Context, locator ManagerLocat
 			Name:    item.Name,
 			Folder:  item.Folder,
 			Package: item.Package,
-		}, clean) != "" {
+		}, clean, p.documentLibrary) != "" {
 			continue
 		}
 		childPath := managerChildPath(locator.Path, item.Name)

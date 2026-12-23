@@ -103,7 +103,7 @@ For Seafile username/password connections, workers share an in-memory account-to
 | Dropbox | `cryptographic_hash` | Dropbox content hash |
 | Google Drive | `cryptographic_hash` | MD5 |
 | Koofr | `cryptographic_hash` | API `hash`, normalized as `MD5:<lowercase-hex>` |
-| OneDrive, SharePoint | `cryptographic_hash` | QuickXor (per-file fallback to size verification when Microsoft Graph omits a hash, e.g. co-authored Office documents; logged as verified by size only) |
+| OneDrive, SharePoint | `cryptographic_hash` | QuickXor (per-file fallback to size verification when Microsoft Graph omits a hash, e.g. co-authored Office documents; logged as verified by size only). Office files on SharePoint are checked for existence and non-empty content only, because SharePoint writes library metadata into them after upload |
 | HiDrive | `cryptographic_hash` | HiDrive `chash` |
 | Box | `cryptographic_hash` | SHA-1 (`SHA1:<lowercase-hex>`) |
 | Local | `cryptographic_hash` | SHA-1 |
@@ -127,11 +127,12 @@ Immich provider constraints: Immich is strictly a files-only, one-time migration
 
 OneDrive (`onedrive`) supports both personal Microsoft accounts and Microsoft 365 work/school accounts (OneDrive for Business) through the `/common` OAuth2 authority using the same administrator-managed Microsoft client ID and secret. The account type (`personal` vs `business`) is detected at runtime from Microsoft Graph (`driveType`), and existing personal connections continue to work without reconnecting. Shared-folder shortcuts are resolved to their owning remote drive, and traffic remains pinned to `login.microsoftonline.com` and `graph.microsoft.com` (sovereign clouds are unsupported). Operators must configure their Microsoft Entra app registration for multitenant + personal accounts; tenants that block user consent require administrator approval (no narrower-scope fallback). When connecting OneDrive, users may optionally opt in to read-only Outlook calendar and contact permissions (`Calendars.Read`, `Contacts.Read` — no write scopes); granted scopes are persisted per connection profile, and connections without them offer a reconnect action while file-only users never request extra permissions.
 
-OneDrive and SharePoint document libraries enforce centralized provider-side skip rules (`graph_skip.go`) so non-transferable system content is never copied and never silently dropped (each skip is recorded in the job log with its reason, and skipped folders are not traversed):
-- **Reserved `Forms` root folder:** A folder named `Forms` (case-insensitive) at the library root (`/Forms`). Ordinary nested `Forms` folders (e.g. `/Docs/Forms`), files named `Forms*`, and root folders with different names (e.g. `/Forms Archive`) are not skipped.
-- **Version-control folders (`_vti_*`):** Folders whose names start with `_vti_` (case-insensitive, e.g. `_vti_cnf`, `_vti_pvt`, `_vti_txt`). Regular files starting with `_vti_` and folders without the `_vti_` prefix are not skipped.
+OneDrive and SharePoint enforce centralized provider-side skip rules (`graph_skip.go`) so non-transferable system content is never copied and never silently dropped (each skip is recorded in the job log with its reason, and skipped folders are not traversed):
+- **Reserved `Forms` root folder (SharePoint only):** A folder named `Forms` (case-insensitive) at the library root (`/Forms`). Ordinary nested `Forms` folders (e.g. `/Docs/Forms`), files named `Forms*`, and root folders with different names (e.g. `/Forms Archive`) are not skipped.
+- **Version-control folders (`_vti_*`, SharePoint only):** Folders whose names start with `_vti_` (case-insensitive, e.g. `_vti_cnf`, `_vti_pvt`, `_vti_txt`). Regular files starting with `_vti_` and folders without the `_vti_` prefix are not skipped.
 - **Office lock files (`~$*`):** Temporary Microsoft Office lock files whose names start with `~$` (e.g. `~$Budget.xlsx`). Ordinary files with `~` or `$` alone, `~$` in the middle of the name, or folders are not skipped.
 - **OneNote notebooks (`package.type == "oneNote"`):** Microsoft Graph `package` items of type `oneNote`. Ordinary `.one` files or `OneNote` folders without the `package` facet are not skipped.
+- **SharePoint as target:** Paths that SharePoint would hide by the rules above are not written to a library. Migrations skip them with a reason, and syncs leave them out on both sides.
 - **Personal Vault (`specialFolder.name == "vault"`):** Excluded from transfers, indexing, sync, backup, and the Cloud File Manager.
 
 All OneDrive Microsoft Graph calls (listing, pagination, download, ranged download, simple and chunked upload, rename, delete, metadata updates, shared-shortcut resolution, Outlook calendar and contact listing/fetching, and File Manager operations) route through a single retrying request path (`graph_retry.go`). Throttling responses (HTTP `429 Too Many Requests` and `503 Service Unavailable`) are retried up to 5 times, honouring `Retry-After` (integer seconds or HTTP-date) or falling back to bounded exponential backoff with jitter when absent. Individual and cumulative retry waits per request are capped at 60 seconds (preventing enormous `Retry-After` headers from stalling a job), and any wait aborts immediately when the job context is cancelled. Async copy monitor polling reuses the same capped `Retry-After` handling.
@@ -146,11 +147,13 @@ Microsoft Graph events are converted to standard RFC 5545 iCalendar (`.ics`) at 
 | :-------------------- | :---------------------------- | :-------------- |
 | `iCalUId` (fallback: `id`) | `UID` | Prefers Graph `iCalUId` for cross-system identity; falls back to Graph `id`. |
 | `lastModifiedDateTime` / `createdDateTime` | `DTSTAMP`, `LAST-MODIFIED`, `CREATED` | Formatted in UTC (`YYYYMMDDTHHMMSSZ`). |
-| `start`, `end`, `isAllDay` | `DTSTART`, `DTEND` | All-day events emit `VALUE=DATE:YYYYMMDD`. Timed events emit UTC (`Z`) for UTC/GMT, or `TZID=<IANA>` after translating Windows timezone names (e.g. `W. Europe Standard Time` → `Europe/Berlin`). Unrecognized non-IANA timezones fall back to floating local time and are logged. |
+| `start`, `end`, `isAllDay` | `DTSTART`, `DTEND` | All-day events emit `VALUE=DATE:YYYYMMDD`. Single timed events emit UTC (`Z`). Timed series emit `TZID=<IANA>` with a matching `VTIMEZONE`, using `recurrenceTimeZone` or `originalStartTimeZone` translated from Windows names (e.g. `W. Europe Standard Time` → `Europe/Berlin`), so they keep their local time across daylight saving changes. A series with an unrecognized zone repeats in UTC and is logged. |
 | `subject` | `SUMMARY` | RFC 5545 text-escaped. |
 | `body` (`contentType`, `content`) | `DESCRIPTION` | `text` bodies map directly; `html` bodies are stripped to plain text (preserving line breaks and decoding HTML entities) and recorded in the job log (`body.html`). |
 | `location` (`displayName`, `address`) | `LOCATION` | Uses `displayName` and appends non-duplicate address parts (`street`, `city`, `state`, `postalCode`, `countryOrRegion`). |
-| `recurrence` (`pattern`, `range`) | `RRULE` | Maps `daily`, `weekly`, `absoluteMonthly`, `relativeMonthly`, `absoluteYearly`, `relativeYearly`, `interval`, `daysOfWeek`, `firstDayOfWeek` (`WKST`), `index` (`first`..`fourth`, `last`), and ranges `noEnd`, `numbered` (`COUNT`), `endDate` (`UNTIL`). Unsupported patterns/ranges are dropped and logged. |
+| `recurrence` (`pattern`, `range`) | `RRULE` | Maps `daily`, `weekly`, `absoluteMonthly`, `relativeMonthly`, `absoluteYearly`, `relativeYearly`, `interval`, `daysOfWeek`, `firstDayOfWeek` (`WKST`), `index` (`first`..`fourth`, `last`), and ranges `noEnd`, `numbered` (`COUNT`), `endDate` (`UNTIL`, the end of that day in the series' time zone, in UTC). Unsupported patterns/ranges are dropped and logged. |
+| `cancelledOccurrences[]` | `EXDATE` | Requested per series master at download time; not part of event listings. |
+| `exceptionOccurrences[]` | additional `VEVENT` with `RECURRENCE-ID` | Moved or edited occurrences, sharing the `UID` of the series. |
 | `isReminderOn`, `reminderMinutesBeforeStart` | `BEGIN:VALARM` … `END:VALARM` | Emits `ACTION:DISPLAY`, `TRIGGER:-PT{N}M`, `DESCRIPTION:Reminder` when `isReminderOn` is `true`. |
 | `organizer.emailAddress` | `ORGANIZER` | `ORGANIZER;CN="...":mailto:...`. |
 | `attendees[]` | `ATTENDEE` | Maps `emailAddress` (`CN` + `mailto:`), `type` (`required`→`REQ-PARTICIPANT`, `optional`→`OPT-PARTICIPANT`, `resource`→`CUTYPE=RESOURCE;ROLE=NON-PARTICIPANT`), and `status.response` (`accepted`, `declined`, `tentativelyAccepted`→`TENTATIVE`, `none`/`notResponded`→`NEEDS-ACTION`). |
@@ -159,6 +162,10 @@ Microsoft Graph events are converted to standard RFC 5545 iCalendar (`.ics`) at 
 | `sensitivity` | `CLASS` | `normal`→`PUBLIC`, `personal`/`private`→`PRIVATE`, `confidential`→`CONFIDENTIAL`. |
 | `importance` | `PRIORITY` | `high`→`1`, `normal`→`5`, `low`→`9`. |
 | `categories[]` | `CATEGORIES` | Comma-separated RFC 5545 text-escaped values. |
+
+Google Calendar targets read `RRULE`, `EXDATE`, `RDATE`, `TZID`, attendees, reminders (up to 5 before the start), and changed occurrences (`google_ics.go`). New events are written with the Calendar `import` method and all updates use `sendUpdates=none`, so guests are not notified. The original organizer is not transferred. Invitations to single dates of a series become separate events, and changed occurrences that match no occurrence of the series are listed in the job log (`[CONVERSION_DROPPED]`).
+
+Calendar and contact records are rendered when they are downloaded. The size recorded during indexing is an estimate and is not enforced, so records edited in between still transfer.
 
 Properties with no standard RFC 5545 representation are never silently altered; they are dropped and recorded in the migration job log (`[CONVERSION_DROPPED]`):
 - `onlineMeeting` / `onlineMeetingUrl` / `isOnlineMeeting` (Teams/Skype meeting metadata)

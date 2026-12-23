@@ -383,7 +383,7 @@ func TestOneDriveCalendarsEventMappingAndWarnings(t *testing.T) {
 		`SUMMARY:Sprint Review\; Q2\, Team \\ Core`,
 		`DESCRIPTION:Line 1\nLine 2\; details\, here`,
 		`LOCATION:HQ Room 42\, Main St 1\, Berlin\, 10115\, Germany`,
-		"RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;WKST=MO;UNTIL=20261231T235959Z",
+		"RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;WKST=MO;UNTIL=20261231T225959Z",
 		"ORGANIZER;CN=\"Ada Lovelace\":mailto:ada@contoso.test",
 		"ATTENDEE;CN=\"Grace Hopper\";ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:grace@contoso.test",
 		"ATTENDEE;CN=\"Alan Turing\";ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:alan@contoso.test",

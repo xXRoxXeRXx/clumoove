@@ -8,11 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
 
-const outlookEventSelectFields = "id,iCalUId,subject,body,start,end,isAllDay,location,attendees,organizer,recurrence,isReminderOn,reminderMinutesBeforeStart,createdDateTime,lastModifiedDateTime,isCancelled,showAs,sensitivity,importance,categories,hasAttachments,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,responseRequested,changeKey"
+const outlookEventSelectFields = "id,iCalUId,subject,body,start,end,originalStartTimeZone,isAllDay,location,attendees,organizer,recurrence,isReminderOn,reminderMinutesBeforeStart,createdDateTime,lastModifiedDateTime,isCancelled,showAs,sensitivity,importance,categories,hasAttachments,isOnlineMeeting,onlineMeeting,onlineMeetingUrl,responseRequested,changeKey"
 
 type outlookCalendar struct {
 	ID                string             `json:"id"`
@@ -64,6 +65,7 @@ type outlookRecurrenceRange struct {
 	StartDate           string `json:"startDate"`
 	EndDate             string `json:"endDate"`
 	NumberOfOccurrences int    `json:"numberOfOccurrences"`
+	RecurrenceTimeZone  string `json:"recurrenceTimeZone"`
 }
 
 type outlookRecurrence struct {
@@ -102,6 +104,15 @@ type outlookEvent struct {
 	OnlineMeeting              *outlookOnlineMeeting    `json:"onlineMeeting"`
 	OnlineMeetingURL           string                   `json:"onlineMeetingUrl"`
 	ResponseRequested          *bool                    `json:"responseRequested"`
+	OriginalStartTimeZone      string                   `json:"originalStartTimeZone"`
+	// OriginalStart and OccurrenceID identify a changed occurrence of a series.
+	OriginalStart string `json:"originalStart"`
+	OccurrenceID  string `json:"occurrenceId"`
+
+	// Filled for series masters by fetchOutlookSeriesExceptions.
+	cancelledOccurrences  []string
+	exceptionOccurrences  []outlookEvent
+	exceptionsUnavailable bool
 }
 
 type conversionReadCloser struct {
@@ -401,6 +412,11 @@ func (p *OneDriveProvider) fetchOutlookEvent(ctx context.Context, calendarID, ev
 	if err := json.NewDecoder(resp.Body).Decode(&ev); err != nil {
 		return outlookEvent{}, fmt.Errorf("decode outlook calendar event: %w", err)
 	}
+	if ev.Recurrence != nil {
+		if err := p.fetchOutlookSeriesExceptions(ctx, calendarID, &ev); err != nil {
+			return outlookEvent{}, err
+		}
+	}
 	return ev, nil
 }
 
@@ -426,21 +442,97 @@ func (p *OneDriveProvider) downloadOutlookCalendarEvent(ctx context.Context, fil
 
 // formatOutlookEventToICS converts a Microsoft Graph calendar event into a
 // deterministic RFC 5545 iCalendar document and returns any unmappable
-// properties that were dropped or simplified.
+// properties that were dropped or simplified. Changed occurrences of a series
+// follow the master as separate VEVENTs with a RECURRENCE-ID.
 func formatOutlookEventToICS(ev outlookEvent) (string, []string) {
-	var sb strings.Builder
 	var warnings []string
-
-	sb.WriteString("BEGIN:VCALENDAR\r\n")
-	sb.WriteString("VERSION:2.0\r\n")
-	sb.WriteString("PRODID:-//Clumoove//NONSGML v1.0//EN\r\n")
-	sb.WriteString("BEGIN:VEVENT\r\n")
+	addWarnings := func(added ...string) {
+		for _, warning := range added {
+			if warning != "" && !slices.Contains(warnings, warning) {
+				warnings = append(warnings, warning)
+			}
+		}
+	}
 
 	uid := strings.TrimSpace(ev.ICalUID)
 	if uid == "" {
 		uid = strings.TrimSpace(ev.ID)
 	}
-	sb.WriteString("UID:" + escapeICSValue(uid) + "\r\n")
+	component := outlookVEvent{uid: uid}
+	var overrides []outlookEvent
+	if ev.Recurrence != nil {
+		if !ev.IsAllDay {
+			zone, ok, warning := outlookSeriesZone(ev)
+			addWarnings(warning)
+			if ok {
+				component.zone = &zone
+			}
+		}
+		if ev.exceptionsUnavailable {
+			addWarnings(warnSeriesExceptionsUnavailable)
+		}
+		overrides = ev.exceptionOccurrences
+	}
+	series, seriesOK := newOutlookSeries(ev, component.zone)
+	for _, occurrenceID := range ev.cancelledOccurrences {
+		date, ok := outlookOccurrenceDate(occurrenceID)
+		if !ok || !seriesOK {
+			addWarnings("cancelledOccurrences (a cancelled occurrence could not be mapped to a date)")
+			continue
+		}
+		component.exdates = append(component.exdates, series.occurrenceProp("EXDATE", date))
+	}
+
+	var events strings.Builder
+	addWarnings(writeOutlookVEvent(&events, ev, component)...)
+	for _, override := range overrides {
+		recurrenceID, ok := "", false
+		if seriesOK {
+			recurrenceID, ok = series.recurrenceID(override)
+		}
+		if !ok || override.Start == nil {
+			addWarnings("exceptionOccurrences (a changed occurrence could not be mapped to the series)")
+			continue
+		}
+		override.Recurrence = nil
+		addWarnings(writeOutlookVEvent(&events, override, outlookVEvent{uid: uid, zone: component.zone, recurrenceID: recurrenceID})...)
+	}
+
+	var sb strings.Builder
+	sb.WriteString("BEGIN:VCALENDAR\r\n")
+	sb.WriteString("VERSION:2.0\r\n")
+	sb.WriteString("PRODID:-//Clumoove//NONSGML v1.0//EN\r\n")
+	if component.zone != nil && !component.zone.isUTC() {
+		from := series.start
+		for _, override := range overrides {
+			if start, ok := outlookInstant(override.Start); ok && start.Before(from) {
+				from = start
+			}
+		}
+		writeVTimezone(&sb, *component.zone, from)
+	}
+	sb.WriteString(events.String())
+	sb.WriteString("END:VCALENDAR\r\n")
+	return sb.String(), warnings
+}
+
+// outlookVEvent holds the parts of a VEVENT that depend on the series an event
+// belongs to.
+type outlookVEvent struct {
+	uid string
+	// zone, when set, is the zone in which start and end are written.
+	zone         *icsZone
+	recurrenceID string
+	exdates      []string
+}
+
+func writeOutlookVEvent(sb *strings.Builder, ev outlookEvent, component outlookVEvent) []string {
+	var warnings []string
+	sb.WriteString("BEGIN:VEVENT\r\n")
+	sb.WriteString("UID:" + escapeICSValue(component.uid) + "\r\n")
+	if component.recurrenceID != "" {
+		sb.WriteString(component.recurrenceID + "\r\n")
+	}
 
 	dtstamp := formatOutlookTimestampUTC(ev.LastModifiedDateTime)
 	if dtstamp == "" {
@@ -459,7 +551,7 @@ func formatOutlookEventToICS(ev outlookEvent) (string, []string) {
 	}
 
 	if ev.Start != nil {
-		if prop, warn := formatOutlookDateTimeProp("DTSTART", *ev.Start, ev.IsAllDay); prop != "" {
+		if prop, warn := formatOutlookDateTimeProp("DTSTART", *ev.Start, ev.IsAllDay, component.zone); prop != "" {
 			sb.WriteString(prop + "\r\n")
 			if warn != "" {
 				warnings = append(warnings, warn)
@@ -467,7 +559,7 @@ func formatOutlookEventToICS(ev outlookEvent) (string, []string) {
 		}
 	}
 	if ev.End != nil {
-		if prop, warn := formatOutlookDateTimeProp("DTEND", *ev.End, ev.IsAllDay); prop != "" {
+		if prop, warn := formatOutlookDateTimeProp("DTEND", *ev.End, ev.IsAllDay, component.zone); prop != "" {
 			sb.WriteString(prop + "\r\n")
 			if warn != "" {
 				warnings = append(warnings, warn)
@@ -497,8 +589,11 @@ func formatOutlookEventToICS(ev outlookEvent) (string, []string) {
 	}
 
 	if ev.Recurrence != nil {
-		if rrule, ok := formatOutlookRecurrence(ev.Recurrence, ev.IsAllDay); ok {
+		if rrule, ok := formatOutlookRecurrence(ev.Recurrence, ev.IsAllDay, component.zone); ok {
 			sb.WriteString("RRULE:" + rrule + "\r\n")
+			for _, exdate := range component.exdates {
+				sb.WriteString(exdate + "\r\n")
+			}
 		} else {
 			warnings = append(warnings, "recurrence (unsupported Microsoft Graph recurrence pattern or range)")
 		}
@@ -583,8 +678,7 @@ func formatOutlookEventToICS(ev outlookEvent) (string, []string) {
 	}
 
 	sb.WriteString("END:VEVENT\r\n")
-	sb.WriteString("END:VCALENDAR\r\n")
-	return sb.String(), warnings
+	return warnings
 }
 
 func formatOutlookTimestampUTC(raw string) string {
@@ -618,7 +712,7 @@ func parseOutlookDateTime(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func formatOutlookDateTimeProp(propName string, dt outlookDateTimeTimeZone, isAllDay bool) (string, string) {
+func formatOutlookDateTimeProp(propName string, dt outlookDateTimeTimeZone, isAllDay bool, zone *icsZone) (string, string) {
 	parsed, ok := parseOutlookDateTime(dt.DateTime)
 	if !ok {
 		return "", ""
@@ -626,64 +720,20 @@ func formatOutlookDateTimeProp(propName string, dt outlookDateTimeTimeZone, isAl
 	if isAllDay {
 		return fmt.Sprintf("%s;VALUE=DATE:%s", propName, parsed.Format("20060102")), ""
 	}
+	if zone != nil {
+		if instant, ok := outlookInstant(&dt); ok {
+			return formatICSTimeProp(propName, instant, *zone), ""
+		}
+	}
 	tz := strings.TrimSpace(dt.TimeZone)
 	if tz == "" {
 		return fmt.Sprintf("%s:%s", propName, parsed.Format("20060102T150405")), ""
 	}
-	if strings.EqualFold(tz, "UTC") || strings.EqualFold(tz, "Etc/UTC") || strings.EqualFold(tz, "GMT") {
-		return fmt.Sprintf("%s:%sZ", propName, parsed.UTC().Format("20060102T150405")), ""
-	}
-	if iana, mapped := windowsToIANATimeZone(tz); mapped {
-		return fmt.Sprintf("%s;TZID=%s:%s", propName, iana, parsed.Format("20060102T150405")), ""
-	}
-	if strings.Contains(tz, "/") {
-		return fmt.Sprintf("%s;TZID=%s:%s", propName, tz, parsed.Format("20060102T150405")), ""
+	if instant, ok := outlookInstant(&dt); ok {
+		// A single event is a fixed instant, so UTC needs no VTIMEZONE.
+		return formatICSTimeProp(propName, instant, icsZoneUTC), ""
 	}
 	return fmt.Sprintf("%s:%s", propName, parsed.Format("20060102T150405")), fmt.Sprintf("timeZone=%s (unrecognized Windows timezone dropped to floating time)", tz)
-}
-
-func windowsToIANATimeZone(winTZ string) (string, bool) {
-	iana, ok := windowsTimeZoneMap[winTZ]
-	return iana, ok
-}
-
-var windowsTimeZoneMap = map[string]string{
-	"UTC":                            "UTC",
-	"GMT Standard Time":              "Europe/London",
-	"Greenwich Standard Time":        "Atlantic/Reykjavik",
-	"W. Europe Standard Time":        "Europe/Berlin",
-	"Central Europe Standard Time":   "Europe/Budapest",
-	"Central European Standard Time": "Europe/Warsaw",
-	"Romance Standard Time":          "Europe/Paris",
-	"E. Europe Standard Time":        "Europe/Chisinau",
-	"FLE Standard Time":              "Europe/Kyiv",
-	"GTB Standard Time":              "Europe/Bucharest",
-	"Russian Standard Time":          "Europe/Moscow",
-	"Turkey Standard Time":           "Europe/Istanbul",
-	"Eastern Standard Time":          "America/New_York",
-	"Central Standard Time":          "America/Chicago",
-	"Mountain Standard Time":         "America/Denver",
-	"US Mountain Standard Time":      "America/Phoenix",
-	"Pacific Standard Time":          "America/Los_Angeles",
-	"Alaskan Standard Time":          "America/Anchorage",
-	"Hawaiian Standard Time":         "Pacific/Honolulu",
-	"Atlantic Standard Time":         "America/Halifax",
-	"Newfoundland Standard Time":     "America/St_Johns",
-	"E. South America Standard Time": "America/Sao_Paulo",
-	"SA Pacific Standard Time":       "America/Bogota",
-	"Argentina Standard Time":        "America/Argentina/Buenos_Aires",
-	"India Standard Time":            "Asia/Kolkata",
-	"China Standard Time":            "Asia/Shanghai",
-	"Singapore Standard Time":        "Asia/Singapore",
-	"Tokyo Standard Time":            "Asia/Tokyo",
-	"Korea Standard Time":            "Asia/Seoul",
-	"Arabian Standard Time":          "Asia/Dubai",
-	"Israel Standard Time":           "Asia/Jerusalem",
-	"AUS Eastern Standard Time":      "Australia/Sydney",
-	"E. Australia Standard Time":     "Australia/Brisbane",
-	"W. Australia Standard Time":     "Australia/Perth",
-	"New Zealand Standard Time":      "Pacific/Auckland",
-	"South Africa Standard Time":     "Africa/Johannesburg",
 }
 
 func formatOutlookLocation(loc *outlookLocation) string {
@@ -712,7 +762,7 @@ func formatOutlookLocation(loc *outlookLocation) string {
 	return strings.Join(parts, ", ")
 }
 
-func formatOutlookRecurrence(rec *outlookRecurrence, isAllDay bool) (string, bool) {
+func formatOutlookRecurrence(rec *outlookRecurrence, isAllDay bool, zone *icsZone) (string, bool) {
 	if rec == nil || rec.Pattern == nil {
 		return "", false
 	}
@@ -793,7 +843,14 @@ func formatOutlookRecurrence(rec *outlookRecurrence, isAllDay bool) (string, boo
 			if isAllDay {
 				parts = append(parts, "UNTIL="+t.Format("20060102"))
 			} else {
-				parts = append(parts, "UNTIL="+t.Format("20060102")+"T235959Z")
+				// endDate is the last day in the series' own zone; RFC 5545
+				// requires UNTIL in UTC.
+				loc := time.UTC
+				if zone != nil {
+					loc = zone.loc
+				}
+				endOfDay := time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 0, loc)
+				parts = append(parts, "UNTIL="+endOfDay.UTC().Format("20060102T150405Z"))
 			}
 		default:
 			return "", false

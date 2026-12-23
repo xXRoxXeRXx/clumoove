@@ -553,7 +553,7 @@ func TestOneDriveManagerCopy(t *testing.T) {
 	})
 }
 
-func TestOneDriveManagerListSkipsSystemContent(t *testing.T) {
+func TestSharePointManagerListSkipsSystemContent(t *testing.T) {
 	provider := newOneDriveManagerTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1.0/me/drive/root/children":
@@ -585,6 +585,8 @@ func TestOneDriveManagerListSkipsSystemContent(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
+
+	provider.documentLibrary = true
 
 	rootPage, err := provider.ListManager(context.Background(), ManagerLocator{Path: "/"}, ManagerListOptions{Limit: 50})
 	if err != nil {

@@ -78,6 +78,10 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 		if task.ResourceType == "files" {
 			targetPath = ResolveTargetPath(task.ResourceType, task.FilePath, task.Metadata, mig.TargetDir, mig.SourceProvider, mig.TargetProvider)
 
+			if reason, reserved := storage.ReservedTargetPath(mig.TargetProvider, targetPath, true); reserved {
+				return p.skipMigrationDirectoryTask(ctx, task, "Reserved on the target: "+reason)
+			}
+
 			// Check for case collisions on case-insensitive providers
 			if sanitize.IsCaseInsensitive(mig.TargetProvider) {
 				dirPath := path.Dir(targetPath)
@@ -133,6 +137,12 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 				processorLogf("[COLLISION] %s: case collision with \"%s\" → \"%s\"",
 					task.ID, collision, path.Base(targetPath))
 			}
+		}
+	}
+
+	if task.ResourceType == "files" {
+		if reason, reserved := storage.ReservedTargetPath(mig.TargetProvider, targetPath, false); reserved {
+			return p.skipMigrationTask(ctx, task, "Reserved on the target: "+reason)
 		}
 	}
 

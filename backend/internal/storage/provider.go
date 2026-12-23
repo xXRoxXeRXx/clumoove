@@ -273,6 +273,15 @@ type UploadOptions struct {
 // UploadResult carries provider-created outputs from a single upload.
 type UploadResult struct {
 	Receipt UploadReceipt
+	// ConversionWarnings lists parts of a calendar or contact record that the
+	// target could not store.
+	ConversionWarnings []string
+}
+
+// RecordUploader is an optional capability for targets that convert calendar or
+// contact records and can report which parts they had to drop.
+type RecordUploader interface {
+	UploadRecord(ctx context.Context, resourceType, path string, stream io.Reader) ([]string, error)
 }
 
 // TransferUploader is an optional capability for providers that accept typed

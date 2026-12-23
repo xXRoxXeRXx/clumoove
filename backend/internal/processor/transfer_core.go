@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -167,6 +168,12 @@ func transferTargetHasher(provider string) (string, hash.Hash) {
 }
 
 func streamUploadWithOptions(ctx context.Context, target uploadTarget, resourceType, targetPath string, reader io.Reader, fileSize int64, progress chan<- int64, opts storage.UploadOptions) (storage.UploadResult, error) {
+	if resourceType != "files" {
+		if uploader, ok := target.(storage.RecordUploader); ok {
+			warnings, err := uploader.UploadRecord(ctx, resourceType, targetPath, reader)
+			return storage.UploadResult{ConversionWarnings: warnings}, err
+		}
+	}
 	result, err := storage.StreamUploadWithOptions(ctx, target, resourceType, targetPath, reader, fileSize, progress, opts)
 	if !errors.Is(err, storage.ErrCapabilityUnsupported) {
 		return result, err
@@ -175,6 +182,23 @@ func streamUploadWithOptions(ctx context.Context, target uploadTarget, resourceT
 		return storage.UploadResult{}, target.StreamUploadChunked(ctx, resourceType, targetPath, reader, fileSize, progress)
 	}
 	return storage.UploadResult{}, target.StreamUpload(ctx, resourceType, targetPath, reader, fileSize)
+}
+
+// maxRecordBytes bounds the in-memory copy of one calendar or contact record.
+const maxRecordBytes = 64 << 20
+
+// bufferRecord reads a calendar or contact record and returns it with its actual
+// size. Records are rendered on download, so the size recorded while indexing is
+// only an estimate: an edit in between changes it without being an error.
+func bufferRecord(stream io.Reader) (io.Reader, int64, error) {
+	record, err := io.ReadAll(io.LimitReader(stream, maxRecordBytes+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(record) > maxRecordBytes {
+		return nil, 0, fmt.Errorf("%w: record exceeds %d bytes", storage.ErrPermanentTransfer, maxRecordBytes)
+	}
+	return bytes.NewReader(record), int64(len(record)), nil
 }
 
 func runTransferCore(req transferRequest) (transferResult, error) {
@@ -206,6 +230,12 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 	var downloadReader io.Reader = stream
 	if req.Throttler != nil {
 		downloadReader = throttle.NewThrottledReader(downloadCtx, downloadReader, req.Throttler)
+	}
+	if req.ResourceType != "files" {
+		downloadReader, req.FileSize, err = bufferRecord(downloadReader)
+		if err != nil {
+			return transferResult{}, fmt.Errorf("failed to download from source: %w", err)
+		}
 	}
 	reader := storage.NewExactSizeReader(downloadReader, req.FileSize)
 	hashingReader := io.TeeReader(reader, hashWriter)
@@ -253,7 +283,7 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 		if err != nil {
 			return transferResult{}, fmt.Errorf("failed to verify target size: %w", err)
 		}
-		if !exists || size != req.FileSize {
+		if !exists || !storage.TargetSizeMatches(req.TargetProvider, verificationPath, size, req.FileSize) {
 			return transferResult{}, fmt.Errorf("target size mismatch: got %d bytes, expected %d", size, req.FileSize)
 		}
 	}
@@ -268,7 +298,7 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 		TargetHasher:       targetHasher,
 		UploadReceipt:      uploadResult.Receipt,
 		MetadataErr:        metadataErr,
-		ConversionWarnings: conversionWarnings,
+		ConversionWarnings: append(conversionWarnings, uploadResult.ConversionWarnings...),
 	}, nil
 }
 

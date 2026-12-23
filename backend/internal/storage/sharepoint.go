@@ -163,10 +163,13 @@ func NewSharePointProvider(rawURL, token string) (*SharePointProvider, error) {
 		WrapTransport: newUserAgentTransport,
 	})
 	apiBase := defaultMicrosoftGraphBase + "/drives/" + url.PathEscape(libraryID)
-	return &SharePointProvider{
-		OneDriveProvider: newOneDriveProvider(token, apiBase, client),
-		libraryID:        libraryID,
-	}, nil
+	return newSharePointProvider(token, apiBase, libraryID, client), nil
+}
+
+func newSharePointProvider(token, apiBase, libraryID string, client *http.Client) *SharePointProvider {
+	drive := newOneDriveProvider(token, apiBase, client)
+	drive.documentLibrary = true
+	return &SharePointProvider{OneDriveProvider: drive, libraryID: libraryID}
 }
 
 // NewSharePointTestProvider constructs a SharePointProvider targeting a local
@@ -186,10 +189,7 @@ func NewSharePointTestProvider(rawURL, token, graphBase string, client *http.Cli
 		client = &http.Client{}
 	}
 	apiBase := strings.TrimRight(graphBase, "/") + "/drives/" + url.PathEscape(libraryID)
-	return &SharePointProvider{
-		OneDriveProvider: newOneDriveProvider(token, apiBase, client),
-		libraryID:        libraryID,
-	}, nil
+	return newSharePointProvider(token, apiBase, libraryID, client), nil
 }
 
 // LibraryID returns the validated Graph drive identifier for this connection.

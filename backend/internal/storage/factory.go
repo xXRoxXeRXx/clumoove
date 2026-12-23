@@ -80,6 +80,12 @@ type providerRegistration struct {
 	VerificationMode          VerificationMode
 	NativeHash                *NativeHash
 	IgnoresListedSourceHash   bool
+	// RewritesContent reports target paths whose stored bytes the provider may
+	// change after upload. Nil means uploads are stored unchanged.
+	RewritesContent           func(targetPath string) bool
+	// ReservedPath reports target paths the provider hides from listings as
+	// system content. Nil means there are none.
+	ReservedPath              func(targetPath string, isDir bool) (string, bool)
 	ManagerCapabilities       ManagerCapabilities
 	WindowsManagerBlocked     bool
 	ManagerPathMutation       bool
@@ -477,6 +483,8 @@ var providerCatalogueEntries = []providerRegistration{
 		Type:                   "sharepoint",
 		NativeHash:             &nativeHashQuickXor,
 		ValidateURL:            ValidateSharePointConnectionURL,
+		RewritesContent:        isOfficeDocument,
+		ReservedPath:           sharePointReservedPath,
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   true,
 		VerificationMode:       VerificationCryptographicHash,

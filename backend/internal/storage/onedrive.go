@@ -43,6 +43,9 @@ type OneDriveProvider struct {
 	httpClient  *http.Client
 	accountType atomic.Value // stores OneDriveAccountType
 	retryConfig graphRetryConfig
+	// documentLibrary is true when apiBase addresses a SharePoint document
+	// library, whose reserved system folders must be skipped.
+	documentLibrary bool
 	// shortcutCache maps a top-level folder name to its remote-drive item URL.
 	// An empty string is cached for ordinary folders, preventing one Graph
 	// shortcut probe per indexed/downloaded file.
@@ -421,7 +424,7 @@ type oneDriveItem struct {
 	} `json:"file"`
 }
 
-func oneDriveResource(item oneDriveItem, parentPath string) CloudResource {
+func oneDriveResource(item oneDriveItem, parentPath string, documentLibrary bool) CloudResource {
 	resourcePath := path.Join(parentPath, item.Name)
 	if !strings.HasPrefix(resourcePath, "/") {
 		resourcePath = "/" + resourcePath
@@ -431,7 +434,7 @@ func oneDriveResource(item oneDriveItem, parentPath string) CloudResource {
 	if item.SpecialFolder != nil && item.SpecialFolder.Name != "" {
 		customProps = map[string]string{"onedrive_special_folder": item.SpecialFolder.Name}
 	}
-	if kind := graphSkipKind(item, parentPath); kind != "" {
+	if kind := graphSkipKind(item, parentPath, documentLibrary); kind != "" {
 		if customProps == nil {
 			customProps = make(map[string]string, 1)
 		}
@@ -541,7 +544,7 @@ func (p *OneDriveProvider) GetDirectoryListing(ctx context.Context, resourceType
 			return nil, fmt.Errorf("decode onedrive directory listing: %w", decodeErr)
 		}
 		for _, item := range page.Value {
-			result = append(result, oneDriveResource(item, clean))
+			result = append(result, oneDriveResource(item, clean, p.documentLibrary))
 		}
 		if page.NextLink == "" {
 			nextURL = ""
@@ -594,7 +597,7 @@ func (p *OneDriveProvider) InspectResource(ctx context.Context, resourceType, fi
 	if clean == "/" {
 		return CloudResource{Path: "/", IsDir: true, ETag: item.ETag}, nil
 	}
-	return oneDriveResource(item, path.Dir(clean)), nil
+	return oneDriveResource(item, path.Dir(clean), p.documentLibrary), nil
 }
 
 func (p *OneDriveProvider) StreamDownload(ctx context.Context, resourceType, filePath string) (io.ReadCloser, error) {
@@ -611,7 +614,7 @@ func (p *OneDriveProvider) StreamDownload(ctx context.Context, resourceType, fil
 	if err != nil {
 		return nil, err
 	}
-	if reason, skip := graphPathSkipReason(clean); skip {
+	if reason, skip := graphPathSkipReason(clean, p.documentLibrary); skip {
 		return nil, fmt.Errorf("onedrive download: %w: %s", ErrPermanentTransfer, reason)
 	}
 	itemURL, err := p.resourceURL(ctx, clean)
@@ -644,7 +647,7 @@ func (p *OneDriveProvider) StreamDownloadRange(ctx context.Context, resourceType
 	if err != nil {
 		return nil, err
 	}
-	if reason, skip := graphPathSkipReason(clean); skip {
+	if reason, skip := graphPathSkipReason(clean, p.documentLibrary); skip {
 		return nil, fmt.Errorf("onedrive download range: %w: %s", ErrPermanentTransfer, reason)
 	}
 	rangeHeader, err := FormatByteRangeHeader(offset, length)

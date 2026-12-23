@@ -459,3 +459,32 @@ func TestExecuteMigrationTransferPersistsImmichAssetID(t *testing.T) {
 		}
 	})
 }
+
+func TestExecuteMigrationTransferSkipsReservedTargetPaths(t *testing.T) {
+	cases := []struct {
+		name       string
+		target     string
+		filePath   string
+		wantStored bool
+	}{
+		{"sharepoint reserved folder", "sharepoint", "/Forms/report.pdf", false},
+		{"onedrive has no reserved forms folder", "onedrive", "/Forms/report.pdf", true},
+		{"sharepoint ordinary folder", "sharepoint", "/Reports/report.pdf", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTransferHarness([]byte("payload"), "nextcloud", tc.target)
+			h.mig.TargetDir = "/"
+			h.task.FilePath = tc.filePath
+			if err := h.run(); err != nil {
+				t.Fatalf("executeMigrationTransfer() error = %v", err)
+			}
+			if stored := len(h.tgt.files) == 1; stored != tc.wantStored {
+				t.Fatalf("stored = %v (files %v), want %v", stored, h.tgt.files, tc.wantStored)
+			}
+			if !tc.wantStored && (h.task.Status != "SKIPPED" || !strings.Contains(h.task.ErrorMessage.String, "Reserved on the target")) {
+				t.Fatalf("status = %q, message = %q, want a SKIPPED task naming the reserved path", h.task.Status, h.task.ErrorMessage.String)
+			}
+		})
+	}
+}

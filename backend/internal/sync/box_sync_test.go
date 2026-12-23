@@ -617,7 +617,7 @@ func TestBoxBidirectionalSyncPassesWithSHA1(t *testing.T) {
 			t.Fatalf("listFiles(box) = (errs=%+v, err=%v)", tgtErrs, err)
 		}
 
-		renameTasks, fileTasks := calculateFileDelta("sync-box", "two_way", "OVERWRITE", false, sourceMap, targetMap, prevSource, prevTarget)
+		renameTasks, fileTasks := calculateFileDelta("sync-box", "two_way", "OVERWRITE", false, sourceMap, targetMap, prevSource, prevTarget, contentRewriters{})
 		dirTasks, _ := calculateDirectoryDelta("two_way", false, sourceDirMap, targetDirMap, prevSourceDirs, prevTargetDirs)
 
 		var completed []completedTaskOperation
@@ -961,7 +961,7 @@ func TestBoxSyncDeletionConflictCopyAndEmptyDirCleanup(t *testing.T) {
 		t.Fatalf("pass 2 box scan failed: errs=%+v err=%v", tgtErrs2, err)
 	}
 
-	renameTasks, fileTasks := calculateFileDelta("sync-box-del", "two_way", "RENAME", true, sourceMap2, targetMap2, prevSource, prevTarget)
+	renameTasks, fileTasks := calculateFileDelta("sync-box-del", "two_way", "RENAME", true, sourceMap2, targetMap2, prevSource, prevTarget, contentRewriters{})
 	_, cleanupCandidates := calculateDirectoryDelta("two_way", true, sourceDirMap2, targetDirMap2, prevSourceDirs, prevTargetDirs)
 
 	const conflictCopyPath = "/Docs/conflict.conflict-20260302010000.txt"
