@@ -16,6 +16,12 @@ import (
 // a selection without file contents.
 type RestoreDataKeys map[string]string
 
+// clearRestoreRunSecrets are the assignments of every UPDATE that ends a restore
+// run. A run keeps its target credentials and data keys only while it is active.
+const clearRestoreRunSecrets = `data_keys_encrypted = NULL, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL,
+	target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL,
+	coordinator_lease_until = NULL, worker_hash = NULL`
+
 func (k RestoreDataKeys) Value() (driver.Value, error) {
 	if k == nil {
 		return nil, nil

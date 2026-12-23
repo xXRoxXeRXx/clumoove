@@ -5,7 +5,7 @@
   - `ENCRYPTION_SECRET_KEY`: Used exclusively for AES-256-GCM encryption/decryption (`crypto.EncryptWithDomain` / `crypto.DecryptBytesWithDomain`). Persisted fields use stable AAD domains. Versioned ciphertext is prefixed with `v1:`. Key is derived via SHA-256 in `crypto.deriveKey`.
   - `JWT_SECRET_KEY`: Used exclusively for signing JWT access tokens (minimum 32 bytes, must differ from `ENCRYPTION_SECRET_KEY`).
   - **Startup Refusal**: The API gateway refuses to start if either secret is missing, if `JWT_SECRET_KEY == ENCRYPTION_SECRET_KEY`, or if `JWT_SECRET_KEY` is < 32 bytes.
-- **Backup Keys**: Block keys are protected by the user's passphrase (`internal/backuprepo/keys.go`), never by `ENCRYPTION_SECRET_KEY`, except for the temporary copy in `restore_runs.data_keys_encrypted`. Clear that copy wherever the run's target credentials are cleared. Never store, log, or return a passphrase or plaintext key. Key errors must not mark packs or snapshots as damaged.
+- **Backup Keys**: Block keys are protected by the user's passphrase (`internal/backuprepo/keys.go`), never by `ENCRYPTION_SECRET_KEY`, except for the temporary copy in `restore_runs.data_keys_encrypted`. Clear that copy together with the run's target credentials (`clearRestoreRunSecrets` in `internal/db`). Never store, log, or return a passphrase or plaintext key. Key errors must not mark packs or snapshots as damaged.
 - **Credential Lifecycle**: Never pass plaintext credentials to background goroutines. Fetch from DB by `MigrationID` and decrypt at the last moment using domain-bound decryption. Callers must clear the decrypted byte buffer immediately after use.
 
 ## Authentication, Tokens & Sessions

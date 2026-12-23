@@ -498,10 +498,7 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 	}
 	if _, err := tx.Exec(`
 		UPDATE restore_runs r
-		SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, data_keys_encrypted = NULL,
-		    target_password_encrypted = NULL, target_refresh_token_encrypted = NULL,
-		    target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL,
-		    target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL,
+		SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+`,
 		    updated_at = CURRENT_TIMESTAMP
 		FROM restore_jobs j
 		WHERE r.restore_job_id = j.id AND j.user_id = $1 AND r.status IN ('QUEUED', 'PLANNING', 'RUNNING', 'VERIFYING', 'CANCELLING')
