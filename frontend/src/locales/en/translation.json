@@ -1096,7 +1096,13 @@
         "REPOSITORY_DAMAGE_DETECTED": "Repository damage detected",
         "SETTING_UPDATED": "Setting updated",
         "2FA_ENABLED": "2FA enabled",
-        "2FA_DISABLED": "2FA disabled"
+        "2FA_DISABLED": "2FA disabled",
+        "2FA_VERIFIED": "2FA verified",
+        "2FA_FAILED": "2FA failed",
+        "PASSWORD_RESET_REQUESTED": "Password reset requested",
+        "PASSWORD_RESET_COMPLETED": "Password reset completed",
+        "EMAIL_CHANGE_REQUESTED": "Email change requested",
+        "EMAIL_CHANGED": "Email changed"
       }
     }
   },

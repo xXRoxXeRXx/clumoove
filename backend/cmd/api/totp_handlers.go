@@ -76,9 +76,12 @@ func (api *accountAPI) handleTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !api.verifySecondFactor(w, r, u, req.Code, "handleTOTP", http.StatusUnauthorized) {
+	verified, outcome := api.verifySecondFactor(w, r, u, req.Code, "handleTOTP", http.StatusUnauthorized)
+	if !verified {
+		api.auditSecondFactorFailure(r, u.ID, "login", outcome)
 		return
 	}
+	api.writeAudit(r, db.Audit2FAVerified, u.ID, u.ID, map[string]interface{}{"method": outcome})
 
 	// Account state can change while a 2FA session is pending, so never mint an
 	// access token for an account that now requires a password rotation.
@@ -287,7 +290,8 @@ func (api *accountAPI) handle2FADisable(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if !api.verifySecondFactor(w, r, u, req.Code, "handle2FADisable", http.StatusBadRequest) {
+	if verified, outcome := api.verifySecondFactor(w, r, u, req.Code, "handle2FADisable", http.StatusBadRequest); !verified {
+		api.auditSecondFactorFailure(r, u.ID, "disable", outcome)
 		return
 	}
 
@@ -319,13 +323,24 @@ func (api *accountAPI) handle2FAStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"totp_enabled": u.TotpEnabled})
 }
 
+// auditSecondFactorFailure records a rejected second factor. An empty reason
+// means an internal error prevented the check, which is not a failed attempt.
+func (api *accountAPI) auditSecondFactorFailure(r *http.Request, userID, operation, reason string) {
+	if reason == "" {
+		return
+	}
+	api.writeAudit(r, db.Audit2FAFailed, userID, userID, map[string]interface{}{"operation": operation, "reason": reason})
+}
+
 // verifySecondFactor checks a TOTP code or single-use backup code for u and
 // enforces the shared failed-attempt lockout. The lockout is checked before the
 // code so a locked account leaks no attempt state via timing or responses. A
 // wrong code counts toward the lockout and is rejected with invalidStatus; a
 // valid TOTP code clears the counter. On failure the response has already been
-// written and false is returned.
-func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request, u *db.User, code, operation string, invalidStatus int) bool {
+// written and false is returned. For auditing, outcome names the method that
+// matched ("totp" or "backup_code") or the reason for the rejection; it is empty
+// when an internal error prevented the check.
+func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request, u *db.User, code, operation string, invalidStatus int) (verified bool, outcome string) {
 	lockedUntil := u.TotpLockedUntil
 	if lockedUntil.Valid && time.Now().Before(lockedUntil.Time) {
 		retryAfter := int(time.Until(lockedUntil.Time).Seconds())
@@ -334,35 +349,37 @@ func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
-		return false
+		return false, "locked"
 	}
 
 	secret, err := crypto.DecryptWithDomain(u.TotpSecretEnc, api.encryptionKey, crypto.DomainTOTPSecret)
 	if err != nil {
 		api.logf(r, "%s: failed to decrypt secret for user %s: %v\n", operation, u.ID, err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return false
+		return false, ""
 	}
 
 	// Consuming the step rejects a replayed code and clears the failure counter.
+	method := "totp"
 	step, valid := totp2fa.MatchStep(secret, code, time.Now())
 	if valid {
 		valid, err = api.users.ConsumeTOTPStep(r.Context(), u.ID, step)
 		if err != nil {
 			api.logf(r, "%s: failed to consume TOTP step for user %s: %v\n", operation, u.ID, err)
 			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return false
+			return false, ""
 		}
 	} else {
 		usedBackupCode, err := consumeTOTPBackupCode(r.Context(), api.users, u, code)
 		if err != nil {
 			api.logf(r, "%s: failed to consume backup code for user %s: %v\n", operation, u.ID, err)
 			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return false
+			return false, ""
 		}
 		// A false result is either an invalid backup code or one another request
 		// already consumed; intentionally account for both as authentication failures.
 		valid = usedBackupCode
+		method = "backup_code"
 	}
 
 	if !valid {
@@ -370,18 +387,18 @@ func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request
 		if lerr != nil {
 			api.logf(r, "%s: failed to increment attempts for user %s: %v\n", operation, u.ID, lerr)
 			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return false
+			return false, "invalid_code"
 		}
 		if locked {
 			w.Header().Set("Retry-After", strconv.Itoa(int(totpLockDuration.Seconds())))
 			writeError(w, http.StatusTooManyRequests, ErrRateLimited)
-			return false
+			return false, "invalid_code"
 		}
 		writeError(w, invalidStatus, ErrTotpInvalidCode)
-		return false
+		return false, "invalid_code"
 	}
 
-	return true
+	return true, method
 }
 
 // consumeTOTPBackupCode verifies a backup code against the user's loaded hashes

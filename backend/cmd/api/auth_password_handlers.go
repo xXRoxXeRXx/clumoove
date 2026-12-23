@@ -88,16 +88,21 @@ func (api *accountAPI) sendPasswordReset(r *http.Request, address string) {
 	ctx, cancel := context.WithTimeout(r.Context(), passwordResetSendTimeout)
 	defer cancel()
 
-	smtpCfg, err := api.instanceSMTPConfig()
-	if err != nil {
-		api.logf(r, "sendPasswordReset: SMTP not configured, skipping\n")
-		return
-	}
+	smtpCfg, smtpErr := api.instanceSMTPConfig()
 	u, err := api.users.GetUserByEmail(ctx, address)
 	if err != nil {
+		reason := "no_such_user"
 		if !errors.Is(err, sql.ErrNoRows) {
+			reason = "lookup_failed"
 			api.logf(r, "sendPasswordReset: error fetching user: %v\n", err)
 		}
+		api.writeAudit(r, db.AuditPasswordResetRequested, auditableEmail(address), "", map[string]interface{}{"reason": reason})
+		return
+	}
+	// Recorded even when no mail can be sent: the request itself is the event.
+	api.writeAudit(r, db.AuditPasswordResetRequested, address, u.ID, nil)
+	if smtpErr != nil {
+		api.logf(r, "sendPasswordReset: SMTP not configured, skipping\n")
 		return
 	}
 
@@ -125,6 +130,23 @@ func (api *accountAPI) sendPasswordReset(r *http.Request, address string) {
 
 	emailHash := sha256.Sum256([]byte(address))
 	api.infof(r, "sendPasswordReset: reset email sent (hash: %x)", emailHash[:8])
+}
+
+// maxAuditedEmailLength is the longest address SMTP can deliver to (RFC 5321).
+const maxAuditedEmailLength = 254
+
+// auditableEmail returns address if it is a plain, deliverable-length email
+// address and "" otherwise, so that unauthenticated callers cannot store
+// arbitrary text in the audit log.
+func auditableEmail(address string) string {
+	if len(address) > maxAuditedEmailLength {
+		return ""
+	}
+	parsed, err := mail.ParseAddress(address)
+	if err != nil || parsed.Address != address {
+		return ""
+	}
+	return address
 }
 
 func (api *accountAPI) handleResetPassword(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +191,7 @@ func (api *accountAPI) handleResetPassword(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
+	api.writeAudit(r, db.AuditPasswordResetCompleted, userID, userID, nil)
 
 	if err := api.users.ResetLoginFailed(userID); err != nil {
 		api.logf(r, "handleResetPassword: failed to clear login lockout for user %s: %v\n", userID, err)
@@ -247,6 +270,7 @@ func (api *accountAPI) handleChangeEmail(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
+	api.writeAudit(r, db.AuditEmailChangeRequested, userID, userID, map[string]interface{}{"old_email": u.Email, "new_email": req.NewEmail})
 
 	frontendURL := os.Getenv("FRONTEND_URL")
 	if frontendURL == "" {
@@ -300,6 +324,7 @@ func (api *accountAPI) handleConfirmEmailChange(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
+	api.writeAudit(r, db.AuditEmailChanged, userID, userID, map[string]interface{}{"new_email": newEmail})
 
 	if err := api.tokens.DeleteAllRefreshTokensForUser(userID); err != nil {
 		api.logf(r, "handleConfirmEmailChange: failed to revoke refresh tokens for user %s: %v\n", userID, err)

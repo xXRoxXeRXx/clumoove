@@ -223,7 +223,8 @@ API server timeouts: read 30s, write 60s, idle 120s.
 ## 13. Audit Logging
 
 A best-effort `audit_log` captures security-relevant events (logins, migration lifecycle, backup/restore actions, user
-management, 2FA changes, settings updates). `ip` values are sanitized (control/CR-LF stripped) to
+management, 2FA changes and login verification, password resets, email changes, settings updates). Entries never contain
+tokens, TOTP codes, or backup codes. `ip` values are sanitized (control/CR-LF stripped) to
 prevent log injection (CWE-117). Writes never block the primary request.
 
 ---

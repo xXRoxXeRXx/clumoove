@@ -1096,7 +1096,13 @@
         "REPOSITORY_DAMAGE_DETECTED": "Repository-Schaden erkannt",
         "SETTING_UPDATED": "Einstellung geändert",
         "2FA_ENABLED": "2FA aktiviert",
-        "2FA_DISABLED": "2FA deaktiviert"
+        "2FA_DISABLED": "2FA deaktiviert",
+        "2FA_VERIFIED": "2FA bestätigt",
+        "2FA_FAILED": "2FA fehlgeschlagen",
+        "PASSWORD_RESET_REQUESTED": "Passwort-Zurücksetzung angefordert",
+        "PASSWORD_RESET_COMPLETED": "Passwort zurückgesetzt",
+        "EMAIL_CHANGE_REQUESTED": "E-Mail-Änderung angefordert",
+        "EMAIL_CHANGED": "E-Mail geändert"
       }
     }
   },
