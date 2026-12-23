@@ -274,8 +274,16 @@ Every repository maintenance task (retention, compaction, deletion, and checks) 
 lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,
 another one takes the task over and resumes from the catalog. The claim generation fences off the previous owner,
 which stops as soon as it cannot renew, and the repository lock keeps two workers from changing one repository at
-once. A check that was being cancelled when its worker died ends as `CANCELLED`. Deactivating a user cancels these
+once. A check is completed only when every pack has a result, so the new owner checks the packs again that
+the dead worker had not finished. A check that was being cancelled when its worker died ends as `CANCELLED`. Deactivating a user cancels these
 tasks; after reactivation, workers queue an unfinished repository deletion again.
+
+Retention and compaction reserve a pack as `DELETE_PENDING` before they delete its remote object. That step
+rechecks that nothing needs the pack and that the worker still holds its claim. Backups only reuse blocks of
+`READY` packs, and a later task finishes an interrupted deletion. One gap remains: a provider cannot delete
+conditionally. If a worker stalls between this step and its delete request until its claim lapses, and a v1
+backup stores the same pack at the same path in the meantime, the late request removes the new object. The next
+check reports the pack as missing. v2 packs never return to an earlier path.
 
 ---
 

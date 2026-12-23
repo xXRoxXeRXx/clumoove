@@ -341,8 +341,9 @@ durable queue with `claim_epoch`, `worker_hash`, and `claim_deadline`; it is not
 
 Repository verification uses `backup_maintenance` (`VERIFY`) as a fenced coordinator record and
 `backup_verify_targets` as one copied pack catalog per check. A target's live pack foreign key is retained
-until terminalization, so retention, compaction, repository deletion, account cleanup, and restores cannot
-delete an object with active restore/check evidence. Compaction leaves such a pack `DELETE_PENDING`; workers
+until the check ends, also by cancellation or user deactivation, so retention, compaction, repository deletion, account cleanup, and restores cannot
+delete an object with active restore/check evidence. Every pack becomes `DELETE_PENDING` before its remote object is deleted, and is never reused for
+deduplication from then on. Compaction leaves a pack that is still needed in this state; workers
 queue `RETENTION` for it once nothing protects it anymore. Confirmed pack damage propagates only to snapshots
 referencing that pack, and is not taken back when a later run stores the affected blocks again.
 

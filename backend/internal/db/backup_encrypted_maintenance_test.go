@@ -80,6 +80,24 @@ func (c *encryptedCatalog) publish(run *BackupRun, blockIDs ...string) string {
 	return snapshotID
 }
 
+// retention returns the claim of a worker that applies retention.
+func (d backupTestDatabase) retention(t *testing.T, jobID string) Lease {
+	t.Helper()
+	lease := Lease{Epoch: 1}
+	if err := d.QueryRow(`INSERT INTO backup_maintenance (backup_job_id, kind, state, coordinator_generation) VALUES ($1, 'RETENTION', 'RUNNING', 1) RETURNING id`, jobID).Scan(&lease.ID); err != nil {
+		t.Fatal(err)
+	}
+	return lease
+}
+
+func (c *encryptedCatalog) reclaim(packID string) {
+	c.t.Helper()
+	if ok, err := c.store.MarkBackupPackDeletePendingContext(context.Background(), c.retention(c.t, c.jobID), c.jobID, packID); err != nil || !ok {
+		c.t.Fatalf("reserve pack = (%v, %v)", ok, err)
+	}
+	c.must(c.store.MarkBackupPackDeletedContext(context.Background(), c.jobID, packID))
+}
+
 func (c *encryptedCatalog) assertKeys(when string, want ...int) {
 	c.t.Helper()
 	c.must(c.store.DeleteUnusedBackupDataKeysContext(context.Background(), c.jobID))
@@ -136,7 +154,7 @@ func TestDataKeyIsKeptWhileARunBlockOrRestoreNeedsIt(t *testing.T) {
 	if len(packs) != 1 {
 		t.Fatalf("reclaimable packs = %v, want one", packs)
 	}
-	c.must(c.store.MarkBackupPackDeletedContext(ctx, c.jobID, packs[0].ID))
+	c.reclaim(packs[0].ID)
 	for _, state := range []string{"QUEUED", "PLANNING", "RUNNING", "VERIFYING", "CANCELLING"} {
 		_, err := c.Exec(`UPDATE restore_runs SET status = $2 WHERE id = $1`, restoreRunID, state)
 		c.must(err)
@@ -177,7 +195,7 @@ func TestEncryptedRetentionAndCompactionKeepLiveBlocks(t *testing.T) {
 		t.Fatalf("reclaimable packs = %d, want the emptied and the unreferenced one", len(packs))
 	}
 	for _, pack := range packs {
-		c.must(c.store.MarkBackupPackDeletedContext(ctx, c.jobID, pack.ID))
+		c.reclaim(pack.ID)
 	}
 	c.assertKeys("after retention", 1, 2)
 
@@ -247,7 +265,7 @@ func TestDeletingAnEncryptedJobRemovesItsKeyMaterial(t *testing.T) {
 				if len(reclaimable) != 1 {
 					t.Fatalf("reclaimable packs = %d, want 1", len(reclaimable))
 				}
-				c.must(c.store.MarkBackupPackDeletedContext(ctx, c.jobID, reclaimable[0].ID))
+				c.reclaim(reclaimable[0].ID)
 				wantPacks = 1
 			}
 
@@ -272,5 +290,48 @@ func TestDeletingAnEncryptedJobRemovesItsKeyMaterial(t *testing.T) {
 				t.Errorf("%d rows left, want no job, key or block", left)
 			}
 		})
+	}
+}
+
+func TestPackIsReservedForDeletionOnlyWhileNothingNeedsIt(t *testing.T) {
+	c := newEncryptedCatalog(t)
+	ctx := context.Background()
+	run := c.start()
+	blocks := c.record(1, "content")
+	var packID string
+	c.must(c.QueryRow(`SELECT backup_pack_id FROM backup_blocks WHERE id = $1`, blocks["content"]).Scan(&packID))
+	lease := c.retention(t, c.jobID)
+	reserve := func(lease Lease) bool {
+		t.Helper()
+		reserved, err := c.store.MarkBackupPackDeletePendingContext(ctx, lease, c.jobID, packID)
+		c.must(err)
+		return reserved
+	}
+	found := func() bool {
+		t.Helper()
+		_, found, err := c.store.FindBackupBlockContext(ctx, c.jobID, testBlock("content").Hash)
+		c.must(err)
+		return found
+	}
+
+	c.publish(run, blocks["content"])
+	if reserve(lease) || !found() {
+		t.Error("reserved a pack that a visible snapshot needs")
+	}
+	c.must(c.store.ExpireBackupSnapshotsContext(ctx, c.jobID, 0))
+	if reserve(Lease{ID: lease.ID, Epoch: lease.Epoch + 1}) || !found() {
+		t.Error("reserved a pack without holding the claim")
+	}
+	if err := c.store.MarkBackupPackDeletedContext(ctx, c.jobID, packID); err == nil {
+		t.Error("marked a pack DELETED that was not reserved")
+	}
+	if !reserve(lease) || !reserve(lease) {
+		t.Error("an unneeded pack was not reserved, or not again after an interruption")
+	}
+	if found() {
+		t.Error("a reserved pack is still used for deduplication")
+	}
+	if packs, err := c.store.ListBackupReclaimablePacksContext(ctx, c.jobID, 10); err != nil || len(packs) != 1 {
+		t.Errorf("reclaimable packs = (%v, %v), want the reserved one", packs, err)
 	}
 }

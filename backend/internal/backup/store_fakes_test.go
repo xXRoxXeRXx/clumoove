@@ -120,6 +120,9 @@ func (stubStore) FindBackupCompactionCandidateContext(context.Context, string) (
 func (stubStore) ReplaceBackupPackLocatorsContext(context.Context, string, string, string, []byte, int64, []db.BackupPackBlock, []string) (string, error) {
 	panic("unexpected call to Store.ReplaceBackupPackLocatorsContext")
 }
+func (stubStore) MarkBackupPackDeletePendingContext(context.Context, db.Lease, string, string) (bool, error) {
+	panic("unexpected call to Store.MarkBackupPackDeletePendingContext")
+}
 func (stubStore) MarkBackupPackDeletedContext(context.Context, string, string) error {
 	panic("unexpected call to Store.MarkBackupPackDeletedContext")
 }
@@ -132,7 +135,7 @@ func (stubStore) MarkBackupPacksCheckedContext(context.Context, string, []string
 func (stubStore) MarkBackupPackDamagedContext(context.Context, string, string) error {
 	panic("unexpected call to Store.MarkBackupPackDamagedContext")
 }
-func (stubStore) SnapshotBackupVerifyTargetsContext(context.Context, string, string) error {
+func (stubStore) SnapshotBackupVerifyTargetsContext(context.Context, db.Lease, string) error {
 	panic("unexpected call to Store.SnapshotBackupVerifyTargetsContext")
 }
 func (stubStore) ClaimNextBackupVerifyTargetContext(context.Context, string, string) (*db.BackupVerifyTarget, error) {
@@ -150,13 +153,13 @@ func (stubStore) MarkBackupVerifyTargetReadContext(context.Context, db.Lease, in
 func (stubStore) MarkBackupVerifyTargetDamagedContext(context.Context, db.Lease) error {
 	panic("unexpected call to Store.MarkBackupVerifyTargetDamagedContext")
 }
-func (stubStore) AdvanceBackupVerifyCursorContext(context.Context, string, string) error {
+func (stubStore) AdvanceBackupVerifyCursorContext(context.Context, db.Lease, string) error {
 	panic("unexpected call to Store.AdvanceBackupVerifyCursorContext")
 }
-func (stubStore) AddBackupVerifyProcessedBytesContext(context.Context, string, int64) error {
+func (stubStore) AddBackupVerifyProcessedBytesContext(context.Context, db.Lease, int64) error {
 	panic("unexpected call to Store.AddBackupVerifyProcessedBytesContext")
 }
-func (stubStore) CompleteBackupVerifyContext(context.Context, string) error {
+func (stubStore) CompleteBackupVerifyContext(context.Context, db.Lease) (bool, error) {
 	panic("unexpected call to Store.CompleteBackupVerifyContext")
 }
 

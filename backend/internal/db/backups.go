@@ -357,12 +357,27 @@ func nullableBackupString(value string) any {
 	return value
 }
 
-func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, maintenanceID, backupJobID string) error {
+// snapshotBackupVerifyTargetsContext starts or resumes a check: it copies the
+// packs to cover, and frees the targets an earlier owner was still working on,
+// raising their epoch to fence it off. It fails if the caller no longer holds the
+// check, whose packs it would pin again.
+func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, lease Lease, backupJobID string) error {
+	if err := lease.validate(); err != nil {
+		return err
+	}
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var held bool
+	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_maintenance WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2 FOR UPDATE`, lease.ID, lease.Epoch).Scan(&held)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("repository check is no longer claimed")
+	}
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO backup_verify_targets (backup_maintenance_id, backup_pack_id, pack_remote_path, pack_sha256, pack_size_bytes)
 		SELECT $1, p.id, p.remote_rel_path, p.sha256, p.size_bytes
@@ -371,11 +386,14 @@ func snapshotBackupVerifyTargetsContext(ctx context.Context, database *sql.DB, m
 			SELECT 1 FROM backup_blocks b JOIN backup_snapshot_item_blocks sib ON sib.backup_block_id = b.id JOIN backup_snapshot_items i ON i.id = sib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 			WHERE b.backup_pack_id = p.id AND s.state IN ('READY','PARTIAL')
 		)
-		ON CONFLICT (backup_maintenance_id, pack_remote_path) DO NOTHING`, maintenanceID, backupJobID)
+		ON CONFLICT (backup_maintenance_id, pack_remote_path) DO NOTHING`, lease.ID, backupJobID)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET total_packs = (SELECT COUNT(*) FROM backup_verify_targets WHERE backup_maintenance_id = $1) WHERE id = $1 AND state = 'RUNNING'`, maintenanceID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_verify_targets SET state = 'PENDING', claim_epoch = claim_epoch + 1, worker_hash = NULL, claim_deadline = NULL WHERE backup_maintenance_id = $1 AND state = 'RUNNING'`, lease.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET total_packs = (SELECT COUNT(*) FROM backup_verify_targets WHERE backup_maintenance_id = $1) WHERE id = $1 AND state = 'RUNNING'`, lease.ID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -437,23 +455,30 @@ func completeBackupVerifyTargetContext(ctx context.Context, database *sql.DB, le
 	return state, err
 }
 
-func completeBackupVerifyContext(ctx context.Context, database *sql.DB, maintenanceID string) error {
+// completeBackupVerifyContext ends a check with its counters and releases its
+// packs. It reports false, and changes nothing, while a target is unfinished or
+// if the caller no longer holds the claim. Only a cancelled check ends early.
+func completeBackupVerifyContext(ctx context.Context, database *sql.DB, lease Lease) (bool, error) {
+	if err := lease.validate(); err != nil {
+		return false, err
+	}
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE backup_maintenance m SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'COMPLETED' END, finished_at = CURRENT_TIMESTAMP, claim_deadline = NULL, checked_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'COMPLETED'), missing_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'MISSING'), damaged_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'DAMAGED') WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING')`, maintenanceID)
+	result, err := tx.ExecContext(ctx, `UPDATE backup_maintenance m SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'COMPLETED' END, finished_at = CURRENT_TIMESTAMP, claim_deadline = NULL, checked_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'COMPLETED'), missing_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'MISSING'), damaged_packs = (SELECT COUNT(*) FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state = 'DAMAGED') WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2
+		AND (state = 'CANCELLING' OR NOT EXISTS (SELECT 1 FROM backup_verify_targets t WHERE t.backup_maintenance_id = m.id AND t.state IN ('PENDING', 'RUNNING')))`, lease.ID, lease.Epoch)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return errors.New("repository check changed during finalization")
+		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE backup_verify_targets SET backup_pack_id = NULL WHERE backup_maintenance_id = $1`, maintenanceID); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_verify_targets SET backup_pack_id = NULL WHERE backup_maintenance_id = $1`, lease.ID); err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	return true, tx.Commit()
 }
 
 func markBackupVerifyTargetDamagedContext(ctx context.Context, database *sql.DB, lease Lease) error {
@@ -464,8 +489,13 @@ func markBackupVerifyTargetDamagedContext(ctx context.Context, database *sql.DB,
 	return err
 }
 
-func addBackupVerifyProcessedBytesContext(ctx context.Context, database *sql.DB, maintenanceID string, bytes int64) error {
-	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET processed_bytes = processed_bytes + $2 WHERE id = $1 AND state = 'RUNNING'`, maintenanceID, bytes)
+// addBackupVerifyProcessedBytesContext does nothing if the caller no longer
+// holds the claim.
+func addBackupVerifyProcessedBytesContext(ctx context.Context, database *sql.DB, lease Lease, bytes int64) error {
+	if err := lease.validate(); err != nil {
+		return err
+	}
+	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET processed_bytes = processed_bytes + $2 WHERE id = $1 AND state = 'RUNNING' AND coordinator_generation = $3`, lease.ID, bytes, lease.Epoch)
 	return err
 }
 
@@ -477,8 +507,13 @@ func markBackupVerifyTargetReadContext(ctx context.Context, database *sql.DB, le
 	return err
 }
 
-func advanceBackupVerifyCursorContext(ctx context.Context, database *sql.DB, maintenanceID, targetID string) error {
-	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET cursor = jsonb_build_object('last_completed_target_id', $2::text), claim_deadline = CURRENT_TIMESTAMP + INTERVAL '10 minutes', coordinator_lease_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes' WHERE id = $1 AND state = 'RUNNING'`, maintenanceID, targetID)
+// advanceBackupVerifyCursorContext records progress and renews the claim. It does
+// nothing if the caller no longer holds it.
+func advanceBackupVerifyCursorContext(ctx context.Context, database *sql.DB, lease Lease, targetID string) error {
+	if err := lease.validate(); err != nil {
+		return err
+	}
+	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET cursor = jsonb_build_object('last_completed_target_id', $2::text), claim_deadline = CURRENT_TIMESTAMP + INTERVAL '10 minutes', coordinator_lease_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes' WHERE id = $1 AND state = 'RUNNING' AND coordinator_generation = $3`, lease.ID, targetID, lease.Epoch)
 	return err
 }
 
@@ -1327,9 +1362,15 @@ func completeBackupMaintenanceContext(ctx context.Context, database *sql.DB, lea
 
 // cancelBackupVerifyForOwnerContext is owner-scoped and idempotently requests
 // cancellation. Work not yet claimed becomes terminal immediately; active work
-// sees CANCELLING at its next durable progress boundary.
+// sees CANCELLING at its next durable progress boundary. A check that has ended
+// lets go of its packs, as their rows could otherwise never be deleted.
 func cancelBackupVerifyForOwnerContext(ctx context.Context, database *sql.DB, maintenanceID, userID string) (bool, error) {
-	result, err := database.ExecContext(ctx, `
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `
 		UPDATE backup_maintenance m
 		SET state = CASE WHEN state IN ('PENDING', 'RETRY_WAIT') THEN 'CANCELLED' ELSE 'CANCELLING' END,
 			finished_at = CASE WHEN state IN ('PENDING', 'RETRY_WAIT') THEN CURRENT_TIMESTAMP ELSE finished_at END,
@@ -1341,8 +1382,15 @@ func cancelBackupVerifyForOwnerContext(ctx context.Context, database *sql.DB, ma
 	if err != nil {
 		return false, err
 	}
-	count, err := result.RowsAffected()
-	return count == 1, err
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE backup_verify_targets SET backup_pack_id = NULL
+		WHERE backup_maintenance_id = (SELECT id FROM backup_maintenance WHERE id = $1 AND state = 'CANCELLED')`, maintenanceID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func isBackupMaintenanceCancellingContext(ctx context.Context, database *sql.DB, maintenanceID string) (bool, error) {
@@ -1379,12 +1427,49 @@ func listBackupPacksForDeletionContext(ctx context.Context, database *sql.DB, jo
 	return packs, rows.Err()
 }
 
+// markBackupPackDeletePendingContext reserves a pack for deletion before its
+// remote object goes, so that an interrupted deletion never leaves a READY pack
+// without an object. It reports false if something needs the pack by now, or if
+// the caller no longer holds the maintenance claim.
+func markBackupPackDeletePendingContext(ctx context.Context, database *sql.DB, lease Lease, jobID, packID string) (bool, error) {
+	if err := lease.validate(); err != nil {
+		return false, err
+	}
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := lockBackupCatalogTx(ctx, tx, jobID); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE backup_packs p SET state = 'DELETE_PENDING'
+		WHERE p.id = $1 AND p.backup_job_id = $2 AND p.state IN ('READY', 'DELETE_PENDING')
+			AND EXISTS (SELECT 1 FROM backup_maintenance WHERE id = $3 AND backup_job_id = $2 AND state = 'RUNNING' AND coordinator_generation = $4)
+			AND `+backupPackUnneeded, packID, jobID, lease.ID, lease.Epoch)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n != 1 {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// markBackupPackDeletedContext records that a remote pack is gone, and drops the
+// blocks nothing refers to. Outside the deletion of a whole repository the pack
+// must still be reserved: a pack stored again at its path is READY and stays.
 func markBackupPackDeletedContext(ctx context.Context, database *sql.DB, jobID, packID string) error {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockBackupCatalogTx(ctx, tx, jobID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM backup_snapshot_item_blocks ib
 		USING backup_snapshot_items i, backup_snapshots s, backup_blocks b
@@ -1396,12 +1481,12 @@ func markBackupPackDeletedContext(ctx context.Context, database *sql.DB, jobID, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks b WHERE b.backup_job_id = $1 AND b.backup_pack_id = $2 AND NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks ib WHERE ib.backup_block_id = b.id)`, jobID, packID); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE backup_packs SET state = 'DELETED' WHERE id = $1 AND backup_job_id = $2 AND NOT EXISTS (SELECT 1 FROM restore_pack_pins WHERE backup_pack_id = backup_packs.id) AND NOT EXISTS (SELECT 1 FROM backup_verify_targets t JOIN backup_maintenance m ON m.id = t.backup_maintenance_id WHERE t.backup_pack_id = backup_packs.id AND m.kind = 'VERIFY' AND m.state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING'))`, packID, jobID)
+	result, err := tx.ExecContext(ctx, `UPDATE backup_packs SET state = 'DELETED' WHERE id = $1 AND backup_job_id = $2 AND (state = 'DELETE_PENDING' OR EXISTS (SELECT 1 FROM backup_jobs WHERE id = $2 AND status = 'DELETING')) AND NOT EXISTS (SELECT 1 FROM restore_pack_pins WHERE backup_pack_id = backup_packs.id) AND NOT EXISTS (SELECT 1 FROM backup_verify_targets t JOIN backup_maintenance m ON m.id = t.backup_maintenance_id WHERE t.backup_pack_id = backup_packs.id AND m.kind = 'VERIFY' AND m.state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING'))`, packID, jobID)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return errors.New("backup pack is pinned by an active restore")
+		return errors.New("backup pack is in use or no longer reserved for deletion")
 	}
 	return tx.Commit()
 }
@@ -1620,6 +1705,13 @@ func deleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, database 
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks WHERE backup_job_id = $1`, jobID); err != nil {
+		return false, err
+	}
+	// Checks that ended before they released their packs would block it as well.
+	// No active check is left here, because it keeps its packs from being DELETED.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE backup_verify_targets SET backup_pack_id = NULL
+		WHERE backup_maintenance_id IN (SELECT id FROM backup_maintenance WHERE backup_job_id = $1)`, jobID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_jobs WHERE id = $1`, jobID); err != nil {

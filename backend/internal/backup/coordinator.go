@@ -134,19 +134,20 @@ type Store interface {
 	ListBackupLiveBlocksContext(ctx context.Context, jobID, packID string) ([]db.BackupLiveBlock, error)
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*db.BackupPack, error)
 	ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []db.BackupPackBlock, blockIDs []string) (string, error)
+	MarkBackupPackDeletePendingContext(ctx context.Context, lease db.Lease, jobID, packID string) (bool, error)
 	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
 	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
 	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
 	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
-	SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error
+	SnapshotBackupVerifyTargetsContext(ctx context.Context, lease db.Lease, backupJobID string) error
 	ClaimNextBackupVerifyTargetContext(ctx context.Context, maintenanceID, workerID string) (*db.BackupVerifyTarget, error)
 	ReleaseBackupVerifyTargetClaimContext(ctx context.Context, lease db.Lease) error
 	CompleteBackupVerifyTargetContext(ctx context.Context, lease db.Lease, exists bool, expectedSize, actualSize int64) (string, error)
 	MarkBackupVerifyTargetReadContext(ctx context.Context, lease db.Lease, bytes int64) error
 	MarkBackupVerifyTargetDamagedContext(ctx context.Context, lease db.Lease) error
-	AdvanceBackupVerifyCursorContext(ctx context.Context, maintenanceID, targetID string) error
-	AddBackupVerifyProcessedBytesContext(ctx context.Context, maintenanceID string, bytes int64) error
-	CompleteBackupVerifyContext(ctx context.Context, maintenanceID string) error
+	AdvanceBackupVerifyCursorContext(ctx context.Context, lease db.Lease, targetID string) error
+	AddBackupVerifyProcessedBytesContext(ctx context.Context, lease db.Lease, bytes int64) error
+	CompleteBackupVerifyContext(ctx context.Context, lease db.Lease) (bool, error)
 }
 
 // AuditStore is the narrow audit-log seam required by Coordinator.
@@ -459,12 +460,12 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 	}
 	switch maintenance.Kind {
 	case "RETENTION":
-		if err := c.applyRetention(ctx, job, target); err != nil {
+		if err := c.applyRetention(ctx, maintenance.Lease(), job, target); err != nil {
 			return err
 		}
 		return c.deleteUnusedDataKeys(ctx, job, format)
 	case "COMPACTION":
-		if err := c.compactOnePack(ctx, job, format, target); err != nil {
+		if err := c.compactOnePack(ctx, maintenance.Lease(), job, format, target); err != nil {
 			return err
 		}
 		return c.deleteUnusedDataKeys(ctx, job, format)
@@ -481,7 +482,7 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 	if maintenance.VerifyMode.String != db.BackupVerifyMetadata && maintenance.VerifyMode.String != db.BackupVerifyFull && maintenance.VerifyMode.String != db.BackupVerifyBudgeted {
 		return errors.New("invalid repository check mode")
 	}
-	if err := c.store.SnapshotBackupVerifyTargetsContext(ctx, maintenance.ID, job.ID); err != nil {
+	if err := c.store.SnapshotBackupVerifyTargetsContext(ctx, maintenance.Lease(), job.ID); err != nil {
 		return err
 	}
 	const maxVerifyClaimBytes int64 = 512 << 20
@@ -565,7 +566,7 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 			} else {
 				claimRead += verifyTarget.SizeBytes
 				totalRead += verifyTarget.SizeBytes
-				if err := c.store.AddBackupVerifyProcessedBytesContext(ctx, maintenance.ID, verifyTarget.SizeBytes); err != nil {
+				if err := c.store.AddBackupVerifyProcessedBytesContext(ctx, maintenance.Lease(), verifyTarget.SizeBytes); err != nil {
 					return err
 				}
 				if err := c.store.MarkBackupVerifyTargetReadContext(ctx, verifyTarget.Lease(), verifyTarget.SizeBytes); err != nil {
@@ -592,11 +593,15 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 				return err
 			}
 		}
-		if err := c.store.AdvanceBackupVerifyCursorContext(ctx, maintenance.ID, verifyTarget.ID); err != nil {
+		if err := c.store.AdvanceBackupVerifyCursorContext(ctx, maintenance.Lease(), verifyTarget.ID); err != nil {
 			return err
 		}
 	}
-	return c.store.CompleteBackupVerifyContext(ctx, maintenance.ID)
+	completed, err := c.store.CompleteBackupVerifyContext(ctx, maintenance.Lease())
+	if err == nil && !completed {
+		return errVerifyMoreWork
+	}
+	return err
 }
 
 // packDownload records the size and checksum of what was read from a pack.
@@ -643,14 +648,23 @@ func (c *Coordinator) deleteUnusedDataKeys(ctx context.Context, job *db.BackupJo
 }
 
 // reclaimPacks deletes packs that no visible snapshot, active restore or active
-// check needs. It reports whether there may be more of them.
-func (c *Coordinator) reclaimPacks(ctx context.Context, job *db.BackupJob, target packDeleterTarget) (bool, error) {
+// check needs. It reports whether there may be more of them. Each pack is
+// reserved in the catalog first: backups no longer reuse its blocks then, and a
+// later task finishes a deletion that was interrupted.
+func (c *Coordinator) reclaimPacks(ctx context.Context, lease db.Lease, job *db.BackupJob, target packDeleterTarget) (bool, error) {
 	const limit = 1000
 	packs, err := c.store.ListBackupReclaimablePacksContext(ctx, job.ID, limit)
 	if err != nil {
 		return false, err
 	}
 	for _, pack := range packs {
+		reserved, err := c.store.MarkBackupPackDeletePendingContext(ctx, lease, job.ID, pack.ID)
+		if err != nil {
+			return false, err
+		}
+		if !reserved {
+			continue
+		}
 		if err := deleteRemotePack(ctx, target, pack); err != nil {
 			return false, err
 		}
@@ -661,11 +675,11 @@ func (c *Coordinator) reclaimPacks(ctx context.Context, job *db.BackupJob, targe
 	return len(packs) == limit, nil
 }
 
-func (c *Coordinator) applyRetention(ctx context.Context, job *db.BackupJob, target packDeleterTarget) error {
+func (c *Coordinator) applyRetention(ctx context.Context, lease db.Lease, job *db.BackupJob, target packDeleterTarget) error {
 	if err := c.store.ExpireBackupSnapshotsContext(ctx, job.ID, job.RetentionCount); err != nil {
 		return err
 	}
-	more, err := c.reclaimPacks(ctx, job, target)
+	more, err := c.reclaimPacks(ctx, lease, job, target)
 	if err != nil {
 		return err
 	}
@@ -701,7 +715,7 @@ func packBlockRef(format backuprepo.Format, block db.BackupLiveBlock) (backuprep
 // compactOnePack rewrites a pack without its dead blocks. Encrypted blocks are
 // copied as they are, so no key is needed, and the catalog keeps their ID and
 // data key reference.
-func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, format backuprepo.Format, target compactionTarget) error {
+func (c *Coordinator) compactOnePack(ctx context.Context, lease db.Lease, job *db.BackupJob, format backuprepo.Format, target compactionTarget) error {
 	pack, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID)
 	if err != nil || pack == nil {
 		return err
@@ -799,7 +813,7 @@ func (c *Coordinator) compactOnePack(ctx context.Context, job *db.BackupJob, for
 	}
 	// An active restore or check may still read the old pack. It then stays
 	// DELETE_PENDING, and the store queues RETENTION once nothing protects it.
-	if _, err := c.reclaimPacks(ctx, job, target); err != nil {
+	if _, err := c.reclaimPacks(ctx, lease, job, target); err != nil {
 		return err
 	}
 	if next, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID); err != nil {
