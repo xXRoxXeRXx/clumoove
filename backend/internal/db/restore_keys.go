@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"backend/internal/backuprepo"
 )
 
 // RestoreDataKeys are the data keys of an encrypted backup that one restore run
@@ -37,16 +35,6 @@ func (k *RestoreDataKeys) Scan(value any) error {
 	}
 }
 
-// RestorePreviewKeys is the stored key material of the backup that a preview
-// restores. Only FormatVersion and RepositoryID are set for an unencrypted one.
-type RestorePreviewKeys struct {
-	FormatVersion int
-	RepositoryID  string
-	KeyPair       backuprepo.KeyPair
-	// WrappedDataKeys holds the data keys of the selected files, by ID.
-	WrappedDataKeys map[string][]byte
-}
-
 // checkRestorePreviewStartable decides whether a preview can become a run.
 func checkRestorePreviewStartable(status string, expiresAt sql.NullTime) error {
 	if status == "EXPIRED" || (expiresAt.Valid && !expiresAt.Time.After(time.Now())) {
@@ -58,7 +46,7 @@ func checkRestorePreviewStartable(status string, expiresAt sql.NullTime) error {
 	return nil
 }
 
-func getRestorePreviewKeysContext(ctx context.Context, database *sql.DB, previewID, userID string) (*RestorePreviewKeys, error) {
+func getRestorePreviewKeysContext(ctx context.Context, database *sql.DB, previewID, userID string) (*BackupKeys, error) {
 	var status, jobID, snapshotID, selectedPaths string
 	var expiresAt sql.NullTime
 	err := database.QueryRowContext(ctx, `SELECT status, expires_at, backup_job_id, backup_snapshot_id, selected_paths FROM restore_previews WHERE id = $1 AND user_id = $2`, previewID, userID).Scan(&status, &expiresAt, &jobID, &snapshotID, &selectedPaths)
@@ -72,16 +60,12 @@ func getRestorePreviewKeysContext(ctx context.Context, database *sql.DB, preview
 		return nil, err
 	}
 
-	keys := &RestorePreviewKeys{WrappedDataKeys: map[string][]byte{}}
-	private := &keys.KeyPair.Private
+	keys := &BackupKeys{}
 	err = database.QueryRowContext(ctx, `
-		SELECT j.format_version, j.repository_id, j.encryption_public_key, j.encrypted_private_key, j.private_key_salt,
-			COALESCE(j.private_key_kdf_time, 0), COALESCE(j.private_key_kdf_memory_kib, 0), COALESCE(j.private_key_kdf_threads, 0)
+		SELECT `+backupKeyColumns+`
 		FROM backup_snapshots s JOIN backup_jobs j ON j.id = s.backup_job_id
 		WHERE s.id = $1 AND s.backup_job_id = $2 AND j.user_id = $3 AND j.deletion_state = 'ACTIVE'
-		AND s.state IN ('READY','PARTIAL') AND s.integrity_state <> 'DAMAGED'`, snapshotID, jobID, userID).Scan(
-		&keys.FormatVersion, &keys.RepositoryID, &keys.KeyPair.PublicKey, &private.Ciphertext, &private.Salt,
-		&private.KDF.Time, &private.KDF.MemoryKiB, &private.KDF.Threads)
+		AND s.state IN ('READY','PARTIAL') AND s.integrity_state <> 'DAMAGED'`, snapshotID, jobID, userID).Scan(keys.columns()...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrRestoreSnapshotUnavailable
 	}
@@ -91,7 +75,7 @@ func getRestorePreviewKeysContext(ctx context.Context, database *sql.DB, preview
 
 	// The selection matches planRestoreRunContext, so that a run gets every key
 	// it needs and no other.
-	rows, err := database.QueryContext(ctx, `
+	keys.WrappedDataKeys, err = listWrappedDataKeysContext(ctx, database, `
 		SELECT k.id, k.wrapped_key FROM backup_data_keys k
 		WHERE k.backup_job_id = $1 AND k.id IN (
 			SELECT b.data_key_id FROM backup_snapshot_items i
@@ -101,18 +85,9 @@ func getRestorePreviewKeysContext(ctx context.Context, database *sql.DB, preview
 			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR i.relative_path LIKE selected.path || '/%')
 		)`, jobID, snapshotID, selectedPaths)
 	if err != nil {
-		return nil, fmt.Errorf("list wrapped data keys: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var wrapped []byte
-		if err := rows.Scan(&id, &wrapped); err != nil {
-			return nil, err
-		}
-		keys.WrappedDataKeys[id] = wrapped
-	}
-	return keys, rows.Err()
+	return keys, nil
 }
 
 func getRestoreRunDataKeysContext(ctx context.Context, database *sql.DB, runID string) (RestoreDataKeys, error) {

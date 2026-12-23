@@ -99,6 +99,54 @@ func TestCallersKeepTheirPassphraseBuffer(t *testing.T) {
 	}
 }
 
+func TestChangedPassphraseOpensTheSameKeyPair(t *testing.T) {
+	const newPassphrase = "a different passphrase"
+	pair := mustKeyPair(t, testRepositoryID, testPassphrase)
+	key, wrapped := mustDataKey(t, pair, testRepositoryID)
+	if _, err := pair.ChangePassphrase(testRepositoryID, []byte("wrong"), []byte(newPassphrase)); !errors.Is(err, ErrWrongPassphrase) {
+		t.Errorf("change with a wrong passphrase = %v, want ErrWrongPassphrase", err)
+	}
+	if _, err := pair.ChangePassphrase(testRepositoryID, []byte(testPassphrase), nil); err == nil {
+		t.Error("changed to an empty passphrase")
+	}
+	changed, err := pair.ChangePassphrase(testRepositoryID, []byte(testPassphrase), []byte(newPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(changed.PublicKey, pair.PublicKey) || bytes.Equal(changed.Private.Salt, pair.Private.Salt) {
+		t.Error("want the same key pair, protected with a new salt")
+	}
+	private, err := changed.Unlock(testRepositoryID, []byte(newPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := private.UnwrapDataKey(key.ID(), wrapped); err != nil {
+		t.Errorf("open an earlier data key: %v", err)
+	}
+	if _, err := changed.Unlock(testRepositoryID, []byte(testPassphrase)); !errors.Is(err, ErrWrongPassphrase) {
+		t.Errorf("old passphrase after the change = %v, want ErrWrongPassphrase", err)
+	}
+	if _, err := pair.Unlock(testRepositoryID, []byte(testPassphrase)); err != nil {
+		t.Errorf("the original value was modified: %v", err)
+	}
+}
+
+func TestPassphraseLengthCountsCharacters(t *testing.T) {
+	for passphrase, want := range map[string]bool{
+		"elevenchars":                          false,
+		"twelve chars":                         true,
+		"\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc": false, // 12 bytes
+		"\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc": true,
+		"u\u0308u\u0308u\u0308u\u0308u\u0308u\u0308":                               false, // the same 6 characters, decomposed
+		"\U0001F511\U0001F511\U0001F511\U0001F511\U0001F511\U0001F511":             false, // 12 UTF-16 units
+		"": false,
+	} {
+		if got := PassphraseLongEnough([]byte(passphrase)); got != want {
+			t.Errorf("PassphraseLongEnough(%q) = %v, want %v", passphrase, got, want)
+		}
+	}
+}
+
 func TestUnlockReportsKeyErrors(t *testing.T) {
 	pair := mustKeyPair(t, testRepositoryID, testPassphrase)
 	tests := []struct {

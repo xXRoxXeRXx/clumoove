@@ -16,7 +16,7 @@ var ErrPassphraseRequired = errors.New("backup passphrase is required")
 
 // StartStore is the persistence StartRun needs. db.RestoreAPIStore provides it.
 type StartStore interface {
-	GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*db.RestorePreviewKeys, error)
+	GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*db.BackupKeys, error)
 	ConsumeRestorePreviewContext(ctx context.Context, previewID, userID string, dataKeys db.RestoreDataKeys) (*db.RestoreJob, *db.RestoreRun, error)
 }
 
@@ -48,7 +48,7 @@ func StartRun(ctx context.Context, store StartStore, derivations *backuprepo.Der
 	return store.ConsumeRestorePreviewContext(ctx, previewID, userID, dataKeys)
 }
 
-func unwrapDataKeys(ctx context.Context, keys *db.RestorePreviewKeys, derivations *backuprepo.DerivationLimiter, encryptionKey string, passphrase []byte) (db.RestoreDataKeys, error) {
+func unwrapDataKeys(ctx context.Context, keys *db.BackupKeys, derivations *backuprepo.DerivationLimiter, encryptionKey string, passphrase []byte) (db.RestoreDataKeys, error) {
 	if len(passphrase) == 0 {
 		return nil, ErrPassphraseRequired
 	}

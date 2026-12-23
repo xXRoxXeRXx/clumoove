@@ -26,6 +26,7 @@ import { LoadingIndicator } from './LoadingIndicator';
 import { Tabs, type TabItem } from './Tabs';
 import { EditBackupModal } from './EditBackupModal';
 import { BackupSnapshotBrowser } from './BackupSnapshotBrowser';
+import { ChangePassphraseDialog, TestPassphraseDialog } from './BackupPassphraseDialogs';
 import { formatCronHuman } from '../utils/cronFormatter';
 import { backupBadgeStatus, isActiveBackupStatus } from '../utils/backupPresentation';
 import { canPerform, pauseResumeAction } from '../utils/jobActions';
@@ -33,6 +34,7 @@ import {
   ArrowPathIcon,
   CalendarDaysIcon,
   CircleStackIcon,
+  LockClosedIcon,
   PauseIcon,
   PencilIcon,
   PlayIcon,
@@ -65,6 +67,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
   const [runsLoading, setRunsLoading] = useState<boolean>(false);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [passphraseDialog, setPassphraseDialog] = useState<'test' | 'change' | null>(null);
   const [activeTab, setActiveTab] = useState<BackupDashboardTab>('overview');
 
   const { speed, eta, updateMetrics } = useTransferMetrics();
@@ -414,6 +417,32 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                 </div>
                 </div>
               </Card>
+
+              {job.encrypted && (
+                <div className="md:col-span-2">
+                  <Card padding={5}>
+                    <div className="space-y-4">
+                      <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                        <LockClosedIcon className="size-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                        <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
+                          {t('backup.passphrase')}
+                        </h3>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <p className="max-w-prose text-sm text-[var(--color-text-secondary)]">{t('backup.passphraseCardHint')}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button variant="secondary" size="sm" disabled={job.status === 'DELETING'} onClick={() => setPassphraseDialog('test')}>
+                            {t('backup.testPassphrase')}
+                          </Button>
+                          <Button variant="secondary" size="sm" disabled={job.status === 'DELETING'} onClick={() => setPassphraseDialog('change')}>
+                            {t('backup.changePassphrase')}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  </Card>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -527,6 +556,9 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
           </div>
         )}
       </Tabs>
+
+      {passphraseDialog === 'test' && <TestPassphraseDialog backupId={backupId} onClose={() => setPassphraseDialog(null)} />}
+      {passphraseDialog === 'change' && <ChangePassphraseDialog backupId={backupId} onClose={() => setPassphraseDialog(null)} />}
 
       {/* Edit Modal */}
       {isEditing && (

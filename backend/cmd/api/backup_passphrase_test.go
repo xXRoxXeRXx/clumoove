@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,13 +60,13 @@ func TestBackupJobResponsesSayWhetherTheJobIsEncryptedWithoutKeyMaterial(t *test
 type encryptedPreviewStore struct {
 	db.RestoreAPIStore
 	owner    string
-	keys     db.RestorePreviewKeys
+	keys     db.BackupKeys
 	keysErr  error
 	consumed bool
 	dataKeys db.RestoreDataKeys
 }
 
-func (s *encryptedPreviewStore) GetRestorePreviewKeysContext(_ context.Context, previewID, userID string) (*db.RestorePreviewKeys, error) {
+func (s *encryptedPreviewStore) GetRestorePreviewKeysContext(_ context.Context, previewID, userID string) (*db.BackupKeys, error) {
 	if s.keysErr != nil {
 		return nil, s.keysErr
 	}
@@ -114,7 +118,7 @@ func newPassphraseTest(t *testing.T) *passphraseTest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &passphraseTest{t: t, limiter: &recordingRateLimiter{}, store: &encryptedPreviewStore{owner: "user-1", keys: db.RestorePreviewKeys{
+	p := &passphraseTest{t: t, limiter: &recordingRateLimiter{}, store: &encryptedPreviewStore{owner: "user-1", keys: db.BackupKeys{
 		FormatVersion: 2, RepositoryID: testRepositoryID, KeyPair: pair, WrappedDataKeys: map[string][]byte{key.ID(): wrapped},
 	}}}
 	log := func(_ *http.Request, format string, args ...any) { fmt.Fprintf(&p.seen, format+"\n", args...) }
@@ -235,7 +239,7 @@ func TestUnusableBackupKeysHaveTheirOwnErrors(t *testing.T) {
 func TestStartingAnUnencryptedRestoreNeedsNoPassphrase(t *testing.T) {
 	for _, body := range []string{"", `{}`} {
 		p := newPassphraseTest(t)
-		p.store.keys = db.RestorePreviewKeys{FormatVersion: 1, RepositoryID: testRepositoryID}
+		p.store.keys = db.BackupKeys{FormatVersion: 1, RepositoryID: testRepositoryID}
 		p.limiter.blocked = "backup-passphrase"
 		p.accepted(body)
 		if p.store.dataKeys != nil {
@@ -250,4 +254,219 @@ func TestPreviewErrorsKeepTheirCodesForEncryptedBackups(t *testing.T) {
 	p.refused(passphraseBody(testPassphrase), http.StatusConflict, ErrRestorePreviewExpired)
 	p.store.keysErr = errors.New("connection lost")
 	p.refused(passphraseBody(testPassphrase), http.StatusConflict, ErrRestorePreviewInvalidState)
+}
+
+// encryptedJobStore holds one encrypted job that belongs to one user.
+type encryptedJobStore struct {
+	db.BackupAPIStore
+	owner    string
+	inactive bool
+	keys     db.BackupKeys
+	loadErr  error
+	saveErr  error
+	// beforeSave runs between loading and storing keys.
+	beforeSave func()
+	saved      int
+}
+
+func (s *encryptedJobStore) VerifyBackupJobOwnershipContext(_ context.Context, jobID, userID string) (bool, error) {
+	return jobID == "b1" && userID == s.owner, nil
+}
+
+func (s *encryptedJobStore) GetBackupKeysContext(_ context.Context, jobID, userID string) (*db.BackupKeys, error) {
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	if jobID != "b1" || userID != s.owner || s.inactive {
+		return nil, sql.ErrNoRows
+	}
+	keys := s.keys
+	return &keys, nil
+}
+
+func (s *encryptedJobStore) ReplaceBackupPrivateKeyContext(_ context.Context, jobID, userID string, current, replacement backuprepo.ProtectedKey) (bool, error) {
+	if s.beforeSave != nil {
+		s.beforeSave()
+	}
+	if s.saveErr != nil {
+		return false, s.saveErr
+	}
+	if jobID != "b1" || userID != s.owner || s.inactive || !bytes.Equal(s.keys.KeyPair.Private.Ciphertext, current.Ciphertext) {
+		return false, nil
+	}
+	s.keys.KeyPair.Private = replacement
+	s.saved++
+	return true, nil
+}
+
+const (
+	testRoute        = "/api/backup/b1/passphrase/test"
+	changeRoute      = "/api/backup/b1/passphrase"
+	wrongPassphrase  = "incorrect horse battery staple"
+	secondPassphrase = "another battery passphrase"
+)
+
+func newJobPassphraseTest(t *testing.T) (*passphraseTest, *encryptedJobStore) {
+	t.Helper()
+	p := newPassphraseTest(t)
+	store := &encryptedJobStore{owner: "user-1", keys: p.store.keys}
+	p.api.backups = store
+	return p, store
+}
+
+func (p *passphraseTest) test(passphrase string) *httptest.ResponseRecorder {
+	p.t.Helper()
+	return serveBackup(p.t, p.api, http.MethodPost, testRoute, passphraseBody(passphrase))
+}
+
+func changeBody(current, replacement string) string {
+	body, _ := json.Marshal(map[string]string{"current_passphrase": current, "new_passphrase": replacement})
+	return string(body)
+}
+
+func (p *passphraseTest) change(current, replacement string) *httptest.ResponseRecorder {
+	p.t.Helper()
+	return serveBackup(p.t, p.api, http.MethodPut, changeRoute, changeBody(current, replacement))
+}
+
+func assertSuccess(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"success":true}` {
+		t.Fatalf("response = %d %s, want only success", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTestingThePassphraseOfABackup(t *testing.T) {
+	p, store := newJobPassphraseTest(t)
+	assertAPIError(t, serveBackup(t, p.api, http.MethodPost, testRoute, `{}`), http.StatusBadRequest, ErrBackupPassphraseRequired)
+	assertAPIError(t, p.test(wrongPassphrase), http.StatusBadRequest, ErrBackupPassphraseWrong)
+	assertSuccess(t, p.test(testPassphrase))
+
+	// Every key has to open, not only the newest one.
+	for id := range store.keys.WrappedDataKeys {
+		store.keys.WrappedDataKeys["11111111-0000-4000-8000-000000000001"] = store.keys.WrappedDataKeys[id]
+		break
+	}
+	assertAPIError(t, p.test(testPassphrase), http.StatusConflict, ErrBackupKeyInvalid)
+
+	store.keys.WrappedDataKeys = nil
+	assertSuccess(t, p.test(testPassphrase))
+	if store.saved != 0 {
+		t.Error("testing changed the stored key")
+	}
+}
+
+func TestChangingThePassphraseOfABackup(t *testing.T) {
+	p, store := newJobPassphraseTest(t)
+	assertSuccess(t, p.change(testPassphrase, secondPassphrase))
+	assertAPIError(t, p.test(testPassphrase), http.StatusBadRequest, ErrBackupPassphraseWrong)
+	assertSuccess(t, p.test(secondPassphrase))
+	assertAPIError(t, p.change(testPassphrase, "a third passphrase"), http.StatusBadRequest, ErrBackupPassphraseWrong)
+	if store.saved != 1 {
+		t.Errorf("stored %d keys, want 1", store.saved)
+	}
+}
+
+func TestARefusedChangeKeepsTheOldPassphrase(t *testing.T) {
+	p, store := newJobPassphraseTest(t)
+	for _, refused := range []struct {
+		current, replacement string
+		code                 APIErrorCode
+	}{
+		{"", secondPassphrase, ErrBackupPassphraseRequired},
+		{testPassphrase, "", ErrBackupPassphraseTooShort},
+		{testPassphrase, "elevenchars", ErrBackupPassphraseTooShort},
+		{testPassphrase, "\u00fc\u00fc\u00fc\u00fc\u00fc\u00fc", ErrBackupPassphraseTooShort},
+		{wrongPassphrase, secondPassphrase, ErrBackupPassphraseWrong},
+	} {
+		assertAPIError(t, p.change(refused.current, refused.replacement), http.StatusBadRequest, refused.code)
+	}
+	assertAPIError(t, serveBackup(t, p.api, http.MethodPut, changeRoute, `{"current_passphrase":1}`), http.StatusBadRequest, ErrInvalidBody)
+
+	store.saveErr = errors.New("connection lost")
+	assertAPIError(t, p.change(testPassphrase, secondPassphrase), http.StatusInternalServerError, ErrInternalError)
+	store.saveErr = nil
+	assertSuccess(t, p.test(testPassphrase))
+}
+
+func TestAChangeBasedOnAReplacedKeyIsRefused(t *testing.T) {
+	p, store := newJobPassphraseTest(t)
+	store.beforeSave = func() {
+		pair, err := store.keys.KeyPair.ChangePassphrase(testRepositoryID, []byte(testPassphrase), []byte("the winning passphrase"))
+		if err != nil {
+			t.Error(err)
+		}
+		store.keys.KeyPair = pair
+	}
+	assertAPIError(t, p.change(testPassphrase, secondPassphrase), http.StatusConflict, ErrBackupPassphraseConflict)
+	assertSuccess(t, p.test("the winning passphrase"))
+	assertAPIError(t, p.test(secondPassphrase), http.StatusBadRequest, ErrBackupPassphraseWrong)
+}
+
+func TestPassphraseActionsAreRefused(t *testing.T) {
+	for _, action := range []struct{ name, method, route, body string }{
+		{"test", http.MethodPost, testRoute, passphraseBody(testPassphrase)},
+		{"change", http.MethodPut, changeRoute, changeBody(testPassphrase, secondPassphrase)},
+	} {
+		for name, tc := range map[string]struct {
+			prepare func(*passphraseTest, *encryptedJobStore)
+			status  int
+			code    APIErrorCode
+		}{
+			"for an unencrypted backup": {func(_ *passphraseTest, s *encryptedJobStore) {
+				s.keys = db.BackupKeys{FormatVersion: 1, RepositoryID: testRepositoryID}
+			}, http.StatusConflict, ErrBackupNotEncrypted},
+			"for an unknown format":     {func(_ *passphraseTest, s *encryptedJobStore) { s.keys.FormatVersion = 3 }, http.StatusConflict, ErrBackupFormatUnsupported},
+			"during deletion":           {func(_ *passphraseTest, s *encryptedJobStore) { s.inactive = true }, http.StatusConflict, ErrBackupInvalidState},
+			"for another user's backup": {func(_ *passphraseTest, s *encryptedJobStore) { s.owner = "user-2" }, http.StatusNotFound, ErrBackupNotFound},
+			"after too many attempts": {func(p *passphraseTest, _ *encryptedJobStore) { p.limiter.blocked = "backup-passphrase" },
+				http.StatusTooManyRequests, ErrRateLimited},
+			"while too many keys are derived": {func(p *passphraseTest, _ *encryptedJobStore) {
+				if _, err := p.api.keyDerivations.Acquire(context.Background()); err != nil {
+					p.t.Fatal(err)
+				}
+			}, http.StatusServiceUnavailable, ErrBackupPassphraseBusy},
+			"with a damaged stored key": {func(_ *passphraseTest, s *encryptedJobStore) { s.keys.KeyPair.Private.Salt = nil },
+				http.StatusConflict, ErrBackupKeyInvalid},
+			"when the database fails": {func(_ *passphraseTest, s *encryptedJobStore) { s.loadErr = errors.New("connection lost") },
+				http.StatusInternalServerError, ErrInternalError},
+		} {
+			t.Run(action.name+" "+name, func(t *testing.T) {
+				p, store := newJobPassphraseTest(t)
+				tc.prepare(p, store)
+				assertAPIError(t, serveBackup(t, p.api, action.method, action.route, action.body), tc.status, tc.code)
+				if store.saved != 0 {
+					t.Error("a refused request changed the key")
+				}
+				if strings.Contains(p.seen.String(), "BACKUP_PASSPHRASE") {
+					t.Errorf("audited although no passphrase was checked: %s", p.seen.String())
+				}
+			})
+		}
+	}
+}
+
+func TestPassphraseActionsShareOneAttemptLimitPerUser(t *testing.T) {
+	p, _ := newJobPassphraseTest(t)
+	p.test(testPassphrase)
+	p.change(testPassphrase, secondPassphrase)
+	want := []limiterCall{{"backup-passphrase", "user-1"}, {"backup-passphrase", "user-1"}}
+	if !slices.Equal(p.limiter.calls, want) {
+		t.Errorf("limiter calls = %+v, want %+v", p.limiter.calls, want)
+	}
+}
+
+func TestPassphraseActionsAreAuditedWithoutSecrets(t *testing.T) {
+	p, _ := newJobPassphraseTest(t)
+	p.test(testPassphrase)
+	p.test(wrongPassphrase)
+	p.change(wrongPassphrase, secondPassphrase)
+	p.change(testPassphrase, secondPassphrase)
+	const want = "BACKUP_PASSPHRASE_TESTED b1 user-1 map[]\n" +
+		"BACKUP_PASSPHRASE_REJECTED b1 user-1 map[operation:test]\n" +
+		"BACKUP_PASSPHRASE_REJECTED b1 user-1 map[operation:change]\n" +
+		"BACKUP_PASSPHRASE_CHANGED b1 user-1 map[]\n"
+	if got := p.seen.String(); got != want {
+		t.Errorf("audit and log = %q, want %q", got, want)
+	}
 }

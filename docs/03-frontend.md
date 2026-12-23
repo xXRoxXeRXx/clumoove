@@ -62,6 +62,8 @@ frontend/src/
 │   ├── AvatarCropper.tsx
 │   ├── LanguageSwitcher.tsx
 │   ├── PassphraseField.tsx  # Labelled backup passphrase input with show/hide
+│   ├── NewPassphraseFields.tsx # New backup passphrase, entered twice
+│   ├── BackupPassphraseDialogs.tsx # Test and change the passphrase of an encrypted backup
 │   └── Toggle.tsx
 ├── api/
 │   ├── files.ts             # File-manager API requests and binary upload/thumbnail helpers
@@ -244,8 +246,8 @@ target and the operator, and that a restore needs the Clumoove database. Turning
 unencrypted contents instead. Encryption cannot be changed when a job is edited.
 
 Every job is labelled "Encrypted" or "Not encrypted", based on `encrypted` in the job response. Unencrypted jobs
-explain how to move to an encrypted one. Encrypted jobs offer testing and changing the passphrase, and their repository
-check says that it proves unchanged packs, not the right passphrase. Passphrases are never written to browser storage.
+explain how to move to an encrypted one. Encrypted jobs offer testing and changing the passphrase in the overview of
+their dashboard, and their repository check says that it proves unchanged packs, not the right passphrase. Passphrases are never written to browser storage.
 
 See [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality) for what the texts
 have to convey.

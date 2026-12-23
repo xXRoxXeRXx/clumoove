@@ -228,7 +228,10 @@ const (
 	// Encrypted backups
 	ErrBackupPassphraseRequired APIErrorCode = "BACKUP_PASSPHRASE_REQUIRED"
 	ErrBackupPassphraseWrong    APIErrorCode = "BACKUP_PASSPHRASE_WRONG"
+	ErrBackupPassphraseTooShort APIErrorCode = "BACKUP_PASSPHRASE_TOO_SHORT"
 	ErrBackupPassphraseBusy     APIErrorCode = "BACKUP_PASSPHRASE_BUSY"
+	ErrBackupPassphraseConflict APIErrorCode = "BACKUP_PASSPHRASE_CONFLICT"
+	ErrBackupNotEncrypted       APIErrorCode = "BACKUP_NOT_ENCRYPTED"
 	ErrBackupKeyInvalid         APIErrorCode = "BACKUP_KEY_INVALID"
 
 	// Restore

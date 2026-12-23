@@ -54,8 +54,8 @@ func (f *fakeRestoreAPIStore) CancelRestorePreviewForOwnerContext(_ context.Cont
 }
 
 // GetRestorePreviewKeysContext describes an unencrypted backup.
-func (f *fakeRestoreAPIStore) GetRestorePreviewKeysContext(context.Context, string, string) (*db.RestorePreviewKeys, error) {
-	return &db.RestorePreviewKeys{FormatVersion: 1}, nil
+func (f *fakeRestoreAPIStore) GetRestorePreviewKeysContext(context.Context, string, string) (*db.BackupKeys, error) {
+	return &db.BackupKeys{FormatVersion: 1}, nil
 }
 
 func (f *fakeRestoreAPIStore) ConsumeRestorePreviewContext(_ context.Context, previewID, userID string, _ db.RestoreDataKeys) (*db.RestoreJob, *db.RestoreRun, error) {

@@ -272,4 +272,158 @@ describe('BackupDashboard', () => {
       expect(isControlDisabled(control(i18n.t('backup.pause')))).toBe(true);
     });
   });
+
+  describe('passphrase of an encrypted backup', () => {
+    const oldPassphrase = 'correct horse battery staple';
+    const newPassphrase = 'another battery passphrase';
+    let requests: Array<{ url: string; method?: string; body: unknown }>;
+    let failures: Array<{ status: number; errorCode?: string; networkError?: boolean }>;
+
+    const button = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
+      .find((candidate) => (candidate.getAttribute('aria-label') || candidate.textContent) === label);
+    const click = async (label: string) => {
+      const target = button(label);
+      expect(target, label).toBeDefined();
+      await act(async () => { target!.click(); });
+    };
+    const field = (label: string) => {
+      const found = Array.from(document.querySelectorAll('label')).find((candidate) => candidate.textContent === label);
+      return found ? document.getElementById(found.htmlFor) as HTMLInputElement : null;
+    };
+    const enter = async (label: string, value: string) => {
+      await act(async () => {
+        const input = field(label)!;
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const submit = async () => {
+      await act(async () => { document.querySelector<HTMLFormElement>('dialog form')!.requestSubmit(); });
+    };
+    const fieldError = (label: string) => {
+      const id = field(label)!.getAttribute('aria-errormessage');
+      return id ? document.getElementById(id)!.textContent : null;
+    };
+    const fillChange = async (current: string, replacement: string, repeated = replacement) => {
+      await enter('Current passphrase', current);
+      await enter('New passphrase', replacement);
+      await enter('Repeat new passphrase', repeated);
+    };
+
+    const open = async (overrides: Partial<BackupJob> = {}) => {
+      requests = []; failures = [];
+      await i18n.changeLanguage('en');
+      vi.mocked(apiJson).mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url.includes('/passphrase')) {
+          requests.push({ url, method: init?.method, body: JSON.parse(String(init?.body)) });
+          const failure = failures.shift();
+          return failure ? { ok: false as const, networkError: false, ...failure } : jsonResult({ success: true });
+        }
+        return jsonResult(url.endsWith('/runs') ? [] : { ...createBackupJob('IDLE'), encrypted: true, ...overrides });
+      });
+      await act(async () => { root.render(<BackupDashboard backupId="backup-123" onBack={vi.fn()} />); });
+    };
+
+    it('offers both actions only for encrypted backups that are not being deleted', async () => {
+      await open({ encrypted: false });
+      expect(button('Test passphrase')).toBeUndefined();
+      expect(button('Change passphrase')).toBeUndefined();
+    });
+
+    it('disables both actions during deletion', async () => {
+      await open({ status: 'DELETING' });
+      expect(button('Test passphrase')!.getAttribute('aria-disabled')).toBe('true');
+      expect(button('Change passphrase')!.getAttribute('aria-disabled')).toBe('true');
+    });
+
+    it('tests the passphrase and lets the user correct a wrong one', async () => {
+      await open();
+      await click('Test passphrase');
+      await submit();
+      expect(requests).toEqual([]);
+
+      failures = [{ status: 400, errorCode: 'BACKUP_PASSPHRASE_WRONG' }];
+      await enter('Passphrase', 'incorrect horse battery staple');
+      await submit();
+      expect(fieldError('Passphrase')).toContain('passphrase is wrong');
+      expect(document.activeElement).toBe(field('Passphrase'));
+
+      await enter('Passphrase', oldPassphrase);
+      expect(fieldError('Passphrase')).toBeNull();
+      await submit();
+      expect(requests[1]).toEqual({ url: '/api/backup/backup-123/passphrase/test', method: 'POST', body: { passphrase: oldPassphrase } });
+      expect(toast).toHaveBeenCalledWith('The passphrase opens every key of this backup.', 'success');
+      expect(field('Passphrase')).toBeNull();
+      expect(document.body.innerHTML).not.toContain(oldPassphrase);
+    });
+
+    it('changes the passphrase after explaining what a change does not do', async () => {
+      await open();
+      await click('Change passphrase');
+      const text = document.querySelector('dialog')!.textContent;
+      expect(text).toContain('Older copies of the Clumoove database still accept the old passphrase');
+      expect(text).toContain('create a new backup job');
+
+      await fillChange(oldPassphrase, newPassphrase);
+      await submit();
+      expect(requests).toEqual([{
+        url: '/api/backup/backup-123/passphrase', method: 'PUT',
+        body: { current_passphrase: oldPassphrase, new_passphrase: newPassphrase },
+      }]);
+      expect(toast).toHaveBeenCalledWith('The passphrase was changed.', 'success');
+      expect(document.querySelector('dialog form')).toBeNull();
+    });
+
+    it('checks the new passphrase before sending it', async () => {
+      await open();
+      await click('Change passphrase');
+      await fillChange(oldPassphrase, '🔑🔑🔑🔑🔑🔑');
+      await submit();
+      expect(fieldError('New passphrase')).toBe('Use at least 12 characters.');
+      expect(document.activeElement).toBe(field('New passphrase'));
+
+      await fillChange(oldPassphrase, newPassphrase, `${newPassphrase}x`);
+      await submit();
+      expect(fieldError('New passphrase')).toBeNull();
+      expect(fieldError('Repeat new passphrase')).toBe('The two passphrases do not match.');
+      expect(requests).toEqual([]);
+
+      await enter('Repeat new passphrase', newPassphrase);
+      expect(fieldError('Repeat new passphrase')).toBeNull();
+    });
+
+    it('keeps the entries when the current passphrase is wrong', async () => {
+      await open();
+      await click('Change passphrase');
+      failures = [{ status: 400, errorCode: 'BACKUP_PASSPHRASE_WRONG' }];
+      await fillChange('incorrect horse battery staple', newPassphrase);
+      await submit();
+      expect(fieldError('Current passphrase')).toContain('passphrase is wrong');
+      expect(field('New passphrase')!.value).toBe(newPassphrase);
+      expect(toast).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ status: 0, networkError: true }, 'may or may not have been changed'],
+      [{ status: 500, errorCode: 'INTERNAL_ERROR' }, 'may or may not have been changed'],
+      [{ status: 503, errorCode: 'BACKUP_PASSPHRASE_BUSY' }, 'Try again in a moment'],
+      [{ status: 409, errorCode: 'BACKUP_PASSPHRASE_CONFLICT' }, 'was not applied'],
+    ])('explains a failed change: %o', async (failure, message) => {
+      await open();
+      await click('Change passphrase');
+      failures = [failure];
+      await fillChange(oldPassphrase, newPassphrase);
+      await submit();
+      expect(document.querySelector('dialog [role="alert"]')!.textContent).toContain(message);
+    });
+
+    it('forgets the entries when the dialog closes', async () => {
+      await open();
+      await click('Test passphrase');
+      await enter('Passphrase', oldPassphrase);
+      await click('Cancel');
+      await click('Test passphrase');
+      expect(field('Passphrase')!.value).toBe('');
+    });
+  });
 });

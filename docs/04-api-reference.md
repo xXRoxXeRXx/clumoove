@@ -150,9 +150,29 @@ backup, unless they concern the passphrase itself.
 | `POST` | `/backup/{id}/run` | JWT (own) | Manually queue a backup run. |
 | `POST` | `/backup/{id}/pause` | JWT (own) | Pause an active backup job/run. |
 | `POST` | `/backup/{id}/resume` | JWT (own) | Resume a paused backup job. |
+| `POST` | `/backup/{id}/passphrase/test` | JWT (own) | Check that a passphrase opens every data key of an encrypted backup, without downloading packs. Body: `{ "passphrase" }`. |
+| `PUT` | `/backup/{id}/passphrase` | JWT (own) | Change the passphrase of an encrypted backup. Body: `{ "current_passphrase", "new_passphrase" }`. The new one needs at least 12 characters. |
 | `DELETE` | `/backup/{id}` | JWT (own) | Queue the deletion of a backup job, its snapshots, and its recorded packs at the target (`202`). Needs no passphrase. |
 | `GET` | `/backup/{id}/snapshots` | JWT (own) | List completed point-in-time snapshots for the backup job. |
 | `GET` | `/backup/{id}/snapshots/{snapshotID}/items` | JWT (own) | Browse files and directories within a specific point-in-time snapshot. |
+
+Testing and changing the passphrase answer `200` with `{ "success": true }`. A request that ends with an error
+listed here has not changed the passphrase itself:
+
+| Status | `error_code` | Meaning |
+| :----- | :----------- | :------ |
+| `400` | `BACKUP_PASSPHRASE_REQUIRED` | The passphrase, or the current one for a change, is missing. |
+| `400` | `BACKUP_PASSPHRASE_TOO_SHORT` | The new passphrase has fewer than 12 characters. Characters are Unicode code points after NFC normalization, not bytes. |
+| `400` | `BACKUP_PASSPHRASE_WRONG` | The passphrase, or the current one for a change, is wrong. |
+| `404` | `BACKUP_NOT_FOUND` | The job does not exist or belongs to someone else. |
+| `409` | `BACKUP_NOT_ENCRYPTED` | The job is not encrypted. |
+| `409` | `BACKUP_INVALID_STATE` | The job is being deleted. |
+| `409` | `BACKUP_PASSPHRASE_CONFLICT` | Another change was stored, or the deletion started, during this change. This one was not applied. |
+| `409` | `BACKUP_KEY_INVALID` | Stored keys are unusable. |
+| `429` | `RATE_LIMITED` | Too many attempts; the limit is shared with starting restores. |
+| `503` | `BACKUP_PASSPHRASE_BUSY` | Too many passphrases are being checked at once; nothing was tried. |
+
+If a change gets no answer or `INTERNAL_ERROR`, test which passphrase works.
 
 ---
 
@@ -341,7 +361,9 @@ Error codes are typed constants (`APIErrorCode`). Examples include `ErrMigration
 `ErrMigrationNotFound`, `ErrMigrationInvalidState`, `ErrProviderUnsupported`, `ErrSourceConnectionFailed`,
 `ErrTargetConnectionFailed`, `ErrRateLimited`, `ErrThreadsOutOfRange`, `ErrBandwidthOutOfRange`,
 `ErrCorsOriginUntrusted`, `ErrInvalidBody`, `ErrNoSourcePaths`, `ErrEncryptionFailed`,
-`ErrTooManyActiveMigrations`, `ErrBackupNotFound` (`BACKUP_NOT_FOUND`), `ErrRestoreNotFound`
+`ErrTooManyActiveMigrations`, `ErrBackupNotFound` (`BACKUP_NOT_FOUND`), `ErrBackupNotEncrypted`
+(`BACKUP_NOT_ENCRYPTED`), `ErrBackupPassphraseTooShort` (`BACKUP_PASSPHRASE_TOO_SHORT`),
+`ErrBackupPassphraseConflict` (`BACKUP_PASSPHRASE_CONFLICT`), `ErrRestoreNotFound`
 (`RESTORE_NOT_FOUND`), `ErrRestorePreviewInvalidState` (`RESTORE_PREVIEW_INVALID_STATE`),
 `ErrRestorePreviewExpired` (`RESTORE_PREVIEW_EXPIRED`), and `ErrRestoreTypeConflict`
 (`RESTORE_TYPE_CONFLICT`). Each must be added to **both** locale files under `errors.*`. The frontend
