@@ -30,10 +30,6 @@ import (
 	"backend/internal/storage"
 )
 
-// codeFormatUnsupported is reported when a job's recorded repository format
-// version is unknown to this worker. It never implies damaged data.
-const codeFormatUnsupported = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
-
 // maintenanceClaimRenewal leaves room for several attempts within the two-minute
 // lease that the store grants.
 const maintenanceClaimRenewal = 30 * time.Second
@@ -389,7 +385,7 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 		}
 		code := "BACKUP_MAINTENANCE_FAILED"
 		if errors.Is(err, backuprepo.ErrUnsupportedFormat) {
-			code = codeFormatUnsupported
+			code = backuprepo.CodeUnsupportedFormat
 		}
 		logger.LogAttrs(ctx, slog.LevelError, "backup_maintenance_failed", backupFailureAttrs(code, err)...)
 		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.Lease(), code); retryErr != nil {
@@ -948,7 +944,7 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 	}
 	format, err := backuprepo.FormatForVersion(job.FormatVersion)
 	if err != nil {
-		c.fail(ctx, job, run, codeFormatUnsupported, err)
+		c.fail(ctx, job, run, backuprepo.CodeUnsupportedFormat, err)
 		return
 	}
 	ctx = storage.WithLocalUserScope(ctx, job.UserID)
