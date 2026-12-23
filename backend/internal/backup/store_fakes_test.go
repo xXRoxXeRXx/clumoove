@@ -90,13 +90,16 @@ func (stubStore) EnqueueBackupMaintenanceContext(context.Context, string, string
 func (stubStore) ClaimNextBackupMaintenanceForWorkerContext(context.Context, string) (*db.BackupMaintenance, error) {
 	panic("unexpected call to Store.ClaimNextBackupMaintenanceForWorkerContext")
 }
+func (stubStore) RenewBackupMaintenanceContext(context.Context, db.Lease) (bool, error) {
+	panic("unexpected call to Store.RenewBackupMaintenanceContext")
+}
 func (stubStore) IsBackupMaintenanceCancellingContext(context.Context, string) (bool, error) {
 	panic("unexpected call to Store.IsBackupMaintenanceCancellingContext")
 }
-func (stubStore) CompleteBackupMaintenanceContext(context.Context, string) error {
+func (stubStore) CompleteBackupMaintenanceContext(context.Context, db.Lease) error {
 	panic("unexpected call to Store.CompleteBackupMaintenanceContext")
 }
-func (stubStore) RetryBackupMaintenanceContext(context.Context, string, string) error {
+func (stubStore) RetryBackupMaintenanceContext(context.Context, db.Lease, string) error {
 	panic("unexpected call to Store.RetryBackupMaintenanceContext")
 }
 func (stubStore) ListBackupSnapshotPacksContext(context.Context, string, string) ([]db.BackupPack, error) {

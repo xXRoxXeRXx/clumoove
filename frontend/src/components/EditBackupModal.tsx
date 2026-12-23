@@ -103,7 +103,7 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
               threads={threads}
               setThreads={setThreads}
               error={error}
-              encryption={
+              encryption={job.encrypted === null ? undefined : (
                 <div role="note">
                   <Banner
                     status="info"
@@ -111,7 +111,7 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
                     description={t(job.encrypted ? 'backup.encryptionFixed' : 'backup.moveToEncryption')}
                   />
                 </div>
-              }
+              )}
             />
           </div>
 

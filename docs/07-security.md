@@ -316,7 +316,7 @@ User-supplied provider URLs are validated before any egress (`storage/ssrf.go`):
 - **Roles:** `USER` (default) and `ADMIN`. ADMIN gains instance-wide oversight (user list, all
   migrations, all syncs, audit log). There is intentionally no separate `AUDITOR` role.
 - Deactivating a user pauses their active migrations, sync jobs, and backup runs, and disables their schedules;
-  reactivating re-enables schedules.
+  reactivating re-enables schedules and resumes the deletion of a backup that was interrupted this way.
 
 ---
 

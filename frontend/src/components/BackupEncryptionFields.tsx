@@ -48,7 +48,7 @@ function GeneratedPassphrase({ passphrase }: { passphrase: string }) {
 /** Encryption settings of a new backup. The parent holds the passphrase, in memory only. */
 export function BackupEncryptionFields({ value, onChange, failedAttempts, disabled }: BackupEncryptionFieldsProps) {
   const { t } = useTranslation();
-  const acknowledgeId = useId();
+  const acknowledgeErrorId = useId();
   const container = useRef<HTMLDivElement>(null);
   const [generated, setGenerated] = useState('');
   const showProblems = failedAttempts > 0;
@@ -110,21 +110,20 @@ export function BackupEncryptionFields({ value, onChange, failedAttempts, disabl
                 </ul>
               </div>
               <div className="max-w-prose">
-                <div className="flex items-start gap-2 text-sm text-[var(--color-text-primary)]">
+                <label className="flex items-start gap-2 text-sm text-[var(--color-text-primary)]">
                   <input
-                    id={acknowledgeId}
                     type="checkbox"
                     className="mt-0.5 shrink-0"
                     checked={value.acknowledged}
                     disabled={disabled}
                     aria-required="true"
                     aria-invalid={acknowledgeError || undefined}
-                    aria-errormessage={acknowledgeError ? `${acknowledgeId}-error` : undefined}
+                    aria-errormessage={acknowledgeError ? acknowledgeErrorId : undefined}
                     onChange={(event) => onChange({ ...value, acknowledged: event.target.checked })}
                   />
-                  <label htmlFor={acknowledgeId}>{t('backup.acknowledgeLoss')}</label>
-                </div>
-                {acknowledgeError && <p id={`${acknowledgeId}-error`} role="alert" className="ui-field-error">{t('backup.acknowledgeLossRequired')}</p>}
+                  <span>{t('backup.acknowledgeLoss')}</span>
+                </label>
+                {acknowledgeError && <p id={acknowledgeErrorId} role="alert" className="ui-field-error">{t('backup.acknowledgeLossRequired')}</p>}
               </div>
             </>
           ) : (

@@ -43,11 +43,16 @@ func (s *maintainedStore) EnqueueBackupMaintenanceContext(_ context.Context, _, 
 	s.queue = append(s.queue, &db.BackupMaintenance{ID: "maintenance-" + kind, BackupJobID: s.job.ID, Kind: kind})
 	return nil
 }
-func (s *maintainedStore) RetryBackupMaintenanceContext(_ context.Context, _, code string) error {
+func (s *maintainedStore) RetryBackupMaintenanceContext(_ context.Context, _ db.Lease, code string) error {
 	s.retryCode = code
 	return nil
 }
-func (s *maintainedStore) CompleteBackupMaintenanceContext(context.Context, string) error { return nil }
+func (s *maintainedStore) RenewBackupMaintenanceContext(context.Context, db.Lease) (bool, error) {
+	return true, nil
+}
+func (s *maintainedStore) CompleteBackupMaintenanceContext(context.Context, db.Lease) error {
+	return nil
+}
 func (s *maintainedStore) GetBackupJobForOwnerContext(context.Context, string, string) (*db.BackupJob, error) {
 	return s.job, nil
 }

@@ -31,12 +31,12 @@ function PassphraseInput({ value, onChange, ...input }: PassphraseInputProps) {
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="ui-input w-full py-2 pl-3 pr-10"
+        className="ui-input w-full py-2 pl-3 pr-11"
       />
       <button
         type="button"
         onClick={() => setVisible(!visible)}
-        className="absolute inset-y-0 right-0 flex items-center px-3 text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)]"
+        className="ui-icon-button absolute inset-y-0 right-0 px-3 text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)]"
         aria-label={toggleLabel}
         title={toggleLabel}
       >

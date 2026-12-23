@@ -491,7 +491,7 @@ describe("FileBrowser backup encryption", () => {
   const button = (text: string) => Array.from(container.querySelectorAll("button")).find((candidate) => candidate.textContent?.trim() === text);
   const field = (label: string) => {
     const match = Array.from(container.querySelectorAll("label")).find((candidate) => candidate.textContent?.trim() === label);
-    return match ? container.querySelector<HTMLInputElement>(`[id="${match.htmlFor}"]`) : null;
+    return (match?.control ?? null) as HTMLInputElement | null;
   };
   const acknowledgement = () => field(i18n.t("backup.acknowledgeLoss"));
   const click = async (element: HTMLElement | null | undefined) => {

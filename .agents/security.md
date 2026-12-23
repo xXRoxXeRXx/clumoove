@@ -5,7 +5,7 @@
   - `ENCRYPTION_SECRET_KEY`: Used exclusively for AES-256-GCM encryption/decryption (`crypto.EncryptWithDomain` / `crypto.DecryptBytesWithDomain`). Persisted fields use stable AAD domains. Versioned ciphertext is prefixed with `v1:`. Key is derived via SHA-256 in `crypto.deriveKey`.
   - `JWT_SECRET_KEY`: Used exclusively for signing JWT access tokens (minimum 32 bytes, must differ from `ENCRYPTION_SECRET_KEY`).
   - **Startup Refusal**: The API gateway refuses to start if either secret is missing, if `JWT_SECRET_KEY == ENCRYPTION_SECRET_KEY`, or if `JWT_SECRET_KEY` is < 32 bytes.
-- **Backup Keys**: Block keys are protected by the user's passphrase (`internal/backuprepo/keys.go`), never by `ENCRYPTION_SECRET_KEY`, except for the temporary copy in `restore_runs.data_keys_encrypted`. Clear that copy wherever the run's target credentials are cleared. Never store, log, or return a passphrase or plaintext key. Key errors must not mark packs or snapshots as damaged.
+- **Backup Keys**: Block keys are protected by the user's passphrase (`internal/backuprepo/keys.go`), never by `ENCRYPTION_SECRET_KEY`, except for the temporary copy in `restore_runs.data_keys_encrypted`. Clear that copy together with the run's target credentials (`clearRestoreRunSecrets` in `internal/db`). Never store, log, or return a passphrase or plaintext key. Key errors must not mark packs or snapshots as damaged.
 - **Credential Lifecycle**: Never pass plaintext credentials to background goroutines. Fetch from DB by `MigrationID` and decrypt at the last moment using domain-bound decryption. Callers must clear the decrypted byte buffer immediately after use.
 
 ## Authentication, Tokens & Sessions
@@ -46,7 +46,7 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
   - TOTP: 10/min.
   - SSE Stream: 60/min (max 10 concurrent streams per user).
   - Change password: 5 per 5 min per user.
-  - Backup passphrase attempts: 10 per 5 min per user, shared by all operations (`allowPassphraseAttempt`). Every key derivation takes a slot from `backupAPI.keyDerivations` (64 MiB each).
+  - Backup passphrase attempts: 10 per 5 min per user, shared by all operations that check an existing passphrase: test, change, and restore (`allowPassphraseAttempt`). Job creation is not counted, because it sets a new one. Every key derivation takes a slot from `backupAPI.keyDerivations` (64 MiB each).
   - Email change: 3/min per IP, 5/h per user, 3/h per new address (hashed key).
   - `TRUSTED_PROXY` is the number of trusted proxies; the client IP is read that many `X-Forwarded-For` entries from the right. Never use the leftmost entry.
 - **Account Lockouts**: 5 failed logins or 5 failed TOTP attempts result in an atomic 15-minute lockout in DB.

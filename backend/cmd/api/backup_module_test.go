@@ -1515,7 +1515,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		owned := ok && j.userID == asString(args[1].Value)
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{owned}}, columns: 1}, nil
 
-	case strings.Contains(query, "FROM backup_jobs WHERE user_id = $1 ORDER BY created_at DESC"):
+	case strings.Contains(query, "FROM backup_jobs j WHERE user_id = $1 ORDER BY created_at DESC"):
 		userID := asString(args[0].Value)
 		var rows [][]driver.Value
 		for _, j := range s.jobs {
@@ -1532,7 +1532,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{j.cronExpression, j.timezone}}, columns: 2}, nil
 
-	case strings.Contains(query, "FROM backup_jobs WHERE id = $1 AND user_id = $2"):
+	case strings.Contains(query, "FROM backup_jobs j WHERE id = $1 AND user_id = $2"):
 		j, ok := s.jobs[asString(args[0].Value)]
 		if !ok || j.userID != asString(args[1].Value) {
 			return &backupProfileConnectionRows{columns: 45}, nil

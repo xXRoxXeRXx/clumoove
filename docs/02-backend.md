@@ -270,6 +270,13 @@ across workers. Repository checks similarly persist a maintenance lease plus a p
 deadline, and cursor. An expired lease is resumable: copied locator evidence and live pack pins remain
 until the check reaches a terminal state.
 
+Every repository maintenance task (retention, compaction, deletion, and checks) is claimed with a two-minute
+lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,
+another one takes the task over and resumes from the catalog. The claim generation fences off the previous owner,
+which stops as soon as it cannot renew, and the repository lock keeps two workers from changing one repository at
+once. A check that was being cancelled when its worker died ends as `CANCELLED`. Deactivating a user cancels these
+tasks; after reactivation, workers queue an unfinished repository deletion again.
+
 ---
 
 ## 6. Scheduler (`internal/scheduler`)
@@ -338,6 +345,7 @@ size-comparison fallback.
 - Blocks: files are split into blocks of 4 MiB (the last one may be shorter) and hashed with SHA-256. Identical blocks across the runs and files of a job are stored once, by looking up the plaintext hash in `backup_blocks`. This is the same for v1 and v2, because the hashes stay in the catalog.
 - After uploading a pack, the run downloads it once and compares every block with the original, decrypting it in v2. It then records the pack. Before the snapshot is published, a random sample of up to 64 MiB of its packs is checked again, by checksum only in v2.
 - An interrupted run is marked `FAILED` (`BACKUP_RUN_RECOVERED`), and the next run starts over with a new data key. Blocks from packs that were already recorded are reused.
+- Only blocks in `READY` packs are reused. A block whose pack was found damaged, or was deleted while a damaged snapshot still references it, is stored again, and its catalog row moves to the new pack with that pack's block ID and data key. Damaged snapshots stay damaged; the next snapshot is intact. Because v1 pack IDs depend only on the contents, a new v1 pack can also take over the row of an identical pack that was deleted or damaged.
 - Compaction copies live blocks in their stored form to a new pack. In v2 they keep their nonce, block ID, and data key, so no key is needed.
 - Snapshots: atomic publishing of item catalog (`backup_snapshot_items`) and block mapping (`backup_snapshot_item_blocks`).
 - Retention: FIFO snapshot pruning keeping `retention_count` latest snapshots. Reclaims unreferenced blocks and unlinks deleted packs. In v2 it also deletes wrapped data keys that no block, active run, or unfinished restore needs.
