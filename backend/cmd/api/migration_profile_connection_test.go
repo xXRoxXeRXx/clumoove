@@ -176,7 +176,7 @@ func TestSyncAndBackupProfileFailuresRemainMachineReadable(t *testing.T) {
 	})
 
 	t.Run("backup source profile is not found", func(t *testing.T) {
-		request := requestContext(httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewBufferString(`{"source_profile_id":"missing-profile","target_profile_id":"target-profile"}`)))
+		request := requestContext(httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewBufferString(`{"source_profile_id":"missing-profile","target_profile_id":"target-profile","unencrypted":true}`)))
 		recorder := httptest.NewRecorder()
 
 		server.backups().handleCreateBackup(recorder, request)

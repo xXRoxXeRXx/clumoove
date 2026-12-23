@@ -19,6 +19,8 @@ import (
 	"backend/internal/restore"
 	"backend/internal/scheduler"
 	"backend/internal/storage"
+
+	"github.com/google/uuid"
 )
 
 type backupScheduleAndTuning struct {
@@ -34,6 +36,7 @@ type createBackupRequest struct {
 	SelectedPaths   []string `json:"selected_paths"`
 	TargetDir       string   `json:"target_dir"`
 	backupScheduleAndTuning
+	backupEncryptionChoice
 }
 
 type createRestorePreviewRequest struct {
@@ -672,11 +675,15 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req createBackupRequest
+	defer func() { clear(req.Passphrase) }()
 	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
 		return
 	}
 	if req.SourceProfileID == "" || req.TargetProfileID == "" {
 		writeValidationError(w, ErrMissingRequiredFields)
+		return
+	}
+	if !req.backupEncryptionChoice.validate(w) {
 		return
 	}
 	sourceSnap, err := api.profiles.SnapshotOwned(r.Context(), userID, req.SourceProfileID)
@@ -726,8 +733,21 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 	if !valid {
 		return
 	}
-	// The repository UUID is generated once by PostgreSQL and used in the same
-	// statement to make the immutable root unguessable and collision-free.
+	repositoryID, err := uuid.NewRandom()
+	if err != nil {
+		api.logf(r, "generate backup repository ID failed: %v", err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	// Deriving the key is expensive, so nothing after this rejects the request.
+	keys, err := api.newRepositoryKeys(r.Context(), repositoryID.String(), req.backupEncryptionChoice)
+	if err != nil {
+		if !api.writePassphraseError(w, r, err) {
+			api.logf(r, "create backup keys failed: %v", err)
+			writeError(w, http.StatusInternalServerError, ErrInternalError)
+		}
+		return
+	}
 	id, err := api.backups.CreateBackupJobContext(r.Context(), db.CreateBackupJobParams{
 		UserID: userID,
 		Source: db.BackupConnectionSnapshot{
@@ -758,6 +778,8 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 		Timezone:       req.Timezone,
 		RetentionCount: req.RetentionCount,
 		Threads:        req.Threads,
+		RepositoryID:   repositoryID.String(),
+		KeyPair:        keys,
 		NextRun:        nextRun,
 	})
 	if err != nil {

@@ -29,7 +29,8 @@ import { useFormat } from "../utils/format";
 import { useApiError } from "../utils/apiError";
 import { hasOutlookPermissions } from "../utils/oauth";
 import { createMigrationTargetDirectory, browseMigrationSource, browseMigrationTarget } from '../api/migrations';
-import { buildJobRequest, submitJob } from './fileBrowser/jobWorkflow';
+import { buildJobRequest, INCOMPLETE_ENCRYPTION, submitJob } from './fileBrowser/jobWorkflow';
+import { DEFAULT_BACKUP_ENCRYPTION } from '../utils/passphrase';
 import {
   canExpandNode,
   createInitialSelectedPaths,
@@ -44,6 +45,7 @@ import { SelectedPathsViewer } from "./SelectedPathsViewer";
 import { Button } from "./Button";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { SyncOptionsForm } from "./SyncOptionsForm";
+import { BackupEncryptionFields } from "./BackupEncryptionFields";
 import { BackupOptionsForm } from "./BackupOptionsForm";
 
 interface FileBrowserProps {
@@ -382,6 +384,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const [backupCronExpression, setBackupCronExpression] = useState("0 2 * * *");
   const [backupTimezone, setBackupTimezone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const [backupRetentionCount, setBackupRetentionCount] = useState(7);
+  // Holds the passphrase, so it must stay in memory only.
+  const [backupEncryption, setBackupEncryption] = useState(DEFAULT_BACKUP_ENCRYPTION);
+  const [incompleteEncryptionAttempts, setIncompleteEncryptionAttempts] = useState(0);
 
   // Scheduling state
   const [enableScheduling, setEnableScheduling] = useState(false);
@@ -1038,11 +1043,13 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         backupCronExpression,
         backupTimezone,
         backupRetentionCount,
+        backupEncryption,
       },
     );
 
     if (!("request" in built)) {
       setError(t(built.messageKey));
+      if (built.messageKey === INCOMPLETE_ENCRYPTION) setIncompleteEncryptionAttempts((attempts) => attempts + 1);
       return;
     }
 
@@ -1414,6 +1421,14 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               threads={threads}
               setThreads={setThreads}
               error={error}
+              encryption={
+                <BackupEncryptionFields
+                  value={backupEncryption}
+                  onChange={setBackupEncryption}
+                  failedAttempts={incompleteEncryptionAttempts}
+                  disabled={starting}
+                />
+              }
             />
           ) : (
             <SyncOptionsForm

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,53 @@ func (api *backupAPI) writePassphraseError(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	return true
+}
+
+// backupEncryptionChoice is what a new backup states about its encryption:
+// either a passphrase and the acknowledgement that it cannot be reset, or an
+// explicit opt-out. Naming neither is an error, so that a client that does not
+// know about encryption cannot create unencrypted jobs.
+type backupEncryptionChoice struct {
+	Passphrase                 passphraseInput `json:"passphrase"`
+	PassphraseLossAcknowledged bool            `json:"passphrase_loss_acknowledged"`
+	Unencrypted                bool            `json:"unencrypted"`
+}
+
+// validate answers the request and returns false unless the choice is clear.
+func (c backupEncryptionChoice) validate(w http.ResponseWriter) bool {
+	switch {
+	case c.Unencrypted && (len(c.Passphrase) > 0 || c.PassphraseLossAcknowledged):
+		writeValidationError(w, ErrBackupEncryptionChoiceInvalid)
+	case c.Unencrypted:
+		return true
+	case len(c.Passphrase) == 0:
+		writeValidationError(w, ErrBackupPassphraseRequired)
+	case !backuprepo.PassphraseLongEnough(c.Passphrase):
+		writeValidationError(w, ErrBackupPassphraseTooShort)
+	case !c.PassphraseLossAcknowledged:
+		writeValidationError(w, ErrBackupPassphraseLossNotAcknowledged)
+	default:
+		return true
+	}
+	return false
+}
+
+// newRepositoryKeys creates the keys that a new repository needs for a
+// validated choice: none for an unencrypted one.
+func (api *backupAPI) newRepositoryKeys(ctx context.Context, repositoryID string, choice backupEncryptionChoice) (*backuprepo.KeyPair, error) {
+	if choice.Unencrypted {
+		return nil, nil
+	}
+	release, err := api.keyDerivations.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	keys, err := backuprepo.GenerateKeyPair(repositoryID, choice.Passphrase)
+	if err != nil {
+		return nil, err
+	}
+	return &keys, nil
 }
 
 type testBackupPassphraseRequest struct {

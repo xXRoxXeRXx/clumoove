@@ -1,4 +1,4 @@
-import { useId, useState, useMemo } from 'react';
+import { useId, useState, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
@@ -26,6 +26,8 @@ interface BackupOptionsFormProps {
   threads: number;
   setThreads: (value: number) => void;
   error?: string | null;
+  /** Encryption settings of a new backup, or what an existing one is fixed to. */
+  encryption: ReactNode;
 }
 
 const COMMON_TIMEZONES = [
@@ -66,6 +68,7 @@ export function BackupOptionsForm({
   threads,
   setThreads,
   error,
+  encryption,
 }: BackupOptionsFormProps) {
   const { t } = useTranslation();
   const timezoneId = useId();
@@ -141,14 +144,7 @@ export function BackupOptionsForm({
         <Banner status="info" title={t('backup.targetHint')} />
       </div>
 
-      {/* Repository format v1 stores plaintext blocks */}
-      <div role="note">
-        <Banner
-          status="warning"
-          title={t('backup.unencryptedTitle')}
-          description={t('backup.unencryptedHint')}
-        />
-      </div>
+      {encryption}
 
       {/* Schedule Configuration Card */}
       <Card padding={5}>

@@ -3,6 +3,7 @@ import type { ApiJsonResult } from '../../utils/apiClient';
 import { createBackup } from '../../api/backups';
 import { startMigration } from '../../api/migrations';
 import { createSync, startSync } from '../../api/sync';
+import { isBackupEncryptionComplete, type BackupEncryption } from '../../utils/passphrase';
 
 export type JobType = 'migration' | 'sync' | 'backup';
 
@@ -30,6 +31,7 @@ export interface JobOptions {
   backupCronExpression: string;
   backupTimezone: string;
   backupRetentionCount: number;
+  backupEncryption: BackupEncryption;
 }
 
 export type JobRequest =
@@ -40,6 +42,9 @@ export type JobRequest =
 export type BuildJobRequestResult =
   | { ok: true; request: JobRequest }
   | { ok: false; messageKey: string };
+
+/** The message of a backup whose passphrase or acknowledgement is missing. */
+export const INCOMPLETE_ENCRYPTION = 'backup.encryptionIncomplete';
 
 export function buildJobRequest(
   jobType: JobType,
@@ -65,6 +70,10 @@ export function buildJobRequest(
     ) {
       return { ok: false, messageKey: 'backup.invalidOptions' };
     }
+    const encryption = options.backupEncryption;
+    if (!isBackupEncryptionComplete(encryption)) {
+      return { ok: false, messageKey: INCOMPLETE_ENCRYPTION };
+    }
     return {
       ok: true,
       request: {
@@ -78,6 +87,9 @@ export function buildJobRequest(
           timezone: options.backupTimezone,
           retention_count: options.backupRetentionCount,
           threads: options.threads,
+          ...(encryption.enabled
+            ? { passphrase: encryption.passphrase, passphrase_loss_acknowledged: true }
+            : { unencrypted: true }),
         },
       },
     };

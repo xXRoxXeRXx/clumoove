@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // TestBackupFormatVersionDefaultsToV1InSchemaAndMigration guards both DDL
@@ -101,7 +103,7 @@ func (d backupTestDatabase) createJob(t *testing.T) string {
 	}
 	jobID, err := createBackupJobContext(context.Background(), d.DB, CreateBackupJobParams{
 		UserID: d.userID, Source: endpoint("source"), Target: endpoint("target"), SelectedPaths: StringArray{"/docs"}, TargetDir: "/backup",
-		CronExpression: "0 * * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2, NextRun: time.Now().Add(time.Hour),
+		CronExpression: "0 * * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2, RepositoryID: uuid.NewString(), NextRun: time.Now().Add(time.Hour),
 	})
 	if err != nil {
 		t.Fatalf("create backup job: %v", err)
@@ -109,7 +111,8 @@ func (d backupTestDatabase) createJob(t *testing.T) string {
 	return jobID
 }
 
-// encryptJob turns a job into a v2 job. No API creates one yet.
+// encryptJob turns a job into a v2 job with placeholder keys. Nothing but tests
+// does that: the format of a job is fixed when it is created.
 func (d backupTestDatabase) encryptJob(t *testing.T, jobID, publicKey string) {
 	t.Helper()
 	if _, err := d.Exec(`UPDATE backup_jobs SET format_version = 2, encryption_public_key = $2, encrypted_private_key = 'encrypted', private_key_salt = 'salt', private_key_kdf_time = 3, private_key_kdf_memory_kib = 65536, private_key_kdf_threads = 4 WHERE id = $1`, jobID, []byte(publicKey)); err != nil {

@@ -23,6 +23,7 @@ import (
 	"backend/internal/restore"
 	"backend/internal/storage"
 
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
 
@@ -99,23 +100,20 @@ func newRestoreTestInstallation(t *testing.T, formatVersion int) *restoreTestIns
 		i.scan(`INSERT INTO connection_profiles (user_id, name, provider) VALUES ($1, $2, 'nextcloud') RETURNING id`, []any{i.userID, name}, &snapshot.ProfileID)
 		return snapshot
 	}
-	if i.jobID, err = db.NewBackupAPIStore(database).CreateBackupJobContext(context.Background(), db.CreateBackupJobParams{
-		UserID: i.userID, Source: endpoint("source"), Target: endpoint("target"), SelectedPaths: db.StringArray{}, TargetDir: "/backup",
-		CronExpression: "0 * * * *", Timezone: "UTC", RetentionCount: 7, Threads: 1, NextRun: time.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	repositoryID := uuid.NewString()
+	var keys *backuprepo.KeyPair
 	if formatVersion == 2 {
-		var repositoryID string
-		i.scan(`SELECT repository_id FROM backup_jobs WHERE id = $1`, []any{i.jobID}, &repositoryID)
-		keys, err := backuprepo.GenerateKeyPair(repositoryID, []byte(encryptedTestPassphrase))
+		pair, err := backuprepo.GenerateKeyPair(repositoryID, []byte(encryptedTestPassphrase))
 		if err != nil {
 			t.Fatal(err)
 		}
-		// No API creates an encrypted job yet.
-		i.exec(`UPDATE backup_jobs SET format_version = 2, encryption_public_key = $2, encrypted_private_key = $3, private_key_salt = $4,
-			private_key_kdf_time = $5, private_key_kdf_memory_kib = $6, private_key_kdf_threads = $7 WHERE id = $1`,
-			i.jobID, keys.PublicKey, keys.Private.Ciphertext, keys.Private.Salt, keys.Private.KDF.Time, keys.Private.KDF.MemoryKiB, keys.Private.KDF.Threads)
+		keys = &pair
+	}
+	if i.jobID, err = db.NewBackupAPIStore(database).CreateBackupJobContext(context.Background(), db.CreateBackupJobParams{
+		UserID: i.userID, Source: endpoint("source"), Target: endpoint("target"), SelectedPaths: db.StringArray{}, TargetDir: "/backup",
+		CronExpression: "0 * * * *", Timezone: "UTC", RetentionCount: 7, Threads: 1, RepositoryID: repositoryID, KeyPair: keys, NextRun: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
 	}
 	return i
 }

@@ -234,6 +234,12 @@ const (
 	ErrBackupNotEncrypted       APIErrorCode = "BACKUP_NOT_ENCRYPTED"
 	ErrBackupKeyInvalid         APIErrorCode = "BACKUP_KEY_INVALID"
 
+	// A new encrypted backup needs the acknowledgement that a lost passphrase
+	// cannot be reset.
+	ErrBackupPassphraseLossNotAcknowledged APIErrorCode = "BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED"
+	// A new backup was asked to be both encrypted and unencrypted.
+	ErrBackupEncryptionChoiceInvalid APIErrorCode = "BACKUP_ENCRYPTION_CHOICE_INVALID"
+
 	// Restore
 	ErrRestoreNotFound            APIErrorCode = "RESTORE_NOT_FOUND"
 	ErrRestorePreviewInvalidState APIErrorCode = "RESTORE_PREVIEW_INVALID_STATE"

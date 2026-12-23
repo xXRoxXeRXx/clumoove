@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Encrypted Backups**:
+  - New backups are encrypted by default with a passphrase that only the user holds. The server can write scheduled backups with a public key but cannot read stored ones, except while a restore runs. A lost passphrase cannot be reset, and restoring also needs the Clumoove database.
+  - Added a passphrase generator, a passphrase prompt when a restore starts, and testing and changing the passphrase in the backup overview. Backup jobs are labelled "Encrypted" or "Not encrypted".
+  - Existing backups stay unencrypted and keep working. They cannot be converted: create a new job with a separate, empty target folder instead.
+  - **Operator upgrade note**: Upgrade the API and all workers together, and back up the database. Rolling back is not supported once an encrypted backup exists. See `docs/08-deployment.md`, section 12.
+  - **Breaking API change**: `POST /api/backup` requires either `passphrase` with `passphrase_loss_acknowledged`, or `unencrypted: true`. Other requests are rejected.
 - **Outlook Contacts Migration (Source-Only vCard)**:
   - Added source-only one-time migration of the signed-in user's own Outlook contact folders (`/v1.0/me/contactFolders` and default `/v1.0/me/contacts`) to contact-capable targets (Nextcloud CardDAV, Google Contacts) as RFC 2426 vCard 3.0 (`.vcf`).
   - Added directional source-vs-target resource-type capabilities in the storage provider catalogue so `onedrive` can act as a contacts source without exposing write permissions, target support, or sync/backup/restore.

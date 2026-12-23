@@ -328,6 +328,7 @@ export function BackupSnapshotBrowser({ jobID, encrypted, onBack }: Props) {
        {error && <div className="mb-3" role="alert"><Banner status="error" title={error} /></div>}
        <div className="mb-4 space-y-2 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3" aria-label={t('backup.verifyTitle')}>
          <h3 className="text-sm font-semibold">{t('backup.verifyTitle')}</h3>
+         {encrypted && <p className="max-w-prose text-xs text-[var(--color-text-secondary)]">{t('backup.verifyEncryptedHint')}</p>}
           <div className="flex flex-wrap items-end gap-2 text-xs">
             <div>
               <label htmlFor={verifyModeId} className="block">{t('backup.verifyMode')}</label>
