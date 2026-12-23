@@ -1327,9 +1327,15 @@ func completeBackupMaintenanceContext(ctx context.Context, database *sql.DB, lea
 
 // cancelBackupVerifyForOwnerContext is owner-scoped and idempotently requests
 // cancellation. Work not yet claimed becomes terminal immediately; active work
-// sees CANCELLING at its next durable progress boundary.
+// sees CANCELLING at its next durable progress boundary. A check that has ended
+// lets go of its packs, as their rows could otherwise never be deleted.
 func cancelBackupVerifyForOwnerContext(ctx context.Context, database *sql.DB, maintenanceID, userID string) (bool, error) {
-	result, err := database.ExecContext(ctx, `
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `
 		UPDATE backup_maintenance m
 		SET state = CASE WHEN state IN ('PENDING', 'RETRY_WAIT') THEN 'CANCELLED' ELSE 'CANCELLING' END,
 			finished_at = CASE WHEN state IN ('PENDING', 'RETRY_WAIT') THEN CURRENT_TIMESTAMP ELSE finished_at END,
@@ -1341,8 +1347,15 @@ func cancelBackupVerifyForOwnerContext(ctx context.Context, database *sql.DB, ma
 	if err != nil {
 		return false, err
 	}
-	count, err := result.RowsAffected()
-	return count == 1, err
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE backup_verify_targets SET backup_pack_id = NULL
+		WHERE backup_maintenance_id = (SELECT id FROM backup_maintenance WHERE id = $1 AND state = 'CANCELLED')`, maintenanceID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func isBackupMaintenanceCancellingContext(ctx context.Context, database *sql.DB, maintenanceID string) (bool, error) {
@@ -1620,6 +1633,13 @@ func deleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, database 
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks WHERE backup_job_id = $1`, jobID); err != nil {
+		return false, err
+	}
+	// Checks that ended before they released their packs would block it as well.
+	// No active check is left here, because it keeps its packs from being DELETED.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE backup_verify_targets SET backup_pack_id = NULL
+		WHERE backup_maintenance_id IN (SELECT id FROM backup_maintenance WHERE backup_job_id = $1)`, jobID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_jobs WHERE id = $1`, jobID); err != nil {

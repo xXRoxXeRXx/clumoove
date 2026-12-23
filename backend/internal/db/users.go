@@ -548,6 +548,18 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 	`, id); err != nil {
 		return nil, err
 	}
+	// The cancelled checks let go of their packs, whose rows could otherwise
+	// never be deleted.
+	if _, err := tx.Exec(`
+		UPDATE backup_verify_targets
+		SET backup_pack_id = NULL
+		WHERE backup_maintenance_id IN (
+			SELECT m.id FROM backup_maintenance m JOIN backup_jobs j ON j.id = m.backup_job_id
+			WHERE j.user_id = $1 AND m.state = 'CANCELLED'
+		)
+	`, id); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(`UPDATE schedules SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1`, id); err != nil {
 		return nil, err
 	}

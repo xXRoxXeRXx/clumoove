@@ -2103,6 +2103,9 @@ func (s *backupModuleTestState) execUpdate(query string, args []driver.NamedValu
 	case strings.Contains(query, "INSERT INTO backup_maintenance (backup_job_id, kind, byte_budget)"):
 		return driver.RowsAffected(1), nil
 
+	case strings.Contains(query, "UPDATE backup_verify_targets SET backup_pack_id = NULL"):
+		return driver.RowsAffected(0), nil
+
 	case strings.Contains(query, "UPDATE backup_maintenance m"):
 		verifyID, userID := asString(args[0].Value), asString(args[1].Value)
 		v, ok := s.verifies[verifyID]
