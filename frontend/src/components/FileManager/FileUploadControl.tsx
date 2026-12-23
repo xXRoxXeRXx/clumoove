@@ -84,7 +84,7 @@ export function FileUploadControl({ capabilities, disabled = false, onUpload }: 
           </ul>
           <label className="mt-4 block text-sm font-medium">
             {t('files.conflictStrategy')}
-            <select value={strategy} onChange={(event) => setStrategy(event.target.value as UploadConflictStrategy)} className="ui-input mt-1 block w-full">
+            <select value={strategy} onChange={(event) => setStrategy(event.target.value as UploadConflictStrategy)} className="ui-input px-3 py-2 mt-1 block w-full">
               <option value="SKIP">{t('files.conflictSkip')}</option>
               {strategies.includes('OVERWRITE') && <option value="OVERWRITE">{t('files.conflictOverwrite')}</option>}
               {strategies.includes('RENAME') && <option value="RENAME">{t('files.conflictRename')}</option>}

@@ -232,6 +232,7 @@ export function AvatarCropper({ file, onCrop, onCancel }: AvatarCropperProps) {
       }}
       purpose="form"
       width={384}
+      maxHeight="90dvh"
       padding={0}
     >
       <DialogHeader
@@ -241,14 +242,15 @@ export function AvatarCropper({ file, onCrop, onCancel }: AvatarCropperProps) {
           if (!open) onCancel();
         }}
         hasDivider
+        className="shrink-0 p-4"
       />
-      <div className="p-6 flex flex-col items-center">
+      <div className="min-h-0 overflow-y-auto p-6 flex flex-col items-center">
         {validationError ? (
           <div role="alert" className="w-full mb-4">
             <Banner status="error" title={validationError} />
           </div>
         ) : (
-          <div className="relative overflow-hidden rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-media-bg)] group">
+          <div className="relative shrink-0 overflow-hidden rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-media-bg)] group">
             <canvas
               ref={canvasRef}
               width={300}

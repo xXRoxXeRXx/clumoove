@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useId, useRef, useMemo } from 
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Card } from '@astryxdesign/core/Card';
-import { DialogHeader } from '@astryxdesign/core/Dialog';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { useApiError } from '../utils/apiError';
 import { useConfirm } from '../contexts/useConfirm';
@@ -447,67 +447,69 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
     }
   };
 
+  const handleOpenChange = (open: boolean) => {
+    if (!open && !saving) onClose();
+  };
+
   const inputCls = 'ui-input w-full px-3 py-2 text-sm font-sans';
 
   return (
-    <div
-      className="fixed inset-0 z-[var(--layer-dialog)] flex items-center justify-center bg-[var(--color-overlay)] p-4"
-      onClick={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}
+    <Dialog
+      isOpen
+      onOpenChange={handleOpenChange}
+      width={768}
+      maxHeight="90dvh"
+      padding={0}
     >
-      <div role="dialog" aria-modal="true" aria-label={editing ? t('settings.connections.edit') : t('settings.connections.newProfile')} tabIndex={-1} className="w-full max-w-3xl max-h-[90vh]">
-        <Card padding={0} elevation="high" className="w-full overflow-hidden">
-          <DialogHeader
-            title={editing ? t('settings.connections.edit') : t('settings.connections.newProfile')}
-            onOpenChange={(open) => {
-              if (!open && !saving) onClose();
-            }}
-            hasDivider
-          />
-          <div className="p-6 overflow-y-auto max-h-[calc(90vh-4rem)]">
-            <form onSubmit={handleSave} className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-                <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border)] md:pr-4">
-                  <ProviderSelector<ProviderChoiceId>
-                    providers={providerOptions}
-                    selectedProvider={selectedChoice}
-                    onSelectProvider={(val) => {
-                      if (!editing) {
-                        setSelectedChoice(val);
-                        handleProviderSelect(toBackendProvider(val));
-                      }
-                    }}
-                    label={t('settings.connections.providerLabel')}
-                  />
-                </div>
+      <DialogHeader
+        title={editing ? t('settings.connections.edit') : t('settings.connections.newProfile')}
+        onOpenChange={handleOpenChange}
+        hasDivider
+        className="shrink-0 p-4"
+      />
+      <div className="min-h-0 overflow-y-auto p-6">
+        <form onSubmit={handleSave} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+            <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border)] md:pr-4">
+              <ProviderSelector<ProviderChoiceId>
+                providers={providerOptions}
+                selectedProvider={selectedChoice}
+                onSelectProvider={(val) => {
+                  if (!editing) {
+                    setSelectedChoice(val);
+                    handleProviderSelect(toBackendProvider(val));
+                  }
+                }}
+                label={t('settings.connections.providerLabel')}
+              />
+            </div>
 
-                <div className="md:col-span-6 space-y-4">
-                  <div className="space-y-1.5">
-                    <label htmlFor={nameId} className="ui-field-label">{t('settings.connections.nameLabel')}</label>
-                    <input id={nameId} type="text" required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder={t('connect.profileNamePlaceholder')} />
-                  </div>
-
-                  <ProviderFields
-                    draft={draft}
-                    onChange={patchDraft}
-                    idPrefix="profile-editor"
-                    providerChoice={selectedChoice}
-                    editing={!!editing}
-                    editingProfileId={editing?.id}
-                    onOpenOAuthPopup={openOAuthPopup}
-                  />
-
-                  <div className="flex gap-2 pt-4">
-                    <Button type="submit" variant="primary" loading={saving} disabled={saving} className="flex-1">
-                      {saving ? t('settings.saving') : (editing ? t('settings.connections.edit') : t('settings.connections.saveProfile'))}
-                    </Button>
-                    <Button variant="secondary" disabled={saving} onClick={onClose}>{t('common.cancel')}</Button>
-                  </div>
-                </div>
+            <div className="md:col-span-6 space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor={nameId} className="ui-field-label">{t('settings.connections.nameLabel')}</label>
+                <input id={nameId} type="text" required value={name} onChange={(e) => setName(e.target.value)} className={inputCls} placeholder={t('connect.profileNamePlaceholder')} />
               </div>
-            </form>
+
+              <ProviderFields
+                draft={draft}
+                onChange={patchDraft}
+                idPrefix="profile-editor"
+                providerChoice={selectedChoice}
+                editing={!!editing}
+                editingProfileId={editing?.id}
+                onOpenOAuthPopup={openOAuthPopup}
+              />
+
+              <div className="flex gap-2 pt-4">
+                <Button type="submit" variant="primary" loading={saving} disabled={saving} className="flex-1">
+                  {saving ? t('settings.saving') : (editing ? t('settings.connections.edit') : t('settings.connections.saveProfile'))}
+                </Button>
+                <Button variant="secondary" disabled={saving} onClick={onClose}>{t('common.cancel')}</Button>
+              </div>
+            </div>
           </div>
-        </Card>
+        </form>
       </div>
-    </div>
+    </Dialog>
   );
 }

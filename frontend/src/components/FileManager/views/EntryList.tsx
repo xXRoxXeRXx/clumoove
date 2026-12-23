@@ -97,7 +97,7 @@ export function EntryList({ rows, selection, sort, onActivate, onToggleSelect, o
                 }}
                 onContextMenu={(event) => openContextMenu(row, event)}
                 className={`border-t border-[var(--color-border)] transition-colors ${
-                  row.selected ? 'bg-[var(--color-selection-bg)]/20 hover:bg-[var(--color-selection-bg)]/30' : 'hover:bg-[var(--color-hover)]'
+                  row.selected ? 'bg-[var(--color-selection-bg)]/50 hover:bg-[var(--color-selection-bg)]/60' : 'hover:bg-[var(--color-hover)]'
                 } ${row.clickable ? 'cursor-pointer' : ''}`}
               >
                 <td className="w-10 px-1 py-0"><label className="ui-touch-target cursor-pointer" onClick={(event) => event.stopPropagation()}><input type="checkbox" checked={row.selected} onClick={(event) => event.stopPropagation()} onChange={() => onToggleSelect(row.ref)} aria-label={t('files.selectEntry', { name: row.name })} /></label></td>

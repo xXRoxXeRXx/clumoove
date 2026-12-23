@@ -192,7 +192,7 @@ describe('ConnectionManager workflows', () => {
   }
 
   async function submitProfileForm() {
-    const form = container.querySelector<HTMLFormElement>('[role="dialog"] form');
+    const form = container.querySelector<HTMLFormElement>('dialog:not([role]) form');
     expect(form).not.toBeNull();
     await act(async () => {
       form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -229,13 +229,28 @@ describe('ConnectionManager workflows', () => {
     });
   });
 
+  describe('profile editor dialog', () => {
+    it('opens as a native modal and closes on Escape', async () => {
+      const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+      await renderManager();
+      await openNewProfileModal();
+      expect(container.querySelector('dialog form')).not.toBeNull();
+      expect(showModal).toHaveBeenCalled();
+
+      await act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      expect(container.querySelector('dialog form')).toBeNull();
+    });
+  });
+
   describe('creating and validating profiles', () => {
     it('rejects a blank profile name without issuing a create request', async () => {
       await renderManager();
       await openNewProfileModal();
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, '   ');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, '   ');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-url')!, 'https://cloud.example.com');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-username')!, 'alice');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-password')!, 'app-secret');
@@ -252,7 +267,7 @@ describe('ConnectionManager workflows', () => {
       await openNewProfileModal();
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, '  Home Nextcloud  ');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, '  Home Nextcloud  ');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-url')!, 'https://cloud.example.com');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-username')!, 'alice');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-password')!, 'app-secret-123');
@@ -270,7 +285,7 @@ describe('ConnectionManager workflows', () => {
         username: 'alice',
         password: 'app-secret-123',
       });
-      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(container.querySelector('dialog:not([role])')).toBeNull();
       expect(container.textContent).toContain('Connection saved!');
       expect(container.textContent).toContain('Home Nextcloud');
       expect(container.innerHTML).not.toContain('app-secret-123');
@@ -288,7 +303,7 @@ describe('ConnectionManager workflows', () => {
         await openNewProfileModal();
         await act(async () => { selectProvider(container, spec.label); });
         await act(async () => {
-          setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, spec.name);
+          setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, spec.name);
           if (spec.url !== null) {
             setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-url')!, spec.url);
           }
@@ -320,7 +335,7 @@ describe('ConnectionManager workflows', () => {
         selectProvider(container, 'SMB/CIFS');
       });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'NAS Share');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'NAS Share');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-smb-host')!, '192.168.1.50');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-smb-port')!, '445');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-smb-share')!, '../escape');
@@ -357,7 +372,7 @@ describe('ConnectionManager workflows', () => {
         selectProvider(container, 'S3');
       });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'Archive Bucket');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'Archive Bucket');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-s3-bucket')!, 'my-bucket');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-s3-region')!, 'eu-central-1');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-username')!, 'AKIAEXAMPLE');
@@ -396,7 +411,7 @@ describe('ConnectionManager workflows', () => {
         selectProvider(container, 'SFTP');
       });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'SSH Backup');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'SSH Backup');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-sftp-host')!, 'sftp.example.com');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-sftp-port')!, '2222');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-sftp-hostkey')!, 'MD5:invalid');
@@ -409,7 +424,7 @@ describe('ConnectionManager workflows', () => {
 
       await act(async () => {
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-sftp-hostkey')!, VALID_SFTP_KEY);
-        findButton(container.querySelector('[role="dialog"]')!, 'Security key')!.click();
+        findButton(container.querySelector('dialog:not([role])')!, 'Security key')!.click();
       });
       await act(async () => {
         setInputValue(
@@ -448,7 +463,7 @@ describe('ConnectionManager workflows', () => {
       expect(portInput.value).toBe('990');
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'FTPS Vault');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'FTPS Vault');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-ftp-host')!, 'ftp.example.com');
         setInputValue(portInput, '0');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-username')!, 'ftpuser');
@@ -481,7 +496,7 @@ describe('ConnectionManager workflows', () => {
       await openNewProfileModal();
       await act(async () => { selectProvider(container, 'Immich'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'Photos');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'Photos');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-url')!, 'https://immich.example.com');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-password')!, 'immich-api-key');
       });
@@ -491,7 +506,7 @@ describe('ConnectionManager workflows', () => {
       await openNewProfileModal();
       await act(async () => { selectProvider(container, 'Koofr'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'Koofr Vault');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'Koofr Vault');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-username')!, 'koofr@example.com');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-password')!, 'koofr-app-pw');
       });
@@ -501,7 +516,7 @@ describe('ConnectionManager workflows', () => {
       await openNewProfileModal();
       await act(async () => { selectProvider(container, 'MEGA'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'MEGA Drive');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'MEGA Drive');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-username')!, 'mega@example.com');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-password')!, 'mega-pw');
       });
@@ -511,7 +526,7 @@ describe('ConnectionManager workflows', () => {
       await openNewProfileModal();
       await act(async () => { selectProvider(container, 'Local'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'Server Local');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'Server Local');
       });
       await submitProfileForm();
 
@@ -536,7 +551,7 @@ describe('ConnectionManager workflows', () => {
 
       await act(async () => { selectProvider(container, 'Google'); });
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'My Google Drive');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'My Google Drive');
       });
 
       // Attempt save before OAuth popup completes
@@ -546,7 +561,7 @@ describe('ConnectionManager workflows', () => {
 
       // Start OAuth popup
       await act(async () => {
-        findButton(container.querySelector('[role="dialog"]')!, 'Connect with Google')!.click();
+        findButton(container.querySelector('dialog:not([role])')!, 'Connect with Google')!.click();
       });
 
       // Spoofed origin message must be ignored
@@ -569,7 +584,7 @@ describe('ConnectionManager workflows', () => {
         });
       });
 
-      expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Connected as user@gmail.com');
+      expect(container.querySelector('dialog:not([role])')?.textContent).toContain('Connected as user@gmail.com');
       await submitProfileForm();
 
       // Dropbox, HiDrive & Box OAuth creation
@@ -581,8 +596,8 @@ describe('ConnectionManager workflows', () => {
         await openNewProfileModal();
         await act(async () => { selectProvider(container, spec.label); });
         await act(async () => {
-          setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, spec.name);
-          findButton(container.querySelector('[role="dialog"]')!, `Connect with ${spec.label}`)!.click();
+          setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, spec.name);
+          findButton(container.querySelector('dialog:not([role])')!, `Connect with ${spec.label}`)!.click();
         });
         await act(async () => {
           dispatchOAuthSuccess(popup, spec.provider, {
@@ -657,7 +672,7 @@ describe('ConnectionManager workflows', () => {
       await openNewProfileModal();
 
       await act(async () => {
-        setInputValue(container.querySelector<HTMLInputElement>('[role="dialog"] input[type="text"]')!, 'Blocked');
+        setInputValue(container.querySelector<HTMLInputElement>('dialog:not([role]) input[type="text"]')!, 'Blocked');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-url')!, 'https://cloud.example.com');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-username')!, 'alice');
         setInputValue(container.querySelector<HTMLInputElement>('#profile-editor-password')!, 'secret');
@@ -665,7 +680,7 @@ describe('ConnectionManager workflows', () => {
 
       await submitProfileForm();
 
-      expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(container.querySelector('dialog:not([role])')).not.toBeNull();
       expect(container.querySelector('[role="alert"]')?.textContent).toBe('Access forbidden.');
     });
   });
@@ -689,7 +704,7 @@ describe('ConnectionManager workflows', () => {
         findButton(container, 'Edit')!.click();
       });
 
-      const dialog = container.querySelector('[role="dialog"]')!;
+      const dialog = container.querySelector('dialog:not([role])')!;
       expect(container.querySelector<HTMLInputElement>('#profile-editor-smb-host')?.value).toBe('10.0.0.5');
       expect(container.querySelector<HTMLInputElement>('#profile-editor-smb-share')?.value).toBe('files');
       expect(container.querySelector<HTMLInputElement>('#profile-editor-smb-domain')?.value).toBe('CORP');
@@ -947,7 +962,7 @@ describe('ConnectionManager workflows', () => {
       await renderManager({ oauthProviders: { sharepoint: true } });
       await openNewProfileModal();
 
-      const dialog = container.querySelector('[role="dialog"]')!;
+      const dialog = container.querySelector('dialog:not([role])')!;
       await act(async () => {
         selectProvider(dialog, 'SharePoint');
       });

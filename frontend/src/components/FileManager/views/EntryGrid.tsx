@@ -31,7 +31,7 @@ export function EntryGrid({ rows, selectionActive, onActivate, onToggleSelect, o
             }}
             className={`group isolate relative flex flex-col justify-between rounded-xl border transition-colors ${
               row.selected
-                ? 'border-[var(--color-text-primary)] ring-2 ring-[var(--color-text-primary)]/20 bg-[var(--color-selection-bg)]/20'
+                ? 'border-[var(--color-text-primary)] ring-2 ring-[var(--color-text-primary)]/20 bg-[var(--color-selection-bg)]/50'
                 : 'border-[var(--color-border)] bg-[var(--color-bg-secondary)] hover:bg-[var(--color-hover)] hover:border-[var(--color-border-hover,var(--color-border))]'
             } ${row.clickable ? '' : 'opacity-70'}`}
             title={row.name}

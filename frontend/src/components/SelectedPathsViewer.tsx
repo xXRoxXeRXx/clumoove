@@ -315,6 +315,7 @@ export const SelectedPathsViewer: React.FC<SelectedPathsViewerProps> = ({
             subtitle={`${stats.folders} ${t('paths.foldersNoun')} • ${stats.files} ${t('paths.filesNoun')}`}
             onOpenChange={setIsModalOpen}
             hasDivider
+            className="shrink-0 p-4"
           />
 
           {/* Controls: Search & View Switcher & Tabs */}

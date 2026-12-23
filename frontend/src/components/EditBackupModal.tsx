@@ -82,6 +82,7 @@ export const EditBackupModal: React.FC<EditBackupModalProps> = ({
             if (!open) onClose();
           }}
           hasDivider
+          className="shrink-0 p-4"
         />
 
         <form onSubmit={handleSave} className="flex flex-col flex-1 overflow-hidden">

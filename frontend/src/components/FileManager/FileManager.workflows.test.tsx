@@ -184,6 +184,14 @@ async function flushAsync(cycles = 4): Promise<void> {
   }
 }
 
+/** The preview dialog is lazy-loaded, so its first import can outlast any fixed delay. */
+async function waitForPreviewText(text: string): Promise<void> {
+  const deadline = Date.now() + 4000;
+  while (!document.querySelector('[role="dialog"]')?.textContent?.includes(text) && Date.now() < deadline) {
+    await flushAsync(1);
+  }
+}
+
 function setInputValue(input: HTMLInputElement, value: string): void {
   const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
   nativeSetter?.call(input, value);
@@ -752,7 +760,7 @@ describe('FileManager screen workflows', () => {
         notesCard?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await Promise.resolve();
       });
-      await flushAsync(6);
+      await waitForPreviewText('Hello preview world');
 
       const dialog = document.querySelector('[role="dialog"]');
       expect(dialog).not.toBeNull();
@@ -777,7 +785,7 @@ describe('FileManager screen workflows', () => {
         notesBtn?.click();
         await Promise.resolve();
       });
-      await flushAsync(6);
+      await waitForPreviewText('Hello preview world');
 
       const dialog = document.querySelector('[role="dialog"]');
       expect(dialog?.textContent).toContain('2 / 2');

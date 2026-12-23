@@ -54,7 +54,7 @@
   --color-file-document: var(--color-data-categorical-teal, #009986);
   --color-file-archive: var(--color-data-categorical-orange, #d97000);
   --color-file-default: var(--color-icon-secondary, #6a6a6a);
-  --color-selection-bg: var(--color-accent-muted, #0000000e);
+  --color-selection-bg: #d4d4d8;
   --color-selection-text: var(--color-text-primary, #000000);
   --color-avatar-canvas-overlay: rgb(24 24 27 / 0.58);
   --color-avatar-canvas-stroke: #ffffff;
@@ -71,13 +71,18 @@
   --color-info-border: var(--color-info, #0074e2);
   --color-info-text: var(--color-text-info, #0067ce);
   --color-toggle-on: var(--color-accent, #1b1b1b);
-  --color-border-control: #d4d4d4;
+  --color-border-control: #80808a;
   --color-danger-bg: var(--color-error, #c9303a);
   --color-danger-bg-hover: var(--color-background-error-inverted, #af1320);
   --color-danger-fg: var(--color-on-error, #ffffff);
   --color-media-bg: #111111;
   --color-media-fg: #ffffff;
   --color-text-link: var(--color-text-primary);
+}
+
+/* The Astryx theme redeclares this token on its wrapper element, which would shadow :root. */
+[data-theme="light"] {
+  --color-border-control: #80808a;
 }
 
 html {
@@ -106,7 +111,7 @@ html {
   --color-primary-hover: var(--color-accent, #f1f1f1);
   --color-toggle-on: var(--color-accent, #f1f1f1);
   --color-text-link: var(--color-text-primary);
-  --color-border-control: #525252;
+  --color-border-control: #8a8a94;
   --color-danger-bg: var(--color-error, #ff705d);
   --color-danger-bg-hover: var(--color-background-error-inverted, #be4e49);
   --color-text-primary: #ffffff;
@@ -144,7 +149,7 @@ html {
   --color-file-document: var(--color-data-categorical-teal, #4fb1a0);
   --color-file-archive: var(--color-data-categorical-orange, #eb9352);
   --color-file-default: #9e9e9e;
-  --color-selection-bg: var(--color-accent-muted, #ffffff0c);
+  --color-selection-bg: #3f3f46;
   --color-selection-text: #ffffff;
   --color-avatar-canvas-overlay: rgb(9 9 11 / 0.72);
   --color-avatar-canvas-stroke: #fafafa;
@@ -457,7 +462,8 @@ body {
   }
 
   /* Loading indicators are the exception: they keep a gentle, non-spatial loop. */
-  .animate-spin {
+  .animate-spin,
+  .astryx-spinner {
     animation: ui-busy-pulse 1.6s ease-in-out infinite !important;
   }
 
