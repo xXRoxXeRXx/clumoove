@@ -14,7 +14,8 @@ File-manager routes accept only owned saved profile IDs. Item references and pag
 Two unrelated secrets are required and **must differ**:
 
 - `ENCRYPTION_SECRET_KEY` — used **exclusively** for AES-256-GCM encryption/decryption of stored
-  credentials (`crypto.EncryptWithDomain`/`DecryptBytesWithDomain`). Each persisted field type supplies
+  credentials and of the temporary data keys of a running restore (`crypto.EncryptWithDomain`/`DecryptBytesWithDomain`).
+  It does not protect backup contents; see [section 2.5](#25-backup-repository-confidentiality). Each persisted field type supplies
   stable AAD, preventing ciphertext from one secret category being replayed into another. The raw secret is SHA-256-hashed inside `crypto.deriveKey`
   to produce the actual 32-byte key, so any-length secrets are accepted.
 - `JWT_SECRET_KEY` — used **exclusively** for HS256 JWT signing/validation (`auth.GenerateAccessToken`).
@@ -41,21 +42,119 @@ bytes. This prevents key reuse and weak signing keys.
 
 ## 2.5 Backup Repository Confidentiality
 
-Backup repository format v1 is **not encrypted by Clumoove**. Packs under
-`.clumoove-backup/<repo-id>/packs/` contain the plaintext file contents, split into blocks of up to 4 MiB.
+Each backup job has its own backup repository at the target. Its format is chosen when the job is created and
+never changes:
 
+| | Encrypted backup (format v2) | Unencrypted backup (format v1) |
+| :-- | :-- | :-- |
+| Used by | New jobs, unless the user turns encryption off | Jobs created before encrypted backups existed, and jobs with encryption turned off |
+| File contents at the target | Encrypted, readable only with the passphrase | Plaintext |
+| Needed to restore | Database, access to the target, and passphrase | Database and access to the target |
+
+### Who can see what in an encrypted backup
+
+| | Target | Operator |
+| :-- | :-- | :-- |
+| Stored file contents | No | No, except while a restore runs |
+| File contents while a backup runs | No | Yes, the worker reads the source files |
+| File names, paths, sizes, and modification times | No | Yes, in the catalog |
+| SHA-256 hashes of files and blocks | No | Yes, in the catalog. They confirm whether a known file is present |
+| Number, size, and timing of packs, and the size of each block | Yes, blocks are not padded | Yes |
+| Which data a restore or check reads | Yes | Yes |
+| Source and target credentials | No | Yes, the operator holds the key that decrypts them |
+
+- **Modified server:** the passphrase is sent to the API and processed there, in memory only. It is never
+  stored or logged by Clumoove, but an operator who modifies the software could capture it as it is entered.
+  Encryption protects against an operator who reads the stored data, not against one who tampers with the server.
+- **During a restore:** the server holds the data keys that the selected files need, encrypted with
+  `ENCRYPTION_SECRET_KEY`. Until the restore ends, whoever has the database and that secret can decrypt every
+  block those keys protect. A database copy made during that time contains them too, permanently.
+- **Restored files** are written to the restore target unencrypted.
+- **Guessing:** a database copy contains everything needed to try passphrases offline. Argon2id makes each guess
+  expensive, but only a strong passphrase makes guessing hopeless. Use the generator in the setup form.
+- **Changes at the target:** a changed block, or one swapped with another, is rejected instead of being restored.
+  Someone who can write to the target can still delete packs.
+
+### Passphrase
+
+- Each encrypted backup has its own passphrase of at least 12 characters. Only the user holds it.
+- A new job needs either a passphrase and the acknowledgement that it cannot be reset, or an explicit opt-out. The
+  API rejects a request with neither, so a job never ends up unencrypted unnoticed.
+- **A lost passphrase cannot be reset.** Neither an administrator nor the operator can recover it, and the
+  backup is then permanently unreadable. The job can still be deleted without the passphrase.
+- **The passphrase alone is not enough.** A restore also needs the Clumoove database: it holds the encrypted
+  private key, the wrapped data keys, and the catalog. The target contains none of them. Ask the operator whether
+  the database is backed up; see [Backing Up the Instance](./08-deployment.md#11-backing-up-the-instance).
+- Scheduled, manual, and catch-up runs, retention, and repository checks work without the passphrase. Browsing
+  snapshots and previewing a restore do too. Starting a restore always asks for it, also when a restore is repeated.
+- A wrong passphrase changes nothing: the restore preview stays usable, and the backup is not marked as damaged.
+- The user can test the passphrase without downloading packs, and change it by entering the current one. A change
+  only encrypts the private key again. Stored data, schedules, and running restores are not affected.
+  Both actions are recorded in the audit log, as are wrong passphrases entered in them or when starting a restore.
+- **Older database copies still accept the old passphrase.** If the old one may be known to someone else, changing
+  it is not enough: create a new backup job and delete the old one.
+
+### Keys
+
+- **Repository key pair:** the server keeps the public key, which can only encrypt. The private key is stored
+  only encrypted, with a key derived from the passphrase.
+- **Data keys:** a run that stores new blocks creates a random data key and encrypts those blocks with it. Before
+  the first upload, the data key is wrapped with the public key and stored. Its plaintext exists only in the memory
+  of that worker and is dropped when the run ends.
+- `ENCRYPTION_SECRET_KEY` protects only the temporary data keys of a running restore. They are deleted together with
+  the run's target credentials when it succeeds, fails, or is cancelled, and when the user is deactivated.
+  `JWT_SECRET_KEY` is not used for backups.
+
+[Pack Format](./02-backend.md#pack-format) and [Backup Keys](./02-backend.md#backup-keys) list the algorithms and
+parameters.
+
+### What a repository check proves
+
+| Check | Compares |
+| :---- | :------- |
+| `METADATA` | Existence and size of every pack. Changed contents of the same size go unnoticed |
+| `BUDGETED` | The same, plus the checksums of as many packs as the byte budget allows, longest unchecked first |
+| `FULL` | The same, plus the checksum of every pack |
+
+Checks cover the packs that visible snapshots use. For an encrypted backup they never decrypt anything. A checksum
+match proves that a pack is unchanged since it was uploaded. **No check proves that the user still has the right
+passphrase**; use the passphrase test for that. New packs are the exception to checksum-only checking: each run
+downloads and decrypts them once after upload, while it still holds the data key.
+
+### Unencrypted backups
+
+Packs of format v1 contain the plaintext file contents, split into blocks of up to 4 MiB.
+
+- Anyone who can read the target, including its provider, can read the backed-up contents. Provider-side
+  encryption at rest does not change this for anyone with account access.
 - The SHA-256 block and pack hashes detect corruption. They provide no confidentiality, and because they
   are unkeyed they do not authenticate a pack on their own.
-- Anyone who can read the target storage, including its provider, can read the backed-up contents.
-  Provider-side encryption at rest does not change this for anyone with account access.
-- File names, paths, and the block-to-file mapping are kept in the PostgreSQL catalog, not in the
-  repository. This is not a safeguard: contents are readable without them.
-- Credentials are unaffected: they are encrypted as described in section 2. `ENCRYPTION_SECRET_KEY` is
-  not applied to pack contents.
+- File names, paths, and the block-to-file mapping are kept in the catalog, not in the repository. This is not a
+  safeguard: contents are readable without them.
 
 Use a target that is trusted with the data, restrict access to it, and enable the provider's encryption at
-rest where available. The backup setup form shows this warning too. The position on an encrypted v2 format is
-recorded in [ADR 0001](./adr/0001-encrypted-backup-repository-v2.md).
+rest where available. The setup form shows this warning when encryption is turned off.
+
+### Moving from an unencrypted to an encrypted backup
+
+An existing repository cannot be converted. Create a new job instead:
+
+1. Create a backup job with the same source and with encryption on. Choose a **separate, empty target directory
+   that is not inside the old one**. Both jobs require a directory of their own and otherwise fail with
+   `BACKUP_TARGET_NOT_EMPTY`.
+2. Run it once, test the passphrase, and restore a file as a trial.
+3. Pause the old job. It stays restorable, but its snapshots are not transferred to the new job.
+4. Delete the old job when its snapshots are no longer needed. This deletes its packs from the target. Until then,
+   its contents remain readable there. Copies in the provider's trash or version history have to be removed separately.
+
+### Leftover packs
+
+If a run or a compaction is interrupted after a pack was uploaded but before it was recorded in the database, the
+pack stays at the target. Clumoove does not know about it, so neither retention nor deleting the job removes it. An
+encrypted backup's leftover pack is never reused, because a repeated run uses a new data key, and its contents stay
+encrypted, so it only takes up space. A leftover pack of an unencrypted backup contains plaintext. After deleting a job, remove what is left in its target directory by hand if necessary.
+
+The reasons behind the design are recorded in [ADR 0001](./adr/0001-encrypted-backup-repository-v2.md).
 
 ---
 
@@ -151,6 +250,7 @@ endpoint group from consuming another group's request budget. Limits:
 | Migration/sync create or start | 10 / 1 min |
 | Backup create / trigger run | 10 / 1 min |
 | Restore preview / consume | 10 / 1 min |
+| Backup passphrase attempts (per user) | 10 / 5 min |
 | TOTP | 10 / 1 min |
 | Change password (per user) | 5 / 5 min |
 | Email change (per IP) | 3 / 1 min |
@@ -161,6 +261,13 @@ endpoint group from consuming another group's request budget. Limits:
 All JSON request bodies pass through `http.MaxBytesReader` before decoding. Normal API requests are limited to 1 MiB; avatar JSON is limited to 3 MiB to support its existing 2 MiB decoded-image cap; authentication and TOTP requests are limited to 64 KiB. Malformed, oversized, trailing-data, and otherwise invalid JSON bodies return `INVALID_BODY`, except password-reset requests preserve their generic success response for anti-enumeration.
 
 The API's normal HTTP timeouts are read 30 seconds, write 60 seconds, and idle 120 seconds. Migration, sync, restore, and verify SSE handlers explicitly clear their per-response write deadline through `http.ResponseController`, so the normal write timeout does not terminate healthy long-lived streams; 15-second SSE comment heartbeats keep intermediary proxies from treating them as idle.
+
+Creating an encrypted backup does not count as a passphrase attempt, because there is nothing to guess. Like every
+other use of a passphrase, it does derive a key, but only after the rest of the request was found valid.
+
+Deriving a key from a backup passphrase (Argon2id) takes 64 MiB. Each API process therefore runs at most two
+derivations at once; other requests wait up to 10 seconds and then get `BACKUP_PASSPHRASE_BUSY`. The limit is not
+shared between API processes, so plan up to 128 MiB for each of them.
 
 **Account lockouts** (mirror the TOTP lockout): 5 failed logins → 15-minute lockout; 5 failed TOTP
 attempts → 15-minute lockout. Both are enforced in `db` with single-statement atomic increments.
@@ -209,7 +316,7 @@ User-supplied provider URLs are validated before any egress (`storage/ssrf.go`):
 - **Roles:** `USER` (default) and `ADMIN`. ADMIN gains instance-wide oversight (user list, all
   migrations, all syncs, audit log). There is intentionally no separate `AUDITOR` role.
 - Deactivating a user pauses their active migrations, sync jobs, and backup runs, and disables their schedules;
-  reactivating re-enables schedules.
+  reactivating re-enables schedules and resumes the deletion of a backup that was interrupted this way.
 
 ---
 
@@ -247,7 +354,7 @@ API server timeouts: read 30s, write 60s, idle 120s.
 
 A best-effort `audit_log` captures security-relevant events (logins, migration lifecycle, backup/restore actions, user
 management, 2FA changes and login verification, password resets, email changes, settings updates). Entries never contain
-tokens, TOTP codes, or backup codes. `ip` values are sanitized (control/CR-LF stripped) to
+tokens, TOTP codes, backup codes, backup passphrases, or keys. `ip` values are sanitized (control/CR-LF stripped) to
 prevent log injection (CWE-117). Writes never block the primary request.
 
 ---
@@ -278,7 +385,7 @@ is configured.
   with server-side events.
 
 Logs must never contain plaintext credentials or session material. Redact URL userinfo, `Authorization`
-and `Cookie` headers, passwords, API keys, access/refresh tokens, client secrets, and equivalent values in
+and `Cookie` headers, passwords, API keys, access/refresh tokens, client secrets, backup passphrases and keys, and equivalent values in
 structured fields or error text. Do not log request or response bodies. File paths are personal metadata;
 do not emit them at normal levels. `DEBUG` may include paths needed for diagnosis, so it must be enabled
 only temporarily and only where operators accept that path-privacy risk.

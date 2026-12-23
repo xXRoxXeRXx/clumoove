@@ -255,14 +255,14 @@ func TestBackupModuleLifecycleOwnershipAndStateTransitions(t *testing.T) {
 	limiter.blocked["migration-sync-mutation"] = false
 
 	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src"}`), http.StatusBadRequest, ErrMissingRequiredFields, "missing target profile")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-other"}`), http.StatusNotFound, ErrProfileNotFound, "cross-user target profile")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-src-same","selected_paths":["/Docs"],"target_dir":"/Docs/Backup","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2}`), http.StatusBadRequest, ErrBackupSourceTargetOverlap, "same-account overlap")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"invalid","timezone":"UTC","retention_count":7,"threads":2}`), http.StatusBadRequest, ErrBackupCronInvalid, "invalid cron")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"Invalid/Zone","retention_count":7,"threads":2}`), http.StatusBadRequest, ErrBackupTimezoneInvalid, "invalid timezone")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":0,"threads":2}`), http.StatusBadRequest, ErrBackupRetentionInvalid, "invalid retention")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":17}`), http.StatusBadRequest, ErrThreadsOutOfRange, "invalid threads")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-other","unencrypted":true}`), http.StatusNotFound, ErrProfileNotFound, "cross-user target profile")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-src-same","selected_paths":["/Docs"],"target_dir":"/Docs/Backup","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupSourceTargetOverlap, "same-account overlap")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"invalid","timezone":"UTC","retention_count":7,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupCronInvalid, "invalid cron")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"Invalid/Zone","retention_count":7,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupTimezoneInvalid, "invalid timezone")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":0,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupRetentionInvalid, "invalid retention")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":17,"unencrypted":true}`), http.StatusBadRequest, ErrThreadsOutOfRange, "invalid threads")
 
-	recCreate := performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":4}`)
+	recCreate := performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":4,"unencrypted":true}`)
 	if recCreate.Code != http.StatusOK {
 		t.Fatalf("create backup = %d %s", recCreate.Code, recCreate.Body.String())
 	}
@@ -1125,6 +1125,13 @@ type backupModuleTestState struct {
 	restoreItems    map[string][]*backupModuleRestoreItemRecord
 }
 
+// restorable mirrors the condition for starting a restore. The caller holds mu.
+func (s *backupModuleTestState) restorable(snapshotID, jobID, userID string) bool {
+	sn, ok := s.snapshots[snapshotID]
+	j := s.jobs[jobID]
+	return ok && j != nil && j.userID == userID && j.deletionState == "ACTIVE" && sn.backupJobID == jobID && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
+}
+
 func (s *backupModuleTestState) nextID(prefix string) string {
 	s.seq++
 	return prefix + "-" + strconv.Itoa(s.seq)
@@ -1465,7 +1472,6 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "INSERT INTO backup_jobs"):
 		now := time.Now().UTC()
 		id := s.nextID("backup")
-		repoID := s.nextID("repo")
 		targetDir := asString(args[20].Value)
 		job := &backupModuleJobRecord{
 			id:                    id,
@@ -1490,8 +1496,8 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			targetProvider:        asString(args[18].Value),
 			selectedPaths:         asStringArray(args[19].Value),
 			targetDir:             targetDir,
-			repositoryID:          repoID,
-			repositoryRoot:        targetDir + "/.clumoove-backup/" + repoID,
+			repositoryID:          asString(args[25].Value),
+			repositoryRoot:        targetDir + "/.clumoove-backup/" + asString(args[25].Value),
 			cronExpression:        asString(args[21].Value),
 			timezone:              asString(args[22].Value),
 			retentionCount:        asInt(args[23].Value),
@@ -1509,7 +1515,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		owned := ok && j.userID == asString(args[1].Value)
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{owned}}, columns: 1}, nil
 
-	case strings.Contains(query, "FROM backup_jobs WHERE user_id = $1 ORDER BY created_at DESC"):
+	case strings.Contains(query, "FROM backup_jobs j WHERE user_id = $1 ORDER BY created_at DESC"):
 		userID := asString(args[0].Value)
 		var rows [][]driver.Value
 		for _, j := range s.jobs {
@@ -1526,7 +1532,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{j.cronExpression, j.timezone}}, columns: 2}, nil
 
-	case strings.Contains(query, "FROM backup_jobs WHERE id = $1 AND user_id = $2"):
+	case strings.Contains(query, "FROM backup_jobs j WHERE id = $1 AND user_id = $2"):
 		j, ok := s.jobs[asString(args[0].Value)]
 		if !ok || j.userID != asString(args[1].Value) {
 			return &backupProfileConnectionRows{columns: 45}, nil
@@ -1691,12 +1697,33 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		restorable := ok && sn.backupJobID == asString(args[1].Value) && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{restorable}}, columns: 1}, nil
 
+	case strings.Contains(query, "SELECT status, expires_at, backup_job_id, backup_snapshot_id, selected_paths FROM restore_previews"):
+		p, ok := s.restorePreviews[asString(args[0].Value)]
+		if !ok || p.userID != asString(args[1].Value) {
+			return &backupProfileConnectionRows{columns: 5}, nil
+		}
+		pathsRaw, _ := p.selectedPaths.Value()
+		if pathsRaw == nil {
+			pathsRaw = []byte("[]") // the column is NOT NULL
+		}
+		var expiresAt driver.Value
+		if p.expiresAt.Valid {
+			expiresAt = p.expiresAt.Time
+		}
+		return &backupProfileConnectionRows{rows: [][]driver.Value{{p.status, expiresAt, p.backupJobID, p.backupSnapshotID, pathsRaw}}, columns: 5}, nil
+
+	case strings.Contains(query, "SELECT j.format_version, j.repository_id, j.encryption_public_key"):
+		if !s.restorable(asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)) {
+			return &backupProfileConnectionRows{columns: 8}, nil
+		}
+		repositoryID := s.jobs[asString(args[1].Value)].repositoryID
+		return &backupProfileConnectionRows{rows: [][]driver.Value{{int64(1), repositoryID, nil, nil, nil, int64(0), int64(0), int64(0)}}, columns: 8}, nil
+
+	case strings.Contains(query, "SELECT k.id, k.wrapped_key FROM backup_data_keys k"):
+		return &backupProfileConnectionRows{columns: 2}, nil
+
 	case strings.Contains(query, "SELECT j.format_version FROM backup_snapshots s JOIN backup_jobs j"):
-		snapID, jobID, userID := asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)
-		sn, ok := s.snapshots[snapID]
-		j := s.jobs[jobID]
-		restorable := ok && j != nil && j.userID == userID && j.deletionState == "ACTIVE" && sn.backupJobID == jobID && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
-		if !restorable {
+		if !s.restorable(asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)) {
 			return &backupProfileConnectionRows{columns: 1}, nil
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{int64(1)}}, columns: 1}, nil
@@ -2075,6 +2102,9 @@ func (s *backupModuleTestState) execUpdate(query string, args []driver.NamedValu
 
 	case strings.Contains(query, "INSERT INTO backup_maintenance (backup_job_id, kind, byte_budget)"):
 		return driver.RowsAffected(1), nil
+
+	case strings.Contains(query, "UPDATE backup_verify_targets SET backup_pack_id = NULL"):
+		return driver.RowsAffected(0), nil
 
 	case strings.Contains(query, "UPDATE backup_maintenance m"):
 		verifyID, userID := asString(args[0].Value), asString(args[1].Value)

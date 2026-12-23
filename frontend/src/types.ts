@@ -170,6 +170,8 @@ export interface BackupJob {
   id: string;
   status: string;
   allowed_actions?: JobAction[];
+  /** Null if the server does not know the repository format of the backup. */
+  encrypted: boolean | null;
   source_provider: string;
   source_url: string | null;
   target_provider: string;

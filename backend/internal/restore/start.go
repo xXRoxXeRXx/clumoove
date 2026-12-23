@@ -16,7 +16,7 @@ var ErrPassphraseRequired = errors.New("backup passphrase is required")
 
 // StartStore is the persistence StartRun needs. db.RestoreAPIStore provides it.
 type StartStore interface {
-	GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*db.RestorePreviewKeys, error)
+	GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*db.BackupKeys, error)
 	ConsumeRestorePreviewContext(ctx context.Context, previewID, userID string, dataKeys db.RestoreDataKeys) (*db.RestoreJob, *db.RestoreRun, error)
 }
 
@@ -28,9 +28,9 @@ type StartStore interface {
 // On every error the preview stays as it was, so the caller can try again:
 // ErrPassphraseRequired, backuprepo.ErrWrongPassphrase and
 // backuprepo.ErrInvalidKeyMaterial are about keys, all others come from the
-// store. The caller clears passphrase, and bounds simultaneous calls because
-// each one for an encrypted backup derives a key at a high memory cost.
-func StartRun(ctx context.Context, store StartStore, encryptionKey, previewID, userID string, passphrase []byte) (*db.RestoreJob, *db.RestoreRun, error) {
+// store. The caller clears passphrase. backuprepo.ErrDerivationsBusy means that
+// derivations had no free slot.
+func StartRun(ctx context.Context, store StartStore, derivations *backuprepo.DerivationLimiter, encryptionKey, previewID, userID string, passphrase []byte) (*db.RestoreJob, *db.RestoreRun, error) {
 	keys, err := store.GetRestorePreviewKeysContext(ctx, previewID, userID)
 	if err != nil {
 		return nil, nil, err
@@ -41,18 +41,23 @@ func StartRun(ctx context.Context, store StartStore, encryptionKey, previewID, u
 	}
 	var dataKeys db.RestoreDataKeys
 	if format.Encrypted() {
-		if dataKeys, err = unwrapDataKeys(keys, encryptionKey, passphrase); err != nil {
+		if dataKeys, err = unwrapDataKeys(ctx, keys, derivations, encryptionKey, passphrase); err != nil {
 			return nil, nil, err
 		}
 	}
 	return store.ConsumeRestorePreviewContext(ctx, previewID, userID, dataKeys)
 }
 
-func unwrapDataKeys(keys *db.RestorePreviewKeys, encryptionKey string, passphrase []byte) (db.RestoreDataKeys, error) {
+func unwrapDataKeys(ctx context.Context, keys *db.BackupKeys, derivations *backuprepo.DerivationLimiter, encryptionKey string, passphrase []byte) (db.RestoreDataKeys, error) {
 	if len(passphrase) == 0 {
 		return nil, ErrPassphraseRequired
 	}
+	release, err := derivations.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
 	private, err := keys.KeyPair.Unlock(keys.RepositoryID, passphrase)
+	release()
 	if err != nil {
 		return nil, err
 	}

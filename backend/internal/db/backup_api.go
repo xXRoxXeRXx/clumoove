@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"time"
 
+	"backend/internal/backuprepo"
+
 	"github.com/lib/pq"
 )
 
@@ -35,29 +37,43 @@ type CreateBackupJobParams struct {
 	Timezone       string
 	RetentionCount int
 	Threads        int
+	// RepositoryID is a new random UUID. Its randomness makes the repository root
+	// unguessable, and the private key in KeyPair is bound to it.
+	RepositoryID string
+	// KeyPair makes the backup encrypted. Without it, the job is unencrypted.
+	KeyPair *backuprepo.KeyPair
 	// NextRun is the first fire time of the job's schedule.
 	NextRun time.Time
 }
 
 // createBackupJobContext inserts the job and its active schedule in one
-// transaction and returns the job id. The repository UUID is generated once by
-// PostgreSQL and used in the same statement to make the immutable root
-// unguessable and collision-free.
+// transaction and returns the job id. The repository format follows from
+// KeyPair and cannot change later.
 func createBackupJobContext(ctx context.Context, database *sql.DB, p CreateBackupJobParams) (string, error) {
+	formatVersion := backuprepo.FormatVersion
+	// The key columns of an unencrypted job stay NULL.
+	var publicKey, privateKey, salt, kdfTime, kdfMemory, kdfThreads any
+	if keys := p.KeyPair; keys != nil {
+		formatVersion = backuprepo.FormatVersionEncrypted
+		publicKey, privateKey, salt = keys.PublicKey, keys.Private.Ciphertext, keys.Private.Salt
+		kdfTime, kdfMemory, kdfThreads = keys.Private.KDF.Time, keys.Private.KDF.MemoryKiB, keys.Private.KDF.Threads
+	}
 	var id string
 	tx, err := database.BeginTx(ctx, nil)
 	if err == nil {
-		err = tx.QueryRowContext(ctx, `WITH repository AS (SELECT gen_random_uuid() AS id)
+		err = tx.QueryRowContext(ctx, `
 			INSERT INTO backup_jobs (user_id, source_profile_id, target_profile_id, source_url, source_username, source_password_encrypted,
 				source_refresh_token_encrypted, source_token_expires_at, source_mega_session_id_encrypted, source_mega_master_key_encrypted,
 				target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted,
 				target_mega_master_key_encrypted, source_provider, target_provider, selected_paths, target_dir, repository_id, repository_root,
-				cron_expression, timezone, retention_count, threads)
-			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, repository.id,
-				$21 || '/.clumoove-backup/' || repository.id::text, $22, $23, $24, $25 FROM repository RETURNING id`,
+				cron_expression, timezone, retention_count, threads, format_version,
+				encryption_public_key, encrypted_private_key, private_key_salt, private_key_kdf_time, private_key_kdf_memory_kib, private_key_kdf_threads)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $26::uuid,
+				$21 || '/.clumoove-backup/' || $26::uuid::text, $22, $23, $24, $25, $27, $28, $29, $30, $31, $32, $33) RETURNING id`,
 			p.UserID, p.Source.ProfileID, p.Target.ProfileID, p.Source.URL, p.Source.Username, p.Source.PasswordEncrypted, p.Source.RefreshTokenEncrypted, p.Source.TokenExpiresAt, p.Source.MegaSessionIDEncrypted, p.Source.MegaMasterKeyEncrypted,
 			p.Target.URL, p.Target.Username, p.Target.PasswordEncrypted, p.Target.RefreshTokenEncrypted, p.Target.TokenExpiresAt, p.Target.MegaSessionIDEncrypted, p.Target.MegaMasterKeyEncrypted, p.Source.Provider, p.Target.Provider, p.SelectedPaths, p.TargetDir,
-			p.CronExpression, p.Timezone, p.RetentionCount, p.Threads).Scan(&id)
+			p.CronExpression, p.Timezone, p.RetentionCount, p.Threads,
+			p.RepositoryID, formatVersion, publicKey, privateKey, salt, kdfTime, kdfMemory, kdfThreads).Scan(&id)
 	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO schedules (user_id, task_type, task_id, cron_expression, next_run_at, is_active) VALUES ($1, 'backup', $2, $3, $4, TRUE)`, p.UserID, id, p.CronExpression, p.NextRun)

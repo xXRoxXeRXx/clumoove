@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"backend/internal/backuprepo"
 	"backend/internal/db"
 )
 
@@ -17,6 +18,7 @@ type backupDependencies struct {
 	restores           db.RestoreAPIStore
 	encryptionKey      string
 	rateLimiter        rateLimiter
+	keyDerivations     *backuprepo.DerivationLimiter
 	profiles           *ownedProfileAccess
 	streamPool         streamSlotPool
 	streamPollInterval time.Duration
@@ -31,6 +33,9 @@ func newBackupAPI(deps backupDependencies) *backupAPI {
 	deps.requestEnv = deps.requestEnv.withDefaults("backup")
 	if deps.profiles == nil {
 		deps.profiles = newOwnedProfileAccess(deps.db, deps.encryptionKey, nil, nil, nil)
+	}
+	if deps.keyDerivations == nil {
+		deps.keyDerivations = sharedKeyDerivations
 	}
 	if deps.streamPool == nil {
 		deps.streamPool = newDefaultUserStreamPool()
@@ -75,6 +80,8 @@ func (api *backupAPI) routes() []routeSpec {
 		{pattern: "POST /api/backup/{id}/verify/{verifyID}/cancel", access: routeAuthenticated, handler: api.handleCancelBackupVerify},
 		{pattern: "POST /api/backup/{id}/pause", access: routeAuthenticated, handler: api.handlePauseBackup},
 		{pattern: "POST /api/backup/{id}/resume", access: routeAuthenticated, handler: api.handleResumeBackup},
+		{pattern: "POST /api/backup/{id}/passphrase/test", access: routeAuthenticated, handler: api.handleTestBackupPassphrase},
+		{pattern: "PUT /api/backup/{id}/passphrase", access: routeAuthenticated, handler: api.handleChangeBackupPassphrase},
 		{pattern: "DELETE /api/backup/{id}", access: routeAuthenticated, handler: api.handleDeleteBackup},
 		{pattern: "GET /api/backup/{id}/snapshots", access: routeAuthenticated, handler: api.handleListBackupSnapshots},
 		{pattern: "GET /api/backup/{id}/snapshots/{snapshotID}/items", access: routeAuthenticated, handler: api.handleListBackupSnapshotItems},

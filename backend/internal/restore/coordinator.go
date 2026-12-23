@@ -301,7 +301,7 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
 		}
 		if errors.Is(err, backuprepo.ErrUnsupportedFormat) {
-			errorCode = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
+			errorCode = backuprepo.CodeUnsupportedFormat
 		}
 		if backuprepo.IsKeyError(err) {
 			errorCode = codeKeyUnavailable

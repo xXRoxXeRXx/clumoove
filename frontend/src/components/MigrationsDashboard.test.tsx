@@ -70,6 +70,7 @@ function createBackupJob(id = 'backup-1'): BackupJob {
   return {
     id,
     status: 'IDLE',
+    encrypted: false,
     source_provider: 'nextcloud',
     source_url: 'https://source.example.test',
     target_provider: 's3',
@@ -533,6 +534,14 @@ describe('MigrationsDashboard tabs', () => {
       await renderWith({ syncJobs: [{ ...createSyncJob('https://sync.example.test'), status: status as SyncJob['status'], allowed_actions: [...actions] }] });
       await openTab('sync');
       expect(isControlDisabled(control(i18n.t(label)))).toBe(disabled);
+    });
+
+    it('labels every backup as encrypted or not', async () => {
+      await renderWith({ backups: [{ ...createBackupJob('backup-1'), encrypted: true }, createBackupJob('backup-2')] });
+      await openTab('backup');
+      const rows = Array.from(container.querySelectorAll('tbody tr')).map((row) => row.textContent);
+      expect(rows[0]).toContain(i18n.t('backup.encrypted'));
+      expect(rows[1]).toContain(i18n.t('backup.notEncrypted'));
     });
 
     it('renders the backup run and pause controls from the backend actions', async () => {

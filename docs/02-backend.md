@@ -61,7 +61,7 @@ Responsibilities:
 | :------ | :------ |
 | `internal/auth` | JWT generation/validation (`auth.go`), TOTP helpers, HTTP middleware (`middleware.go`). |
 | `internal/backup` | Backup coordinator, run execution, snapshot publishing, retention management, repository verification. |
-| `internal/backuprepo` | Clumoove backup pack format v1 reader/writer, manifest repository abstraction, block catalog. |
+| `internal/backuprepo` | Repository formats v1 (plaintext) and v2 (encrypted): repository marker, pack reader/writer, block encryption, repository key pairs, data keys, and the limit on simultaneous key derivations. |
 | `internal/config` | Shared process configuration defaults and environment-resolution helpers. |
 | `internal/crypto` | AES-256-GCM `Encrypt`/`Decrypt` with SHA-256 key derivation. |
 | `internal/db` | PostgreSQL access layer, `InitDB` schema migration, audit log, users, migrations, tasks, schedules, backup jobs/runs/snapshots/blocks/packs, restore previews/jobs/runs, SMTP, indexing errors, admin queries. |
@@ -94,7 +94,7 @@ migrations** so the schema self-heals on first boot:
   `instance_smtp_settings`, `instance_oauth_providers`, `notification_channels`, `notification_events`,
   `notification_deliveries`, `password_reset_tokens`, `email_change_tokens`, `indexing_errors`,
   `connection_profiles`, `sync_jobs`, `sync_state`, `backup_jobs`, `backup_runs`, `backup_snapshots`,
-  `backup_packs`, `backup_blocks`, `backup_snapshot_items`, `backup_snapshot_item_blocks`,
+  `backup_packs`, `backup_data_keys`, `backup_blocks`, `backup_snapshot_items`, `backup_snapshot_item_blocks`,
   `backup_maintenance`, `backup_verify_targets`, `restore_previews`, `restore_jobs`, `restore_runs`,
   `restore_items`, `restore_path_reservations`, `restore_item_blocks`, `restore_pack_pins`.
 - `ALTER TABLE … ADD COLUMN IF NOT EXISTS` for every new column added over time (e.g.
@@ -270,6 +270,21 @@ across workers. Repository checks similarly persist a maintenance lease plus a p
 deadline, and cursor. An expired lease is resumable: copied locator evidence and live pack pins remain
 until the check reaches a terminal state.
 
+Every repository maintenance task (retention, compaction, deletion, and checks) is claimed with a two-minute
+lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,
+another one takes the task over and resumes from the catalog. The claim generation fences off the previous owner,
+which stops as soon as it cannot renew, and the repository lock keeps two workers from changing one repository at
+once. A check is completed only when every pack has a result, so the new owner checks the packs again that
+the dead worker had not finished. A check that was being cancelled when its worker died ends as `CANCELLED`. Deactivating a user cancels these
+tasks; after reactivation, workers queue an unfinished repository deletion again.
+
+Retention and compaction reserve a pack as `DELETE_PENDING` before they delete its remote object. That step
+rechecks that nothing needs the pack and that the worker still holds its claim. Backups only reuse blocks of
+`READY` packs, and a later task finishes an interrupted deletion. One gap remains: a provider cannot delete
+conditionally. If a worker stalls between this step and its delete request until its claim lapses, and a v1
+backup stores the same pack at the same path in the meantime, the late request removes the new object. The next
+check reports the pack as missing. v2 packs never return to an earlier path.
+
 ---
 
 ## 6. Scheduler (`internal/scheduler`)
@@ -334,15 +349,63 @@ size-comparison fallback.
 
 ### Backup Engine (`internal/backup` & `internal/backuprepo`)
 - `backup.Coordinator` manages repository setup, run executions, and retention maintenance.
-- Pack format: immutable 64 MiB binary packs (`.clumoove-backup/<repository-id>/packs/<pack-id>.pack`) with Magic Header (`CLMBKP01`), header length, footer index containing SHA-256 block hash table, block offsets, and lengths.
-- Chunking: fixed 4 MiB streaming chunks with SHA-256 hashing. Identical blocks across runs/files are deduplicated against `backup_blocks`.
+- `backuprepo.FormatForVersion` returns the format for the job's recorded `format_version`. All readers, writers, and checks use it. There is no detection from stored contents and no fallback: an unknown version fails with `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED`.
+- Blocks: files are split into blocks of 4 MiB (the last one may be shorter) and hashed with SHA-256. Identical blocks across the runs and files of a job are stored once, by looking up the plaintext hash in `backup_blocks`. This is the same for v1 and v2, because the hashes stay in the catalog.
+- After uploading a pack, the run downloads it once and compares every block with the original, decrypting it in v2. It then records the pack. Before the snapshot is published, a random sample of up to 64 MiB of its packs is checked again, by checksum only in v2.
+- An interrupted run is marked `FAILED` (`BACKUP_RUN_RECOVERED`), and the next run starts over with a new data key. Blocks from packs that were already recorded are reused.
+- Only blocks in `READY` packs are reused. A block whose pack was found damaged, or was deleted while a damaged snapshot still references it, is stored again, and its catalog row moves to the new pack with that pack's block ID and data key. Damaged snapshots stay damaged; the next snapshot is intact. Because v1 pack IDs depend only on the contents, a new v1 pack can also take over the row of an identical pack that was deleted or damaged.
+- Compaction copies live blocks in their stored form to a new pack. In v2 they keep their nonce, block ID, and data key, so no key is needed.
 - Snapshots: atomic publishing of item catalog (`backup_snapshot_items`) and block mapping (`backup_snapshot_item_blocks`).
-- Retention: FIFO snapshot pruning keeping `retention_count` latest snapshots. Reclaims unreferenced blocks and unlinks deleted packs.
+- Retention: FIFO snapshot pruning keeping `retention_count` latest snapshots. Reclaims unreferenced blocks and unlinks deleted packs. In v2 it also deletes wrapped data keys that no block, active run, or unfinished restore needs.
+- Repository checks: `METADATA` compares existence and size only. `FULL`, and `BUDGETED` within its byte budget, also read packs and compare checksums; in v1 this includes each block hash. v2 checks never decrypt.
+
+#### Pack Format
+
+Each repository consists of a marker, `.clumoove-backup/<repository-id>/format-v1.json`, and immutable packs,
+`.clumoove-backup/<repository-id>/packs/<pack-id>.pack`. The pack ID is the SHA-256 of the complete pack in hex, and
+a pack is at most 64 MiB including framing. All integers are big-endian.
+
+| Part | Field | v1 (plaintext) | v2 (encrypted) |
+| :--- | :---- | :------------- | :------------- |
+| Header, 16 bytes | Magic, 8 bytes | `CLMPACK1` | `CLMPACK2` |
+| | Format version, 2 bytes | `1` | `2` |
+| | Reserved (2 bytes) and header length (4 bytes) | zero | zero |
+| Each block | Label | SHA-256 of the block, 32 bytes | Random block ID, 16 bytes |
+| | Payload length, 4 bytes | up to 4 MiB | up to 4 MiB + 28 bytes |
+| | Payload | plaintext | nonce (12 bytes), ciphertext, tag (16 bytes) |
+| Footer, 20 bytes | Magic, 8 bytes | `CLMEND01` | `CLMEND02` |
+| | Number of blocks, 4 bytes | | |
+| | Offset of the footer, 8 bytes | | |
+
+The label precedes each block, and the footer contains no index. Block offsets are recorded only in the catalog
+(`backup_blocks.payload_offset`). A v2 pack contains neither content hashes nor references to data keys.
+
+The marker states the format. It has the same file name in both versions on purpose: v1 workers look for it there and stop
+when its content is not theirs. A run creates it if it is missing.
+
+```json
+{"repository_id":"<uuid>","format_version":1,"block_size":4194304,"target_pack_size":67108864,"compression":"none"}
+{"repository_id":"<uuid>","format_version":2,"block_size":4194304,"target_pack_size":67108864,"compression":"none","encryption":"aes-256-gcm"}
+```
+
+#### Backup Keys
+
+Only v2 uses keys. They are implemented in `internal/backuprepo/keys.go`.
+
+| Key | Protection |
+| :-- | :--------- |
+| Block contents | AES-256-GCM with the run's data key and a random nonce. The associated data is a fixed label, the format version, the block ID, and the repository ID, but not the pack, so that compaction can move blocks. |
+| Data key (256 bits, one per run that stores new blocks) | Wrapped with the repository's public key using HPKE (RFC 9180, base mode) with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, and AES-256-GCM. The HPKE info contains the repository ID and the data key ID. |
+| Private key (X25519) | AES-256-GCM with a key derived from the passphrase by Argon2id: 3 passes, 64 MiB, 4 threads, 16-byte random salt. The parameters are stored with each key, so the defaults can be raised later. |
+
+The passphrase is normalized to Unicode NFC first, so that it works across keyboards and systems. Key errors
+(`backuprepo.IsKeyError`) are separate from damaged data and never mark packs or snapshots as damaged. At most two key
+derivations run at once per API process (`backuprepo.DerivationLimiter`).
 
 ### Restore Engine (`internal/restore`)
 - `restore.Coordinator` executes two-phase restore operations.
 - Preview phase: read-only evaluation of target tree conflicts (matching size/mtime, type collisions, directory merges).
-- Execution phase: reads required blocks from packs (via HTTP Range requests or bounded `MAX_RESTORE_PACK_READERS` buffers), recreates file hierarchies, and sets original modification timestamps.
+- Execution phase: reads required blocks from packs (via HTTP Range requests or bounded `MAX_RESTORE_PACK_READERS` buffers), decrypts v2 blocks one by one, checks the block and file hashes, recreates file hierarchies, and sets original modification timestamps.
 
 ---
 
@@ -356,7 +419,8 @@ size-comparison fallback.
 - `DecryptBytesWithDomain(cipherText, secretKey, domain)` → reverse and returns the actual GCM
   plaintext buffer for callers to clear. It can read the legacy unversioned `hex(nonce+cipher)` envelope
   (which had no AAD) so existing rows remain usable. Empty strings round-trip to empty.
-- Used **only** for credential encryption (never JWT signing). See
+- Used **only** for credentials, sealed file-manager references, and the temporary data keys of running restores
+  (never JWT signing). The keys of encrypted backups are handled in `internal/backuprepo`. See
   [Security](./07-security.md#1-key-segregation).
 
 ---

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/argon2"
@@ -43,6 +44,19 @@ const (
 	aesKeySize = 32
 	saltSize   = 16
 )
+
+// MinPassphraseLength is the only rule for new passphrases. The frontend checks
+// the same number.
+const MinPassphraseLength = 12
+
+// PassphraseLongEnough applies MinPassphraseLength to a new passphrase. It
+// counts characters after the normalization that key derivation uses, so the
+// result does not depend on the keyboard either.
+func PassphraseLongEnough(passphrase []byte) bool {
+	normalized := norm.NFC.Append(nil, passphrase...)
+	defer clear(normalized)
+	return utf8.RuneCount(normalized) >= MinPassphraseLength
+}
 
 // KDFParams are the Argon2id cost parameters a private key was protected with.
 type KDFParams struct {
@@ -91,17 +105,49 @@ func GenerateKeyPair(repositoryID string, passphrase []byte) (KeyPair, error) {
 		return KeyPair{}, fmt.Errorf("serialize repository private key: %w", err)
 	}
 	defer clear(raw)
+	protected, err := protectPrivateKey(repositoryID, raw, passphrase)
+	if err != nil {
+		return KeyPair{}, err
+	}
+	return KeyPair{PublicKey: private.PublicKey().Bytes(), Private: protected}, nil
+}
+
+// ChangePassphrase returns the same key pair, protected with replacement
+// instead of current. It derives two keys, one after the other, so it takes one
+// slot of a DerivationLimiter. Callers enforce the passphrase policy.
+func (p KeyPair) ChangePassphrase(repositoryID string, current, replacement []byte) (KeyPair, error) {
+	if len(replacement) == 0 {
+		return KeyPair{}, errors.New("a new passphrase is required")
+	}
+	private, err := p.Unlock(repositoryID, current)
+	if err != nil {
+		return KeyPair{}, err
+	}
+	defer private.Destroy()
+	raw, err := private.key.Bytes()
+	if err != nil {
+		return KeyPair{}, fmt.Errorf("serialize repository private key: %w", err)
+	}
+	defer clear(raw)
+	protected, err := protectPrivateKey(repositoryID, raw, replacement)
+	if err != nil {
+		return KeyPair{}, err
+	}
+	return KeyPair{PublicKey: p.PublicKey, Private: protected}, nil
+}
+
+func protectPrivateKey(repositoryID string, raw, passphrase []byte) (ProtectedKey, error) {
 	salt := make([]byte, saltSize)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
-		return KeyPair{}, fmt.Errorf("generate passphrase salt: %w", err)
+		return ProtectedKey{}, fmt.Errorf("generate passphrase salt: %w", err)
 	}
 	protected := ProtectedKey{KDF: defaultKDF, Salt: salt}
 	aead, err := protected.aead(passphrase)
 	if err != nil {
-		return KeyPair{}, err
+		return ProtectedKey{}, err
 	}
 	protected.Ciphertext = aead.Seal(nil, nil, raw, []byte(privateKeyLabel+repositoryID))
-	return KeyPair{PublicKey: private.PublicKey().Bytes(), Private: protected}, nil
+	return protected, nil
 }
 
 // Unlock opens the private key. It takes the memory configured in the key's

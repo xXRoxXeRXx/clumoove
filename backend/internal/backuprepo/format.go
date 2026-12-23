@@ -13,6 +13,10 @@ import (
 // callers must never treat it as damage.
 var ErrUnsupportedFormat = errors.New("unsupported backup repository format version")
 
+// CodeUnsupportedFormat is the error code that runs, maintenance tasks and
+// restore items record for ErrUnsupportedFormat. It never implies damaged data.
+const CodeUnsupportedFormat = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
+
 // MarkerName is the repository marker's file name in every format version. A
 // later format keeps the v1 name on purpose: older workers look for it there
 // and stop when its content is not theirs.

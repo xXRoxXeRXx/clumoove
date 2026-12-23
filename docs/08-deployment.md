@@ -23,7 +23,7 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 
 | Variable | Purpose | Default |
 | :------- | :------ | :------ |
-| `ENCRYPTION_SECRET_KEY` | AES-256-GCM key for credentials (required). | – |
+| `ENCRYPTION_SECRET_KEY` | AES-256-GCM key for credentials and for the temporary data keys of running restores (required). Keep a copy; see [Backing Up the Instance](#11-backing-up-the-instance). | – |
 | `JWT_SECRET_KEY` | HMAC key for JWT signing (required, ≠ encryption key, ≥ 32 bytes). | – |
 | `DB_USER` / `DB_PASSWORD` | PostgreSQL credentials. `DB_PASSWORD` is required by the production Compose files; an existing installation that never set it must use `postgres` or change the database role first. | `postgres` / – |
 | `DATABASE_URL` | Full DB connection URL. If unset, defaults to `sslmode=require` localhost. | localhost fallback |
@@ -179,7 +179,7 @@ by default a plain-HTTP session ends when the 15-minute access token expires or 
 `ALLOW_INSECURE_HTTP_COOKIES=1` supports plain HTTP on a trusted LAN. The CasaOS, TrueNAS and Umbrel
 packages set it because they are served at `http://<host>:8380`. Things to know:
 
-- Passwords and session tokens cross the network unencrypted. Do not use it over the internet.
+- Passwords, backup passphrases, and session tokens cross the network unencrypted. Do not use it over the internet.
 - Requests that arrive over HTTPS still get `Secure` cookies. Turn the option off once only HTTPS is used.
 - After using HTTPS on the same hostname, sign out there first: browsers do not let an HTTP page replace
   a `Secure` cookie.
@@ -190,7 +190,7 @@ packages set it because they are served at `http://<host>:8380`. Things to know:
 
 ## 7. Scaling Workers
 
-Restore and repository-check full-pack reads are bounded per worker by `MAX_RESTORE_PACK_READERS`. A v1 pack is capped at 64 MiB, so the application-owned full-pack reader budget is at most `64 MiB * MAX_RESTORE_PACK_READERS` per worker, plus a 4 MiB block/range buffer per admitted restore reader. Cluster-wide capacity is the sum across worker replicas. Range-capable providers avoid full-pack reads for restore blocks; other providers deliberately use bounded rereads and can therefore incur physical-read amplification for deduplicated files.
+Restore and repository-check full-pack reads are bounded per worker by `MAX_RESTORE_PACK_READERS`. A pack is capped at 64 MiB in both repository formats, so the application-owned full-pack reader budget is at most `64 MiB * MAX_RESTORE_PACK_READERS` per worker, plus a 4 MiB block/range buffer per admitted restore reader. Cluster-wide capacity is the sum across worker replicas. Range-capable providers avoid full-pack reads for restore blocks; other providers deliberately use bounded rereads and can therefore incur physical-read amplification for deduplicated files.
 
 Stateless workers can be scaled horizontally at runtime:
 
@@ -276,3 +276,67 @@ chmod 775 ./local-storage
 ```
 
 > **Note for Docker Desktop (Windows / macOS):** Docker Desktop handles volume file permissions transparently through its virtualization layer; manual `chown` is typically not required there.
+
+---
+
+## 11. Backing Up the Instance
+
+Backups cannot be restored without the Clumoove database. The target holds only packs. The catalog, which says which
+blocks make up which file, exists only in PostgreSQL, as do the encrypted private key and the wrapped data keys of
+encrypted backups. **If the database is lost, every backup is lost**, even if the target and the passphrase are still
+there. Clumoove cannot import a repository into a new database.
+
+Copy the database regularly and store the copy away from the server, for example:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T postgres-db pg_dump -U postgres -Fc cloud_migration_db > clumoove.dump
+```
+
+Use the value of `DB_USER` if it is not `postgres`.
+
+- **Keep `ENCRYPTION_SECRET_KEY` too,** separate from the database copy. Together they reveal all stored provider
+  credentials and, if the copy was made during an encrypted restore, the data keys of that restore.
+- **Copy often.** Compaction replaces packs and retention deletes them. A copy that is older than such a change
+  refers to packs that no longer exist at the target. After going back to an older copy, run a `METADATA` repository check on
+  each backup job to find missing packs.
+- **Protect the copies.** They contain file names and content hashes. A copy made before a passphrase change still
+  accepts the old passphrase.
+
+### If `ENCRYPTION_SECRET_KEY` is lost or replaced
+
+The secret does not protect the contents of encrypted backups, so these stay readable with their passphrase in
+principle. In practice, a restore reads the packs with the target credentials stored in the backup job, and those can
+no longer be decrypted. **There is currently no way to enter the credentials of an existing backup job again**, neither in
+the interface nor through the API: saving a connection profile again does not update the job. Runs, checks, restores,
+and the deletion of these jobs then fail. Connections to local storage have no stored credentials and are not affected.
+Restores that were running also lose their temporary data keys.
+
+Treat the secret as part of the backup and do not replace it while backup jobs are still needed.
+
+---
+
+## 12. Upgrading to Encrypted Backups
+
+Encrypted backups need no additional configuration or secret. Existing jobs stay unencrypted and keep working. See
+[Moving from an unencrypted to an encrypted backup](./07-security.md#moving-from-an-unencrypted-to-an-encrypted-backup)
+for how users switch.
+
+**Upgrade the API and all workers together.** Do not do a rolling upgrade, and include workers on other hosts:
+
+1. [Copy the database](#11-backing-up-the-instance).
+2. Stop all API and worker containers.
+3. Start the new version everywhere. The database schema is updated on startup.
+
+Scripts that create backups with `POST /api/backup` must now state the encryption of the job; see
+[Encryption of a new backup](./04-api-reference.md#encryption-of-a-new-backup). Reload open browser tabs after the upgrade.
+
+An older worker does not know encrypted repositories:
+
+- Its `BUDGETED` and `FULL` repository checks do not recognize the new pack format and mark the packs and their
+  snapshots as damaged. Damaged snapshots can no longer be restored, and Clumoove has no function to undo this.
+- It cannot run encrypted backups. The database rejects its claim, so that it never uploads unencrypted contents. The
+  run stays queued until an upgraded worker takes it. Until then the old worker logs errors and may take no other
+  backup work.
+
+**Rolling back is not supported once an encrypted job exists**, for the same reasons. If a rollback is unavoidable,
+restore the database copy from before the upgrade. The encrypted backups made since then are lost with it.

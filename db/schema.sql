@@ -481,6 +481,8 @@ CREATE TABLE IF NOT EXISTS backup_runs (
     deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0),
     failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0),
     error_code TEXT,
+    -- Set when a worker that checks the job's repository format claims the run.
+    format_checked BOOLEAN NOT NULL DEFAULT FALSE,
     started_at TIMESTAMP WITH TIME ZONE,
     finished_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -493,6 +495,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_runs_scheduled_local_key
     WHERE scheduled_local_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_backup_runs_queued ON backup_runs(created_at) WHERE state = 'QUEUED';
 CREATE INDEX IF NOT EXISTS idx_backup_runs_job_created ON backup_runs(backup_job_id, created_at DESC);
+
+-- Workers from before encrypted backups ignore the format and would upload
+-- plaintext. They do not set format_checked, so their claim fails here.
+CREATE OR REPLACE FUNCTION require_backup_format_check() RETURNS TRIGGER AS $$
+BEGIN
+    IF NOT NEW.format_checked AND EXISTS (SELECT 1 FROM backup_jobs j WHERE j.id = NEW.backup_job_id AND j.format_version > 1) THEN
+        RAISE EXCEPTION 'this worker version cannot run encrypted backups; upgrade it';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE OR REPLACE TRIGGER require_backup_runs_format_check
+    BEFORE UPDATE OF state ON backup_runs FOR EACH ROW
+    WHEN (OLD.state = 'QUEUED' AND NEW.state = 'SCANNING') EXECUTE FUNCTION require_backup_format_check();
 
 CREATE TABLE IF NOT EXISTS backup_snapshots (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

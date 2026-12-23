@@ -14,10 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/backuprepo"
 	"backend/internal/db"
 	"backend/internal/oauth"
+	"backend/internal/restore"
 	"backend/internal/scheduler"
 	"backend/internal/storage"
+
+	"github.com/google/uuid"
 )
 
 type backupScheduleAndTuning struct {
@@ -33,6 +37,7 @@ type createBackupRequest struct {
 	SelectedPaths   []string `json:"selected_paths"`
 	TargetDir       string   `json:"target_dir"`
 	backupScheduleAndTuning
+	backupEncryptionChoice
 }
 
 type createRestorePreviewRequest struct {
@@ -49,6 +54,11 @@ type createRestorePreviewRequest struct {
 	ConflictStrategy     string   `json:"conflict_strategy"`
 	Threads              int      `json:"threads"`
 	BandwidthMbps        int      `json:"bandwidth_mbps"`
+}
+
+type startRestoreRequest struct {
+	// Passphrase is required for encrypted backups and ignored for others.
+	Passphrase passphraseInput `json:"passphrase"`
 }
 
 type createBackupVerifyRequest struct {
@@ -350,8 +360,22 @@ func (api *backupAPI) handleConsumeRestorePreview(w http.ResponseWriter, r *http
 	if !authenticated {
 		return
 	}
-	job, run, err := api.restores.ConsumeRestorePreviewContext(r.Context(), r.PathValue("previewID"), userID, nil)
+	var req startRestoreRequest
+	defer func() { clear(req.Passphrase) }()
+	if !decodeOptionalJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	if len(req.Passphrase) > 0 && !api.allowPassphraseAttempt(w, r, userID) {
+		return
+	}
+	job, run, err := restore.StartRun(r.Context(), api.restores, api.keyDerivations, api.encryptionKey, r.PathValue("previewID"), userID, req.Passphrase)
 	if err != nil {
+		if errors.Is(err, backuprepo.ErrWrongPassphrase) {
+			api.auditRejectedRestorePassphrase(r, r.PathValue("previewID"), userID)
+		}
+		if api.writePassphraseError(w, r, err) {
+			return
+		}
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, db.ErrRestorePreviewNotFound) {
 			writeError(w, http.StatusNotFound, ErrRestoreNotFound)
 		} else if errors.Is(err, db.ErrRestorePreviewExpired) {
@@ -655,11 +679,15 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req createBackupRequest
+	defer func() { clear(req.Passphrase) }()
 	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
 		return
 	}
 	if req.SourceProfileID == "" || req.TargetProfileID == "" {
 		writeValidationError(w, ErrMissingRequiredFields)
+		return
+	}
+	if !req.backupEncryptionChoice.validate(w) {
 		return
 	}
 	sourceSnap, err := api.profiles.SnapshotOwned(r.Context(), userID, req.SourceProfileID)
@@ -709,8 +737,21 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 	if !valid {
 		return
 	}
-	// The repository UUID is generated once by PostgreSQL and used in the same
-	// statement to make the immutable root unguessable and collision-free.
+	repositoryID, err := uuid.NewRandom()
+	if err != nil {
+		api.logf(r, "generate backup repository ID failed: %v", err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	// Deriving the key is expensive, so nothing after this rejects the request.
+	keys, err := api.newRepositoryKeys(r.Context(), repositoryID.String(), req.backupEncryptionChoice)
+	if err != nil {
+		if !api.writePassphraseError(w, r, err) {
+			api.logf(r, "create backup keys failed: %v", err)
+			writeError(w, http.StatusInternalServerError, ErrInternalError)
+		}
+		return
+	}
 	id, err := api.backups.CreateBackupJobContext(r.Context(), db.CreateBackupJobParams{
 		UserID: userID,
 		Source: db.BackupConnectionSnapshot{
@@ -741,6 +782,8 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 		Timezone:       req.Timezone,
 		RetentionCount: req.RetentionCount,
 		Threads:        req.Threads,
+		RepositoryID:   repositoryID.String(),
+		KeyPair:        keys,
 		NextRun:        nextRun,
 	})
 	if err != nil {

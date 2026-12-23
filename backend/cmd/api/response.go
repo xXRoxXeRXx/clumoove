@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -35,6 +36,17 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, limit int64
 		return false
 	}
 	return true
+}
+
+// decodeOptionalJSONBody is decodeJSONBody for requests that may have no body.
+// An absent body leaves dst unchanged.
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, limit))
+	if _, err := body.Peek(1); err == io.EOF {
+		return true
+	}
+	r.Body = io.NopCloser(body)
+	return decodeJSONBody(w, r, dst, limit)
 }
 
 // requireUserID turns a missing claims context into a 401. Protected handlers
@@ -212,6 +224,21 @@ const (
 	ErrBackupLockUnavailable     APIErrorCode = "BACKUP_LOCK_UNAVAILABLE"
 	ErrBackupFilesUnsupported    APIErrorCode = "BACKUP_FILES_UNSUPPORTED"
 	ErrBackupVerifyInvalid       APIErrorCode = "BACKUP_VERIFY_INVALID"
+
+	// Encrypted backups
+	ErrBackupPassphraseRequired APIErrorCode = "BACKUP_PASSPHRASE_REQUIRED"
+	ErrBackupPassphraseWrong    APIErrorCode = "BACKUP_PASSPHRASE_WRONG"
+	ErrBackupPassphraseTooShort APIErrorCode = "BACKUP_PASSPHRASE_TOO_SHORT"
+	ErrBackupPassphraseBusy     APIErrorCode = "BACKUP_PASSPHRASE_BUSY"
+	ErrBackupPassphraseConflict APIErrorCode = "BACKUP_PASSPHRASE_CONFLICT"
+	ErrBackupNotEncrypted       APIErrorCode = "BACKUP_NOT_ENCRYPTED"
+	ErrBackupKeyInvalid         APIErrorCode = "BACKUP_KEY_INVALID"
+
+	// A new encrypted backup needs the acknowledgement that a lost passphrase
+	// cannot be reset.
+	ErrBackupPassphraseLossNotAcknowledged APIErrorCode = "BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED"
+	// A new backup was asked to be both encrypted and unencrypted.
+	ErrBackupEncryptionChoiceInvalid APIErrorCode = "BACKUP_ENCRYPTION_CHOICE_INVALID"
 
 	// Restore
 	ErrRestoreNotFound            APIErrorCode = "RESTORE_NOT_FOUND"

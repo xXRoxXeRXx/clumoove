@@ -93,6 +93,22 @@ export function cancelBackupVerify(request: BackupRequest & { verifyId: string }
   return apiJson(url(request, `/verify/${encodeURIComponent(request.verifyId)}/cancel`), { method: 'POST' });
 }
 
+export function testBackupPassphrase(request: BackupRequest & { passphrase: string }): Promise<ApiJsonResult<void>> {
+  return apiJson(url(request, '/passphrase/test'), {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ passphrase: request.passphrase }),
+  });
+}
+
+export function changeBackupPassphrase(request: BackupRequest & { currentPassphrase: string; newPassphrase: string }): Promise<ApiJsonResult<void>> {
+  return apiJson(url(request, '/passphrase'), {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ current_passphrase: request.currentPassphrase, new_passphrase: request.newPassphrase }),
+  });
+}
+
 export function createRestorePreview(request: BackupRequest & { snapshotId: string; payload: CreateRestorePreviewPayload }): Promise<ApiJsonResult<{ id: string }>> {
   return apiJson<{ id: string }>(url(request, `/snapshots/${encodeURIComponent(request.snapshotId)}/restore/previews`), {
     method: 'POST',
@@ -109,9 +125,10 @@ export function getRestorePreview<T>(request: { previewId: string }): Promise<Ap
   return apiJson<T>(restoreUrl(`/previews/${encodeURIComponent(request.previewId)}`));
 }
 
-export function consumeRestorePreview(request: { previewId: string }): Promise<ApiJsonResult<{ restore_run_id: string }>> {
+export function consumeRestorePreview(request: { previewId: string; passphrase?: string }): Promise<ApiJsonResult<{ restore_run_id: string }>> {
   return apiJson<{ restore_run_id: string }>(restoreUrl(`/previews/${encodeURIComponent(request.previewId)}/consume`), {
     method: 'POST',
+    ...(request.passphrase !== undefined && { headers: jsonHeaders, body: JSON.stringify({ passphrase: request.passphrase }) }),
   });
 }
 

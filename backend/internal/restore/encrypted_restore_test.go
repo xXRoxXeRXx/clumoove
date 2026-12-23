@@ -27,12 +27,12 @@ const (
 // restore store, as the API and the worker see them.
 type encryptedRestoreStore struct {
 	*inMemoryBoxRestoreStore
-	preview  db.RestorePreviewKeys
+	preview  db.BackupKeys
 	consumed bool
 	dataKeys db.RestoreDataKeys
 }
 
-func (s *encryptedRestoreStore) GetRestorePreviewKeysContext(context.Context, string, string) (*db.RestorePreviewKeys, error) {
+func (s *encryptedRestoreStore) GetRestorePreviewKeysContext(context.Context, string, string) (*db.BackupKeys, error) {
 	if s.consumed {
 		return nil, db.ErrRestorePreviewInvalidState
 	}
@@ -60,7 +60,7 @@ type encryptedRestore struct {
 	logs          bytes.Buffer
 }
 
-// newEncryptedRestore stores each run's chunks in a pack of its own, after a
+// newEncryptedRestore stores each run's blocks in a pack of its own, after a
 // block that the restored file does not need.
 func newEncryptedRestore(t *testing.T, runs ...[][]byte) *encryptedRestore {
 	t.Helper()
@@ -75,11 +75,11 @@ func newEncryptedRestore(t *testing.T, runs ...[][]byte) *encryptedRestore {
 		t.Fatal(err)
 	}
 	r.store.repoConn.FormatVersion, r.store.repoConn.RepositoryID = 2, encryptedTestRepositoryID
-	r.store.preview = db.RestorePreviewKeys{FormatVersion: 2, RepositoryID: encryptedTestRepositoryID, KeyPair: pair, WrappedDataKeys: map[string][]byte{}}
+	r.store.preview = db.BackupKeys{FormatVersion: 2, RepositoryID: encryptedTestRepositoryID, KeyPair: pair, WrappedDataKeys: map[string][]byte{}}
 	r.store.blocks = nil
 
 	folder := r.repo.addFolder("0", "encrypted")
-	for i, chunks := range runs {
+	for i, contents := range runs {
 		key, wrapped, err := backuprepo.NewDataKey(encryptedTestRepositoryID, pair.PublicKey)
 		if err != nil {
 			t.Fatal(err)
@@ -87,13 +87,13 @@ func newEncryptedRestore(t *testing.T, runs ...[][]byte) *encryptedRestore {
 		r.keys = append(r.keys, key)
 		r.store.preview.WrappedDataKeys[key.ID()] = wrapped
 		name := fmt.Sprintf("%d.pack", i)
-		pack, blocks := encryptPack(t, "/encrypted/"+name, key, append([][]byte{[]byte("a block of another file")}, chunks...))
+		pack, blocks := encryptPack(t, "/encrypted/"+name, key, append([][]byte{[]byte("a block of another file")}, contents...))
 		r.repo.addFile(folder, name, pack)
 		for _, block := range blocks[1:] {
 			block.Ordinal = len(r.store.blocks)
 			r.store.blocks = append(r.store.blocks, block)
 		}
-		r.content = append(r.content, bytes.Join(chunks, nil)...)
+		r.content = append(r.content, bytes.Join(contents, nil)...)
 	}
 	hash := sha256.Sum256(r.content)
 	r.store.item.SizeBytes, r.store.item.FileSHA256 = int64(len(r.content)), hash[:]
@@ -101,15 +101,15 @@ func newEncryptedRestore(t *testing.T, runs ...[][]byte) *encryptedRestore {
 }
 
 // encryptPack returns a v2 pack and what the catalog records about its blocks.
-func encryptPack(t *testing.T, path string, key *backuprepo.DataKey, chunks [][]byte) ([]byte, []db.RestoreItemBlock) {
+func encryptPack(t *testing.T, path string, key *backuprepo.DataKey, contents [][]byte) ([]byte, []db.RestoreItemBlock) {
 	t.Helper()
 	format, err := backuprepo.FormatForVersion(2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed := make([]backuprepo.StoredBlock, len(chunks))
-	for i, chunk := range chunks {
-		if sealed[i], err = format.SealBlock(backuprepo.Entry{Hash: sha256.Sum256(chunk), Data: chunk}, key); err != nil {
+	sealed := make([]backuprepo.StoredBlock, len(contents))
+	for i, content := range contents {
+		if sealed[i], err = format.SealBlock(backuprepo.Entry{Hash: sha256.Sum256(content), Data: content}, key); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -123,7 +123,7 @@ func encryptPack(t *testing.T, path string, key *backuprepo.DataKey, chunks [][]
 		i := len(blocks)
 		blocks = append(blocks, db.RestoreItemBlock{
 			PackPath: path, PackSHA256: pack.ID[:], PackSizeBytes: int64(encoded.Len()), PayloadOffset: offset, PayloadLength: len(block.Payload),
-			BlockSHA256: sealed[i].Hash[:], PlaintextSize: len(chunks[i]), PackBlockID: sealed[i].ID[:], DataKeyID: key.ID(),
+			BlockSHA256: sealed[i].Hash[:], PlaintextSize: len(contents[i]), PackBlockID: sealed[i].ID[:], DataKeyID: key.ID(),
 		})
 		return nil
 	}); err != nil {
@@ -133,7 +133,7 @@ func encryptPack(t *testing.T, path string, key *backuprepo.DataKey, chunks [][]
 }
 
 func (r *encryptedRestore) start(passphrase string) error {
-	_, _, err := StartRun(context.Background(), r.store, encryptedTestSecret, "preview-1", "user-1", []byte(passphrase))
+	_, _, err := StartRun(context.Background(), r.store, backuprepo.NewDerivationLimiter(1, 0), encryptedTestSecret, "preview-1", "user-1", []byte(passphrase))
 	return err
 }
 
@@ -266,7 +266,7 @@ func TestRestoreStartWithDamagedKeyMaterialKeepsThePreview(t *testing.T) {
 
 func TestUnencryptedRestoreStartsWithoutKeys(t *testing.T) {
 	r := newEncryptedRestore(t, twoRuns()...)
-	r.store.preview = db.RestorePreviewKeys{FormatVersion: 1}
+	r.store.preview = db.BackupKeys{FormatVersion: 1}
 
 	if err := r.start(""); err != nil || !r.store.consumed || r.store.dataKeys != nil {
 		t.Errorf("start = %v (consumed %v, keys %v), want a run without keys", err, r.store.consumed, r.store.dataKeys)

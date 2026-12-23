@@ -95,6 +95,7 @@ describe('BackupSnapshotBrowser', () => {
       root.render(
         <BackupSnapshotBrowser
           jobID="job-1"
+          encrypted={false}
           onBack={vi.fn()}
         />
       );
@@ -166,6 +167,7 @@ describe('BackupSnapshotBrowser', () => {
       root.render(
         <BackupSnapshotBrowser
           jobID="job-1"
+          encrypted={false}
           onBack={vi.fn()}
         />
       );
@@ -257,6 +259,7 @@ describe('BackupSnapshotBrowser', () => {
       root.render(
         <BackupSnapshotBrowser
           jobID="job-1"
+          encrypted={false}
           onBack={vi.fn()}
         />
       );
@@ -274,6 +277,12 @@ describe('BackupSnapshotBrowser', () => {
     expect(checkStarted).toBe(true);
     expect(container.textContent).toContain('METADATA');
     expect(container.textContent).toContain('RUNNING');
+  });
+
+  it.each([true, false])('says what the check of an encrypted backup proves (encrypted: %s)', async (encrypted) => {
+    vi.mocked(apiJson).mockImplementation(async (url: string) => jsonResult(url.endsWith('/snapshots') ? mockSnapshots : []));
+    await act(async () => { root.render(<BackupSnapshotBrowser jobID="job-1" encrypted={encrypted} onBack={vi.fn()} />); });
+    expect(container.textContent?.includes('not that your passphrase is right')).toBe(encrypted);
   });
 
   it('downloads restore report when available in history', async () => {
@@ -309,6 +318,7 @@ describe('BackupSnapshotBrowser', () => {
       root.render(
         <BackupSnapshotBrowser
           jobID="job-1"
+          encrypted={false}
           onBack={vi.fn()}
         />
       );
@@ -370,6 +380,7 @@ describe('BackupSnapshotBrowser', () => {
       root.render(
         <BackupSnapshotBrowser
           jobID="job-1"
+          encrypted={false}
           onBack={vi.fn()}
         />
       );
@@ -436,6 +447,153 @@ describe('BackupSnapshotBrowser', () => {
       target_provider: 'box',
       target_password: 'box-access-token',
       target_refresh_token: 'box-refresh-token',
+    });
+  });
+
+  describe('starting a restore of an encrypted backup', () => {
+    const passphrase = 'correct horse battery staple';
+    const preview = {
+      id: 'prev-1', status: 'READY', total_files: 1, total_directories: 0, total_bytes: 1024,
+      existing_file_conflicts: 0, mergeable_directories: 0, type_conflicts: 0, unavailable_items: 0,
+      expected_skips: 0, expected_renames: 0, metadata_warnings: 0, conflict_examples: [],
+    };
+    let consumeBodies: unknown[];
+    let consumeResults: Array<{ status: number; errorCode: string }>;
+    let previewsCreated: number;
+
+    const button = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('button'))
+      .find((candidate) => (candidate.getAttribute('aria-label') || candidate.textContent || '').includes(label));
+    const click = async (label: string) => {
+      const target = button(label);
+      expect(target, label).toBeDefined();
+      await act(async () => { target!.click(); });
+    };
+    const passphraseField = () => {
+      const label = Array.from(document.querySelectorAll('label')).find((candidate) => candidate.textContent === 'Passphrase');
+      return label ? document.getElementById(label.htmlFor) as HTMLInputElement : null;
+    };
+    const enter = async (value: string) => {
+      await act(async () => {
+        const input = passphraseField()!;
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    const submit = async () => {
+      await act(async () => { passphraseField()!.form!.requestSubmit(); });
+    };
+
+    const openPreview = async (encrypted: boolean) => {
+      consumeBodies = []; consumeResults = []; previewsCreated = 0;
+      vi.mocked(apiJson).mockImplementation(async (url: string, options?: RequestInit) => {
+        if (url.endsWith('/snapshots')) return jsonResult(mockSnapshots);
+        if (url.includes('/items')) return jsonResult(mockSnapshotItems);
+        if (url.endsWith('/profiles')) return jsonResult({ profiles: [{ id: 'prof-1', name: 'My Target', provider: 'nextcloud' }] });
+        if (url.endsWith('/consume')) {
+          consumeBodies.push(options?.body ? JSON.parse(String(options.body)) : undefined);
+          const refused = consumeResults.shift();
+          return refused ? { ok: false as const, networkError: false, ...refused } : jsonResult({ restore_run_id: 'run-1' });
+        }
+        if (url.endsWith('/previews/prev-1')) return jsonResult(preview);
+        if (url.endsWith('/restore/previews')) { previewsCreated += 1; return jsonResult({ id: 'prev-1' }); }
+        return jsonResult([]);
+      });
+      await act(async () => {
+        root.render(<BackupSnapshotBrowser jobID="job-1" encrypted={encrypted} onBack={vi.fn()} />);
+      });
+      await act(async () => { container.querySelector('button span strong')!.closest('button')!.click(); });
+      await act(async () => { container.querySelector<HTMLInputElement>('input[aria-label="file.txt"]')!.click(); });
+      await click('Restore selected (1)');
+      expect(passphraseField()).toBeNull();
+      await act(async () => {
+        const select = container.querySelector('select')!;
+        select.value = 'prof-1';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await click('Create preview');
+      expect(container.textContent).toContain('Preview is ready');
+    };
+
+    it('asks for the passphrase after the preview and sends it with the keyboard alone', async () => {
+      await openPreview(true);
+      expect(passphraseField()!.type).toBe('password');
+      await submit();
+      expect(consumeBodies).toEqual([]);
+
+      await enter(passphrase);
+      await submit();
+      expect(consumeBodies).toEqual([{ passphrase }]);
+      expect(container.textContent).toContain('Restore progress');
+      expect(container.innerHTML).not.toContain(passphrase);
+    });
+
+    it('explains a wrong passphrase in the dialog and keeps the preview for another attempt', async () => {
+      await openPreview(true);
+      consumeResults = [{ status: 400, errorCode: 'BACKUP_PASSPHRASE_WRONG' }];
+      await enter('incorrect horse battery staple');
+      await submit();
+
+      const field = passphraseField()!;
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      const message = document.getElementById(field.getAttribute('aria-errormessage')!)!;
+      expect(message.textContent).toContain('passphrase is wrong');
+      expect(message.getAttribute('role')).toBe('alert');
+      expect(document.activeElement).toBe(field);
+
+      await enter(passphrase);
+      expect(passphraseField()!.getAttribute('aria-invalid')).toBeNull();
+      await submit();
+      expect(consumeBodies).toHaveLength(2);
+      expect(previewsCreated).toBe(1);
+      expect(container.textContent).toContain('Restore progress');
+    });
+
+    it('shows other errors inside the dialog', async () => {
+      await openPreview(true);
+      consumeResults = [{ status: 429, errorCode: 'RATE_LIMITED' }];
+      await enter(passphrase);
+      await submit();
+      expect(document.querySelector('dialog [role="alert"]')!.textContent).toContain('Too many requests');
+      expect(passphraseField()!.getAttribute('aria-invalid')).toBeNull();
+    });
+
+    it('stays open while the restore starts, so that a failure is seen', async () => {
+      await openPreview(true);
+      const answer = vi.mocked(apiJson).getMockImplementation()!;
+      let refuse = () => {};
+      vi.mocked(apiJson).mockImplementation((url, options) => url.endsWith('/consume')
+        ? new Promise((resolve) => { refuse = () => resolve({ ok: false, networkError: false, status: 400, errorCode: 'BACKUP_PASSPHRASE_WRONG' }); })
+        : answer(url, options));
+      await enter('incorrect horse battery staple');
+      await submit();
+      await click('Close');
+      expect(passphraseField()).not.toBeNull();
+
+      await act(async () => { refuse(); });
+      expect(document.querySelector('dialog')!.textContent).toContain('passphrase is wrong');
+      await click('Close');
+      expect(passphraseField()).toBeNull();
+    });
+
+    it('forgets the passphrase when the dialog closes', async () => {
+      await openPreview(true);
+      await enter(passphrase);
+      await click('Show passphrase');
+      expect(passphraseField()!.type).toBe('text');
+      await click('Close');
+      expect(passphraseField()).toBeNull();
+
+      await click('Restore selected (1)');
+      expect(passphraseField()!.value).toBe('');
+      expect(passphraseField()!.type).toBe('password');
+    });
+
+    it('does not ask when the backup is not encrypted', async () => {
+      await openPreview(false);
+      expect(passphraseField()).toBeNull();
+      await click('Start restore');
+      expect(consumeBodies).toEqual([undefined]);
+      expect(container.textContent).toContain('Restore progress');
     });
   });
 });

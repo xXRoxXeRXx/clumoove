@@ -52,7 +52,7 @@ function syncJob(sourceUrl: string): SyncJob {
 
 function backupJob(sourceUrl: string): BackupJob {
   return {
-    id: 'backup-1', status: 'IDLE', source_provider: 'nextcloud', source_url: sourceUrl,
+    id: 'backup-1', status: 'IDLE', encrypted: false, source_provider: 'nextcloud', source_url: sourceUrl,
     target_provider: 's3', target_url: 'https://target.example.test', selected_paths: ['/data'],
     target_dir: '/backup', cron_expression: '0 2 * * *', timezone: 'UTC', retention_count: 7,
     threads: 2, total_files: 10, total_bytes: 1024, processed_files: 10, processed_bytes: 1024,

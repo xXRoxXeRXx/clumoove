@@ -479,3 +479,173 @@ describe("FileBrowser hierarchical file selection", () => {
     expect(container.querySelector("#calendars-tab")).toBeNull();
   });
 });
+
+describe("FileBrowser backup encryption", () => {
+  const passphrase = "correct horse battery staple";
+  let container: HTMLDivElement;
+  let root: Root;
+  let created: Record<string, unknown>[];
+  let respond: () => Promise<Response>;
+  const onStartSuccess = vi.fn();
+
+  const button = (text: string) => Array.from(container.querySelectorAll("button")).find((candidate) => candidate.textContent?.trim() === text);
+  const field = (label: string) => {
+    const match = Array.from(container.querySelectorAll("label")).find((candidate) => candidate.textContent?.trim() === label);
+    return (match?.control ?? null) as HTMLInputElement | null;
+  };
+  const acknowledgement = () => field(i18n.t("backup.acknowledgeLoss"));
+  const click = async (element: HTMLElement | null | undefined) => {
+    await act(async () => { element!.click(); await flush(); });
+  };
+  const enter = async (label: string, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(label)!, value);
+      field(label)!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const errorOf = (input: HTMLInputElement | null) => {
+    const id = input?.getAttribute("aria-errormessage");
+    return id ? document.getElementById(id)?.textContent : null;
+  };
+  const encryptionSwitch = () => container.querySelector<HTMLInputElement>('[role="switch"]')!;
+
+  beforeEach(async () => {
+    await i18n.changeLanguage("en");
+    created = [];
+    respond = () => Promise.resolve(jsonResponse({ id: "backup-1" }));
+    onStartSuccess.mockReset();
+    localStorage.clear();
+    sessionStorage.clear();
+    vi.stubGlobal("fetch", apiFetch);
+    configureApiClient({ apiUrl: "https://api.example.test", getAccessToken: () => "token", setAccessToken: vi.fn(), onAuthFailure: vi.fn() });
+    vi.mocked(apiFetch).mockReset().mockImplementation((url, init) => {
+      if (String(url).endsWith("/api/backup")) {
+        created.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return respond();
+      }
+      return Promise.resolve(jsonResponse({ success: true, items: [] }));
+    });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={initialFiles}
+          credentials={{ ...credentials, source_profile_id: "p-src", target_profile_id: "p-tgt" }}
+          onBack={vi.fn()}
+          onStartSuccess={onStartSuccess}
+        />,
+      );
+      await flush();
+    });
+    await click(button("Scheduled Backup"));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("is on by default and asks for a complete entry before creating the job", async () => {
+    expect(field("Passphrase")).not.toBeNull();
+    expect(container.textContent).not.toContain(i18n.t("backup.unencryptedHint"));
+
+    await click(button("Create backup"));
+    expect(errorOf(field("Passphrase"))).toBe("Use at least 12 characters.");
+    expect(document.activeElement).toBe(field("Passphrase"));
+
+    await enter("Passphrase", "elevenchars");
+    await enter("Repeat passphrase", "elevenchars");
+    await click(button("Create backup"));
+    expect(errorOf(field("Passphrase"))).toBe("Use at least 12 characters.");
+
+    await enter("Passphrase", passphrase);
+    await enter("Repeat passphrase", `${passphrase}x`);
+    await click(button("Create backup"));
+    expect(errorOf(field("Repeat passphrase"))).toBe("The two passphrases do not match.");
+    expect(document.activeElement).toBe(field("Repeat passphrase"));
+
+    await enter("Repeat passphrase", passphrase);
+    await click(button("Create backup"));
+    expect(errorOf(acknowledgement())).toBe(i18n.t("backup.acknowledgeLossRequired"));
+    expect(document.activeElement).toBe(acknowledgement());
+    expect(created).toEqual([]);
+
+    await click(acknowledgement());
+    await click(button("Create backup"));
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ passphrase, passphrase_loss_acknowledged: true });
+    expect(created[0]).not.toHaveProperty("unencrypted");
+    expect(onStartSuccess).toHaveBeenCalledWith("backup-1", false, true);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain("battery");
+    expect(window.location.href).not.toContain("battery");
+  });
+
+  it.each(["de", "en"])("explains what encryption does not hide (%s)", async (language) => {
+    await act(async () => { await i18n.changeLanguage(language); });
+    for (const key of ["visibilityTarget", "visibilityOperator", "databaseNeededTitle", "databaseNeeded", "acknowledgeLoss"] as const) {
+      const text = i18n.t(`backup.${key}`);
+      expect(text).not.toContain("backup.");
+      expect(container.textContent).toContain(text);
+    }
+  });
+
+  it("generates a passphrase that the user can see and copy", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    await click(button("Generate passphrase"));
+    const generated = field("Passphrase")!.value;
+    expect(generated).toHaveLength(29);
+    expect(field("Repeat passphrase")!.value).toBe(generated);
+    expect(container.textContent).toContain(generated);
+
+    await click(button("Copy passphrase"));
+    expect(writeText).toHaveBeenCalledWith(generated);
+    expect(container.textContent).toContain("Passphrase copied.");
+
+    // Without HTTPS there is no clipboard, so the visible text has to do.
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    await click(button("Copy passphrase"));
+    expect(container.textContent).toContain(i18n.t("backup.passphraseCopyFailed"));
+
+    await enter("Passphrase", passphrase);
+    expect(container.textContent).not.toContain(generated);
+  });
+
+  it("creates an unencrypted job only after the user turned encryption off and saw the warning", async () => {
+    await enter("Passphrase", passphrase);
+    await click(encryptionSwitch());
+    expect(field("Passphrase")).toBeNull();
+    expect(container.textContent).toContain(i18n.t("backup.unencryptedTitle"));
+    expect(container.textContent).toContain(i18n.t("backup.unencryptedHint"));
+
+    await click(button("Create backup"));
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ unencrypted: true });
+    expect(JSON.stringify(created[0])).not.toContain("passphrase");
+  });
+
+  it("forgets the entry when encryption is turned off", async () => {
+    await enter("Passphrase", passphrase);
+    await click(encryptionSwitch());
+    await click(encryptionSwitch());
+    expect(field("Passphrase")!.value).toBe("");
+  });
+
+  it("locks the entry while the job is created and keeps it after an error", async () => {
+    let finish!: (response: Response) => void;
+    respond = () => new Promise((resolve) => { finish = resolve; });
+    await click(button("Generate passphrase"));
+    await click(acknowledgement());
+    const generated = field("Passphrase")!.value;
+    await click(button("Create backup"));
+    expect(field("Passphrase")!.disabled).toBe(true);
+
+    await act(async () => { finish(jsonResponse({ error_code: "BACKUP_PASSPHRASE_BUSY" }, 503)); await flush(); });
+    expect(container.textContent).toContain("Try again in a moment");
+    expect(field("Passphrase")!.disabled).toBe(false);
+    expect(field("Passphrase")!.value).toBe(generated);
+  });
+});

@@ -45,28 +45,30 @@ type BackupStore interface {
 	// Repository maintenance: retention, compaction, deletion and verification.
 	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
 	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*BackupMaintenance, error)
+	RenewBackupMaintenanceContext(ctx context.Context, lease Lease) (bool, error)
 	IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error)
-	CompleteBackupMaintenanceContext(ctx context.Context, maintenanceID string) error
-	RetryBackupMaintenanceContext(ctx context.Context, maintenanceID, errorCode string) error
+	CompleteBackupMaintenanceContext(ctx context.Context, lease Lease) error
+	RetryBackupMaintenanceContext(ctx context.Context, lease Lease, errorCode string) error
 	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]BackupPack, error)
 	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
 	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
 	ListBackupLiveBlocksContext(ctx context.Context, jobID, packID string) ([]BackupLiveBlock, error)
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*BackupPack, error)
 	ReplaceBackupPackLocatorsContext(ctx context.Context, jobID, oldPackID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock, blockIDs []string) (string, error)
+	MarkBackupPackDeletePendingContext(ctx context.Context, lease Lease, jobID, packID string) (bool, error)
 	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
 	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
 	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
 	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
-	SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error
+	SnapshotBackupVerifyTargetsContext(ctx context.Context, lease Lease, backupJobID string) error
 	ClaimNextBackupVerifyTargetContext(ctx context.Context, maintenanceID, workerID string) (*BackupVerifyTarget, error)
 	ReleaseBackupVerifyTargetClaimContext(ctx context.Context, lease Lease) error
 	CompleteBackupVerifyTargetContext(ctx context.Context, lease Lease, exists bool, expectedSize, actualSize int64) (string, error)
 	MarkBackupVerifyTargetReadContext(ctx context.Context, lease Lease, bytes int64) error
 	MarkBackupVerifyTargetDamagedContext(ctx context.Context, lease Lease) error
-	AdvanceBackupVerifyCursorContext(ctx context.Context, maintenanceID, targetID string) error
-	AddBackupVerifyProcessedBytesContext(ctx context.Context, maintenanceID string, bytes int64) error
-	CompleteBackupVerifyContext(ctx context.Context, maintenanceID string) error
+	AdvanceBackupVerifyCursorContext(ctx context.Context, lease Lease, targetID string) error
+	AddBackupVerifyProcessedBytesContext(ctx context.Context, lease Lease, bytes int64) error
+	CompleteBackupVerifyContext(ctx context.Context, lease Lease) (bool, error)
 }
 
 type postgresBackupStore struct {
@@ -183,16 +185,20 @@ func (s postgresBackupStore) ClaimNextBackupMaintenanceForWorkerContext(ctx cont
 	return claimNextBackupMaintenanceForWorkerContext(ctx, s.db, workerID)
 }
 
+func (s postgresBackupStore) RenewBackupMaintenanceContext(ctx context.Context, lease Lease) (bool, error) {
+	return renewBackupMaintenanceContext(ctx, s.db, lease)
+}
+
 func (s postgresBackupStore) IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error) {
 	return isBackupMaintenanceCancellingContext(ctx, s.db, maintenanceID)
 }
 
-func (s postgresBackupStore) CompleteBackupMaintenanceContext(ctx context.Context, maintenanceID string) error {
-	return completeBackupMaintenanceContext(ctx, s.db, maintenanceID)
+func (s postgresBackupStore) CompleteBackupMaintenanceContext(ctx context.Context, lease Lease) error {
+	return completeBackupMaintenanceContext(ctx, s.db, lease)
 }
 
-func (s postgresBackupStore) RetryBackupMaintenanceContext(ctx context.Context, maintenanceID, errorCode string) error {
-	return retryBackupMaintenanceContext(ctx, s.db, maintenanceID, errorCode)
+func (s postgresBackupStore) RetryBackupMaintenanceContext(ctx context.Context, lease Lease, errorCode string) error {
+	return retryBackupMaintenanceContext(ctx, s.db, lease, errorCode)
 }
 
 func (s postgresBackupStore) ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]BackupPack, error) {
@@ -219,6 +225,10 @@ func (s postgresBackupStore) ReplaceBackupPackLocatorsContext(ctx context.Contex
 	return replaceBackupPackLocatorsContext(ctx, s.db, jobID, oldPackID, remotePath, packHash, packSize, blocks, blockIDs)
 }
 
+func (s postgresBackupStore) MarkBackupPackDeletePendingContext(ctx context.Context, lease Lease, jobID, packID string) (bool, error) {
+	return markBackupPackDeletePendingContext(ctx, s.db, lease, jobID, packID)
+}
+
 func (s postgresBackupStore) MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error {
 	return markBackupPackDeletedContext(ctx, s.db, jobID, packID)
 }
@@ -235,8 +245,8 @@ func (s postgresBackupStore) MarkBackupPackDamagedContext(ctx context.Context, j
 	return markBackupPackDamagedContext(ctx, s.db, jobID, packID)
 }
 
-func (s postgresBackupStore) SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error {
-	return snapshotBackupVerifyTargetsContext(ctx, s.db, maintenanceID, backupJobID)
+func (s postgresBackupStore) SnapshotBackupVerifyTargetsContext(ctx context.Context, lease Lease, backupJobID string) error {
+	return snapshotBackupVerifyTargetsContext(ctx, s.db, lease, backupJobID)
 }
 
 func (s postgresBackupStore) ClaimNextBackupVerifyTargetContext(ctx context.Context, maintenanceID, workerID string) (*BackupVerifyTarget, error) {
@@ -259,14 +269,14 @@ func (s postgresBackupStore) MarkBackupVerifyTargetDamagedContext(ctx context.Co
 	return markBackupVerifyTargetDamagedContext(ctx, s.db, lease)
 }
 
-func (s postgresBackupStore) AdvanceBackupVerifyCursorContext(ctx context.Context, maintenanceID, targetID string) error {
-	return advanceBackupVerifyCursorContext(ctx, s.db, maintenanceID, targetID)
+func (s postgresBackupStore) AdvanceBackupVerifyCursorContext(ctx context.Context, lease Lease, targetID string) error {
+	return advanceBackupVerifyCursorContext(ctx, s.db, lease, targetID)
 }
 
-func (s postgresBackupStore) AddBackupVerifyProcessedBytesContext(ctx context.Context, maintenanceID string, bytes int64) error {
-	return addBackupVerifyProcessedBytesContext(ctx, s.db, maintenanceID, bytes)
+func (s postgresBackupStore) AddBackupVerifyProcessedBytesContext(ctx context.Context, lease Lease, bytes int64) error {
+	return addBackupVerifyProcessedBytesContext(ctx, s.db, lease, bytes)
 }
 
-func (s postgresBackupStore) CompleteBackupVerifyContext(ctx context.Context, maintenanceID string) error {
-	return completeBackupVerifyContext(ctx, s.db, maintenanceID)
+func (s postgresBackupStore) CompleteBackupVerifyContext(ctx context.Context, lease Lease) (bool, error) {
+	return completeBackupVerifyContext(ctx, s.db, lease)
 }

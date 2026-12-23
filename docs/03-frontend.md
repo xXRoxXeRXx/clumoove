@@ -47,7 +47,9 @@ frontend/src/
 │   ├── ConnectForm.tsx      # Source/target provider selection + connection test
 │   ├── FileBrowser.tsx      # Path/calendar/contact selection before start
 │   ├── BackupDashboard.tsx  # Backup-job list and global backup SSE stream
-│   ├── BackupOptionsForm.tsx # Backup schedule (cron/timezone), retention count, compression
+│   ├── BackupOptionsForm.tsx # Backup schedule (cron/timezone), retention count, threads
+│   ├── BackupEncryptionFields.tsx # Encryption of a new backup: passphrase, generator, acknowledgement, opt-out
+│   ├── BackupEncryptionBadge.tsx # "Encrypted" or "Not encrypted" label of a backup job
 │   ├── BackupSnapshotBrowser.tsx # Snapshot tree, verification, and restore-preview workflow
 │   ├── Dashboard.tsx        # Live migration progress (SSE)
 │   ├── EditBackupModal.tsx  # Edit backup schedule and retention settings
@@ -61,6 +63,9 @@ frontend/src/
 │   ├── ConfirmEmailChangeForm.tsx
 │   ├── AvatarCropper.tsx
 │   ├── LanguageSwitcher.tsx
+│   ├── PassphraseField.tsx  # Labelled backup passphrase input with show/hide
+│   ├── NewPassphraseFields.tsx # New backup passphrase, entered twice
+│   ├── BackupPassphraseDialogs.tsx # Test and change the passphrase of an encrypted backup
 │   └── Toggle.tsx
 ├── api/
 │   ├── files.ts             # File-manager API requests and binary upload/thumbnail helpers
@@ -70,6 +75,7 @@ frontend/src/
 │   └── useThemeContext.ts
 ├── hooks/
 │   ├── useAppHistory.ts     # URL/history-backed step state
+│   ├── usePassphraseRequest.ts # Existing backup passphrase and the errors of checking it
 │   └── useTheme.ts
 ├── locales/
 │   ├── de/translation.json  # German strings (incl. errors.* namespace)
@@ -164,7 +170,8 @@ target deterministic.
 | `AuthForm` | Login, registration, TOTP code entry, password reset request. |
 | `ConnectForm` | Choose source/target provider + credentials; supports saved connection profiles; calls `/migration/connect`; on success hands config + listed files to the next step. |
 | `FileBrowser` | Pick paths/calendars/contacts, conflict strategy, target dir, threads, bandwidth, optional `scheduled_time`; calls `/migration/start`; drops secrets from memory after success. |
-| `BackupOptionsForm` | Configure backup schedules (cron, timezone), retention limits (1–365), source paths, and triggers repository initialization. |
+| `BackupOptionsForm` | Edit the schedule (cron, timezone), retention (1–365), and threads of a backup, for new and existing jobs. Its `encryption` slot takes `BackupEncryptionFields` in `FileBrowser` and a fixed note in `EditBackupModal`. |
+| `BackupEncryptionFields` | Encryption settings of a new backup. `FileBrowser` holds the entry, and `buildJobRequest` refuses an incomplete one. |
 | `BackupSnapshotBrowser` | Explore deduplicated point-in-time snapshots, download specific items, trigger metadata/budgeted repository verification, and own the restore-preview workflow and its conflict-analysis UI. |
 | `Dashboard` | Live progress for a migration via authenticated `/migration/{id}/stream` SSE using `connectSseLoop`; shows files/calendars/contacts stats, pause/resume/cancel, threads/bandwidth controls, a paginated in-app error overview, and CSV report download. |
 | `MigrationsDashboard` | Lists the user's migrations, sync jobs, and backup jobs with status; opens a selected job or starts a new one. |
@@ -225,12 +232,36 @@ half the width.
 
 ### 8.1 Restore and Repository-Check UI
 
+Starting a restore of an encrypted backup asks for its passphrase once the preview is ready. The browser keeps it
+only while the restore dialog is open. After a wrong passphrase, the user can try again with the same preview.
+
 The snapshot browser supports a saved target profile or a direct files target. Direct passwords/access
 tokens and OAuth refresh tokens exist only in component state until preview submission, then the browser
 clears them. Immich is omitted from both pickers. The mandatory preview dialog presents point-in-time
 conflict counts, type conflicts, expected skips/renames, unavailable items, metadata warnings, and a bounded
 example list before the one-time start action. Restore and repository-check history expose cancellation,
 progress, reports, and damage counters; all progress state is safe to refresh after a reconnect.
+
+### 8.2 Encrypted Backups
+
+The setup form creates encrypted backups by default. It asks for the passphrase twice, can generate a strong one, and
+requires the user to acknowledge that a lost passphrase cannot be reset. It also explains what stays visible to the
+target and the operator, and that a restore needs the Clumoove database. Turning encryption off shows the warning about
+unencrypted contents instead. Encryption cannot be changed when a job is edited.
+
+"Create backup" sends nothing until both entries match, have at least 12 characters, and the acknowledgement is set;
+it shows what is missing and moves the focus there. `generatePassphrase` in `src/utils/passphrase.ts` draws 25
+characters (125 bits) from `crypto.getRandomValues`. It is shown as text
+because copying to the clipboard works only over HTTPS.
+The entry is kept in component state only, and is dropped when encryption is turned off or the form is left.
+
+Every job is labelled "Encrypted" or "Not encrypted", based on `encrypted` in the job response; `null` (unknown format) gets no label. Unencrypted jobs
+explain how to move to an encrypted one. Encrypted jobs offer testing and changing the passphrase in the overview of
+their dashboard, and their repository check says that it proves unchanged packs, not the right passphrase. Passphrases are
+never written to browser storage.
+
+See [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality) for what the texts
+have to convey.
 
 ---
 

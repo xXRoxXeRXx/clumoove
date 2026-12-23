@@ -642,7 +642,7 @@ func finalizeCompletedRestoreRunsContext(ctx context.Context, database *sql.DB) 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1`, value.id); err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET data_keys_encrypted = NULL, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status IN ('COMPLETED','PARTIAL','FAILED')`, value.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET `+clearRestoreRunSecrets+` WHERE id = $1 AND status IN ('COMPLETED','PARTIAL','FAILED')`, value.id); err != nil {
 			return 0, err
 		}
 		if err := createRestoreNotificationEventTx(tx, value.id); err != nil {
@@ -693,7 +693,7 @@ func finalizeCancellingRestoreRunsContext(ctx context.Context, database *sql.DB)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1`, value.id); err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET data_keys_encrypted = NULL, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status = 'CANCELLED'`, value.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET `+clearRestoreRunSecrets+` WHERE id = $1 AND status = 'CANCELLED'`, value.id); err != nil {
 			return 0, err
 		}
 	}
@@ -770,7 +770,7 @@ func cancelRestoreRunForOwnerContext(ctx context.Context, database *sql.DB, runI
 	if _, err := tx.ExecContext(ctx, `UPDATE restore_items SET status = 'CANCELLED', error_code = 'RESTORE_CANCELLED' WHERE restore_run_id = $1 AND status = 'PENDING'`, runID); err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, data_keys_encrypted = NULL, target_password_encrypted = NULL, target_refresh_token_encrypted = NULL, target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL, target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL WHERE id = $1 AND status = 'CANCELLING' AND NOT EXISTS (SELECT 1 FROM restore_items WHERE restore_run_id = $1 AND status = 'RUNNING')`, runID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+` WHERE id = $1 AND status = 'CANCELLING' AND NOT EXISTS (SELECT 1 FROM restore_items WHERE restore_run_id = $1 AND status = 'RUNNING')`, runID); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1 AND EXISTS (SELECT 1 FROM restore_runs WHERE id = $1 AND status = 'CANCELLED')`, runID); err != nil {
@@ -982,10 +982,7 @@ func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, jobID,
 	defer tx.Rollback()
 	var userID string
 	result, err := tx.ExecContext(ctx, `
-		UPDATE restore_runs SET status = 'FAILED', error_code = $4, finished_at = CURRENT_TIMESTAMP, data_keys_encrypted = NULL,
-			target_password_encrypted = NULL, target_refresh_token_encrypted = NULL,
-			target_mega_session_id_encrypted = NULL, target_mega_master_key_encrypted = NULL,
-			target_token_expires_at = NULL, coordinator_lease_until = NULL, worker_hash = NULL
+		UPDATE restore_runs SET status = 'FAILED', error_code = $4, finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+`
 		WHERE id = $1 AND restore_job_id = $2 AND generation = $3 AND status = 'PLANNING'`, runID, jobID, generation, errorCode)
 	if err != nil {
 		return false, err
@@ -1186,7 +1183,11 @@ func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, preview
 	if err != nil {
 		return nil, nil, fmt.Errorf("check restore snapshot: %w", err)
 	}
-	if formatVersion != int(backuprepo.FormatVersion) && dataKeys == nil {
+	format, err := backuprepo.FormatForVersion(formatVersion)
+	if err != nil {
+		return nil, nil, err
+	}
+	if format.Encrypted() && dataKeys == nil {
 		return nil, nil, ErrRestoreDataKeysMissing
 	}
 

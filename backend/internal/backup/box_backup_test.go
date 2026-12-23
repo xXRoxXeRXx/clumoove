@@ -565,6 +565,9 @@ func (s *inMemoryBoxBackupStore) ListBackupReclaimablePacksContext(context.Conte
 	defer s.mu.Unlock()
 	return append([]db.BackupPack(nil), s.reclaimable...), nil
 }
+func (s *inMemoryBoxBackupStore) MarkBackupPackDeletePendingContext(context.Context, db.Lease, string, string) (bool, error) {
+	return true, nil
+}
 func (s *inMemoryBoxBackupStore) MarkBackupPackDeletedContext(_ context.Context, _ string, packID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -771,7 +774,7 @@ func TestBackupIntoBoxRetentionDeletesExpiredPacks(t *testing.T) {
 	store.reclaimable = []db.BackupPack{{ID: "pack-expired", RemotePath: packPath}}
 
 	coord := mustNewTestCoordinator(t, Config{Store: store})
-	if err := coord.applyRetention(context.Background(), job, boxTarget); err != nil {
+	if err := coord.applyRetention(context.Background(), db.Lease{ID: "maintenance", Epoch: 1}, job, boxTarget); err != nil {
 		t.Fatalf("applyRetention(Box): %v", err)
 	}
 	if exists, _, err := boxTarget.FileExists(context.Background(), "files", packPath); err != nil || exists {

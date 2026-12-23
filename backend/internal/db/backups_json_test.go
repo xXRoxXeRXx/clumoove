@@ -132,3 +132,19 @@ func TestBackupRunMarshalJSONProjectsNullableFields(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupJobMarshalJSONNeverGuessesTheEncryptionOfAnUnknownFormat(t *testing.T) {
+	for version, want := range map[int]any{0: nil, 1: false, 2: true, 3: nil} {
+		payload, err := json.Marshal(BackupJob{FormatVersion: version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if got, exists := decoded["encrypted"]; !exists || got != want {
+			t.Errorf("format version %d: encrypted = %#v (present %v), want %#v", version, got, exists, want)
+		}
+	}
+}

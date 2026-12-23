@@ -136,22 +136,64 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 
 ## 4. Backup & Snapshot Catalog
 
-All backup routes are JWT-protected and owner-scoped.
+All backup routes are JWT-protected and owner-scoped. Only creating an encrypted backup, starting a
+restore of one, and testing or changing its passphrase take the passphrase.
 
 | Method | Path | Protection | Description |
 | :----- | :--- | :--------- | :---------- |
-| `GET` | `/backup` | JWT | List the user's backup jobs. |
+| `GET` | `/backup` | JWT | List the user's backup jobs, with the same fields as `GET /backup/{id}`. |
 | `GET` | `/backup/stream` | JWT | SSE stream of the caller's `backup_jobs` updates, with keepalives; this is not a WebSocket. |
-| `POST` | `/backup` | JWT | Create a new backup job (profile IDs, selected paths, cron schedule, timezone, retention). |
-| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. |
-| `PUT` | `/backup/{id}` | JWT (own) | Update cron schedule, timezone, retention, and threads. Body: `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`). |
+| `POST` | `/backup` | JWT | Create a new backup job. Body: `source_profile_id`, `target_profile_id`, `selected_paths`, `target_dir`, `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`), and the [encryption choice](#encryption-of-a-new-backup). Answers `200` with `{ "id" }`. |
+| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents, or is `null` if this version does not know the repository format; key material is never returned. |
+| `PUT` | `/backup/{id}` | JWT (own) | Update cron schedule, timezone, retention, and threads. Body: `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`). Encryption cannot be changed; other fields are ignored. |
 | `GET` | `/backup/{id}/runs` | JWT (own) | List run history for a backup job. |
 | `POST` | `/backup/{id}/run` | JWT (own) | Manually queue a backup run. |
 | `POST` | `/backup/{id}/pause` | JWT (own) | Pause an active backup job/run. |
 | `POST` | `/backup/{id}/resume` | JWT (own) | Resume a paused backup job. |
-| `DELETE` | `/backup/{id}` | JWT (own) | Delete a backup job, snapshots, and cascaded pack references. |
+| `POST` | `/backup/{id}/passphrase/test` | JWT (own) | Check that a passphrase opens every data key of an encrypted backup, without downloading packs. Body: `{ "passphrase" }`. |
+| `PUT` | `/backup/{id}/passphrase` | JWT (own) | Change the passphrase of an encrypted backup. Body: `{ "current_passphrase", "new_passphrase" }`. The new one needs at least 12 characters. |
+| `DELETE` | `/backup/{id}` | JWT (own) | Queue the deletion of a backup job, its snapshots, and its recorded packs at the target (`202`). Needs no passphrase. |
 | `GET` | `/backup/{id}/snapshots` | JWT (own) | List completed point-in-time snapshots for the backup job. |
 | `GET` | `/backup/{id}/snapshots/{snapshotID}/items` | JWT (own) | Browse files and directories within a specific point-in-time snapshot. |
+
+### Encryption of a new backup
+
+`POST /backup` requires exactly one of these, because the choice is permanent:
+
+- **Encrypted:** `"passphrase"` with at least 12 characters and `"passphrase_loss_acknowledged": true`, which confirms
+  that a lost passphrase cannot be reset.
+- **Unencrypted:** `"unencrypted": true`, without the other two fields.
+
+A request with neither is rejected, so clients written before encrypted backups existed cannot create unencrypted jobs
+by accident. No job is created when the request ends with one of these errors:
+
+| Status | `error_code` | Meaning |
+| :----- | :----------- | :------ |
+| `400` | `BACKUP_PASSPHRASE_REQUIRED` | Neither a passphrase nor `"unencrypted": true` was sent. |
+| `400` | `BACKUP_PASSPHRASE_TOO_SHORT` | The passphrase has fewer than 12 characters, counted as described below. |
+| `400` | `BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED` | `passphrase_loss_acknowledged` is missing or `false`. |
+| `400` | `BACKUP_ENCRYPTION_CHOICE_INVALID` | `"unencrypted": true` was combined with a passphrase or the acknowledgement. |
+| `503` | `BACKUP_PASSPHRASE_BUSY` | Too many passphrases are being processed at once. Try again. |
+
+### Testing and changing the passphrase
+
+Both requests answer `200` with `{ "success": true }`. A request that ends with an error
+listed here has not changed the passphrase itself:
+
+| Status | `error_code` | Meaning |
+| :----- | :----------- | :------ |
+| `400` | `BACKUP_PASSPHRASE_REQUIRED` | The passphrase, or the current one for a change, is missing. |
+| `400` | `BACKUP_PASSPHRASE_TOO_SHORT` | The new passphrase has fewer than 12 characters. Characters are Unicode code points after NFC normalization, not bytes. |
+| `400` | `BACKUP_PASSPHRASE_WRONG` | The passphrase, or the current one for a change, is wrong. |
+| `404` | `BACKUP_NOT_FOUND` | The job does not exist or belongs to someone else. |
+| `409` | `BACKUP_NOT_ENCRYPTED` | The job is not encrypted. |
+| `409` | `BACKUP_INVALID_STATE` | The job is being deleted. |
+| `409` | `BACKUP_PASSPHRASE_CONFLICT` | Another change was stored, or the deletion started, during this change. This one was not applied. |
+| `409` | `BACKUP_KEY_INVALID` | Stored keys are unusable. |
+| `429` | `RATE_LIMITED` | Too many attempts; the limit is shared with starting restores. |
+| `503` | `BACKUP_PASSPHRASE_BUSY` | Too many passphrases are being checked at once; nothing was tried. |
+
+If a change gets no answer or `INTERNAL_ERROR`, test which passphrase works.
 
 ---
 
@@ -164,7 +206,7 @@ All restore routes are JWT-protected and owner-scoped. An unknown or foreign pre
 | `POST` | `/backup/{id}/snapshots/{snapshotID}/restore/previews` | JWT (own) | Queues a mandatory async preview. Body accepts selected paths, target profile/credentials, root, conflict strategy, `threads` (`1..16`), `bandwidth_mbps` (`0..1000`). |
 | `GET` | `/restore/previews/{previewID}` | JWT (own) | Reads preview status and conflict counts. Ready previews expire after 30 minutes. |
 | `POST` | `/restore/previews/{previewID}/cancel` | JWT (own) | Cancels an unconsumed preview. |
-| `POST` | `/restore/previews/{previewID}/consume` | JWT (own) | Consumes one ready preview and creates a queued restore run. |
+| `POST` | `/restore/previews/{previewID}/consume` | JWT (own) | Consumes one ready preview and creates a queued restore run. For an encrypted backup the body must be `{ "passphrase" }`; unencrypted ones need no body. `BACKUP_PASSPHRASE_REQUIRED` and `BACKUP_PASSPHRASE_WRONG` (`400`), `RATE_LIMITED` (`429`), and `BACKUP_PASSPHRASE_BUSY` (`503`) leave the preview ready for another attempt. `BACKUP_KEY_INVALID` (`409`) means that the stored keys are unusable. |
 | `GET` | `/restore` or `/restore/runs` | JWT | Lists restore-run history for the caller. |
 | `GET` | `/restore/runs/{runID}` | JWT (own) | Reads one restore run and progress counters. |
 | `GET` | `/restore/runs/{runID}/stream` | JWT (own) | SSE stream for owner-scoped live run progress, including initial event and keepalives. |
@@ -174,6 +216,10 @@ All restore routes are JWT-protected and owner-scoped. An unknown or foreign pre
 | `GET` | `/restore/runs/{runID}/report` | JWT (own) | Downloads a terminal run CSV report. |
 
 The server computes a versioned SHA-256 restore configuration fingerprint from the immutable snapshot, normalized selected paths, target provider/profile identity/root, and conflict strategy. Resource limits and credentials are excluded, so future retry runs can require the same data-placement configuration while receiving fresh credentials.
+
+A run of an encrypted backup that lacks a usable data key fails with `RESTORE_KEY_UNAVAILABLE`, for example after
+`ENCRYPTION_SECRET_KEY` was replaced during the restore. This does not mean that the backup is damaged. A new attempt needs a
+new preview and the passphrase again.
 
 ---
 
@@ -186,6 +232,10 @@ The server computes a versioned SHA-256 restore configuration fingerprint from t
 | `GET` | `/backup/{id}/verify/{verifyID}` | JWT (own) | Reads one owner-scoped repository check. |
 | `GET` | `/backup/{id}/verify/{verifyID}/stream` | JWT (own) | SSE stream for owner-scoped repository-check progress and keepalives. |
 | `POST` | `/backup/{id}/verify/{verifyID}/cancel` | JWT (own) | Cancels a queued or running repository check. |
+
+`METADATA` compares only the existence and size of packs. `FULL` also reads every pack and compares checksums, and
+`BUDGETED` does so until its byte budget is used up. None of them needs the passphrase of an encrypted backup or proves
+that the user still has the right one.
 
 ---
 
@@ -332,7 +382,11 @@ Error codes are typed constants (`APIErrorCode`). Examples include `ErrMigration
 `ErrMigrationNotFound`, `ErrMigrationInvalidState`, `ErrProviderUnsupported`, `ErrSourceConnectionFailed`,
 `ErrTargetConnectionFailed`, `ErrRateLimited`, `ErrThreadsOutOfRange`, `ErrBandwidthOutOfRange`,
 `ErrCorsOriginUntrusted`, `ErrInvalidBody`, `ErrNoSourcePaths`, `ErrEncryptionFailed`,
-`ErrTooManyActiveMigrations`, `ErrBackupNotFound` (`BACKUP_NOT_FOUND`), `ErrRestoreNotFound`
+`ErrTooManyActiveMigrations`, `ErrBackupNotFound` (`BACKUP_NOT_FOUND`), `ErrBackupNotEncrypted`
+(`BACKUP_NOT_ENCRYPTED`), `ErrBackupPassphraseTooShort` (`BACKUP_PASSPHRASE_TOO_SHORT`),
+`ErrBackupPassphraseLossNotAcknowledged` (`BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED`),
+`ErrBackupEncryptionChoiceInvalid` (`BACKUP_ENCRYPTION_CHOICE_INVALID`),
+`ErrBackupPassphraseConflict` (`BACKUP_PASSPHRASE_CONFLICT`), `ErrRestoreNotFound`
 (`RESTORE_NOT_FOUND`), `ErrRestorePreviewInvalidState` (`RESTORE_PREVIEW_INVALID_STATE`),
 `ErrRestorePreviewExpired` (`RESTORE_PREVIEW_EXPIRED`), and `ErrRestoreTypeConflict`
 (`RESTORE_TYPE_CONFLICT`). Each must be added to **both** locale files under `errors.*`. The frontend
