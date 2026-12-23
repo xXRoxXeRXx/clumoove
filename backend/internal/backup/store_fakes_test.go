@@ -120,6 +120,9 @@ func (stubStore) ReplaceBackupPackLocatorsContext(context.Context, string, strin
 func (stubStore) MarkBackupPackDeletedContext(context.Context, string, string) error {
 	panic("unexpected call to Store.MarkBackupPackDeletedContext")
 }
+func (stubStore) DeleteUnusedBackupDataKeysContext(context.Context, string) error {
+	panic("unexpected call to Store.DeleteUnusedBackupDataKeysContext")
+}
 func (stubStore) MarkBackupPacksCheckedContext(context.Context, string, []string) error {
 	panic("unexpected call to Store.MarkBackupPacksCheckedContext")
 }
