@@ -1,9 +1,20 @@
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Card } from '@astryxdesign/core/Card';
+import { Button } from './Button';
 import { LoadingIndicator } from './LoadingIndicator';
 import { useApiError } from '../utils/apiError';
 import { confirmEmailChange } from '../api/auth';
+
+type Failure =
+  | { kind: 'rejected'; errorCode: string }
+  // Nothing was changed yet, but trying again can work.
+  | { kind: 'rate-limited'; errorCode: string }
+  // No usable answer: the server may or may not have applied the change.
+  | { kind: 'unknown' }
+  // The link is used up after an unanswered attempt, so that attempt probably worked.
+  | { kind: 'probably-done' };
+
 interface ConfirmEmailChangeFormProps {
   token: string;
   onSuccess: () => void;
@@ -12,7 +23,9 @@ interface ConfirmEmailChangeFormProps {
 export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeFormProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
-  const [errorCode, setErrorCode] = useState<string>('');
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const hadUnknownOutcomeRef = useRef<boolean>(false);
+  const [attempt, setAttempt] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [success, setSuccess] = useState<boolean>(false);
   const onSuccessRef = useRef(onSuccess);
@@ -27,12 +40,24 @@ export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeF
 
     const confirm = async () => {
       setLoading(true);
-      setErrorCode('');
+      setFailure(null);
       try {
         const result = await confirmEmailChange({ token });
 
         if (result.ok === false) {
-          if (!cancelled) setErrorCode(result.networkError ? 'NETWORK' : (result.errorCode || 'UNKNOWN'));
+          if (cancelled) return;
+          const errorCode = result.errorCode || 'UNKNOWN';
+          // A proxy reports an unreachable or slow API as 5xx.
+          if (result.networkError || result.status >= 500) {
+            hadUnknownOutcomeRef.current = true;
+            setFailure({ kind: 'unknown' });
+          } else if (result.status === 429) {
+            setFailure({ kind: 'rate-limited', errorCode });
+          } else if (hadUnknownOutcomeRef.current && errorCode === 'EMAIL_CHANGE_TOKEN_INVALID') {
+            setFailure({ kind: 'probably-done' });
+          } else {
+            setFailure({ kind: 'rejected', errorCode });
+          }
           return;
         }
 
@@ -50,7 +75,7 @@ export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeF
       cancelled = true;
       if (redirectTimer !== undefined) window.clearTimeout(redirectTimer);
     };
-  }, [token]);
+  }, [token, attempt]);
 
   if (loading) {
     return (
@@ -87,20 +112,42 @@ export function ConfirmEmailChangeForm({ token, onSuccess }: ConfirmEmailChangeF
     );
   }
 
+  const canRetry = failure?.kind === 'unknown' || failure?.kind === 'rate-limited';
+  const mayBeDone = failure?.kind === 'unknown' || failure?.kind === 'probably-done';
+  const title = {
+    rejected: t('confirmEmail.invalid'),
+    'rate-limited': t('confirmEmail.failed'),
+    unknown: t('confirmEmail.unknown'),
+    'probably-done': t('confirmEmail.probablyDone'),
+  }[failure?.kind ?? 'rejected'];
+  const description = failure?.kind === 'unknown'
+    ? t('confirmEmail.unknownHint')
+    : failure?.kind === 'probably-done'
+      ? t('confirmEmail.probablyDoneHint')
+      : failure
+        ? translateApiError(failure.errorCode)
+        : t('confirmEmail.invalidDefault');
+
   return (
     <div className="max-w-md w-full mx-auto my-8 px-4">
       <Card padding={6} elevation="low">
         <div className="flex flex-col items-center gap-3 py-4 text-center">
           <h1 className="font-display font-semibold text-xl text-[var(--color-text-primary)] tracking-tight">
-            {t('confirmEmail.invalid')}
+            {title}
           </h1>
           <p className="text-sm text-[var(--color-text-secondary)] leading-relaxed">
-            {errorCode === 'NETWORK'
-              ? t('confirmEmail.networkError')
-              : errorCode
-                ? translateApiError(errorCode)
-                : t('confirmEmail.invalidDefault')}
+            {description}
           </p>
+          {canRetry && (
+            <Button variant="primary" onClick={() => setAttempt((current) => current + 1)}>
+              {t('common.retry')}
+            </Button>
+          )}
+          {mayBeDone && (
+            <Button variant={canRetry ? 'secondary' : 'primary'} onClick={onSuccess}>
+              {t('auth.backToLogin')}
+            </Button>
+          )}
         </div>
       </Card>
     </div>

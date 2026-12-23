@@ -34,6 +34,9 @@ func (api *accountAPI) handleSMTPFeatureAvailable(w http.ResponseWriter, r *http
 // passwordResetSendTimeout bounds the detached password-reset delivery.
 const passwordResetSendTimeout = time.Minute
 
+// emailChangedSendTimeout bounds the detached email-changed notification.
+const emailChangedSendTimeout = time.Minute
+
 func (api *accountAPI) instanceSMTPConfig() (email.SMTPConfig, error) {
 	settings, err := api.settings.GetInstanceSMTPSettings()
 	if err != nil {
@@ -330,19 +333,38 @@ func (api *accountAPI) handleConfirmEmailChange(w http.ResponseWriter, r *http.R
 		api.logf(r, "handleConfirmEmailChange: failed to revoke refresh tokens for user %s: %v\n", userID, err)
 	}
 
-	if smtpCfg, smtpErr := api.instanceSMTPConfig(); smtpErr == nil {
-		u, lookupErr := api.users.GetUserByIDContext(r.Context(), userID)
-		language := "en"
-		if lookupErr == nil {
-			language = u.Language
-		}
-		htmlBody := email.BuildEmailChangedNotificationEmailLocalized(newEmail, language)
-		if err := email.SendMail(smtpCfg, newEmail, email.EmailChangedSubject(language), htmlBody); err != nil {
-			api.logf(r, "handleConfirmEmailChange: error sending notification to new email (user %s): %v\n", userID, err)
-		}
-	}
+	// The token is already consumed, so a slow mail server must not turn a
+	// completed change into a gateway timeout.
+	background := r.WithContext(context.WithoutCancel(r.Context()))
+	go api.sendEmailChangedNotification(background, userID, newEmail)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+}
+
+// sendEmailChangedNotification tells the new address about the completed change.
+// It loads the mailer credentials itself so that no plaintext secret is handed
+// to the goroutine it runs in.
+func (api *accountAPI) sendEmailChangedNotification(r *http.Request, userID, newEmail string) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			api.logf(r, "sendEmailChangedNotification: panic recovered\n")
+		}
+	}()
+	ctx, cancel := context.WithTimeout(r.Context(), emailChangedSendTimeout)
+	defer cancel()
+
+	smtpCfg, err := api.instanceSMTPConfig()
+	if err != nil {
+		return
+	}
+	language := "en"
+	if u, err := api.users.GetUserByIDContext(ctx, userID); err == nil {
+		language = u.Language
+	}
+	htmlBody := email.BuildEmailChangedNotificationEmailLocalized(newEmail, language)
+	if err := email.SendMailContext(ctx, smtpCfg, newEmail, email.EmailChangedSubject(language), htmlBody); err != nil {
+		api.logf(r, "sendEmailChangedNotification: error sending notification to new email (user %s): %v\n", userID, err)
+	}
 }
 
 func errorsIsEmailTaken(err error) bool {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { User } from '../types';
-import { configureApiClient, refreshAccessToken } from '../utils/apiClient';
+import { configureApiClient, endSession, refreshAccessToken } from '../utils/apiClient';
 import { getCurrentUser, getSessionTarget } from '../api/auth';
 import { logger } from '../utils/logger';
 import type { AppStep } from './useAppHistory';
@@ -62,18 +62,27 @@ export function useSession({
 
   // Raw fetch is intentional for logout: it relies on HttpOnly cookie credentials
   // and must not re-enter apiFetch's 401 refresh-and-retry interceptor.
-  const logout = useCallback(async () => {
-    try {
-      await fetch(`${apiUrl}/api/auth/logout`, { method: 'POST', credentials: 'include' });
-    } catch (error) {
-      logger.error('Logout request failed', error);
-    }
-    localStorage.removeItem('has_session');
-    tokenRef.current = '';
-    setToken('');
-    setUser(null);
-    onLogout?.();
-    replaceNav('login', '');
+  const logoutPromiseRef = useRef<Promise<void> | null>(null);
+  const logout = useCallback((): Promise<void> => {
+    // Requests failing while logout runs may ask for it again; run it once.
+    logoutPromiseRef.current ??= (async () => {
+      try {
+        await endSession(async (signal) => {
+          await fetch(`${apiUrl}/api/auth/logout`, { method: 'POST', credentials: 'include', signal });
+        });
+      } catch (error) {
+        logger.error('Logout request failed', error);
+      }
+      localStorage.removeItem('has_session');
+      tokenRef.current = '';
+      setToken('');
+      setUser(null);
+      onLogout?.();
+      replaceNav('login', '');
+    })().finally(() => {
+      logoutPromiseRef.current = null;
+    });
+    return logoutPromiseRef.current;
   }, [apiUrl, onLogout, replaceNav]);
 
   useEffect(() => {
@@ -128,14 +137,19 @@ export function useSession({
 
   useEffect(() => {
     if (!token) return;
+    let cancelled = false;
     const interval = window.setInterval(async () => {
       try {
         await refreshAccessToken();
       } catch {
-        void logout();
+        // Once this token is gone, a late failure must not end a newer session.
+        if (!cancelled) void logout();
       }
     }, 14 * 60 * 1000);
-    return () => window.clearInterval(interval);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
   }, [logout, token]);
 
   const authenticate = useCallback((accessToken: string, loggedUser: User) => {

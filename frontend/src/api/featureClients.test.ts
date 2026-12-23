@@ -39,7 +39,11 @@ import {
 import { getInstanceSettings, getPublicSettings, updateInstanceSetting, updateNotificationSetting } from './settings';
 import { listErrors } from './errors';
 
-vi.mock('../utils/apiClient', () => ({ apiFetch: vi.fn(), apiJson: vi.fn() }));
+vi.mock('../utils/apiClient', () => ({
+  apiFetch: vi.fn(),
+  apiJson: vi.fn(),
+  trackCookieRequest: (run: (signal: AbortSignal) => unknown) => run(new AbortController().signal),
+}));
 
 describe('feature API clients', () => {
   beforeEach(() => {
@@ -147,6 +151,7 @@ describe('feature API clients', () => {
     expect(apiJson).toHaveBeenNthCalledWith(8, '/api/user/avatar', { method: 'DELETE' });
     expect(apiJson).toHaveBeenNthCalledWith(9, '/api/auth/change-password', {
       method: 'POST',
+      signal: expect.any(AbortSignal),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ current_password: 'old', new_password: 'new-password-123', confirm_password: 'new-password-123' }),
     });

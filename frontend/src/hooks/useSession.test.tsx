@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
 import { useSession } from './useSession';
 
+
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const replaceNav = vi.fn();
@@ -112,6 +113,34 @@ describe('useSession', () => {
     expect(localStorage.getItem('has_session')).toBeNull();
     expect(onLogout).toHaveBeenCalledOnce();
     expect(replaceNav).toHaveBeenCalledWith('login', '');
+  });
+
+  it('does not revive the session when a scheduled refresh resolves during logout', async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    let resolveRefresh!: (response: Response) => void;
+    vi.stubGlobal('fetch', vi.fn((url) => {
+      const path = String(url);
+      calls.push(path);
+      if (!path.endsWith('/refresh')) return Promise.resolve(new Response(JSON.stringify({ email: 'user@example.test' })));
+      if (calls.filter((call) => call.endsWith('/refresh')).length === 1) {
+        return Promise.resolve(new Response(JSON.stringify({ access_token: 'access-token' })));
+      }
+      return new Promise<Response>((resolve) => { resolveRefresh = resolve; });
+    }));
+    await act(async () => { root.render(<SessionHarness />); await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(14 * 60 * 1000); });
+
+    await act(async () => { container.querySelectorAll<HTMLButtonElement>('button')[1]?.click(); await vi.advanceTimersByTimeAsync(0); });
+    expect(calls.some((call) => call.endsWith('/logout'))).toBe(false);
+
+    await act(async () => {
+      resolveRefresh(new Response(JSON.stringify({ access_token: 'late-token' })));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(calls.filter((call) => call.endsWith('/logout'))).toHaveLength(1);
+    expect(onLogout).toHaveBeenCalledOnce();
+    expect(container.querySelector('output')?.dataset).toMatchObject({ token: '', user: '' });
   });
 
   it('logs out when a scheduled refresh has no access token', async () => {

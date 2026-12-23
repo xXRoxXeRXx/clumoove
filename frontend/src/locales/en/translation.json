@@ -634,7 +634,10 @@
     "invalid": "Invalid link",
     "invalidDefault": "This confirmation link is invalid or has already expired.",
     "failed": "Email address update failed.",
-    "networkError": "Could not connect to the server."
+    "unknown": "No answer from the server",
+    "unknownHint": "Your email address may already have been changed. Try again, or log in with your new address.",
+    "probablyDone": "Email address probably changed",
+    "probablyDoneHint": "This link has been used, most likely by your previous attempt. Log in with your new email address. If that does not work, use your old one."
   },
   "files": {
     "title": "File Manager",

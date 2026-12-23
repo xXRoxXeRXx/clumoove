@@ -280,3 +280,43 @@ func TestConfirmEmailChangeUsesTokenStore(t *testing.T) {
 		assertAPIError(t, rec, http.StatusBadRequest, ErrEmailChangeTokenInvalid)
 	})
 }
+
+// blockingSMTPSettings stands in for a mail setup that stalls until released.
+type blockingSMTPSettings struct {
+	fakeSettingsStore
+	started, release, finished chan struct{}
+}
+
+func (s *blockingSMTPSettings) GetInstanceSMTPSettings() (*db.InstanceSMTPSettings, error) {
+	close(s.started)
+	<-s.release
+	defer close(s.finished)
+	return nil, sql.ErrNoRows
+}
+
+func TestConfirmEmailChangeRespondsBeforeSendingMail(t *testing.T) {
+	settings := &blockingSMTPSettings{started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
+	api := newFakeTokenStoreAccountAPI(&fakeTokenStore{claimedEmailUser: "user-1", claimedEmail: "new@example.test"})
+	api.settings = settings
+
+	rec := httptest.NewRecorder()
+	responded := make(chan struct{})
+	go func() {
+		defer close(responded)
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/confirm-email-change", strings.NewReader(`{"token":"raw-email-token"}`))
+		api.handleConfirmEmailChange(rec, req)
+	}()
+
+	select {
+	case <-responded:
+	case <-time.After(5 * time.Second):
+		close(settings.release)
+		t.Fatal("the response waited for the notification mail")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+	<-settings.started
+	close(settings.release)
+	<-settings.finished
+}

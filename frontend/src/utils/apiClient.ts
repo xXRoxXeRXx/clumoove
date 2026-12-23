@@ -27,6 +27,11 @@ let clientConfig: ApiClientConfig | null = null;
 let refreshPromise: Promise<string> | null = null;
 let refreshFailureUntil = 0;
 const REFRESH_FAILURE_COOLDOWN_MS = 5000;
+const LOGOUT_WAIT_MS = 5000;
+const LOGOUT_REQUEST_TIMEOUT_MS = 5000;
+// Bumped on logout so a refresh started before it can no longer restore the session.
+let sessionGeneration = 0;
+let sessionEnding = false;
 
 export function configureApiClient(cfg: ApiClientConfig): void {
   clientConfig = cfg;
@@ -41,9 +46,35 @@ export function getConfiguredAccessToken(): string {
   return clientConfig?.getAccessToken() ?? '';
 }
 
-/** Replaces the current access token after the server reissued it. */
-export function adoptAccessToken(token: string): void {
-  clientConfig?.setAccessToken(token);
+/**
+ * Call before a request that reissues the access token. The returned function
+ * stores the new token unless the session has ended in the meantime.
+ */
+export function prepareTokenAdoption(): (token: string) => void {
+  const generation = sessionGeneration;
+  return (token) => {
+    if (generation === sessionGeneration) clientConfig?.setAccessToken(token);
+  };
+}
+
+type CookieRequest = { controller: AbortController; settled: Promise<void> };
+const cookieRequests = new Set<CookieRequest>();
+
+/**
+ * Runs a request whose response replaces the refresh cookie. Logout waits for
+ * it and aborts it if it takes too long, so it cannot set a cookie afterwards.
+ */
+export function trackCookieRequest<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  if (sessionEnding) controller.abort();
+  const result = run(controller.signal);
+  const request: CookieRequest = {
+    controller,
+    settled: result.then(() => undefined, () => undefined),
+  };
+  cookieRequests.add(request);
+  void request.settled.then(() => cookieRequests.delete(request));
+  return result;
 }
 
 export function resolveApiUrl(input: string): string {
@@ -76,16 +107,19 @@ function isAuthEndpoint(url: string): boolean {
 
 export async function refreshAccessToken(): Promise<string> {
   if (!clientConfig) throw new Error('api client not configured');
+  if (sessionEnding) throw new Error('Session is ending');
   if (!refreshPromise) {
     if (Date.now() < refreshFailureUntil) {
       throw new Error('Silent refresh is cooling down');
     }
     const cfg = clientConfig;
-    refreshPromise = (async () => {
+    const generation = sessionGeneration;
+    const pending = trackCookieRequest(async (signal) => {
       try {
         const res = await fetch(`${cfg.apiUrl}/api/auth/refresh`, {
           method: 'POST',
           credentials: 'include',
+          signal,
         });
         if (!res.ok) {
           throw new Error('Silent refresh failed');
@@ -94,18 +128,59 @@ export async function refreshAccessToken(): Promise<string> {
         if (!data.access_token) {
           throw new Error('Silent refresh failed');
         }
+        if (generation !== sessionGeneration) {
+          throw new Error('Session ended during refresh');
+        }
         cfg.setAccessToken(data.access_token);
         refreshFailureUntil = 0;
         return data.access_token;
       } catch (error) {
-        refreshFailureUntil = Date.now() + REFRESH_FAILURE_COOLDOWN_MS;
+        if (generation === sessionGeneration) {
+          refreshFailureUntil = Date.now() + REFRESH_FAILURE_COOLDOWN_MS;
+        }
         throw error;
       }
-    })().finally(() => {
-      refreshPromise = null;
+    }).finally(() => {
+      if (refreshPromise === pending) refreshPromise = null;
     });
+    refreshPromise = pending;
   }
   return refreshPromise;
+}
+
+/**
+ * Runs the logout request so that nothing can restore the session after it.
+ * Pending requests that replace the refresh cookie finish first, so logout
+ * revokes the current token. Both that wait and the logout request itself are
+ * bounded, so a hanging server cannot block signing out.
+ */
+export async function endSession(revoke: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  sessionGeneration += 1;
+  sessionEnding = true;
+  const pending = refreshPromise;
+  try {
+    if (cookieRequests.size > 0) {
+      const requests = Array.from(cookieRequests);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(requests.map((request) => request.settled)),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, LOGOUT_WAIT_MS); }),
+      ]);
+      clearTimeout(timer);
+      requests.forEach((request) => request.controller.abort());
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), LOGOUT_REQUEST_TIMEOUT_MS);
+    try {
+      await revoke(controller.signal);
+    } finally {
+      clearTimeout(timeout);
+    }
+  } finally {
+    // A refresh that outlasted the wait must not be joined by the next session.
+    if (refreshPromise === pending) refreshPromise = null;
+    sessionEnding = false;
+  }
 }
 
 function buildHeaders(init: RequestInit | undefined, token: string | undefined): Headers {
@@ -128,6 +203,7 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     return fetch(url, init);
   }
 
+  const generation = sessionGeneration;
   const token = cfg.getAccessToken();
   const headers = buildHeaders(init, token || undefined);
   const baseInit: RequestInit = {
@@ -141,9 +217,12 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
   if (response.status !== 401 || isAuthEndpoint(url)) {
     return response;
   }
+  // Never replay a request in a session other than the one that sent it.
+  if (generation !== sessionGeneration) return response;
 
   try {
     const newToken = await refreshAccessToken();
+    if (generation !== sessionGeneration) return response;
     const retryHeaders = buildHeaders(init, newToken);
     // Force the refreshed bearer even if the caller supplied a stale one.
     retryHeaders.set('Authorization', `Bearer ${newToken}`);
@@ -159,7 +238,8 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
   } catch {
     // A different request may have refreshed the session while this request
     // was in flight. Only clear the session if this request still owns its token.
-    if (cfg.getAccessToken() === token) {
+    // After a logout there is nothing left to clear, and a new session may exist.
+    if (generation === sessionGeneration && cfg.getAccessToken() === token) {
       cfg.onAuthFailure();
     }
     return response;

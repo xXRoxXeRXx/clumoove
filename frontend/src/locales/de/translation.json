@@ -634,7 +634,10 @@
     "invalid": "Link ungültig",
     "invalidDefault": "Dieser Bestätigungslink ist ungültig oder bereits abgelaufen.",
     "failed": "Die E-Mail-Änderung ist fehlgeschlagen.",
-    "networkError": "Verbindung zum Server fehlgeschlagen."
+    "unknown": "Keine Antwort vom Server",
+    "unknownHint": "Deine E-Mail-Adresse wurde möglicherweise bereits geändert. Versuche es erneut oder melde dich mit der neuen Adresse an.",
+    "probablyDone": "E-Mail-Adresse wahrscheinlich geändert",
+    "probablyDoneHint": "Dieser Link wurde bereits verwendet, sehr wahrscheinlich durch deinen vorherigen Versuch. Melde dich mit der neuen E-Mail-Adresse an. Falls das nicht klappt, verwende die alte."
   },
   "files": {
     "title": "Dateimanager",

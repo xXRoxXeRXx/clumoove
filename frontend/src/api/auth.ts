@@ -1,5 +1,5 @@
 import type { User } from '../types';
-import { apiJson, type ApiJsonResult } from '../utils/apiClient';
+import { apiJson, trackCookieRequest, type ApiJsonResult } from '../utils/apiClient';
 
 export type AuthSettings = { registrations_enabled?: boolean | string; needs_setup?: boolean };
 export type PasswordResetAvailability = { available: boolean };
@@ -164,7 +164,7 @@ export function changePassword(request: {
   newPassword: string;
   confirmPassword: string;
 }): Promise<ApiJsonResult<{ access_token?: string } | undefined>> {
-  return apiJson('/api/auth/change-password', {
+  return trackCookieRequest((signal) => apiJson('/api/auth/change-password', {
     method: 'POST',
     headers: json,
     body: JSON.stringify({
@@ -172,7 +172,8 @@ export function changePassword(request: {
       new_password: request.newPassword,
       confirm_password: request.confirmPassword,
     }),
-  });
+    signal,
+  }));
 }
 
 export function requestEmailChange(request: { newEmail: string }): Promise<ApiJsonResult<void>> {

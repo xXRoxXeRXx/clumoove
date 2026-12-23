@@ -6,9 +6,12 @@ import {
   apiJson,
   apiResponseError,
   configureApiClient,
+  endSession,
   getConfiguredAccessToken,
+  prepareTokenAdoption,
   refreshAccessToken,
   resolveApiUrl,
+  trackCookieRequest,
 } from './apiClient';
 
 describe('apiFetch', () => {
@@ -116,6 +119,112 @@ describe('apiFetch', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it('waits for a pending refresh before logout and discards its token', async () => {
+    let resolveRefresh!: (response: Response) => void;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveRefresh = resolve; }));
+    vi.stubGlobal('fetch', fetchMock);
+    const request = apiFetch('/api/migration');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    const revoke = vi.fn(() => Promise.resolve());
+    const ending = endSession(revoke);
+    await Promise.resolve();
+    expect(revoke).not.toHaveBeenCalled();
+    await expect(refreshAccessToken()).rejects.toThrow();
+
+    resolveRefresh(new Response(JSON.stringify({ access_token: 'tok-late' })));
+    await ending;
+    expect((await request).status).toBe(401);
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(setAccessToken).not.toHaveBeenCalled();
+    expect(onAuthFailure).not.toHaveBeenCalled();
+
+    // The next session can refresh straight away.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-new' })));
+    await expect(refreshAccessToken()).resolves.toBe('tok-new');
+  });
+
+  it('aborts a hanging refresh before logout and ignores its late result', async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveRefresh!: (response: Response) => void;
+      const fetchMock = vi.fn<typeof fetch>(() => new Promise<Response>((resolve) => { resolveRefresh = resolve; }));
+      vi.stubGlobal('fetch', fetchMock);
+      const refresh = refreshAccessToken();
+      const outcome = expect(refresh).rejects.toThrow();
+      const revoke = vi.fn(() => {
+        expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+        return Promise.resolve();
+      });
+      const ending = endSession(revoke);
+      await vi.advanceTimersByTimeAsync(5000);
+      await ending;
+      expect(revoke).toHaveBeenCalledOnce();
+
+      resolveRefresh(new Response(JSON.stringify({ access_token: 'tok-late' })));
+      await outcome;
+      expect(setAccessToken).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a logout request that never gets an answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const ending = endSession((signal) => new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }));
+      const outcome = expect(ending).rejects.toThrow('aborted');
+      await vi.advanceTimersByTimeAsync(5000);
+      await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not replay a request from an ended session in the next one', async () => {
+    let resolveRequest!: (response: Response) => void;
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { resolveRequest = resolve; }));
+    vi.stubGlobal('fetch', fetchMock);
+    const request = apiFetch('/api/migration', { method: 'POST' });
+    await endSession(() => Promise.resolve());
+    accessToken = 'next-user';
+
+    resolveRequest(new Response(null, { status: 401 }));
+    expect((await request).status).toBe(401);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(accessToken).toBe('next-user');
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it('waits for other cookie-replacing requests on logout and drops their token', async () => {
+    let resolveChange!: () => void;
+    const adopt = prepareTokenAdoption();
+    const change = trackCookieRequest(() => new Promise<void>((resolve) => { resolveChange = resolve; }));
+    const revoke = vi.fn(() => Promise.resolve());
+    const ending = endSession(revoke);
+    await Promise.resolve();
+    expect(revoke).not.toHaveBeenCalled();
+
+    // One started while logout runs must not reach the server.
+    await trackCookieRequest((signal) => {
+      expect(signal.aborted).toBe(true);
+      return Promise.resolve();
+    });
+
+    resolveChange();
+    await change;
+    adopt('tok-late');
+    await ending;
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(setAccessToken).not.toHaveBeenCalled();
+    prepareTokenAdoption()('tok-current');
+    expect(setAccessToken).toHaveBeenCalledWith('tok-current');
+  });
+
   it('exposes configured access token, relative URL resolution, and single-flight refreshAccessToken', async () => {
     expect(getConfiguredAccessToken()).toBe('tok-1');
     expect(resolveApiUrl('/api/files/content')).toBe('https://api.example.com/api/files/content');
@@ -136,6 +245,7 @@ describe('apiFetch', () => {
     expect(fetchMock).toHaveBeenCalledWith('https://api.example.com/api/auth/refresh', {
       method: 'POST',
       credentials: 'include',
+      signal: expect.any(AbortSignal),
     });
     expect(setAccessToken).toHaveBeenCalledWith('tok-refreshed');
   });

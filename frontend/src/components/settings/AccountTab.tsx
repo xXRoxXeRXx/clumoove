@@ -16,7 +16,7 @@ import { AvatarCropper } from '../AvatarCropper';
 import { Button } from '../Button';
 import { useConfirm } from '../../contexts/useConfirm';
 import { useApiError } from '../../utils/apiError';
-import { adoptAccessToken, apiErrorMessage, type ApiJsonResult } from '../../utils/apiClient';
+import { apiErrorMessage, prepareTokenAdoption, type ApiJsonResult } from '../../utils/apiClient';
 import {
   changePassword,
   deleteAvatar,
@@ -259,6 +259,7 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
     }
 
     setPasswordLoading(true);
+    const adoptAccessToken = prepareTokenAdoption();
     try {
       const session = requireResult(await changePassword({
         currentPassword,
