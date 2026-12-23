@@ -327,6 +327,9 @@ for how users switch.
 2. Stop all API and worker containers.
 3. Start the new version everywhere. The database schema is updated on startup.
 
+Scripts that create backups with `POST /api/backup` must now state the encryption of the job; see
+[Encryption of a new backup](./04-api-reference.md#encryption-of-a-new-backup). Reload open browser tabs after the upgrade.
+
 An older worker does not know encrypted repositories:
 
 - Its `BUDGETED` and `FULL` repository checks do not recognize the new pack format and mark the packs and their

@@ -78,6 +78,8 @@ never changes:
 ### Passphrase
 
 - Each encrypted backup has its own passphrase of at least 12 characters. Only the user holds it.
+- A new job needs either a passphrase and the acknowledgement that it cannot be reset, or an explicit opt-out. The
+  API rejects a request with neither, so a job never ends up unencrypted unnoticed.
 - **A lost passphrase cannot be reset.** Neither an administrator nor the operator can recover it, and the
   backup is then permanently unreadable. The job can still be deleted without the passphrase.
 - **The passphrase alone is not enough.** A restore also needs the Clumoove database: it holds the encrypted
@@ -259,6 +261,9 @@ endpoint group from consuming another group's request budget. Limits:
 All JSON request bodies pass through `http.MaxBytesReader` before decoding. Normal API requests are limited to 1 MiB; avatar JSON is limited to 3 MiB to support its existing 2 MiB decoded-image cap; authentication and TOTP requests are limited to 64 KiB. Malformed, oversized, trailing-data, and otherwise invalid JSON bodies return `INVALID_BODY`, except password-reset requests preserve their generic success response for anti-enumeration.
 
 The API's normal HTTP timeouts are read 30 seconds, write 60 seconds, and idle 120 seconds. Migration, sync, restore, and verify SSE handlers explicitly clear their per-response write deadline through `http.ResponseController`, so the normal write timeout does not terminate healthy long-lived streams; 15-second SSE comment heartbeats keep intermediary proxies from treating them as idle.
+
+Creating an encrypted backup does not count as a passphrase attempt, because there is nothing to guess. Like every
+other use of a passphrase, it does derive a key, but only after the rest of the request was found valid.
 
 Deriving a key from a backup passphrase (Argon2id) takes 64 MiB. Each API process therefore runs at most two
 derivations at once; other requests wait up to 10 seconds and then get `BACKUP_PASSPHRASE_BUSY`. The limit is not

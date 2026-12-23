@@ -136,16 +136,16 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 
 ## 4. Backup & Snapshot Catalog
 
-All backup routes are JWT-protected and owner-scoped. Requests other than starting a restore work without the passphrase of an encrypted
-backup, unless they concern the passphrase itself.
+All backup routes are JWT-protected and owner-scoped. Only creating an encrypted backup, starting a
+restore of one, and testing or changing its passphrase take the passphrase.
 
 | Method | Path | Protection | Description |
 | :----- | :--- | :--------- | :---------- |
 | `GET` | `/backup` | JWT | List the user's backup jobs, with the same fields as `GET /backup/{id}`. |
 | `GET` | `/backup/stream` | JWT | SSE stream of the caller's `backup_jobs` updates, with keepalives; this is not a WebSocket. |
-| `POST` | `/backup` | JWT | Create a new backup job (profile IDs, selected paths, cron schedule, timezone, retention). |
+| `POST` | `/backup` | JWT | Create a new backup job. Body: `source_profile_id`, `target_profile_id`, `selected_paths`, `target_dir`, `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`), and the [encryption choice](#encryption-of-a-new-backup). Answers `200` with `{ "id" }`. |
 | `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents; key material is never returned. |
-| `PUT` | `/backup/{id}` | JWT (own) | Update cron schedule, timezone, retention, and threads. Body: `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`). |
+| `PUT` | `/backup/{id}` | JWT (own) | Update cron schedule, timezone, retention, and threads. Body: `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`). Encryption cannot be changed; other fields are ignored. |
 | `GET` | `/backup/{id}/runs` | JWT (own) | List run history for a backup job. |
 | `POST` | `/backup/{id}/run` | JWT (own) | Manually queue a backup run. |
 | `POST` | `/backup/{id}/pause` | JWT (own) | Pause an active backup job/run. |
@@ -156,7 +156,28 @@ backup, unless they concern the passphrase itself.
 | `GET` | `/backup/{id}/snapshots` | JWT (own) | List completed point-in-time snapshots for the backup job. |
 | `GET` | `/backup/{id}/snapshots/{snapshotID}/items` | JWT (own) | Browse files and directories within a specific point-in-time snapshot. |
 
-Testing and changing the passphrase answer `200` with `{ "success": true }`. A request that ends with an error
+### Encryption of a new backup
+
+`POST /backup` requires exactly one of these, because the choice is permanent:
+
+- **Encrypted:** `"passphrase"` with at least 12 characters and `"passphrase_loss_acknowledged": true`, which confirms
+  that a lost passphrase cannot be reset.
+- **Unencrypted:** `"unencrypted": true`, without the other two fields.
+
+A request with neither is rejected, so clients written before encrypted backups existed cannot create unencrypted jobs
+by accident. No job is created when the request ends with one of these errors:
+
+| Status | `error_code` | Meaning |
+| :----- | :----------- | :------ |
+| `400` | `BACKUP_PASSPHRASE_REQUIRED` | Neither a passphrase nor `"unencrypted": true` was sent. |
+| `400` | `BACKUP_PASSPHRASE_TOO_SHORT` | The passphrase has fewer than 12 characters, counted as described below. |
+| `400` | `BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED` | `passphrase_loss_acknowledged` is missing or `false`. |
+| `400` | `BACKUP_ENCRYPTION_CHOICE_INVALID` | `"unencrypted": true` was combined with a passphrase or the acknowledgement. |
+| `503` | `BACKUP_PASSPHRASE_BUSY` | Too many passphrases are being processed at once. Try again. |
+
+### Testing and changing the passphrase
+
+Both requests answer `200` with `{ "success": true }`. A request that ends with an error
 listed here has not changed the passphrase itself:
 
 | Status | `error_code` | Meaning |
@@ -363,6 +384,8 @@ Error codes are typed constants (`APIErrorCode`). Examples include `ErrMigration
 `ErrCorsOriginUntrusted`, `ErrInvalidBody`, `ErrNoSourcePaths`, `ErrEncryptionFailed`,
 `ErrTooManyActiveMigrations`, `ErrBackupNotFound` (`BACKUP_NOT_FOUND`), `ErrBackupNotEncrypted`
 (`BACKUP_NOT_ENCRYPTED`), `ErrBackupPassphraseTooShort` (`BACKUP_PASSPHRASE_TOO_SHORT`),
+`ErrBackupPassphraseLossNotAcknowledged` (`BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED`),
+`ErrBackupEncryptionChoiceInvalid` (`BACKUP_ENCRYPTION_CHOICE_INVALID`),
 `ErrBackupPassphraseConflict` (`BACKUP_PASSPHRASE_CONFLICT`), `ErrRestoreNotFound`
 (`RESTORE_NOT_FOUND`), `ErrRestorePreviewInvalidState` (`RESTORE_PREVIEW_INVALID_STATE`),
 `ErrRestorePreviewExpired` (`RESTORE_PREVIEW_EXPIRED`), and `ErrRestoreTypeConflict`
