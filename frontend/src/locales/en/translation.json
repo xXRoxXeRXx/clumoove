@@ -861,6 +861,7 @@
     "BACKUP_CONNECTION_FAILED": "The backup could not connect to the source or target. Check the saved connection.",
     "BACKUP_TARGET_NOT_EMPTY": "Choose an empty target folder used exclusively for this backup.",
     "BACKUP_REPOSITORY_FORMAT_INVALID": "The backup repository in the target folder is invalid.",
+    "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED": "This Clumoove version does not support the format of this backup. Ask your administrator to update all workers.",
     "BACKUP_TRANSITION_FAILED": "The backup state could not be updated. Please run it again.",
     "BACKUP_CATALOG_FAILED": "The backup catalog could not be saved.",
     "BACKUP_SCAN_FAILED": "The selected source files could not be scanned.",

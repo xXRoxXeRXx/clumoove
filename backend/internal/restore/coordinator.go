@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/backuprepo"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
@@ -290,6 +291,9 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 		if errors.Is(err, ErrRestoreTypeConflict) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
 		}
+		if errors.Is(err, backuprepo.ErrUnsupportedFormat) {
+			errorCode = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
+		}
 		if isPermanentRestoreError(err) {
 			_ = c.store.FailRestoreItemContext(failureCtx, item.Lease(), item.RestoreRunID, errorCode)
 		} else {
@@ -497,6 +501,7 @@ func (c *Coordinator) heartbeatPreview(ctx context.Context, preview *db.RestoreP
 func isPermanentRestoreError(err error) bool {
 	return errors.Is(err, ErrRepositoryCorrupt) ||
 		errors.Is(err, ErrRestoreTypeConflict) ||
+		errors.Is(err, backuprepo.ErrUnsupportedFormat) ||
 		errors.Is(err, storage.ErrAuth) ||
 		errors.Is(err, storage.ErrPermanentTransfer) ||
 		errors.Is(err, storage.ErrUnsupportedResourceType) ||
@@ -674,6 +679,10 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 	}
 	targetPasswordEncrypted := runTarget.TargetPasswordEncrypted
 	repository, err := c.store.GetBackupRepositoryConnectionContext(ctx, runTarget.BackupJobID)
+	if err != nil {
+		return err
+	}
+	format, err := backuprepo.FormatForVersion(repository.FormatVersion)
 	if err != nil {
 		return err
 	}
@@ -856,7 +865,7 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 			}
 		}
 		sha1Hasher := sha1.New()
-		err := ReconstructFileWithRanges(ctx, io.MultiWriter(writer, sha1Hasher), recipes, item.SizeBytes, expected, openRange, func(ctx context.Context, packPath string) (io.ReadCloser, error) {
+		err := ReconstructFileWithRanges(ctx, format, io.MultiWriter(writer, sha1Hasher), recipes, item.SizeBytes, expected, openRange, func(ctx context.Context, packPath string) (io.ReadCloser, error) {
 			if err := c.packReaders.Acquire(ctx); err != nil {
 				return nil, err
 			}

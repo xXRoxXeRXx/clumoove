@@ -1087,7 +1087,7 @@ $$ language 'plpgsql'`)
 				source_url TEXT NOT NULL, source_username TEXT NOT NULL, source_password_encrypted TEXT NOT NULL, source_refresh_token_encrypted TEXT, source_token_expires_at TIMESTAMP WITH TIME ZONE, source_mega_session_id_encrypted TEXT, source_mega_master_key_encrypted TEXT,
 				target_url TEXT NOT NULL, target_username TEXT NOT NULL, target_password_encrypted TEXT NOT NULL, target_refresh_token_encrypted TEXT, target_token_expires_at TIMESTAMP WITH TIME ZONE, target_mega_session_id_encrypted TEXT, target_mega_master_key_encrypted TEXT,
 				source_provider TEXT NOT NULL, target_provider TEXT NOT NULL, selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_dir TEXT NOT NULL,
-				repository_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE, repository_root TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL,
+				repository_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE, repository_root TEXT NOT NULL, format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1), cron_expression TEXT NOT NULL, timezone TEXT NOT NULL,
 				retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
 				status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING')), run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
 				last_run_at TIMESTAMP WITH TIME ZONE, last_run_status TEXT, total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT,
@@ -1095,6 +1095,11 @@ $$ language 'plpgsql'`)
 			)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs): %v\n", err)
+			}
+			// Jobs created before the column existed hold v1 repositories.
+			_, err = db.Exec(`ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1)`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs.format_version): %v\n", err)
 			}
 			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_jobs_user_created ON backup_jobs(user_id, created_at DESC); CREATE INDEX IF NOT EXISTS idx_backup_jobs_status ON backup_jobs(status)`)
 			if err != nil {

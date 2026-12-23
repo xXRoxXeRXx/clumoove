@@ -275,7 +275,7 @@ func TestReconstructAndValidateFullFlow(t *testing.T) {
 
 	fileHash := sha256.Sum256(blockData)
 	var reconstructed bytes.Buffer
-	err = ReconstructFile(context.Background(), &reconstructed, []BlockRecipe{
+	err = ReconstructFile(context.Background(), mustFormatV1(t), &reconstructed, []BlockRecipe{
 		{PackPath: "/packs/test.pack", PackSHA256: pack.ID, PayloadOffset: offset, PayloadLength: len(blockData), PlaintextSize: len(blockData), BlockSHA256: blockHash},
 	}, int64(len(blockData)), fileHash, func(_ context.Context, _ string) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(packBuf.Bytes())), nil

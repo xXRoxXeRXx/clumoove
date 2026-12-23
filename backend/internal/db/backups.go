@@ -40,6 +40,7 @@ type BackupJob struct {
 	TargetDir                    string         `json:"target_dir"`
 	RepositoryID                 string         `json:"-"`
 	RepositoryRoot               string         `json:"-"`
+	FormatVersion                int            `json:"-"` // fixed at creation; alone selects the repository format
 	CronExpression               string         `json:"cron_expression"`
 	Timezone                     string         `json:"timezone"`
 	RetentionCount               int            `json:"retention_count"`
@@ -174,6 +175,7 @@ type BackupPack struct {
 // repository packs. It intentionally excludes the backup source credentials.
 type BackupRepositoryConnection struct {
 	BackupJobID            string
+	FormatVersion          int
 	UserID                 string
 	Provider               string
 	URL                    string
@@ -187,7 +189,7 @@ type BackupRepositoryConnection struct {
 
 func getBackupRepositoryConnectionContext(ctx context.Context, database *sql.DB, jobID string) (*BackupRepositoryConnection, error) {
 	connection := &BackupRepositoryConnection{}
-	err := database.QueryRowContext(ctx, `SELECT id, user_id, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted FROM backup_jobs WHERE id = $1 AND deletion_state = 'ACTIVE'`, jobID).Scan(&connection.BackupJobID, &connection.UserID, &connection.Provider, &connection.URL, &connection.Username, &connection.PasswordEncrypted, &connection.RefreshTokenEncrypted, &connection.TokenExpiresAt, &connection.MegaSessionIDEncrypted, &connection.MegaMasterKeyEncrypted)
+	err := database.QueryRowContext(ctx, `SELECT id, format_version, user_id, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted FROM backup_jobs WHERE id = $1 AND deletion_state = 'ACTIVE'`, jobID).Scan(&connection.BackupJobID, &connection.FormatVersion, &connection.UserID, &connection.Provider, &connection.URL, &connection.Username, &connection.PasswordEncrypted, &connection.RefreshTokenEncrypted, &connection.TokenExpiresAt, &connection.MegaSessionIDEncrypted, &connection.MegaMasterKeyEncrypted)
 	if err != nil {
 		return nil, err
 	}
@@ -579,7 +581,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
 			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
-			j.error_code, j.deletion_state, j.created_at, j.updated_at,
+			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version,
 			r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state, r.total_files, r.total_bytes, r.processed_files,
 			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
@@ -594,7 +596,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion,
 		&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles,
 		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 	)
@@ -1467,7 +1469,7 @@ func getBackupJobForOwnerContext(ctx context.Context, database *sql.DB, jobID, u
 			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
 			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
 			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at
+			error_code, deletion_state, created_at, updated_at, format_version
 		FROM backup_jobs WHERE id = $1 AND user_id = $2
 	`, jobID, userID).Scan(
 		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
@@ -1476,7 +1478,7 @@ func getBackupJobForOwnerContext(ctx context.Context, database *sql.DB, jobID, u
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion,
 	)
 	if err != nil {
 		return nil, err
@@ -1562,7 +1564,7 @@ func listBackupJobsForOwnerContext(ctx context.Context, database *sql.DB, userID
 			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
 			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
 			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at
+			error_code, deletion_state, created_at, updated_at, format_version
 		FROM backup_jobs WHERE user_id = $1 ORDER BY created_at DESC
 	`, userID)
 	if err != nil {
@@ -1596,7 +1598,7 @@ func scanBackupJob(row backupJobScanner, job *BackupJob) error {
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion,
 	)
 }
 

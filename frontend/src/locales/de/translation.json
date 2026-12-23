@@ -861,6 +861,7 @@
     "BACKUP_CONNECTION_FAILED": "Die Sicherung konnte keine Verbindung zu Quelle oder Ziel herstellen. Prüfe die gespeicherte Verbindung.",
     "BACKUP_TARGET_NOT_EMPTY": "Wähle einen leeren Zielordner, der ausschließlich für diese Sicherung verwendet wird.",
     "BACKUP_REPOSITORY_FORMAT_INVALID": "Das Sicherungs-Repository im Zielordner ist ungültig.",
+    "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED": "Diese Clumoove-Version unterstützt das Format dieser Sicherung nicht. Bitte die Administration, alle Worker zu aktualisieren.",
     "BACKUP_TRANSITION_FAILED": "Der Sicherungsstatus konnte nicht aktualisiert werden. Bitte starte die Sicherung erneut.",
     "BACKUP_CATALOG_FAILED": "Der Sicherungskatalog konnte nicht gespeichert werden.",
     "BACKUP_SCAN_FAILED": "Die ausgewählten Quelldateien konnten nicht eingelesen werden.",

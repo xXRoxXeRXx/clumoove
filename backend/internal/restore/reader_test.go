@@ -35,7 +35,7 @@ func TestReconstructFile(t *testing.T) {
 	want := append(append([]byte(nil), first...), second...)
 	wantHash := sha256.Sum256(want)
 	var got bytes.Buffer
-	err = ReconstructFile(context.Background(), &got, []BlockRecipe{
+	err = ReconstructFile(context.Background(), mustFormatV1(t), &got, []BlockRecipe{
 		{PackPath: "/pack", PackSHA256: pack.ID, PayloadOffset: offsets[0], PayloadLength: len(first), PlaintextSize: len(first), BlockSHA256: firstHash},
 		{PackPath: "/pack", PackSHA256: pack.ID, PayloadOffset: offsets[1], PayloadLength: len(second), PlaintextSize: len(second), BlockSHA256: secondHash},
 	}, int64(len(want)), wantHash, func(_ context.Context, _ string) (io.ReadCloser, error) {
@@ -52,7 +52,7 @@ func TestReconstructFile(t *testing.T) {
 func TestReconstructFileZeroBytes(t *testing.T) {
 	var got bytes.Buffer
 	emptyHash := sha256.Sum256([]byte{})
-	err := ReconstructFile(context.Background(), &got, nil, 0, emptyHash, func(_ context.Context, _ string) (io.ReadCloser, error) {
+	err := ReconstructFile(context.Background(), mustFormatV1(t), &got, nil, 0, emptyHash, func(_ context.Context, _ string) (io.ReadCloser, error) {
 		return nil, errors.New("open pack should not be called for 0 byte file")
 	})
 	if err != nil {
@@ -69,7 +69,7 @@ func TestReconstructFileCancelledContext(t *testing.T) {
 
 	data := []byte("block")
 	hash := sha256.Sum256(data)
-	err := ReconstructFile(ctx, io.Discard, []BlockRecipe{
+	err := ReconstructFile(ctx, mustFormatV1(t), io.Discard, []BlockRecipe{
 		{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash},
 	}, int64(len(data)), hash, func(_ context.Context, _ string) (io.ReadCloser, error) {
 		return memoryReadCloser{bytes.NewReader(data)}, nil
@@ -88,7 +88,7 @@ func TestReconstructFileRejectsWrongLocator(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	err = ReconstructFile(context.Background(), &output, []BlockRecipe{{PackPath: "/pack", PackSHA256: pack.ID, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, _ string) (io.ReadCloser, error) {
+	err = ReconstructFile(context.Background(), mustFormatV1(t), &output, []BlockRecipe{{PackPath: "/pack", PackSHA256: pack.ID, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, _ string) (io.ReadCloser, error) {
 		return memoryReadCloser{bytes.NewReader(encoded.Bytes())}, nil
 	})
 	if err == nil {
@@ -115,7 +115,7 @@ func TestReconstructFileHashMismatch(t *testing.T) {
 	})
 
 	var output bytes.Buffer
-	err = ReconstructFile(context.Background(), &output, []BlockRecipe{{PackPath: "/pack", PackSHA256: pack.ID, PayloadOffset: offsets[0], PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), wrongHash, func(_ context.Context, _ string) (io.ReadCloser, error) {
+	err = ReconstructFile(context.Background(), mustFormatV1(t), &output, []BlockRecipe{{PackPath: "/pack", PackSHA256: pack.ID, PayloadOffset: offsets[0], PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), wrongHash, func(_ context.Context, _ string) (io.ReadCloser, error) {
 		return memoryReadCloser{bytes.NewReader(encoded.Bytes())}, nil
 	})
 	if !errors.Is(err, ErrRepositoryCorrupt) {
@@ -127,7 +127,7 @@ func TestReconstructFileWithRanges(t *testing.T) {
 	data := []byte("range payload")
 	hash := sha256.Sum256(data)
 	var output bytes.Buffer
-	err := ReconstructFileWithRanges(context.Background(), &output, []BlockRecipe{{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 42, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, gotPath string, offset, length int64) (io.ReadCloser, error) {
+	err := ReconstructFileWithRanges(context.Background(), mustFormatV1(t), &output, []BlockRecipe{{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 42, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, gotPath string, offset, length int64) (io.ReadCloser, error) {
 		if gotPath != "/pack" || offset != 42 || length != int64(len(data)) {
 			t.Fatalf("range = (%q, %d, %d)", gotPath, offset, length)
 		}
@@ -147,7 +147,7 @@ func TestReconstructFileWithRangesBlockHashMismatch(t *testing.T) {
 	wrongBlockHash := sha256.Sum256([]byte("wrong"))
 	var output bytes.Buffer
 
-	err := ReconstructFileWithRanges(context.Background(), &output, []BlockRecipe{
+	err := ReconstructFileWithRanges(context.Background(), mustFormatV1(t), &output, []BlockRecipe{
 		{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: wrongBlockHash},
 	}, int64(len(data)), hash, func(_ context.Context, _ string, _, _ int64) (io.ReadCloser, error) {
 		return memoryReadCloser{bytes.NewReader(data)}, nil
@@ -161,7 +161,7 @@ func TestReconstructFileWithRangesBlockHashMismatch(t *testing.T) {
 func TestReconstructFileWithRangesRejectsShortData(t *testing.T) {
 	data := []byte("block")
 	hash := sha256.Sum256(data)
-	err := ReconstructFileWithRanges(context.Background(), io.Discard, []BlockRecipe{{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, _ string, _, _ int64) (io.ReadCloser, error) {
+	err := ReconstructFileWithRanges(context.Background(), mustFormatV1(t), io.Discard, []BlockRecipe{{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, _ string, _, _ int64) (io.ReadCloser, error) {
 		return memoryReadCloser{bytes.NewReader(data[:2])}, nil
 	}, nil)
 	if !errors.Is(err, ErrRepositoryCorrupt) {
@@ -172,7 +172,7 @@ func TestReconstructFileWithRangesRejectsShortData(t *testing.T) {
 func TestReconstructFileWithRangesRejectsTrailingBytes(t *testing.T) {
 	data := []byte("block")
 	hash := sha256.Sum256(data)
-	err := ReconstructFileWithRanges(context.Background(), io.Discard, []BlockRecipe{{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, _ string, _, _ int64) (io.ReadCloser, error) {
+	err := ReconstructFileWithRanges(context.Background(), mustFormatV1(t), io.Discard, []BlockRecipe{{PackPath: "/pack", PackSHA256: hash, PayloadOffset: 0, PayloadLength: len(data), PlaintextSize: len(data), BlockSHA256: hash}}, int64(len(data)), hash, func(_ context.Context, _ string, _, _ int64) (io.ReadCloser, error) {
 		return memoryReadCloser{bytes.NewReader(append(data, '!'))}, nil
 	}, nil)
 	if err == nil {
