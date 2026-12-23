@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
@@ -6,6 +6,7 @@ import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { Button } from './Button';
 import { FileIcon } from './FileIcon';
 import { PassphraseField } from './PassphraseField';
+import { usePassphraseRequest } from '../hooks/usePassphraseRequest';
 import { useFormat } from '../utils/format';
 import {
   cancelBackupVerify,
@@ -57,9 +58,6 @@ type Props = {
   onBack: () => void;
 };
 
-// Errors that the passphrase field explains itself.
-const PASSPHRASE_ERRORS = ['BACKUP_PASSPHRASE_REQUIRED', 'BACKUP_PASSPHRASE_WRONG'];
-
 type RestorePreview = { id: string; status: string; total_files: number; total_directories: number; total_bytes: number; existing_file_conflicts: number; mergeable_directories: number; type_conflicts: number; unavailable_items: number; expected_skips: number; expected_renames: number; metadata_warnings: number; conflict_examples: Array<{ path: string; outcome: string }> };
 type RestoreRun = { id: string; status: string; total_files: number; processed_files: number; total_bytes: number; processed_bytes: number; failed_files: number };
 type RestoreItem = { id: string; snapshot_relative_path: string; target_path: string; status: string; verification_kind: string | null; error_code: string | null };
@@ -90,9 +88,7 @@ export function BackupSnapshotBrowser({ jobID, encrypted, onBack }: Props) {
   const [restoreThreads, setRestoreThreads] = useState(8);
   const [restoreBandwidthMbps, setRestoreBandwidthMbps] = useState(0);
   const [preview, setPreview] = useState<RestorePreview | null>(null);
-  const [passphrase, setPassphrase] = useState('');
-  const [passphraseError, setPassphraseError] = useState('');
-  const passphraseRef = useRef<HTMLInputElement>(null);
+  const { passphrase, error: restoreStartError, busy: restoreStarting, send: sendRestoreStart, clear: clearPassphrase, field: passphraseField } = usePassphraseRequest();
   const [restoreLoading, setRestoreLoading] = useState(false);
   const [restoreRun, setRestoreRun] = useState<RestoreRun | null>(null);
   const [restoreRuns, setRestoreRuns] = useState<RestoreRun[]>([]);
@@ -224,7 +220,6 @@ export function BackupSnapshotBrowser({ jobID, encrypted, onBack }: Props) {
     if (current.some((selected) => selected === '' || value.startsWith(`${selected}/`))) return current;
     return [...current.filter((selected) => !selected.startsWith(`${value}/`)), value];
   });
-  const clearPassphrase = () => { setPassphrase(''); setPassphraseError(''); };
   const changeRestoreOpen = (open: boolean) => {
     clearPassphrase();
     setError('');
@@ -251,24 +246,18 @@ export function BackupSnapshotBrowser({ jobID, encrypted, onBack }: Props) {
   };
   const consumePreview = async () => {
     if (!preview || (encrypted && !passphrase)) return;
-    setRestoreLoading(true); setError(''); setPassphraseError('');
+    setError('');
     try {
-      const result = await consumeRestorePreview({ previewId: preview.id, passphrase: encrypted ? passphrase : undefined });
-      if (result.ok === false) {
-        const message = translateApiError(result.errorCode);
-        if (encrypted && PASSPHRASE_ERRORS.includes(result.errorCode ?? '')) {
-          setPassphraseError(message);
-          passphraseRef.current?.focus();
-        } else {
-          setError(message);
-        }
-        return;
-      }
+      const result = await sendRestoreStart(
+        () => consumeRestorePreview({ previewId: preview.id, passphrase: encrypted ? passphrase : undefined }),
+        (failure) => translateApiError(failure.errorCode),
+      );
+      if (!result) return;
       if (!result.data?.restore_run_id) throw new Error();
       setRestoreRun({ id: result.data.restore_run_id, status: 'QUEUED', total_files: preview.total_files, processed_files: 0, total_bytes: preview.total_bytes, processed_bytes: 0, failed_files: 0 });
       setRestoreRuns((runs) => [{ id: result.data.restore_run_id, status: 'QUEUED', total_files: preview.total_files, processed_files: 0, total_bytes: preview.total_bytes, processed_bytes: 0, failed_files: 0 }, ...runs]);
       setPreview(null); setSelectedPaths([]); clearPassphrase();
-    } catch { setError(t('backup.restoreFailed')); } finally { setRestoreLoading(false); }
+    } catch { setError(t('backup.restoreFailed')); }
   };
   const createVerify = async () => {
     if (verifyMode === 'FULL' && !verifyFullConfirmed) return;
@@ -383,12 +372,12 @@ export function BackupSnapshotBrowser({ jobID, encrypted, onBack }: Props) {
       <Dialog isOpen onOpenChange={changeRestoreOpen} purpose="form" width={512} maxHeight="90dvh" padding={0}>
         <DialogHeader title={t('backup.restoreTitle')} onOpenChange={changeRestoreOpen} hasDivider className="shrink-0 p-4" />
         <div className="space-y-3 overflow-y-auto p-5">
-          {error && <div role="alert"><Banner status="error" title={error} /></div>}
+          {(error || restoreStartError) && <div role="alert"><Banner status="error" title={error || restoreStartError} /></div>}
           <fieldset className="space-y-2 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3"><legend className="px-1 text-xs font-medium">{t('backup.restoreTarget')}</legend><label className="mr-3 text-xs"><input type="radio" checked={targetMode === 'profile'} onChange={() => setTargetMode('profile')} /> {t('backup.restoreSavedTarget')}</label><label className="text-xs"><input type="radio" checked={targetMode === 'direct'} onChange={() => setTargetMode('direct')} /> {t('backup.restoreDirectTarget')}</label>{targetMode === 'profile' ? <div className="mt-2"><label htmlFor={targetProfileSelectId} className="block text-xs font-medium">{t('backup.restoreChooseTarget')}</label><select id={targetProfileSelectId} className="ui-input px-3 py-2 mt-1 w-full" value={targetProfileID} onChange={(event) => setTargetProfileID(event.target.value)}><option value="">{t('backup.restoreChooseTarget')}</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name} ({profile.provider})</option>)}</select></div> : <div className="mt-2 grid gap-2"><div><label htmlFor={directProviderSelectId} className="text-xs">{t('backup.restoreProvider')}</label><select id={directProviderSelectId} className="ui-input px-3 py-2 mt-1 w-full" value={directProvider} onChange={(event) => setDirectProvider(event.target.value)}>{RESTORE_TARGET_PROVIDERS.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></div>{directProvider !== 'local' && <><div><label htmlFor={directUrlInputId} className="text-xs">{t('backup.restoreEndpoint')}</label><input id={directUrlInputId} className="ui-input px-3 py-2 mt-1 w-full" value={directURL} onChange={(event) => setDirectURL(event.target.value)} autoComplete="url" /></div><div><label htmlFor={directUsernameInputId} className="text-xs">{t('backup.restoreUsername')}</label><input id={directUsernameInputId} className="ui-input px-3 py-2 mt-1 w-full" value={directUsername} onChange={(event) => setDirectUsername(event.target.value)} autoComplete="username" /></div><div><label htmlFor={directPasswordInputId} className="text-xs">{t('backup.restorePassword')}</label><input id={directPasswordInputId} className="ui-input px-3 py-2 mt-1 w-full" type="password" value={directPassword} onChange={(event) => setDirectPassword(event.target.value)} autoComplete="current-password" /></div>{isOAuthProvider(directProvider) && <div><label htmlFor={directRefreshTokenInputId} className="text-xs">{t('backup.restoreRefreshToken')}</label><input id={directRefreshTokenInputId} className="ui-input px-3 py-2 mt-1 w-full" type="password" value={directRefreshToken} onChange={(event) => setDirectRefreshToken(event.target.value)} autoComplete="off" /></div>}</>}</div>}</fieldset>
           <div><label htmlFor={targetFolderInputId} className="block text-xs font-medium">{t('backup.restoreFolder')}</label><input id={targetFolderInputId} className="ui-input px-3 py-2 mt-1 w-full" value={targetRoot} onChange={(event) => setTargetRoot(event.target.value)} /></div>
           <div><label htmlFor={conflictStrategySelectId} className="block text-xs font-medium">{t('backup.restoreConflict')}</label><select id={conflictStrategySelectId} className="ui-input px-3 py-2 mt-1 w-full" value={strategy} onChange={(event) => setStrategy(event.target.value)}><option value="RENAME">{t('backup.restoreRename')}</option><option value="SKIP">{t('backup.restoreSkip')}</option><option value="OVERWRITE">{t('backup.restoreOverwrite')}</option></select></div>
           <div className="grid gap-3 sm:grid-cols-2"><div><label htmlFor={restoreThreadsInputId} className="block text-xs font-medium">{t('backup.restoreThreads')}</label><input id={restoreThreadsInputId} className="ui-input px-3 py-2 mt-1 w-full" type="number" min="1" max="16" value={restoreThreads} onChange={(event) => setRestoreThreads(Math.max(1, Math.min(16, Number(event.target.value) || 1)))} /></div><div><label htmlFor={restoreBandwidthInputId} className="block text-xs font-medium">{t('backup.restoreBandwidth')}</label><input id={restoreBandwidthInputId} className="ui-input px-3 py-2 mt-1 w-full" type="number" min="0" max="1000" value={restoreBandwidthMbps} onChange={(event) => setRestoreBandwidthMbps(Math.max(0, Math.min(1000, Number(event.target.value) || 0)))} /></div></div>
-          {!preview ? <Button variant="primary" size="sm" disabled={restoreLoading || (targetMode === 'profile' ? !targetProfileID : (!directPassword && directProvider !== 'local'))} onClick={() => void createPreview()}>{t('backup.restorePreview')}</Button> : <form className="space-y-2 text-xs" onSubmit={(event) => { event.preventDefault(); void consumePreview(); }}>{encrypted && preview.status === 'READY' && <PassphraseField ref={passphraseRef} label={t('backup.passphrase')} hint={t('backup.restorePassphraseHint')} error={passphraseError} value={passphrase} onChange={(value) => { setPassphrase(value); setPassphraseError(''); }} />}<div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><Button type="submit" variant="primary" size="sm" disabled={restoreLoading || preview.status !== 'READY' || (encrypted && !passphrase)}>{t('backup.restoreStart')}</Button><Button variant="secondary" size="sm" disabled={restoreLoading} onClick={() => void cancelRestorePreview({ previewId: preview.id }).then(() => { setPreview(null); clearPassphrase(); })}>{t('backup.restoreCancelPreview')}</Button></div>{preview.status === 'READY' && <div className="rounded-[var(--radius-element)] border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</form>}
+          {!preview ? <Button variant="primary" size="sm" disabled={restoreLoading || (targetMode === 'profile' ? !targetProfileID : (!directPassword && directProvider !== 'local'))} onClick={() => void createPreview()}>{t('backup.restorePreview')}</Button> : <form className="space-y-2 text-xs" onSubmit={(event) => { event.preventDefault(); void consumePreview(); }}>{encrypted && preview.status === 'READY' && <PassphraseField label={t('backup.passphrase')} hint={t('backup.restorePassphraseHint')} {...passphraseField} />}<div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><Button type="submit" variant="primary" size="sm" disabled={restoreStarting || preview.status !== 'READY' || (encrypted && !passphrase)}>{t('backup.restoreStart')}</Button><Button variant="secondary" size="sm" disabled={restoreStarting} onClick={() => void cancelRestorePreview({ previewId: preview.id }).then(() => { setPreview(null); clearPassphrase(); })}>{t('backup.restoreCancelPreview')}</Button></div>{preview.status === 'READY' && <div className="rounded-[var(--radius-element)] border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</form>}
         </div>
       </Dialog>
     )}

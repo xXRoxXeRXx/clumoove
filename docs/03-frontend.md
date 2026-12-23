@@ -75,6 +75,7 @@ frontend/src/
 │   └── useThemeContext.ts
 ├── hooks/
 │   ├── useAppHistory.ts     # URL/history-backed step state
+│   ├── usePassphraseRequest.ts # Existing backup passphrase and the errors of checking it
 │   └── useTheme.ts
 ├── locales/
 │   ├── de/translation.json  # German strings (incl. errors.* namespace)

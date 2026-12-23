@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { changeBackupPassphrase, testBackupPassphrase } from '../api/backups';
 import { useToast } from '../contexts/useToast';
-import { apiErrorMessage, type ApiJsonFailure, type ApiJsonResult } from '../utils/apiClient';
+import { usePassphraseRequest } from '../hooks/usePassphraseRequest';
+import { apiErrorMessage } from '../utils/apiClient';
 import { useApiError } from '../utils/apiError';
 import { EMPTY_NEW_PASSPHRASE, newPassphraseProblem } from '../utils/passphrase';
 import { Button } from './Button';
@@ -52,42 +53,6 @@ function PassphraseForm({ title, submitLabel, busy, canSubmit, error, onSubmit, 
       </form>
     </Dialog>
   );
-}
-
-/** Holds an existing passphrase and the errors of a request that checks it. */
-function usePassphraseRequest() {
-  const translateApiError = useApiError();
-  const ref = useRef<HTMLInputElement>(null);
-  const [passphrase, setPassphrase] = useState('');
-  const [fieldError, setFieldError] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (fieldError) ref.current?.focus();
-  }, [fieldError]);
-
-  const send = async (request: () => Promise<ApiJsonResult<void>>, describe: (failure: ApiJsonFailure<void>) => string) => {
-    setBusy(true);
-    setError('');
-    setFieldError('');
-    const result = await request();
-    setBusy(false);
-    if (result.ok !== false) return true;
-    if (result.errorCode === 'BACKUP_PASSPHRASE_WRONG') setFieldError(translateApiError(result.errorCode));
-    else setError(describe(result));
-    return false;
-  };
-  return {
-    passphrase, error, busy, send,
-    field: {
-      ref,
-      value: passphrase,
-      error: fieldError,
-      disabled: busy,
-      onChange: (value: string) => { setPassphrase(value); setFieldError(''); },
-    },
-  };
 }
 
 /** Checks whether a passphrase opens every key of an encrypted backup. */
