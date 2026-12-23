@@ -39,10 +39,21 @@ type encryptedBackup struct {
 	runs   int
 }
 
-// uploadHookTarget lets a test observe, change or fail an upload.
+// uploadHookTarget lets a test observe, change or fail an upload, and change
+// what a download returns.
 type uploadHookTarget struct {
 	minimalBackupTarget
-	onUpload func(path string, data []byte) ([]byte, error)
+	onUpload   func(path string, data []byte) ([]byte, error)
+	onDownload func(data []byte) []byte
+}
+
+func (t *uploadHookTarget) StreamDownload(ctx context.Context, resourceType, path string) (io.ReadCloser, error) {
+	reader, err := t.minimalBackupTarget.StreamDownload(ctx, resourceType, path)
+	if err != nil || t.onDownload == nil {
+		return reader, err
+	}
+	data, err := io.ReadAll(reader)
+	return io.NopCloser(bytes.NewReader(t.onDownload(data))), err
 }
 
 func (t *uploadHookTarget) StreamUpload(ctx context.Context, resourceType, path string, stream io.Reader, size int64) error {
