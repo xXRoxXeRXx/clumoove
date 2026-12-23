@@ -141,6 +141,15 @@ export function BackupOptionsForm({
         <Banner status="info" title={t('backup.targetHint')} />
       </div>
 
+      {/* Repository format v1 stores plaintext blocks */}
+      <div role="note">
+        <Banner
+          status="warning"
+          title={t('backup.unencryptedTitle')}
+          description={t('backup.unencryptedHint')}
+        />
+      </div>
+
       {/* Schedule Configuration Card */}
       <Card padding={5}>
         <div className="space-y-4">

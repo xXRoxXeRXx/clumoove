@@ -1230,6 +1230,8 @@
     "retentionHint": "Behalte zwischen 1 und 365 Sicherungen.",
     "threads": "Gleichzeitige Übertragungen",
     "threadsHint": "Wähle zwischen 1 und 16 gleichzeitigen Übertragungen.",
+    "unencryptedTitle": "Sicherungen werden von Clumoove nicht verschlüsselt",
+    "unencryptedHint": "Dateiinhalte werden unverschlüsselt am Ziel gespeichert. Wer Zugriff auf den Zielspeicher hat, auch dessen Anbieter, kann sie möglicherweise lesen. Prüfsummen erkennen Beschädigungen, schützen aber nicht die Vertraulichkeit. Verwende nur ein Ziel, dem du diese Daten anvertraust.",
     "targetHint": "Wähle einen leeren Zielordner, der ausschließlich für diese Sicherung verwendet wird. Bereits vorhandene Dateien im Ordner sind nicht erlaubt.",
     "invalidOptions": "Gib gültige Sicherungseinstellungen ein, bevor du fortfährst.",
     "createFailed": "Die Sicherung konnte nicht erstellt werden.",

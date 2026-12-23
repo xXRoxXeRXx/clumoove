@@ -1230,6 +1230,8 @@
     "retentionHint": "Keep between 1 and 365 snapshots.",
     "threads": "Simultaneous transfers",
     "threadsHint": "Choose between 1 and 16 simultaneous transfers.",
+    "unencryptedTitle": "Backups are not encrypted by Clumoove",
+    "unencryptedHint": "File contents are stored unencrypted at the target. Anyone with access to the target storage, including its provider, may be able to read them. Checksums detect damage but do not protect confidentiality. Only use a target you trust with this data.",
     "targetHint": "Choose an empty target folder used exclusively for this backup. Existing files in the folder are not allowed.",
     "invalidOptions": "Enter valid backup settings before continuing.",
     "createFailed": "Could not create the backup.",

@@ -26,7 +26,7 @@ Run by the worker runtime (`cmd/worker/runtime.go`, `runWorker`) alongside `Proc
 - **Backup Coordinator (`backup.Coordinator` / `backuprepo.Repository`)**:
   - Executes claimed `backup_runs` guarded by PostgreSQL advisory locks.
   - Chunks files into 4-MiB SHA-256 blocks, deduplicating against `backup_blocks`.
-  - Writes immutable 64-MiB v1 packs to `.clumoove-backup/<repository-id>/packs/`.
+  - Writes immutable 64-MiB v1 packs to `.clumoove-backup/<repository-id>/packs/`. v1 packs are plaintext (integrity hashes only); see `docs/adr/0001-encrypted-backup-repository-v2.md`.
   - Indexes `backup_snapshot_items`, transitions to `READY`/`PARTIAL` after pack validation.
   - Prunes oldest snapshots exceeding `retention_count` (1–365) via `backup_maintenance`.
 - **Restore Coordinator (`restore.Coordinator`)**:

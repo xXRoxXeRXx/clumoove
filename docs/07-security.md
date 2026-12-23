@@ -39,6 +39,26 @@ bytes. This prevents key reuse and weak signing keys.
 
 ---
 
+## 2.5 Backup Repository Confidentiality
+
+Backup repository format v1 is **not encrypted by Clumoove**. Packs under
+`.clumoove-backup/<repo-id>/packs/` contain the plaintext file contents, split into blocks of up to 4 MiB.
+
+- The SHA-256 block and pack hashes detect corruption. They provide no confidentiality, and because they
+  are unkeyed they do not authenticate a pack on their own.
+- Anyone who can read the target storage, including its provider, can read the backed-up contents.
+  Provider-side encryption at rest does not change this for anyone with account access.
+- File names, paths, and the block-to-file mapping are kept in the PostgreSQL catalog, not in the
+  repository. This is not a safeguard: contents are readable without them.
+- Credentials are unaffected: they are encrypted as described in section 2. `ENCRYPTION_SECRET_KEY` is
+  not applied to pack contents.
+
+Use a target that is trusted with the data, restrict access to it, and enable the provider's encryption at
+rest where available. The backup setup form shows this warning too. The position on an encrypted v2 format is
+recorded in [ADR 0001](./adr/0001-encrypted-backup-repository-v2.md).
+
+---
+
 ## 3. Error Message Hygiene
 
 Connection failures can embed URLs with credentials (`https://user:pass@host/…`). The backend:

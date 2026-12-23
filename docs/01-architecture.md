@@ -129,7 +129,7 @@ passive data-port range; no inbound port publishing is needed.
 1. **Backup Definition & Schedule** — User creates a backup job (`POST /api/backup`) with source/target profile IDs, selected paths, 5-field cron expression, IANA timezone, and retention count (1–365).
 2. **Run Execution** — When triggered immediately or via scheduler, an active `backup_runs` row is created. A worker claims the run via PostgreSQL advisory locks.
 3. **Chunking & Deduplication** — Files are read into 4-MiB chunks, computing SHA-256 block hashes. If a block hash already exists in `backup_blocks`, the block is reused; otherwise, it is staged into a 64-MiB pack buffer.
-4. **Pack Upload** — When a pack reaches 64 MiB or the run finishes, it is uploaded in immutable format v1 to `.clumoove-backup/<repo-id>/packs/<pack-id>.pack` and recorded in `backup_packs`.
+4. **Pack Upload** — When a pack reaches 64 MiB or the run finishes, it is uploaded in immutable format v1 to `.clumoove-backup/<repo-id>/packs/<pack-id>.pack` and recorded in `backup_packs`. Pack contents are **not encrypted**; see [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality).
 5. **Snapshot Publication** — Metadata is saved to `backup_snapshots`, `backup_snapshot_items`, and `backup_snapshot_item_blocks`. The snapshot transitions to `READY` (or `PARTIAL` if non-fatal read errors occurred).
 6. **Retention Pruning** — Oldest snapshots beyond `retention_count` are pruned via `backup_maintenance`, removing unreferenced blocks and unlinking orphaned pack files.
 
