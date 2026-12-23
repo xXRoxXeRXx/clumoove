@@ -10,7 +10,7 @@ services:
     command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: ${DB_USER:-clumoove}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-clumoove_secure_password}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set a strong database password}
       POSTGRES_DB: cloud_migration_db
     volumes:
       # TrueNAS Host Path / Dataset recommendation: /mnt/poolname/apps/clumoove/postgres
@@ -23,7 +23,7 @@ services:
     container_name: clumoove-redis
     image: redis:7-alpine
     restart: unless-stopped
-    command: redis-server --appendonly yes --requirepass "${REDIS_PASSWORD:-clumoove_secure_redis_pass}" --bind 0.0.0.0
+    command: redis-server --appendonly yes --requirepass "${REDIS_PASSWORD:?set a strong Redis password}" --bind 0.0.0.0
     volumes:
       # TrueNAS Host Path / Dataset recommendation: /mnt/poolname/apps/clumoove/redis
       - ${REDIS_DATA_PATH:-redis_data}:/data
@@ -35,14 +35,14 @@ services:
     container_name: clumoove-api
     image: ghcr.io/xxroxxerxx/clumoove-api:latest
     restart: unless-stopped
-    ports:
-      - "${API_PORT:-8001}:8000"
+    # Not published: the frontend proxies /api, and TRUSTED_PROXY relies on every
+    # request passing through it.
     environment:
-      - DATABASE_URL=postgres://${DB_USER:-clumoove}:${DB_PASSWORD:-clumoove_secure_password}@postgres-db:5432/cloud_migration_db?sslmode=disable
-      - REDIS_URL=redis://:${REDIS_PASSWORD:-clumoove_secure_redis_pass}@redis-queue:6379
+      - DATABASE_URL=postgres://${DB_USER:-clumoove}:${DB_PASSWORD:?set a strong database password}@postgres-db:5432/cloud_migration_db?sslmode=disable
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?set a strong Redis password}@redis-queue:6379
       - PORT=8000
-      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY:-clumoove_32_byte_aes_encryption_key_default}
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-clumoove_32_byte_jwt_signing_key_default}
+      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY:?set a random secret of 32+ characters}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?set a different random secret of 32+ characters}
       - TRUSTED_PROXY=1
       - LOCAL_STORAGE_ROOT=/clumoove
     volumes:
@@ -61,9 +61,9 @@ services:
     restart: unless-stopped
     command: ["/app/worker"]
     environment:
-      - DATABASE_URL=postgres://${DB_USER:-clumoove}:${DB_PASSWORD:-clumoove_secure_password}@postgres-db:5432/cloud_migration_db?sslmode=disable
-      - REDIS_URL=redis://:${REDIS_PASSWORD:-clumoove_secure_redis_pass}@redis-queue:6379
-      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY:-clumoove_32_byte_aes_encryption_key_default}
+      - DATABASE_URL=postgres://${DB_USER:-clumoove}:${DB_PASSWORD:?set a strong database password}@postgres-db:5432/cloud_migration_db?sslmode=disable
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?set a strong Redis password}@redis-queue:6379
+      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY:?set a random secret of 32+ characters}
       - LOCAL_STORAGE_ROOT=/clumoove
     volumes:
       - ${STORAGE_DATA_PATH:-storage_data}:/clumoove

@@ -7,55 +7,116 @@ services:
       APP_PORT: 3000
       PROXY_AUTH_ADD: "false"
 
+  # Generates per-install secrets on first start and hands each service only the
+  # ones it needs. Runs to completion before anything else starts.
+  secrets-init:
+    image: postgres:15-alpine@sha256:fe0737ba566a2c5b2a28f34433c0a423261900ec17b9bf7ad115e1aae7e57f1b
+    restart: "no"
+    network_mode: none
+    environment:
+      LEGACY_DB_PASSWORD: ${APP_PASSWORD}
+      LEGACY_ENCRYPTION_KEY: enc_${APP_PASSWORD}_clumoove_encryption_key_v1
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        random() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
+        # keep <name> <value>: store a value once; later runs never change it.
+        keep() {
+          [ -s "/secrets/master/$$1" ] && return 0
+          printf '%s' "$$2" > "/secrets/master/$$1.tmp"
+          mv "/secrets/master/$$1.tmp" "/secrets/master/$$1"
+        }
+        mkdir -p /secrets/master /secrets/db /secrets/redis /secrets/api /secrets/worker
+        if [ -s /pgdata/PG_VERSION ]; then
+          # Upgrade: stored credentials and the database role still depend on
+          # the values this manifest used before secrets were generated.
+          keep db_password "$$LEGACY_DB_PASSWORD"
+          keep encryption_key "$$LEGACY_ENCRYPTION_KEY"
+        else
+          keep db_password "$$(random)"
+          keep encryption_key "$$(random)"
+        fi
+        keep redis_password "$$(random)"
+        keep jwt_key "$$(random)"
+        db="$$(cat /secrets/master/db_password)"
+        redis="$$(cat /secrets/master/redis_password)"
+        {
+          echo "export DATABASE_URL='postgres://clumoove:$$db@postgres-db:5432/cloud_migration_db?sslmode=disable'"
+          echo "export REDIS_URL='redis://:$$redis@redis-queue:6379'"
+          echo "export ENCRYPTION_SECRET_KEY='$$(cat /secrets/master/encryption_key)'"
+        } > /secrets/worker/env
+        { cat /secrets/worker/env; echo "export JWT_SECRET_KEY='$$(cat /secrets/master/jwt_key)'"; } > /secrets/api/env
+        printf '%s' "$$db" > /secrets/db/password
+        printf '%s' "$$redis" > /secrets/redis/password
+        chown -R 10001:10001 /secrets/api /secrets/worker
+        chown -R 70:70 /secrets/db
+    volumes:
+      - ${APP_DATA_DIR}/data/secrets:/secrets
+      - ${APP_DATA_DIR}/data/postgres:/pgdata:ro
+
   postgres-db:
     image: postgres:15-alpine@sha256:fe0737ba566a2c5b2a28f34433c0a423261900ec17b9bf7ad115e1aae7e57f1b
     restart: on-failure
     command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: clumoove
-      POSTGRES_PASSWORD: ${APP_PASSWORD}
+      POSTGRES_PASSWORD_FILE: /run/clumoove/password
       POSTGRES_DB: cloud_migration_db
     volumes:
       - ${APP_DATA_DIR}/data/postgres:/var/lib/postgresql/data
+      - ${APP_DATA_DIR}/data/secrets/db:/run/clumoove:ro
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
 
   redis-queue:
     image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
     restart: on-failure
-    command: redis-server --appendonly yes --requirepass "${APP_PASSWORD}" --bind 0.0.0.0
+    command: ["sh", "-ec", 'exec docker-entrypoint.sh redis-server --appendonly yes --requirepass "$$(cat /run/clumoove/password)" --bind 0.0.0.0']
     volumes:
       - ${APP_DATA_DIR}/data/redis:/data
+      - ${APP_DATA_DIR}/data/secrets/redis:/run/clumoove:ro
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
 
   api-backend:
     image: ghcr.io/xxroxxerxx/clumoove-api:v0.19.0
     restart: on-failure
+    command: ["sh", "-ec", ". /run/clumoove/env; exec /app/api"]
     environment:
-      - DATABASE_URL=postgres://clumoove:${APP_PASSWORD}@postgres-db:5432/cloud_migration_db?sslmode=disable
-      - REDIS_URL=redis://:${APP_PASSWORD}@redis-queue:6379
       - PORT=8000
-      - ENCRYPTION_SECRET_KEY=enc_${APP_PASSWORD}_clumoove_encryption_key_v1
-      - JWT_SECRET_KEY=jwt_${APP_PASSWORD}_clumoove_jwt_signing_key_32bytes_v1
-      - TRUSTED_PROXY=1
+      # Umbrel's app gateway and the bundled nginx each add one forwarding entry.
+      - TRUSTED_PROXY=2
       - LOCAL_STORAGE_ROOT=/clumoove
     volumes:
       - ${APP_DATA_DIR}/data/storage:/clumoove
+      - ${APP_DATA_DIR}/data/secrets/api:/run/clumoove:ro
     depends_on:
-      - postgres-db
-      - redis-queue
+      secrets-init:
+        condition: service_completed_successfully
+      postgres-db:
+        condition: service_started
+      redis-queue:
+        condition: service_started
 
   migration-worker:
     image: ghcr.io/xxroxxerxx/clumoove-worker:v0.19.0
     restart: on-failure
-    command: ["/app/worker"]
+    command: ["sh", "-ec", ". /run/clumoove/env; exec /app/worker"]
     environment:
-      - DATABASE_URL=postgres://clumoove:${APP_PASSWORD}@postgres-db:5432/cloud_migration_db?sslmode=disable
-      - REDIS_URL=redis://:${APP_PASSWORD}@redis-queue:6379
-      - ENCRYPTION_SECRET_KEY=enc_${APP_PASSWORD}_clumoove_encryption_key_v1
       - LOCAL_STORAGE_ROOT=/clumoove
     volumes:
       - ${APP_DATA_DIR}/data/storage:/clumoove
+      - ${APP_DATA_DIR}/data/secrets/worker:/run/clumoove:ro
     depends_on:
-      - postgres-db
-      - redis-queue
+      secrets-init:
+        condition: service_completed_successfully
+      postgres-db:
+        condition: service_started
+      redis-queue:
+        condition: service_started
 
   frontend:
     image: ghcr.io/xxroxxerxx/clumoove-frontend:v0.19.0

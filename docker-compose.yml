@@ -8,7 +8,7 @@ services:
     command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-300}"]
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD (existing installs without it used 'postgres')}
       POSTGRES_DB: cloud_migration_db
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -22,7 +22,7 @@ services:
     image: redis:7-alpine
     restart: always
     # Internal only; REDIS_PASSWORD must be a strong deployment-specific secret.
-    command: redis-server --appendonly yes --requirepass "${REDIS_PASSWORD}" --bind 0.0.0.0
+    command: redis-server --appendonly yes --requirepass "${REDIS_PASSWORD:?set REDIS_PASSWORD}" --bind 0.0.0.0
     volumes:
       - redis_data:/data
     networks:
@@ -37,16 +37,16 @@ services:
       target: prod
     restart: always
     ports:
-      - "8001:8000"
+      - "${API_BIND_ADDRESS:-0.0.0.0}:8001:8000"
     environment:
       # Database & Queue Connections
-      - DATABASE_URL=postgres://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres-db:5432/cloud_migration_db?sslmode=disable
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis-queue:6379
+      - DATABASE_URL=postgres://${DB_USER:-postgres}:${DB_PASSWORD:?set DB_PASSWORD (existing installs without it used 'postgres')}@postgres-db:5432/cloud_migration_db?sslmode=disable
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis-queue:6379
       - PORT=8000
 
       # Security & Keys
-      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY}
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY}
+      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY:?set ENCRYPTION_SECRET_KEY}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?set JWT_SECRET_KEY}
       - CORS_ALLOWED_ORIGIN=${CORS_ALLOWED_ORIGIN:-}
 
       # Security & Reverse Proxy
@@ -85,11 +85,11 @@ services:
     command: ["/app/worker"]
     environment:
       # Database & Queue Connections
-      - DATABASE_URL=postgres://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres-db:5432/cloud_migration_db?sslmode=disable
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis-queue:6379
+      - DATABASE_URL=postgres://${DB_USER:-postgres}:${DB_PASSWORD:?set DB_PASSWORD (existing installs without it used 'postgres')}@postgres-db:5432/cloud_migration_db?sslmode=disable
+      - REDIS_URL=redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis-queue:6379
 
       # Security & Workers
-      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY}
+      - ENCRYPTION_SECRET_KEY=${ENCRYPTION_SECRET_KEY:?set ENCRYPTION_SECRET_KEY}
       - MAX_THREADS=${MAX_THREADS:-50}
       - MAX_BACKUP_PACK_WRITERS=${MAX_BACKUP_PACK_WRITERS:-1}
       - MAX_RESTORE_PACK_READERS=${MAX_RESTORE_PACK_READERS:-1}

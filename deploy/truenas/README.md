@@ -35,14 +35,26 @@ Create datasets on your TrueNAS pool (for example under `/mnt/tank/apps/clumoove
 2. Click the three dots (top right) and select **Install via YAML** (or **Custom App**).
 3. Paste the contents of [docker-compose.yml](./docker-compose.yml).
 4. Configure your environment variables and dataset paths:
-   - `ENCRYPTION_SECRET_KEY`: A secure 32+ character random string.
-   - `JWT_SECRET_KEY`: A secure 32+ character random string.
-   - `POSTGRES_PASSWORD`: Strong database password.
+   - `ENCRYPTION_SECRET_KEY` (required): A secure 32+ character random string, e.g. from `openssl rand -hex 32`.
+   - `JWT_SECRET_KEY` (required): A different secure 32+ character random string.
+   - `DB_PASSWORD` (required): Strong database password. Use letters and digits only, because it is part of a URL.
+   - `REDIS_PASSWORD` (required): Strong Redis password, with the same character limits.
    - `POSTGRES_DATA_PATH`: `/mnt/tank/apps/clumoove/postgres`
    - `REDIS_DATA_PATH`: `/mnt/tank/apps/clumoove/redis`
    - `STORAGE_DATA_PATH`: `/mnt/tank/apps/clumoove/storage`
 5. Click **Save / Install**.
 6. Access the Clumoove Web UI at `http://<truenas-ip>:8380`.
+
+### Upgrading an installation that used the old defaults
+
+Earlier versions of `docker-compose.yml` fell back to publicly known secrets. If you never set your own values:
+
+- **`JWT_SECRET_KEY`**: set a new random value. Users only have to sign in again.
+- **`REDIS_PASSWORD`**: set a new random value.
+- **`DB_PASSWORD`**: an existing database keeps its old password (`clumoove_secure_password`). Either set that value, or first run `ALTER ROLE clumoove PASSWORD '<new password>'` in the database container and then set the new one.
+- **`ENCRYPTION_SECRET_KEY`**: stored credentials can only be read with the key that encrypted them (`clumoove_32_byte_aes_encryption_key_default`). Keep that value to keep them working. To move to a private key, set a new one and re-enter every stored credential: connection profiles, migrations, sync, backup and restore jobs, SMTP, OAuth client secrets and notification channels. Users with 2FA must have it reset. There is no automatic re-encryption yet.
+
+The API port is no longer published. Use the web UI port, which also serves `/api`.
 
 ---
 
