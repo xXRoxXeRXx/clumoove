@@ -1,0 +1,51 @@
+# Clumoove
+
+Cloud-to-cloud data migration, synchronization, and backup platform, run as a self-hosted instance.
+
+## Language
+
+### Roles
+
+**Operator**:
+Whoever runs the Clumoove instance and controls its server, database, and secrets. The operator is not given the means to read stored encrypted backups.
+_Avoid_: Host, provider
+
+**Target**:
+The storage a backup is written to, including its provider and anyone else with access to it. The target is not trusted with file contents.
+_Avoid_: Destination
+
+### Backup
+
+**Backup Repository**:
+The set of packs that belongs to exactly one backup job at its target.
+_Avoid_: Vault, archive
+
+**Block**:
+A piece of a file's contents, and the smallest unit that is deduplicated and restored.
+_Avoid_: Chunk
+
+**Pack**:
+An immutable object at the target that holds many blocks.
+_Avoid_: Bundle, container
+
+**Catalog**:
+The record, kept by the Clumoove instance, of file paths and the blocks that make up each file. A backup repository cannot be restored without it.
+_Avoid_: Index, manifest
+
+### Encryption
+
+**Encrypted Backup**:
+A backup whose stored file contents can be read only with its passphrase.
+_Avoid_: Secure backup, protected backup
+
+**Passphrase**:
+The secret that belongs to one encrypted backup and is held only by the user. It cannot be reset.
+_Avoid_: Password, recovery key, master key
+
+**Repository Key Pair**:
+The pair of keys that belongs to one backup repository. The public key only allows writing, and the private key is protected by the passphrase.
+_Avoid_: Master key
+
+**Data Key**:
+A random secret that protects the blocks written by one backup run and can be recovered only with the repository's private key.
+_Avoid_: Repository key

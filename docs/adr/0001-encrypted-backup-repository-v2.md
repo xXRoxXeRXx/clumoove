@@ -12,11 +12,20 @@ SHA-256 integrity hashes only. Confidentiality therefore depends on the backup t
 
 ## Decision
 
-Keep v1 as the only format for now and state its limits in the docs and the backup setup form. Defer v2 until
-the key recovery model below is settled. Encryption without a recovery path would turn a lost key into a lost
-backup, which is a worse failure for a backup product than the documented v1 limitation.
+Build v2 with one key pair per repository. The server keeps the public key and can therefore encrypt scheduled
+backups unattended. The private key is protected by a passphrase that only the user holds.
 
-When v2 is built, it should meet these requirements.
+This protects stored backup contents from the target and, except during a restore, from the Clumoove operator.
+It does not hide everything from the operator:
+
+- The worker reads source files in plaintext, and the server stores the source credentials.
+- File paths and content hashes stay readable in the PostgreSQL catalog.
+- An operator who modifies the software can capture new data or an entered passphrase.
+
+New backup jobs are encrypted by default. Users can deliberately opt out and get a v1 repository with the existing
+warning. Until v2 ships, v1 remains the only format.
+
+v2 must meet these requirements.
 
 ### Encryption
 
@@ -25,25 +34,48 @@ When v2 is built, it should meet these requirements.
 - Bind the repository ID, format version, and block identity as associated data, so blocks cannot be swapped
   within or between repositories.
 - Do not write plaintext SHA-256 block hashes to the pack, as v1 does. They let a reader of the target confirm
-  that a known block is present. Use a keyed identifier (HMAC) instead.
-- Block sizes, pack sizes, and change timing remain visible to the target. Document this.
+  that a known block is present. Use a random block identifier instead. A keyed hash would need a key on the
+  server and adds nothing, because deduplication uses the catalog.
+- Block sizes, pack sizes, and change timing remain visible to the target. Accept and document this; v2 does not
+  pad blocks.
 
 ### Key management and recovery
 
-- Give each repository a random data key, wrapped by a separate key. Changing the wrapping key then does not
-  require rewriting packs.
-- Do not encrypt blocks directly with `ENCRYPTION_SECRET_KEY`, and never derive anything from `JWT_SECRET_KEY`.
-- **Open:** who holds the recovery secret. A server-wrapped key supports unattended scheduled backups and
-  protects against the target, but not against the Clumoove operator. A user-held recovery key additionally
-  survives loss of the server key, but needs export and confirmation steps in the UI.
-- Restores already depend on the PostgreSQL catalog for paths and block mapping. A recovery key alone is not
-  enough for disaster recovery without a catalog backup or export.
+- Generate a random key pair for each repository. Store the private key only in a form encrypted with a key derived
+  from the passphrase (Argon2id).
+- Encrypt the blocks of each run with a random data key. Store that key only wrapped with the repository's public
+  key, before the first pack is uploaded, and drop the plaintext key when the run ends.
+- Process the passphrase on the server, in memory only. Never store or log it. Handling it in the browser would add
+  a crypto dependency for little gain, because the operator also serves the web app.
+- Require at least 12 characters, offer a generator, and rate-limit attempts.
+- Changing the passphrase requires the current one and only re-encrypts the private key. Older database copies stay
+  readable with the old passphrase, so a suspected compromise calls for a new backup job.
+- For a restore, unwrap only the data keys that the selected snapshot needs. Keep them in the database until the run
+  ends, encrypted with `ENCRYPTION_SECRET_KEY`, so that the run survives a worker restart. Delete them on success,
+  failure, and cancellation. Never persist the passphrase or the plaintext private key.
+- Apart from that temporary copy, do not use `ENCRYPTION_SECRET_KEY` to protect block keys. Never use
+  `JWT_SECRET_KEY` for any of this.
+- A lost passphrase makes the backup permanently unreadable. There is no reset and no admin override. Users must
+  acknowledge this when they create the job.
+- A wrong passphrase stops a restore before it starts and never marks packs or snapshots as damaged.
+- Restores still need the PostgreSQL catalog, so operators must back up the database. Losing
+  `ENCRYPTION_SECRET_KEY` does not make v2 backups unreadable. An encrypted catalog copy at the target is separate
+  follow-up work.
 
 ### Deduplication
 
 - Deduplication is already scoped to one backup job through the `backup_blocks` catalog, so it can continue
   with random nonces. Convergent encryption is not needed and should be avoided because it leaks equality.
-- Compaction must re-encrypt live blocks or copy their ciphertext together with the nonce.
+- Compaction runs without the private key, so it copies the ciphertext of live blocks together with the nonce and
+  the data key reference. Associated data must therefore not include the pack.
+
+### Verification
+
+- Decrypt and check every new pack once after upload, while the run still holds its data key.
+- Later repository verification compares checksums only. It proves that packs are unchanged, not that the user still
+  has the right passphrase, and the UI must say so.
+- Offer a passphrase test that checks, without downloading packs, that the passphrase opens every data key.
+- A full verification that decrypts existing packs is out of scope.
 
 ### Compatibility with v1
 
@@ -53,14 +85,23 @@ When v2 is built, it should meet these requirements.
 - Record the format version and key reference in the catalog, and widen the `backup_blocks.payload_length`
   limit, which currently equals the plaintext block size and leaves no room for nonce and tag. Update both
   `db/schema.sql` and `InitDB()`.
+- Put a v2 marker at the path where v1 workers look for `format-v1.json`, so that their backup runs stop instead of
+  writing plaintext packs into a v2 repository. All workers must be upgraded together, and rolling back is
+  unsupported once a v2 job exists, because an old worker's verification would mark v2 packs as damaged.
 
 ## Alternatives considered
 
-- **Build v2 now with a key derived from the server secret:** smallest change, but losing or replacing that
-  secret would make every backup unreadable.
+- **Server-wrapped data key:** the simplest way to support schedules, but the operator could read every stored
+  backup, and losing the server secret would make them unreadable.
+- **Passphrase entered for every run:** keeps the key away from the server, but rules out scheduled backups.
+- **Mandatory encryption:** would force every user to manage a passphrase, even for a target they control.
 - **Encrypt whole packs:** simpler framing, but incompatible with block-level range reads.
 
 ## Consequences
 
-- Users who need confidentiality from the target must choose a trusted target or encrypt files before backup.
-- Revisit this decision once the recovery-secret question is answered.
+- Users with v1 jobs who need confidentiality from the target must create a new job, choose a trusted target, or
+  encrypt files before backup.
+- A v2 backup is only as recoverable as the user's passphrase and the operator's copy of the database.
+- While a restore runs, the operator can read the data keys it uses. A database copy made during that time contains
+  them too, encrypted with `ENCRYPTION_SECRET_KEY`.
+- The server cannot decrypt stored blocks on its own, so unattended verification is limited to checksums.
