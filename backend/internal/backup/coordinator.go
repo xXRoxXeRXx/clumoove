@@ -1337,19 +1337,20 @@ func ensureDedicatedTarget(ctx context.Context, target backupTargetLister, targe
 	if len(entries) == 0 {
 		return nil
 	}
-	container, err := repositoryPath(targetDir, ".clumoove-backup")
+	container, err := repositoryPath(targetDir, repositoryContainer)
 	if err != nil {
 		return err
 	}
-	if len(entries) != 1 || path.Clean(entries[0].Path) != path.Clean(container) || !entries[0].IsDir {
+	// Only the names count: local storage lists paths without the leading slash,
+	// and Dropbox may spell the parent directories differently.
+	if len(entries) != 1 || path.Base(entries[0].Path) != repositoryContainer || !entries[0].IsDir {
 		return errors.New("backup target directory is not empty")
 	}
 	entries, err = target.GetDirectoryListing(ctx, "files", container)
 	if err != nil || len(entries) != 1 {
 		return errors.New("backup target directory is not dedicated")
 	}
-	repositoryRoot, err := repositoryPath(container, repositoryID)
-	if err != nil || path.Clean(entries[0].Path) != path.Clean(repositoryRoot) || !entries[0].IsDir {
+	if path.Base(entries[0].Path) != repositoryID || !entries[0].IsDir {
 		return errors.New("backup target directory belongs to another repository")
 	}
 	return nil
