@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,9 @@ import (
 	"net/http"
 	"time"
 
+	"backend/internal/backup"
 	"backend/internal/backuprepo"
+	"backend/internal/db"
 	"backend/internal/restore"
 )
 
@@ -70,4 +73,95 @@ func (api *backupAPI) writePassphraseError(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	return true
+}
+
+type testBackupPassphraseRequest struct {
+	Passphrase passphraseInput `json:"passphrase"`
+}
+
+type changeBackupPassphraseRequest struct {
+	CurrentPassphrase passphraseInput `json:"current_passphrase"`
+	NewPassphrase     passphraseInput `json:"new_passphrase"`
+}
+
+// handleTestBackupPassphrase confirms that a passphrase opens every data key of
+// an encrypted backup. It downloads no packs.
+func (api *backupAPI) handleTestBackupPassphrase(w http.ResponseWriter, r *http.Request) {
+	userID, authenticated := api.requireUserID(w, r)
+	if !authenticated {
+		return
+	}
+	id, ok := api.requireOwnedBackupID(w, r, userID)
+	if !ok {
+		return
+	}
+	var req testBackupPassphraseRequest
+	defer func() { clear(req.Passphrase) }()
+	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	if len(req.Passphrase) == 0 {
+		writeValidationError(w, ErrBackupPassphraseRequired)
+		return
+	}
+	if !api.allowPassphraseAttempt(w, r, userID) {
+		return
+	}
+	err := backup.TestPassphrase(r.Context(), api.backups, api.keyDerivations, id, userID, req.Passphrase)
+	api.finishPassphraseOperation(w, r, id, userID, "test", db.AuditBackupPassphraseTested, err)
+}
+
+// handleChangeBackupPassphrase protects the private key of an encrypted backup
+// with a new passphrase. Nothing else changes.
+func (api *backupAPI) handleChangeBackupPassphrase(w http.ResponseWriter, r *http.Request) {
+	userID, authenticated := api.requireUserID(w, r)
+	if !authenticated {
+		return
+	}
+	id, ok := api.requireOwnedBackupID(w, r, userID)
+	if !ok {
+		return
+	}
+	var req changeBackupPassphraseRequest
+	defer func() { clear(req.CurrentPassphrase); clear(req.NewPassphrase) }()
+	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	if len(req.CurrentPassphrase) == 0 {
+		writeValidationError(w, ErrBackupPassphraseRequired)
+		return
+	}
+	if !backuprepo.PassphraseLongEnough(req.NewPassphrase) {
+		writeValidationError(w, ErrBackupPassphraseTooShort)
+		return
+	}
+	if !api.allowPassphraseAttempt(w, r, userID) {
+		return
+	}
+	err := backup.ChangePassphrase(r.Context(), api.backups, api.keyDerivations, id, userID, req.CurrentPassphrase, req.NewPassphrase)
+	api.finishPassphraseOperation(w, r, id, userID, "change", db.AuditBackupPassphraseChanged, err)
+}
+
+// finishPassphraseOperation answers a passphrase test or change on an owned
+// job. It audits success and wrong passphrases.
+func (api *backupAPI) finishPassphraseOperation(w http.ResponseWriter, r *http.Request, jobID, userID, operation string, success db.AuditAction, err error) {
+	if errors.Is(err, backuprepo.ErrWrongPassphrase) {
+		api.writeAudit(r, db.AuditBackupPassphraseRejected, jobID, userID, map[string]interface{}{"operation": operation})
+	}
+	switch {
+	case err == nil:
+		api.writeAudit(r, success, jobID, userID, nil)
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	case api.writePassphraseError(w, r, err):
+	case errors.Is(err, backup.ErrNotEncrypted):
+		writeConflictError(w, ErrBackupNotEncrypted)
+	case errors.Is(err, backup.ErrPassphraseConflict):
+		writeConflictError(w, ErrBackupPassphraseConflict)
+	case errors.Is(err, sql.ErrNoRows):
+		// The caller owns the job, so it is being deleted.
+		writeConflictError(w, ErrBackupInvalidState)
+	default:
+		api.logf(r, "backup passphrase %s failed: %v", operation, err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+	}
 }

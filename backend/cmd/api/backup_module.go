@@ -80,6 +80,8 @@ func (api *backupAPI) routes() []routeSpec {
 		{pattern: "POST /api/backup/{id}/verify/{verifyID}/cancel", access: routeAuthenticated, handler: api.handleCancelBackupVerify},
 		{pattern: "POST /api/backup/{id}/pause", access: routeAuthenticated, handler: api.handlePauseBackup},
 		{pattern: "POST /api/backup/{id}/resume", access: routeAuthenticated, handler: api.handleResumeBackup},
+		{pattern: "POST /api/backup/{id}/passphrase/test", access: routeAuthenticated, handler: api.handleTestBackupPassphrase},
+		{pattern: "PUT /api/backup/{id}/passphrase", access: routeAuthenticated, handler: api.handleChangeBackupPassphrase},
 		{pattern: "DELETE /api/backup/{id}", access: routeAuthenticated, handler: api.handleDeleteBackup},
 		{pattern: "GET /api/backup/{id}/snapshots", access: routeAuthenticated, handler: api.handleListBackupSnapshots},
 		{pattern: "GET /api/backup/{id}/snapshots/{snapshotID}/items", access: routeAuthenticated, handler: api.handleListBackupSnapshotItems},

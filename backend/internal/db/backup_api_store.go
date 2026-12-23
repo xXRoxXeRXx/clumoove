@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"backend/internal/backuprepo"
 )
 
 // BackupAPIStore is the persistence seam for the owner-facing backup API: job
@@ -34,6 +36,14 @@ type BackupAPIStore interface {
 	ClaimBackupJobPassContext(ctx context.Context, jobID, trigger string, scheduledLocalKey *string) (BackupPassClaim, error)
 	// RequestBackupRepositoryDeletionContext reports false when deletion cannot start.
 	RequestBackupRepositoryDeletionContext(ctx context.Context, jobID, userID string) (bool, error)
+
+	// Encryption keys.
+	// GetBackupKeysContext returns every wrapped data key of the job, and
+	// sql.ErrNoRows for an absent, foreign or deleting job.
+	GetBackupKeysContext(ctx context.Context, jobID, userID string) (*BackupKeys, error)
+	// ReplaceBackupPrivateKeyContext reports false, changing nothing, when the
+	// stored private key is not current, or the job is absent, foreign or deleting.
+	ReplaceBackupPrivateKeyContext(ctx context.Context, jobID, userID string, current, replacement backuprepo.ProtectedKey) (bool, error)
 
 	// Runs and snapshots.
 	ListBackupRunsForOwnerContext(ctx context.Context, jobID, userID string) ([]BackupRun, error)
@@ -95,6 +105,14 @@ func (s postgresBackupAPIStore) ClaimBackupJobPassContext(ctx context.Context, j
 
 func (s postgresBackupAPIStore) RequestBackupRepositoryDeletionContext(ctx context.Context, jobID, userID string) (bool, error) {
 	return requestBackupRepositoryDeletionContext(ctx, s.db, jobID, userID)
+}
+
+func (s postgresBackupAPIStore) GetBackupKeysContext(ctx context.Context, jobID, userID string) (*BackupKeys, error) {
+	return getBackupKeysContext(ctx, s.db, jobID, userID)
+}
+
+func (s postgresBackupAPIStore) ReplaceBackupPrivateKeyContext(ctx context.Context, jobID, userID string, current, replacement backuprepo.ProtectedKey) (bool, error) {
+	return replaceBackupPrivateKeyContext(ctx, s.db, jobID, userID, current, replacement)
 }
 
 func (s postgresBackupAPIStore) ListBackupRunsForOwnerContext(ctx context.Context, jobID, userID string) ([]BackupRun, error) {

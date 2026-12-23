@@ -27,7 +27,7 @@ type RestoreAPIStore interface {
 	ConsumeRestorePreviewContext(ctx context.Context, previewID, userID string, dataKeys RestoreDataKeys) (*RestoreJob, *RestoreRun, error)
 	// GetRestorePreviewKeysContext returns the stored key material that starting
 	// the preview's restore needs, with the same errors for an unusable preview.
-	GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*RestorePreviewKeys, error)
+	GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*BackupKeys, error)
 	// GetRestoreRetrySourceContext returns sql.ErrNoRows for an absent or foreign job.
 	GetRestoreRetrySourceContext(ctx context.Context, restoreJobID, userID string) (*RestoreRetrySource, error)
 
@@ -68,7 +68,7 @@ func (s postgresRestoreAPIStore) ConsumeRestorePreviewContext(ctx context.Contex
 	return consumeRestorePreviewContext(ctx, s.db, previewID, userID, dataKeys)
 }
 
-func (s postgresRestoreAPIStore) GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*RestorePreviewKeys, error) {
+func (s postgresRestoreAPIStore) GetRestorePreviewKeysContext(ctx context.Context, previewID, userID string) (*BackupKeys, error) {
 	return getRestorePreviewKeysContext(ctx, s.db, previewID, userID)
 }
 

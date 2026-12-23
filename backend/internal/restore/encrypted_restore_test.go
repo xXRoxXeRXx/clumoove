@@ -27,12 +27,12 @@ const (
 // restore store, as the API and the worker see them.
 type encryptedRestoreStore struct {
 	*inMemoryBoxRestoreStore
-	preview  db.RestorePreviewKeys
+	preview  db.BackupKeys
 	consumed bool
 	dataKeys db.RestoreDataKeys
 }
 
-func (s *encryptedRestoreStore) GetRestorePreviewKeysContext(context.Context, string, string) (*db.RestorePreviewKeys, error) {
+func (s *encryptedRestoreStore) GetRestorePreviewKeysContext(context.Context, string, string) (*db.BackupKeys, error) {
 	if s.consumed {
 		return nil, db.ErrRestorePreviewInvalidState
 	}
@@ -75,7 +75,7 @@ func newEncryptedRestore(t *testing.T, runs ...[][]byte) *encryptedRestore {
 		t.Fatal(err)
 	}
 	r.store.repoConn.FormatVersion, r.store.repoConn.RepositoryID = 2, encryptedTestRepositoryID
-	r.store.preview = db.RestorePreviewKeys{FormatVersion: 2, RepositoryID: encryptedTestRepositoryID, KeyPair: pair, WrappedDataKeys: map[string][]byte{}}
+	r.store.preview = db.BackupKeys{FormatVersion: 2, RepositoryID: encryptedTestRepositoryID, KeyPair: pair, WrappedDataKeys: map[string][]byte{}}
 	r.store.blocks = nil
 
 	folder := r.repo.addFolder("0", "encrypted")
@@ -266,7 +266,7 @@ func TestRestoreStartWithDamagedKeyMaterialKeepsThePreview(t *testing.T) {
 
 func TestUnencryptedRestoreStartsWithoutKeys(t *testing.T) {
 	r := newEncryptedRestore(t, twoRuns()...)
-	r.store.preview = db.RestorePreviewKeys{FormatVersion: 1}
+	r.store.preview = db.BackupKeys{FormatVersion: 1}
 
 	if err := r.start(""); err != nil || !r.store.consumed || r.store.dataKeys != nil {
 		t.Errorf("start = %v (consumed %v, keys %v), want a run without keys", err, r.store.consumed, r.store.dataKeys)
