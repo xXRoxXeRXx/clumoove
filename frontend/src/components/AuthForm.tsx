@@ -294,6 +294,7 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                 id="totp-code"
                 type="text"
                 inputMode="numeric"
+                autoComplete="one-time-code"
                 autoFocus
                 required
                 placeholder="123456"

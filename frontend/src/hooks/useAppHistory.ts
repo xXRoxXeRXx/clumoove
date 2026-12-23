@@ -30,6 +30,7 @@ type HistoryEntry = {
   backup?: string;
   profile?: string;
   tab?: string;
+  oneTimeToken?: string;
 };
 
 type UseAppHistoryOptions = {
@@ -38,6 +39,22 @@ type UseAppHistoryOptions = {
   hasStoredSession: boolean;
   onLeaveCreationFlow?: () => void;
 };
+
+const ONE_TIME_TOKEN_PARAMS = {
+  'reset-password': 'reset-token',
+  'confirm-email': 'email-change-token',
+} as const;
+
+/**
+ * Reads an emailed one-time token from the URL or, after a reload, from the
+ * current history entry. The entry's copy disappears with the next replaceNav.
+ */
+export function readOneTimeToken(step: keyof typeof ONE_TIME_TOKEN_PARAMS): string {
+  const fromUrl = new URLSearchParams(window.location.search).get(ONE_TIME_TOKEN_PARAMS[step]);
+  if (fromUrl) return fromUrl;
+  const entry = window.history.state as HistoryEntry | null;
+  return entry?.step === step ? entry.oneTimeToken ?? '' : '';
+}
 
 function stateForStep(step: AppStep, id = ''): NavigationState {
   if (step === 'dashboard') {
@@ -100,9 +117,13 @@ function navigationFromHistory(entry: HistoryEntry, search: string): NavigationS
   return stateForStep(entry.step ?? 'login');
 }
 
-function writeHistory(nextStep: AppStep, id: string, replace: boolean): void {
+function writeHistory(nextStep: AppStep, id: string, replace: boolean, oneTimeToken?: string | null): void {
   const url = new URL(window.location.href);
   const state: HistoryEntry = { step: nextStep };
+  if (oneTimeToken) state.oneTimeToken = oneTimeToken;
+  // One-time tokens must not linger in the address bar or in history URLs.
+  url.searchParams.delete('reset-token');
+  url.searchParams.delete('email-change-token');
   url.searchParams.delete('migration');
   url.searchParams.delete('sync');
   url.searchParams.delete('backup');
@@ -161,8 +182,11 @@ export function useAppHistory(options: UseAppHistoryOptions) {
   // until silent session validation confirms them.
   useEffect(() => {
     const { step, migrationId, syncId, backupId, profileId, settingsTab } = initialNavigation;
-    writeHistory(step, migrationId || syncId || backupId || profileId || settingsTab, true);
-  }, [initialNavigation]);
+    const oneTimeToken = step === 'confirm-email'
+      ? initialOptions.emailChangeToken
+      : step === 'reset-password' ? initialOptions.resetToken : null;
+    writeHistory(step, migrationId || syncId || backupId || profileId || settingsTab, true, oneTimeToken);
+  }, [initialNavigation, initialOptions]);
 
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {

@@ -363,6 +363,7 @@ describe('AdminPanel', () => {
       setInputValue(oauthClientIdInput, 'google-client-id-updated');
     });
     await act(async () => {
+      expect(oauthClientIdInput.form?.querySelector('input[type="password"]')?.getAttribute('autocomplete')).toBe('new-password');
       oauthClientIdInput.form?.requestSubmit();
     });
     await flush();

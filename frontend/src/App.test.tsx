@@ -1,9 +1,10 @@
-import { act } from 'react';
+import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from './i18n';
 import App from './App';
 import { resolveFilePath, type ResolveFilePathResponse } from './api/files';
+import { apiJson } from './utils/apiClient';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -307,5 +308,132 @@ describe('App openFileManagerAtPath race condition', () => {
     const profileItemAfterLateResolve = container.querySelector('[aria-current="page"]');
     expect(profileItemAfterLateResolve).not.toBeNull();
     expect(profileItemAfterLateResolve?.textContent).toContain('Profile B');
+  }, 15000);
+});
+
+describe('App one-time token links', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const callsTo = (path: string) => vi.mocked(apiJson).mock.calls.filter(([url]) => String(url).endsWith(path));
+
+  async function renderAt(url: string): Promise<void> {
+    window.history.replaceState(null, '', url);
+    await act(async () => {
+      root.render(<StrictMode><App /></StrictMode>);
+      await Promise.resolve();
+    });
+  }
+
+  beforeEach(async () => {
+    await i18n.changeLanguage('en');
+    localStorage.clear();
+    vi.mocked(apiJson).mockClear();
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}'))));
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+    window.history.replaceState(null, '', '/');
+    vi.unstubAllGlobals();
+  });
+
+  it('strips the reset token from the URL on load and still completes the reset', async () => {
+    await renderAt('/?reset-token=reset-secret');
+    expect(window.location.href).not.toContain('reset-secret');
+
+    const passwordInputs = () => container.querySelectorAll<HTMLInputElement>('input[autocomplete="new-password"]');
+    await waitUntil(() => passwordInputs().length === 2);
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      passwordInputs().forEach((input) => {
+        setValue.call(input, 'BrandNewPassword-456');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    });
+    await act(async () => { passwordInputs()[0].form?.requestSubmit(); });
+
+    const calls = callsTo('/api/auth/reset-password');
+    expect(calls).toHaveLength(1);
+    expect(String(calls[0][1]?.body)).toContain('reset-secret');
+    await waitUntil(() => container.querySelector('#auth-email') !== null);
+    expect(container.querySelector('#auth-email')).not.toBeNull();
+  }, 15000);
+
+  it('keeps the reset flow across a reload and drops the token when it is left', async () => {
+    await renderAt('/?reset-token=reset-secret');
+    act(() => root.unmount());
+    root = createRoot(container);
+    await act(async () => { root.render(<StrictMode><App /></StrictMode>); });
+    await waitUntil(() => container.querySelector('input[autocomplete="new-password"]') !== null);
+    expect(container.querySelector('input[autocomplete="new-password"]')).not.toBeNull();
+    expect(window.location.href).not.toContain('reset-secret');
+
+    await act(async () => { container.querySelector<HTMLButtonElement>('header button')?.click(); });
+    expect(JSON.stringify(window.history.state)).not.toContain('reset-secret');
+  }, 15000);
+
+  it.each([
+    { status: 0, networkError: true },
+    { status: 502, errorCode: 'UNKNOWN', networkError: false },
+  ])('offers a retry when confirming fails with status $status', async (failure) => {
+    // StrictMode runs the confirm effect twice, so fail both initial attempts.
+    vi.mocked(apiJson).mockImplementation((url) => Promise.resolve(
+      String(url).endsWith('/confirm-email-change')
+        ? { ok: false as const, ...failure }
+        : { ok: true as const, status: 200, data: [] },
+    ) as ReturnType<typeof apiJson>);
+    await renderAt('/?email-change-token=email-secret');
+    const retryButton = () => Array.from(container.querySelectorAll('button'))
+      .find((button) => button.textContent?.includes(i18n.t('common.retry')));
+    await waitUntil(() => retryButton() !== undefined);
+    expect(container.textContent).not.toContain(i18n.t('confirmEmail.invalid'));
+
+    vi.mocked(apiJson).mockImplementation(() => Promise.resolve({ ok: true, status: 200, data: [] }) as ReturnType<typeof apiJson>);
+    await act(async () => { retryButton()?.click(); });
+    await waitUntil(() => container.textContent?.includes(i18n.t('confirmEmail.changed')) ?? false);
+    expect(container.textContent).toContain(i18n.t('confirmEmail.changed'));
+    expect(String(callsTo('/api/auth/confirm-email-change').at(-1)?.[1]?.body)).toContain('email-secret');
+  }, 15000);
+
+  it('says the change is probably done when a retry finds the link already used', async () => {
+    let failure: object = { status: 504, errorCode: 'UNKNOWN', networkError: false };
+    vi.mocked(apiJson).mockImplementation((url) => Promise.resolve(
+      String(url).endsWith('/confirm-email-change')
+        ? { ok: false as const, ...failure }
+        : { ok: true as const, status: 200, data: [] },
+    ) as ReturnType<typeof apiJson>);
+    const button = (key: string) => Array.from(container.querySelectorAll('button'))
+      .find((candidate) => candidate.textContent?.includes(i18n.t(key)));
+    await renderAt('/?email-change-token=email-secret');
+    await waitUntil(() => button('common.retry') !== undefined);
+    expect(container.textContent).toContain(i18n.t('confirmEmail.unknown'));
+
+    failure = { status: 400, errorCode: 'EMAIL_CHANGE_TOKEN_INVALID', networkError: false };
+    await act(async () => { button('common.retry')?.click(); });
+    await waitUntil(() => container.textContent?.includes(i18n.t('confirmEmail.probablyDone')) ?? false);
+    expect(container.textContent).toContain(i18n.t('confirmEmail.probablyDone'));
+    expect(button('common.retry')).toBeUndefined();
+
+    await act(async () => { button('auth.backToLogin')?.click(); });
+    await waitUntil(() => container.querySelector('#auth-email') !== null);
+    expect(container.querySelector('#auth-email')).not.toBeNull();
+    vi.mocked(apiJson).mockImplementation(() => Promise.resolve({ ok: true, status: 200, data: [] }) as ReturnType<typeof apiJson>);
+  }, 15000);
+
+  it('strips the email-change token from the URL on load and still confirms the change', async () => {
+    await renderAt('/?email-change-token=email-secret');
+    expect(window.location.href).not.toContain('email-secret');
+
+    await waitUntil(() => container.querySelector('#auth-email') !== null);
+    expect(container.querySelector('#auth-email')).not.toBeNull();
+    const calls = callsTo('/api/auth/confirm-email-change');
+    expect(calls.length).toBeGreaterThan(0);
+    calls.forEach(([, init]) => expect(String(init?.body)).toContain('email-secret'));
   }, 15000);
 });

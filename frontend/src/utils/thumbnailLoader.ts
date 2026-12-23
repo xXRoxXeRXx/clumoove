@@ -20,6 +20,7 @@ export type ThumbnailFetcher = (
 export type ThumbnailLoaderOptions = {
   fetchThumbnail: ThumbnailFetcher;
   createObjectUrl?: (blob: Blob) => string;
+  revokeObjectUrl?: (url: string) => void;
   maxConcurrentRequests?: number;
   max429Retries?: number;
   backoffMs429?: number;
@@ -73,6 +74,7 @@ export function createThumbnailLoader(options: ThumbnailLoaderOptions): Thumbnai
   const {
     fetchThumbnail,
     createObjectUrl = (blob: Blob) => URL.createObjectURL(blob),
+    revokeObjectUrl = (url: string) => URL.revokeObjectURL(url),
     maxConcurrentRequests = DEFAULT_MAX_CONCURRENT_REQUESTS,
     max429Retries = DEFAULT_MAX_429_RETRIES,
     backoffMs429 = DEFAULT_BACKOFF_MS_429,
@@ -180,7 +182,8 @@ export function createThumbnailLoader(options: ThumbnailLoaderOptions): Thumbnai
 
       void fetchThumbnail(item.profileId, item.ref, width, height, controller.signal)
         .then((result) => {
-          if (inFlightRequests.delete(item.key)) {
+          if (inFlightRequests.get(item.key) === activeItem) {
+            inFlightRequests.delete(item.key);
             activeCount--;
           }
 
@@ -237,7 +240,8 @@ export function createThumbnailLoader(options: ThumbnailLoaderOptions): Thumbnai
           processQueue();
         })
         .catch(() => {
-          if (inFlightRequests.delete(item.key)) {
+          if (inFlightRequests.get(item.key) === activeItem) {
+            inFlightRequests.delete(item.key);
             activeCount--;
           }
           if (!controller.signal.aborted) {
@@ -334,6 +338,9 @@ export function createThumbnailLoader(options: ThumbnailLoaderOptions): Thumbnai
     for (const active of inFlightRequests.values()) {
       active.controller.abort();
     }
+    for (const url of thumbnailBlobCache.values()) {
+      revokeObjectUrl(url);
+    }
     thumbnailBlobCache.clear();
     failedThumbnailCache.clear();
     pendingQueue.length = 0;
@@ -364,6 +371,6 @@ export const isThumbnailPermanentlyFailed = defaultThumbnailLoader.isThumbnailPe
 export const requestThumbnail = defaultThumbnailLoader.requestThumbnail;
 
 /**
- * Clears caches and resets the queue state on the default loader instance.
+ * Clears caches, revokes cached object URLs, and resets the queue state on the default loader instance.
  */
 export const clearThumbnailCaches = defaultThumbnailLoader.clearCaches;

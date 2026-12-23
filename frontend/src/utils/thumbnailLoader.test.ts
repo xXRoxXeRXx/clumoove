@@ -309,7 +309,8 @@ describe('createThumbnailLoader', () => {
     expect(cancelledCallback).not.toHaveBeenCalled();
   });
 
-  it('clears cached thumbnails and failure markers via clearCaches', async () => {
+  it('clears cached thumbnails, revokes their URLs, and drops failure markers via clearCaches', async () => {
+    const revokeObjectUrl = vi.fn();
     const fetchThumbnail = vi
       .fn<ThumbnailFetcher>()
       .mockResolvedValueOnce({ blob: new Blob(['cached'], { type: 'image/jpeg' }), status: 200 })
@@ -318,6 +319,7 @@ describe('createThumbnailLoader', () => {
     const loader = createThumbnailLoader({
       fetchThumbnail,
       createObjectUrl: createFakeUrlFactory(),
+      revokeObjectUrl,
     });
 
     loader.requestThumbnail({ profileId: 'p1', ref: 'ref-ok', size: 'lg' }, vi.fn());
@@ -329,6 +331,7 @@ describe('createThumbnailLoader', () => {
 
     loader.clearCaches();
 
+    expect(revokeObjectUrl.mock.calls).toEqual([['blob:fake-1-6']]);
     expect(loader.getCachedThumbnail('p1', 'ref-ok', 'lg')).toBeNull();
     expect(loader.isThumbnailPermanentlyFailed('p1', 'ref-bad', 'lg')).toBe(false);
   });

@@ -61,6 +61,7 @@ describe('AuthForm TOTP completion', () => {
     });
 
     await act(async () => {
+      expect(container.querySelector('#totp-code')?.getAttribute('autocomplete')).toBe('one-time-code');
       setInputValue(container.querySelector<HTMLInputElement>('#totp-code')!, '123456');
       container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       await Promise.resolve();

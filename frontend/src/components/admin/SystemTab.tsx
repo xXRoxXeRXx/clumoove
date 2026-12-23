@@ -210,7 +210,7 @@ function OAuthProviderCard({ provider, onMessage, onChanged }: {
       </div>
       <form onSubmit={(e) => { e.preventDefault(); void save(); }} className="grid grid-cols-1 gap-3">
         <label className="text-xs text-[var(--color-text-secondary)]">{t('admin.system.oauth.clientId')}<input required value={clientID} onChange={(e) => setClientID(e.target.value)} className={`${inputCls} mt-1`} /></label>
-        <label className="text-xs text-[var(--color-text-secondary)]">{t('admin.system.oauth.clientSecret')}<input type="password" value={clientSecret} placeholder={provider.client_secret_set ? t('admin.system.oauth.secretUnchanged') : ''} onChange={(e) => setClientSecret(e.target.value)} className={`${inputCls} mt-1`} /></label>
+        <label className="text-xs text-[var(--color-text-secondary)]">{t('admin.system.oauth.clientSecret')}<input type="password" autoComplete="new-password" value={clientSecret} placeholder={provider.client_secret_set ? t('admin.system.oauth.secretUnchanged') : ''} onChange={(e) => setClientSecret(e.target.value)} className={`${inputCls} mt-1`} /></label>
         <p className="text-[10px] text-[var(--color-text-muted)] leading-normal">{t('admin.system.oauth.reauthHint')}</p>
         <div className="flex flex-wrap items-end gap-2">
           <Button type="submit" variant="primary" size="sm" loading={saving} disabled={saving}>{t('admin.system.oauth.save')}</Button>

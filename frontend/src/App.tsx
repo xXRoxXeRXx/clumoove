@@ -15,7 +15,7 @@ import { useDismissConfirm } from './contexts/useConfirm';
 import { useTranslation } from 'react-i18next';
 import { logger } from './utils/logger';
 import { configuredApiOrigin } from './utils/runtimeConfig';
-import { useAppHistory } from './hooks/useAppHistory';
+import { readOneTimeToken, useAppHistory } from './hooks/useAppHistory';
 import { useSession } from './hooks/useSession';
 import type { MigrationConfig, CloudFile } from './types';
 import { safeAvatarUrl } from './utils/avatar';
@@ -116,13 +116,9 @@ function App() {
       if (frameId !== undefined) window.cancelAnimationFrame(frameId);
     };
   }, []);
-  const resetTokenFromUrl = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('reset-token')
-    : null;
-
-  const emailChangeTokenFromUrl = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('email-change-token')
-    : null;
+  // Read once: useAppHistory strips both tokens from the address bar on mount.
+  const [resetToken, setResetToken] = useState<string>(() => readOneTimeToken('reset-password'));
+  const [emailChangeToken, setEmailChangeToken] = useState<string>(() => readOneTimeToken('confirm-email'));
 
   const hasStoredSession = localStorage.getItem('has_session') === 'true';
   const [fileStart, setFileStart] = useState<{ profileId: string; path: string } | null>(null);
@@ -148,14 +144,12 @@ function App() {
     goToOverview,
     goBack,
   } = useAppHistory({
-    resetToken: resetTokenFromUrl,
-    emailChangeToken: emailChangeTokenFromUrl,
+    resetToken,
+    emailChangeToken,
     hasStoredSession,
     onLeaveCreationFlow: clearCreationState,
   });
   const [showUserMenu, setShowUserMenu] = useState<boolean>(false);
-  const [resetToken, setResetToken] = useState<string>(resetTokenFromUrl || '');
-  const [emailChangeToken, setEmailChangeToken] = useState<string>(emailChangeTokenFromUrl || '');
   const [localStorageEnabled, setLocalStorageEnabled] = useState<boolean>(false);
   const [oauthProviders, setOauthProviders] = useState<Record<string, boolean>>({});
   const userMenuButtonRef = useRef<HTMLButtonElement>(null);
@@ -174,8 +168,8 @@ function App() {
     updateUser: setUser,
   } = useSession({
     apiUrl: API_URL,
-    resetToken: resetTokenFromUrl,
-    emailChangeToken: emailChangeTokenFromUrl,
+    resetToken,
+    emailChangeToken,
     initialNavigation: { initialMigrationId, initialSyncId, initialBackupId, initialProfileId },
     replaceNav,
     onLogout: clearCreationState,
@@ -254,21 +248,14 @@ function App() {
   };
 
   const handleResetPasswordSuccess = () => {
-    // Clean up the URL param and return to login
-    const url = new URL(window.location.href);
-    url.searchParams.delete('reset-token');
-    window.history.replaceState({}, '', url.toString());
     setResetToken('');
     replaceNav('login', '');
   };
 
   const handleConfirmEmailChangeSuccess = () => {
-    // Clean up the URL param and return to login (refresh tokens were invalidated)
-    const url = new URL(window.location.href);
-    url.searchParams.delete('email-change-token');
-    window.history.replaceState({}, '', url.toString());
-    setEmailChangeToken('');
-    void handleLogout();
+    // Return to login (refresh tokens were invalidated)
+    // Clear the token only afterwards: the form is mounted until then and would resubmit an empty one.
+    void handleLogout().then(() => setEmailChangeToken(''));
   };
 
   const handleReset = () => {

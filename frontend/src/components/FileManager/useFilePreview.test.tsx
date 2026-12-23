@@ -197,6 +197,28 @@ describe('useFilePreview', () => {
     expect(latest.error).toBe(i18n.t('errors.FILES_NOT_FOUND'));
   });
 
+  it('stops reading a response without Content-Length once the preview limit is exceeded', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulls = 0;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        // Bounded so a regression fails the assertions instead of hanging.
+        if (pulls > 20) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel,
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, { status: 200 }));
+
+    await renderPreview(makeEntry('grown.txt', 'text/plain', 11));
+
+    expect(latest.status).toBe('fallback');
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(pulls).toBeLessThanOrEqual(4);
+  });
+
   it('prefers thumbnail for images when supported, falls back to ticket on 404, and revokes object URLs', async () => {
     const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:https://api.example.test/thumb-1');
     const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL');

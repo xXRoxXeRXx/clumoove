@@ -108,6 +108,30 @@ function sanitizeDocx(html: string): string {
   return doc.body.innerHTML;
 }
 
+/** Buffers a response body, cancelling the download and returning null once it exceeds `limit` bytes. */
+async function readBlobWithinLimit(response: Response, limit: number): Promise<Blob | null> {
+  if (Number(response.headers.get('Content-Length') || 0) > limit) {
+    await response.body?.cancel();
+    return null;
+  }
+  if (!response.body) return new Blob([]);
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value.byteLength;
+    if (received > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return new Blob(chunks, { type: response.headers.get('Content-Type') ?? '' });
+}
+
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
@@ -198,14 +222,8 @@ export function useFilePreview({
           return;
         }
 
-        const contentLength = Number(response.headers.get('Content-Length') || 0);
-        if (contentLength > previewLimit(kind)) {
-          commit('fallback');
-          return;
-        }
-
-        const blob = await response.blob();
-        if (controller.signal.aborted || blob.size > previewLimit(kind)) {
+        const blob = await readBlobWithinLimit(response, previewLimit(kind));
+        if (controller.signal.aborted || !blob) {
           commit('fallback');
           return;
         }

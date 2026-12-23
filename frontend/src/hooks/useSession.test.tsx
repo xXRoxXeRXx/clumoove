@@ -3,7 +3,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '../i18n';
 import { useSession } from './useSession';
+import { clearThumbnailCaches } from '../utils/thumbnailLoader';
 
+vi.mock('../utils/thumbnailLoader', () => ({ clearThumbnailCaches: vi.fn() }));
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -56,6 +58,7 @@ describe('useSession', () => {
     vi.restoreAllMocks();
     replaceNav.mockReset();
     onLogout.mockReset();
+    vi.mocked(clearThumbnailCaches).mockReset();
   });
 
   it('clears a failed restore and returns to login', async () => {
@@ -112,6 +115,7 @@ describe('useSession', () => {
     await act(async () => { container.querySelectorAll<HTMLButtonElement>('button')[1]?.click(); await Promise.resolve(); });
     expect(localStorage.getItem('has_session')).toBeNull();
     expect(onLogout).toHaveBeenCalledOnce();
+    expect(clearThumbnailCaches).toHaveBeenCalledOnce();
     expect(replaceNav).toHaveBeenCalledWith('login', '');
   });
 

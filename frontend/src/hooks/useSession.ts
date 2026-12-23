@@ -4,6 +4,7 @@ import type { User } from '../types';
 import { configureApiClient, endSession, refreshAccessToken } from '../utils/apiClient';
 import { getCurrentUser, getSessionTarget } from '../api/auth';
 import { logger } from '../utils/logger';
+import { clearThumbnailCaches } from '../utils/thumbnailLoader';
 import type { AppStep } from './useAppHistory';
 
 type SessionNavigation = {
@@ -77,6 +78,7 @@ export function useSession({
       tokenRef.current = '';
       setToken('');
       setUser(null);
+      clearThumbnailCaches();
       onLogout?.();
       replaceNav('login', '');
     })().finally(() => {
