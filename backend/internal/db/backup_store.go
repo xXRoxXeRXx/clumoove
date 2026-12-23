@@ -45,9 +45,10 @@ type BackupStore interface {
 	// Repository maintenance: retention, compaction, deletion and verification.
 	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
 	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*BackupMaintenance, error)
+	RenewBackupMaintenanceContext(ctx context.Context, lease Lease) (bool, error)
 	IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error)
-	CompleteBackupMaintenanceContext(ctx context.Context, maintenanceID string) error
-	RetryBackupMaintenanceContext(ctx context.Context, maintenanceID, errorCode string) error
+	CompleteBackupMaintenanceContext(ctx context.Context, lease Lease) error
+	RetryBackupMaintenanceContext(ctx context.Context, lease Lease, errorCode string) error
 	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]BackupPack, error)
 	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
 	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
@@ -183,16 +184,20 @@ func (s postgresBackupStore) ClaimNextBackupMaintenanceForWorkerContext(ctx cont
 	return claimNextBackupMaintenanceForWorkerContext(ctx, s.db, workerID)
 }
 
+func (s postgresBackupStore) RenewBackupMaintenanceContext(ctx context.Context, lease Lease) (bool, error) {
+	return renewBackupMaintenanceContext(ctx, s.db, lease)
+}
+
 func (s postgresBackupStore) IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error) {
 	return isBackupMaintenanceCancellingContext(ctx, s.db, maintenanceID)
 }
 
-func (s postgresBackupStore) CompleteBackupMaintenanceContext(ctx context.Context, maintenanceID string) error {
-	return completeBackupMaintenanceContext(ctx, s.db, maintenanceID)
+func (s postgresBackupStore) CompleteBackupMaintenanceContext(ctx context.Context, lease Lease) error {
+	return completeBackupMaintenanceContext(ctx, s.db, lease)
 }
 
-func (s postgresBackupStore) RetryBackupMaintenanceContext(ctx context.Context, maintenanceID, errorCode string) error {
-	return retryBackupMaintenanceContext(ctx, s.db, maintenanceID, errorCode)
+func (s postgresBackupStore) RetryBackupMaintenanceContext(ctx context.Context, lease Lease, errorCode string) error {
+	return retryBackupMaintenanceContext(ctx, s.db, lease, errorCode)
 }
 
 func (s postgresBackupStore) ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]BackupPack, error) {

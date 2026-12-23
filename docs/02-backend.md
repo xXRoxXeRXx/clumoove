@@ -270,6 +270,13 @@ across workers. Repository checks similarly persist a maintenance lease plus a p
 deadline, and cursor. An expired lease is resumable: copied locator evidence and live pack pins remain
 until the check reaches a terminal state.
 
+Every repository maintenance task (retention, compaction, deletion, and checks) is claimed with a two-minute
+lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,
+another one takes the task over and resumes from the catalog. The claim generation fences off the previous owner,
+which stops as soon as it cannot renew, and the repository lock keeps two workers from changing one repository at
+once. A check that was being cancelled when its worker died ends as `CANCELLED`. Deactivating a user cancels these
+tasks; after reactivation, workers queue an unfinished repository deletion again.
+
 ---
 
 ## 6. Scheduler (`internal/scheduler`)

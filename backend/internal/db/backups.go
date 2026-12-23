@@ -230,6 +230,11 @@ type BackupMaintenance struct {
 	CreatedAt             time.Time      `json:"created_at"`
 }
 
+// Lease is the claim this worker holds on the task.
+func (m BackupMaintenance) Lease() Lease {
+	return Lease{ID: m.ID, Epoch: int64(m.CoordinatorGeneration)}
+}
+
 func (m BackupMaintenance) MarshalJSON() ([]byte, error) {
 	type alias BackupMaintenance
 	var budget *int64
@@ -1155,16 +1160,69 @@ func requestBackupRepositoryDeletionContext(ctx context.Context, database *sql.D
 	return true, nil
 }
 
+// recoverAbandonedBackupMaintenanceContext releases tasks whose worker stopped
+// renewing its claim. That is a takeover signal, not a terminal error: every
+// kind resumes from the catalog, and a check also from its targets and cursor.
+// The next owner waits for the repository lock, and the raised generation fences
+// off the previous one. A check that was being cancelled just ends, because it
+// would protect its packs from deletion forever.
+func recoverAbandonedBackupMaintenanceContext(ctx context.Context, tx *sql.Tx) error {
+	const abandoned = `(coordinator_lease_until < CURRENT_TIMESTAMP OR (coordinator_lease_until IS NULL AND claim_deadline < CURRENT_TIMESTAMP))`
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE backup_maintenance SET state = 'PENDING', claim_deadline = NULL, coordinator_lease_until = NULL, worker_hash = NULL,
+			error_code = CASE WHEN kind = 'VERIFY' THEN 'REPOSITORY_CHECK_RECOVERED' ELSE 'BACKUP_MAINTENANCE_RECOVERED' END
+		WHERE state = 'RUNNING' AND `+abandoned); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `
+		WITH cancelled AS (
+			UPDATE backup_maintenance SET state = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, claim_deadline = NULL, coordinator_lease_until = NULL, worker_hash = NULL
+			WHERE state = 'CANCELLING' AND `+abandoned+` RETURNING id
+		)
+		UPDATE backup_verify_targets SET backup_pack_id = NULL WHERE backup_maintenance_id IN (SELECT id FROM cancelled)`)
+	return err
+}
+
+// enqueueInterruptedRepositoryDeletionsContext queues the deletion of a
+// repository again if its task was cancelled, which happens when the user is
+// deactivated. The job cannot leave DELETING in any other way.
+func enqueueInterruptedRepositoryDeletionsContext(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO backup_maintenance (backup_job_id, kind, byte_budget)
+		SELECT j.id, 'DELETE_REPOSITORY', 1000 FROM backup_jobs j JOIN users u ON u.id = j.user_id
+		WHERE u.active AND j.deletion_state = 'DELETING' AND NOT EXISTS (
+			SELECT 1 FROM backup_maintenance queued
+			WHERE queued.backup_job_id = j.id AND queued.kind = 'DELETE_REPOSITORY' AND queued.state IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
+		)`)
+	return err
+}
+
+// renewBackupMaintenanceContext extends a claim. It reports false when the
+// caller no longer holds it: another worker took over, or the task has ended.
+func renewBackupMaintenanceContext(ctx context.Context, database *sql.DB, lease Lease) (bool, error) {
+	if err := lease.validate(); err != nil {
+		return false, err
+	}
+	result, err := database.ExecContext(ctx, `
+		UPDATE backup_maintenance SET claim_deadline = CURRENT_TIMESTAMP + INTERVAL '10 minutes', coordinator_lease_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes'
+		WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2`, lease.ID, lease.Epoch)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 func claimNextBackupMaintenanceForWorkerContext(ctx context.Context, database *sql.DB, workerID string) (*BackupMaintenance, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	// A missed worker heartbeat is a takeover signal, not a terminal error.
-	// Verify targets retain their copied locators and cursor, so the next owner
-	// can resume without unpinning packs or repeating completed work.
-	if _, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET state = 'PENDING', claim_deadline = NULL, coordinator_lease_until = NULL, worker_hash = NULL, error_code = 'REPOSITORY_CHECK_RECOVERED' WHERE kind = 'VERIFY' AND state = 'RUNNING' AND (coordinator_lease_until < CURRENT_TIMESTAMP OR (coordinator_lease_until IS NULL AND claim_deadline < CURRENT_TIMESTAMP))`); err != nil {
+	if err := recoverAbandonedBackupMaintenanceContext(ctx, tx); err != nil {
+		return nil, err
+	}
+	if err := enqueueInterruptedRepositoryDeletionsContext(ctx, tx); err != nil {
 		return nil, err
 	}
 	if err := enqueueOverdueBackupPackReclamationContext(ctx, tx); err != nil {
@@ -1177,7 +1235,7 @@ func claimNextBackupMaintenanceForWorkerContext(ctx context.Context, database *s
 		WHERE m.state IN ('PENDING', 'RETRY_WAIT') AND (m.next_retry_at IS NULL OR m.next_retry_at <= CURRENT_TIMESTAMP)
 		ORDER BY m.created_at FOR UPDATE OF m SKIP LOCKED LIMIT 1`).Scan(&maintenance.ID, &maintenance.BackupJobID, &maintenance.UserID, &maintenance.LockID, &maintenance.Kind, &maintenance.State, &maintenance.ByteBudget, &maintenance.VerifyMode, &maintenance.ProcessedBytes, &maintenance.CoordinatorGeneration, &maintenance.CoordinatorLeaseUntil, &maintenance.WorkerHash)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+		return nil, tx.Commit()
 	}
 	if err != nil {
 		return nil, err
@@ -1194,17 +1252,24 @@ func claimNextBackupMaintenanceForWorkerContext(ctx context.Context, database *s
 	return maintenance, nil
 }
 
-func completeBackupMaintenanceContext(ctx context.Context, database *sql.DB, maintenanceID string) error {
+// completeBackupMaintenanceContext ends a task. It does nothing if the caller no
+// longer holds the claim, or if the task is gone with its deleted job.
+func completeBackupMaintenanceContext(ctx context.Context, database *sql.DB, lease Lease) error {
+	if err := lease.validate(); err != nil {
+		return err
+	}
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var userID, kind, previousState string
-	if err := tx.QueryRowContext(ctx, `SELECT j.user_id, m.kind, m.state FROM backup_maintenance m JOIN backup_jobs j ON j.id = m.backup_job_id WHERE m.id = $1 FOR UPDATE`, maintenanceID).Scan(&userID, &kind, &previousState); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT j.user_id, m.kind, m.state FROM backup_maintenance m JOIN backup_jobs j ON j.id = m.backup_job_id WHERE m.id = $1 FOR UPDATE`, lease.ID).Scan(&userID, &kind, &previousState); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'COMPLETED' END, finished_at = CURRENT_TIMESTAMP, claim_deadline = NULL, error_code = CASE WHEN state = 'CANCELLING' THEN 'BACKUP_VERIFY_CANCELLED' ELSE NULL END WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING')`, maintenanceID)
+	result, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'COMPLETED' END, finished_at = CURRENT_TIMESTAMP, claim_deadline = NULL, error_code = CASE WHEN state = 'CANCELLING' THEN 'BACKUP_VERIFY_CANCELLED' ELSE NULL END WHERE id = $1 AND state IN ('RUNNING', 'CANCELLING') AND coordinator_generation = $2`, lease.ID, lease.Epoch)
 	if err != nil {
 		return err
 	}
@@ -1215,7 +1280,7 @@ func completeBackupMaintenanceContext(ctx context.Context, database *sql.DB, mai
 		// maintenance completion hook runs.
 		return tx.Commit()
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE backup_verify_targets SET backup_pack_id = NULL WHERE backup_maintenance_id = $1`, maintenanceID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_verify_targets SET backup_pack_id = NULL WHERE backup_maintenance_id = $1`, lease.ID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1226,7 +1291,7 @@ func completeBackupMaintenanceContext(ctx context.Context, database *sql.DB, mai
 		if previousState == "CANCELLING" {
 			action = AuditRepositoryCheckCancelled
 		}
-		writeAuditLog(database, AuditEntry{UserID: sql.NullString{String: userID, Valid: true}, Action: action, Target: maintenanceID})
+		writeAuditLog(database, AuditEntry{UserID: sql.NullString{String: userID, Valid: true}, Action: action, Target: lease.ID})
 	}
 	return nil
 }
@@ -1260,8 +1325,11 @@ func isBackupMaintenanceCancellingContext(ctx context.Context, database *sql.DB,
 	return cancelling, err
 }
 
-func retryBackupMaintenanceContext(ctx context.Context, database *sql.DB, maintenanceID, errorCode string) error {
-	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET state = 'RETRY_WAIT', claim_deadline = NULL, next_retry_at = CURRENT_TIMESTAMP + INTERVAL '30 seconds', error_code = $2 WHERE id = $1 AND state = 'RUNNING'`, maintenanceID, errorCode)
+func retryBackupMaintenanceContext(ctx context.Context, database *sql.DB, lease Lease, errorCode string) error {
+	if err := lease.validate(); err != nil {
+		return err
+	}
+	_, err := database.ExecContext(ctx, `UPDATE backup_maintenance SET state = 'RETRY_WAIT', claim_deadline = NULL, next_retry_at = CURRENT_TIMESTAMP + INTERVAL '30 seconds', error_code = $2 WHERE id = $1 AND state = 'RUNNING' AND coordinator_generation = $3`, lease.ID, errorCode, lease.Epoch)
 	return err
 }
 
@@ -1370,7 +1438,7 @@ const backupPackUnneeded = `
 // enqueueOverdueBackupPackReclamationContext queues RETENTION for jobs with a
 // compacted pack that was still needed when it was replaced, but no longer is.
 // It uses the condition by which RETENTION selects packs, so a task that ends
-// leaves nothing to queue again. A worker that died in RUNNING does not block it.
+// leaves nothing to queue again.
 func enqueueOverdueBackupPackReclamationContext(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO backup_maintenance (backup_job_id, kind)
@@ -1380,7 +1448,7 @@ func enqueueOverdueBackupPackReclamationContext(ctx context.Context, tx *sql.Tx)
 			AND NOT EXISTS (
 				SELECT 1 FROM backup_maintenance queued
 				WHERE queued.backup_job_id = j.id AND queued.kind IN ('RETENTION', 'COMPACTION')
-				AND (queued.state IN ('PENDING', 'RETRY_WAIT') OR (queued.state = 'RUNNING' AND queued.claim_deadline > CURRENT_TIMESTAMP))
+				AND queued.state IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
 			)`)
 	return err
 }
@@ -1513,23 +1581,21 @@ func deleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, database 
 		return false, err
 	}
 	defer tx.Rollback()
-	var encrypted bool
-	err = tx.QueryRowContext(ctx, `SELECT format_version = 2 FROM backup_jobs WHERE id = $1 AND status = 'DELETING' AND NOT EXISTS (SELECT 1 FROM backup_packs WHERE backup_job_id = $1 AND state <> 'DELETED') FOR UPDATE`, jobID).Scan(&encrypted)
+	var ready bool
+	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_jobs WHERE id = $1 AND status = 'DELETING' AND NOT EXISTS (SELECT 1 FROM backup_packs WHERE backup_job_id = $1 AND state <> 'DELETED') FOR UPDATE`, jobID).Scan(&ready)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if encrypted {
-		// Damaged snapshots never expire, so their blocks are still here and
-		// would block the cascade from the job to its packs and data keys.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_snapshots WHERE backup_job_id = $1`, jobID); err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks WHERE backup_job_id = $1`, jobID); err != nil {
-			return false, err
-		}
+	// Damaged snapshots never expire, so their blocks are still here and would
+	// block the cascade from the job to its packs and data keys.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_snapshots WHERE backup_job_id = $1`, jobID); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_blocks WHERE backup_job_id = $1`, jobID); err != nil {
+		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM backup_jobs WHERE id = $1`, jobID); err != nil {
 		return false, err

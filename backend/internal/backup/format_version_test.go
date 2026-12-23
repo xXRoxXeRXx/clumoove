@@ -143,11 +143,14 @@ func (s *maintenanceStore) ClaimNextBackupMaintenanceForWorkerContext(context.Co
 func (s *maintenanceStore) GetBackupJobForOwnerContext(context.Context, string, string) (*db.BackupJob, error) {
 	return s.job, nil
 }
-func (s *maintenanceStore) RetryBackupMaintenanceContext(_ context.Context, _, code string) error {
+func (s *maintenanceStore) RetryBackupMaintenanceContext(_ context.Context, _ db.Lease, code string) error {
 	s.retryCode = code
 	return nil
 }
-func (s *maintenanceStore) CompleteBackupMaintenanceContext(context.Context, string) error {
+func (s *maintenanceStore) RenewBackupMaintenanceContext(context.Context, db.Lease) (bool, error) {
+	return true, nil
+}
+func (s *maintenanceStore) CompleteBackupMaintenanceContext(context.Context, db.Lease) error {
 	s.completed = true
 	return nil
 }

@@ -34,6 +34,17 @@ import (
 // version is unknown to this worker. It never implies damaged data.
 const codeFormatUnsupported = "BACKUP_REPOSITORY_FORMAT_UNSUPPORTED"
 
+// maintenanceClaimRenewal leaves room for several attempts within the two-minute
+// lease that the store grants.
+const maintenanceClaimRenewal = 30 * time.Second
+
+// maxFailedClaimRenewals ends the work before the lease can run out: the last
+// attempt starts at most 60 seconds after the last successful one and times out
+// 30 seconds later.
+const maxFailedClaimRenewals = 2
+
+var errMaintenanceClaimLost = errors.New("repository maintenance claim lost")
+
 var errVerifyMoreWork = errors.New("repository check has more bounded work")
 
 // SourceProvider is the read-only storage contract required from a backup source.
@@ -118,8 +129,9 @@ type Store interface {
 	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
 	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*db.BackupMaintenance, error)
 	IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error)
-	CompleteBackupMaintenanceContext(ctx context.Context, maintenanceID string) error
-	RetryBackupMaintenanceContext(ctx context.Context, maintenanceID, errorCode string) error
+	CompleteBackupMaintenanceContext(ctx context.Context, lease db.Lease) error
+	RetryBackupMaintenanceContext(ctx context.Context, lease db.Lease, errorCode string) error
+	RenewBackupMaintenanceContext(ctx context.Context, lease db.Lease) (bool, error)
 	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]db.BackupPack, error)
 	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
 	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
@@ -193,6 +205,8 @@ type Coordinator struct {
 	oauthLocker       oauth.TokenLocker
 	oauthCredentials  *oauth.CredentialSource
 	oauthRefresher    *oauth.Refresher
+	// maintenanceRenewal is how often a maintenance claim is renewed.
+	maintenanceRenewal time.Duration
 }
 
 // backupRunLogger supplies the stable correlation fields used by every
@@ -278,6 +292,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		providerFactory:  cfg.ProviderFactory,
 		oauthLocker:      cfg.OAuthLocker,
 		oauthCredentials: cfg.OAuthCredentials,
+		maintenanceRenewal: maintenanceClaimRenewal,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
 			Rotations:     cfg.Rotations,
@@ -335,18 +350,39 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 	}
 	logger := backupMaintenanceLogger(ctx, maintenance)
 	logger.Info("backup_maintenance_started")
-	unlock, err := c.lockRepository(ctx, maintenance.LockID)
+	// Work ends when the claim does. The outcome is still written with the
+	// caller's context, and the store drops it if the claim is lost.
+	claimCtx, release := c.holdMaintenanceClaim(ctx, maintenance.Lease())
+	defer release()
+	unlock, err := c.lockRepository(claimCtx, maintenance.LockID)
 	if err != nil {
+		if errors.Is(context.Cause(claimCtx), errMaintenanceClaimLost) {
+			logger.Warn("backup_maintenance_claim_lost")
+			return true, nil
+		}
 		logger.LogAttrs(ctx, slog.LevelError, "backup_maintenance_lock_failed", backupFailureAttrs("BACKUP_LOCK_UNAVAILABLE", err)...)
-		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, "BACKUP_LOCK_UNAVAILABLE"); retryErr != nil {
+		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.Lease(), "BACKUP_LOCK_UNAVAILABLE"); retryErr != nil {
 			logger.Error("backup_maintenance_retry_persist_failed", observability.Error(retryErr), slog.String("error_kind", observability.ErrorKind(retryErr)))
 		}
 		return true, nil
 	}
 	defer unlock()
-	if err := c.executeMaintenance(ctx, maintenance); err != nil {
+	// The task may have been taken over or cancelled while this worker waited.
+	held, err := c.store.RenewBackupMaintenanceContext(ctx, maintenance.Lease())
+	if err != nil {
+		return true, err
+	}
+	if !held {
+		logger.Warn("backup_maintenance_claim_lost")
+		return true, nil
+	}
+	if err := c.executeMaintenance(claimCtx, maintenance); err != nil {
+		if errors.Is(context.Cause(claimCtx), errMaintenanceClaimLost) {
+			logger.Warn("backup_maintenance_claim_lost")
+			return true, nil
+		}
 		if errors.Is(err, errVerifyMoreWork) {
-			if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, "BACKUP_VERIFY_CONTINUING"); retryErr != nil {
+			if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.Lease(), "BACKUP_VERIFY_CONTINUING"); retryErr != nil {
 				return true, retryErr
 			}
 			return true, nil
@@ -356,17 +392,55 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 			code = codeFormatUnsupported
 		}
 		logger.LogAttrs(ctx, slog.LevelError, "backup_maintenance_failed", backupFailureAttrs(code, err)...)
-		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.ID, code); retryErr != nil {
+		if retryErr := c.store.RetryBackupMaintenanceContext(context.Background(), maintenance.Lease(), code); retryErr != nil {
 			logger.Error("backup_maintenance_retry_persist_failed", observability.Error(retryErr), slog.String("error_kind", observability.ErrorKind(retryErr)))
 		}
 		return true, nil
 	}
-	if err := c.store.CompleteBackupMaintenanceContext(ctx, maintenance.ID); err != nil {
+	if err := c.store.CompleteBackupMaintenanceContext(ctx, maintenance.Lease()); err != nil {
 		logger.Error("backup_maintenance_completion_persist_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		return true, err
 	}
 	logger.Info("backup_maintenance_completed")
 	return true, nil
+}
+
+// holdMaintenanceClaim renews a claim until release is called. The returned
+// context ends when the claim is lost, or could have run out because renewing it
+// kept failing, so that two workers never process one task.
+func (c *Coordinator) holdMaintenanceClaim(ctx context.Context, lease db.Lease) (claimCtx context.Context, release func()) {
+	claimCtx, cancel := context.WithCancelCause(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(c.maintenanceRenewal)
+		defer ticker.Stop()
+		for failures := 0; ; {
+			select {
+			case <-claimCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			renewCtx, stop := context.WithTimeout(claimCtx, c.maintenanceRenewal)
+			held, err := c.store.RenewBackupMaintenanceContext(renewCtx, lease)
+			stop()
+			switch {
+			case err == nil && held:
+				failures = 0
+				continue
+			case err != nil:
+				if failures++; failures < maxFailedClaimRenewals {
+					continue
+				}
+			}
+			cancel(errMaintenanceClaimLost)
+			return
+		}
+	}()
+	return claimCtx, func() {
+		cancel(nil)
+		<-done
+	}
 }
 
 func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.BackupMaintenance) error {
@@ -756,7 +830,7 @@ func (c *Coordinator) deleteRepository(ctx context.Context, maintenance *db.Back
 	if len(packs) == 1000 {
 		// The claim's object budget is complete. A subsequent request resumes
 		// from catalog state instead of relying on a remote directory listing.
-		return c.store.RetryBackupMaintenanceContext(ctx, maintenance.ID, "")
+		return c.store.RetryBackupMaintenanceContext(ctx, maintenance.Lease(), "")
 	}
 	formatPath, err := repositoryPath(job.RepositoryRoot, backuprepo.MarkerName)
 	if err != nil {

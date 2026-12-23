@@ -209,7 +209,7 @@ migration whose current notification generation has no event, protecting histori
 - `backup_data_keys`: Data key of an encrypted backup run, stored only wrapped with the repository's public key. Retention and compaction delete a key once no block, unfinished restore, or active run needs it. A key cannot be deleted while a block references it and outlives its run (`backup_run_id` becomes `NULL`).
 - `backup_blocks`: Content-addressed blocks using the actual locator columns `sha256`, `backup_pack_id`, `payload_offset`, `payload_length`, and `plaintext_size`. Encrypted blocks also have `pack_block_id` (random ID bound into the ciphertext) and `data_key_id`; `payload_length` allows 4 MiB plus 28 bytes for nonce and tag. `restore_item_blocks` copies both fields without a foreign key.
 - `backup_snapshot_items` & `backup_snapshot_item_blocks`: File metadata index (path, mode, size, mtime) and block assembly mapping for each snapshot.
-- `backup_maintenance` & `backup_verify_targets`: Coordination leases and target pack catalogs for retention pruning and repository verification passes.
+- `backup_maintenance` & `backup_verify_targets`: Coordination leases and target pack catalogs for retention pruning, compaction, repository deletion, and repository verification passes. `coordinator_generation` fences each claim.
 
 ### `restore_previews`, `restore_jobs`, `restore_runs`, `restore_items`
 - `restore_previews`: Transient (30-minute TTL) read-only conflict analysis calculating expected skips, overwrites, renames, and type collisions; holds its encrypted target credential snapshot, including MEGA material when applicable.
