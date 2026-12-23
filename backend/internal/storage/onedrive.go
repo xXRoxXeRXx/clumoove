@@ -341,8 +341,15 @@ func (p *OneDriveProvider) doGraphRequest(ctx context.Context, opts graphRequest
 	return doGraphRequest(ctx, p.httpClient, p.accessToken, p.retryConfig, opts)
 }
 
-func (p *OneDriveProvider) downloadCheckRedirect(req *http.Request, _ []*http.Request) error {
+func (p *OneDriveProvider) downloadCheckRedirect(req *http.Request, via []*http.Request) error {
+	// A custom CheckRedirect replaces net/http's default limit of 10 hops.
+	if len(via) >= 10 {
+		return errors.New("onedrive download stopped after 10 redirects")
+	}
 	if !isLocalTestingEndpoint(p.apiBase) {
+		if !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("onedrive redirect rejected: HTTPS is required")
+		}
 		if err := ValidateEgressHostContext(req.Context(), req.URL.Hostname()); err != nil {
 			return fmt.Errorf("onedrive redirect host rejected: %w", err)
 		}

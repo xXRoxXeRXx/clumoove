@@ -132,12 +132,6 @@ func (api *accountAPI) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	passwordValid := auth.CheckPasswordHash(req.Password, u.PasswordHash)
 
-	if !u.Active {
-		api.writeAudit(r, db.AuditLoginFailed, req.Email, u.ID, map[string]interface{}{"reason": "disabled"})
-		writeError(w, http.StatusForbidden, ErrUserDisabled)
-		return
-	}
-
 	if u.LoginLockedUntil.Valid && time.Now().Before(u.LoginLockedUntil.Time) {
 		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
 		return
@@ -156,6 +150,13 @@ func (api *accountAPI) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusUnauthorized, ErrCredentialsInvalid)
+		return
+	}
+
+	// Only a caller who knows the password may learn that the account is disabled.
+	if !u.Active {
+		api.writeAudit(r, db.AuditLoginFailed, req.Email, u.ID, map[string]interface{}{"reason": "disabled"})
+		writeError(w, http.StatusForbidden, ErrUserDisabled)
 		return
 	}
 

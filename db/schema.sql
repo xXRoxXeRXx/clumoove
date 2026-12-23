@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS users (
     totp_backup_codes JSONB,
     totp_failed_attempts INTEGER NOT NULL DEFAULT 0,
     totp_locked_until TIMESTAMP WITH TIME ZONE,
+    totp_last_used_step BIGINT NOT NULL DEFAULT 0, -- last accepted TOTP time step (replay protection)
+    token_version BIGINT NOT NULL DEFAULT 0, -- bumped on credential changes; invalidates issued JWTs
     login_failed_attempts INTEGER NOT NULL DEFAULT 0,
     login_locked_until TIMESTAMP WITH TIME ZONE,
     last_login_at TIMESTAMP WITH TIME ZONE,

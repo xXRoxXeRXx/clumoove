@@ -134,7 +134,7 @@ func TestHandleChangePassword_MustChange_With2FA_RequiresTOTP(t *testing.T) {
 	database := setupChangePassword2FATestDB(t)
 	defer database.Close()
 
-	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!"}
+	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!", rateLimiter: allowRateLimiter{}}
 	user := createChangePasswordTestUser(t, database, true)
 
 	rec := changePasswordRequest(t, s, user.ID)
@@ -171,7 +171,7 @@ func TestHandleChangePassword_MustChange_ReusingOriginalTokenAfterRotationIsReje
 	database := setupChangePassword2FATestDB(t)
 	defer database.Close()
 
-	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!"}
+	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!", rateLimiter: allowRateLimiter{}}
 	user := createChangePasswordTestUser(t, database, true)
 
 	// Issue the original must-change temporary token as login would do.
@@ -244,7 +244,7 @@ func TestSuspensionRevokesRefreshTokensAndBlocksRefresh(t *testing.T) {
 	database := setupChangePassword2FATestDB(t)
 	defer database.Close()
 
-	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!"}
+	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!", rateLimiter: allowRateLimiter{}}
 	user := createChangePasswordTestUser(t, database, false)
 	refreshToken := "refresh-token-that-must-be-revoked"
 	if err := db.NewAuthTokenStore(database).StoreRefreshToken(context.Background(), hashToken(refreshToken), user.ID, time.Now().Add(time.Hour), "test-agent"); err != nil {
@@ -309,7 +309,7 @@ func TestHandleChangePassword_MustChange_No2FA_ReturnsAccessToken(t *testing.T) 
 	database := setupChangePassword2FATestDB(t)
 	defer database.Close()
 
-	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!"}
+	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!", rateLimiter: allowRateLimiter{}}
 	user := createChangePasswordTestUser(t, database, false)
 
 	rec := changePasswordRequest(t, s, user.ID)

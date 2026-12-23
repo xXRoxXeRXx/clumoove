@@ -91,6 +91,7 @@ func setupTestDB(t *testing.T) *sql.DB {
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_backup_codes JSONB`,
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_failed_attempts INT NOT NULL DEFAULT 0`,
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_locked_until TIMESTAMPTZ`,
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version BIGINT NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("add TOTP test column: %v", err)

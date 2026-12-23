@@ -484,7 +484,7 @@ var e2eProfileColumns = []string{
 var e2eUserColumns = []string{
 	"id", "email", "password_hash", "display_name", "language", "role", "active", "must_change_password",
 	"avatar", "avatar_mime", "created_at", "updated_at", "totp_enabled", "totp_secret_enc", "totp_backup_codes",
-	"totp_failed_attempts", "totp_locked_until", "login_failed_attempts", "login_locked_until", "last_login_at",
+	"totp_failed_attempts", "totp_locked_until", "login_failed_attempts", "login_locked_until", "last_login_at", "token_version",
 }
 
 func e2eUserRow(id, role string) []driver.Value {
@@ -492,6 +492,6 @@ func e2eUserRow(id, role string) []driver.Value {
 	return []driver.Value{
 		id, id + "@example.test", "hash-" + e2eSecretPW, "Test User", "en", role, true, false,
 		nil, nil, now, now, false, nil, nil,
-		int64(0), nil, int64(0), nil, nil,
+		int64(0), nil, int64(0), nil, nil, int64(0),
 	}
 }

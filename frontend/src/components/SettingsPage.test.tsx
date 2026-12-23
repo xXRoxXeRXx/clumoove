@@ -1,3 +1,4 @@
+import { configureApiClient } from '../utils/apiClient';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -208,7 +209,9 @@ describe('SettingsPage', () => {
   });
 
   it('validates password rules and submits password change', async () => {
-    vi.mocked(changePassword).mockResolvedValueOnce({ ok: true, status: 200, data: undefined });
+    vi.mocked(changePassword).mockResolvedValueOnce({ ok: true, status: 200, data: { access_token: 'reissued-token' } });
+    const setAccessToken = vi.fn();
+    configureApiClient({ apiUrl: '', getAccessToken: () => 'old', setAccessToken, onAuthFailure: vi.fn() });
     await renderSettings();
 
     const currentInput = container.querySelector<HTMLInputElement>('input[name="current_password"]')!;
@@ -253,6 +256,7 @@ describe('SettingsPage', () => {
       newPassword: 'new-strong-password-123',
       confirmPassword: 'new-strong-password-123',
     });
+    expect(setAccessToken).toHaveBeenCalledWith('reissued-token');
     expect(container.textContent).toContain(i18n.t('settings.messages.passwordChanged'));
   });
 

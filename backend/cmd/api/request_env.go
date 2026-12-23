@@ -62,7 +62,7 @@ func (e requestEnv) withDefaults(module string) requestEnv {
 
 // defaultClientIP resolves the client address from the connection only; a
 // module that needs trusted-proxy handling receives the gateway's resolver.
-func defaultClientIP(r *http.Request) string { return clientIPFor(r, false) }
+func defaultClientIP(r *http.Request) string { return clientIPFor(r, 0) }
 
 // defaultRedirectURI derives the OAuth callback URL without trusting proxy
 // headers; the gateway injects its trusted-proxy-aware resolver.

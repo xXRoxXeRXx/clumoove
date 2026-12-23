@@ -79,6 +79,8 @@ func validateSMTPHost(ctx context.Context, host string) error {
 	return nil
 }
 
+var nat64Range = &net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
+
 func isAllowedSMTPIP(ip net.IP) bool {
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return false
@@ -88,8 +90,12 @@ func isAllowedSMTPIP(ip net.IP) bool {
 	// the instance mailer to become a path into an internal network through
 	// either range.
 	if ipv4 := ip.To4(); ipv4 != nil {
-		return !((ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127) ||
+		return !(ipv4[0] == 0 || (ipv4[0] == 100 && ipv4[1] >= 64 && ipv4[1] <= 127) ||
 			(ipv4[0] == 198 && (ipv4[1] == 18 || ipv4[1] == 19)))
+	}
+	// A NAT64 gateway translates these to the embedded IPv4 address.
+	if nat64Range.Contains(ip) {
+		return isAllowedSMTPIP(net.IP(ip[12:16]))
 	}
 	return true
 }

@@ -34,7 +34,6 @@ type UserStore interface {
 	IncrementLoginFailed(userID string, maxAttempts int, lockDuration time.Duration) (bool, error)
 	ResetLoginFailed(userID string) error
 	IncrementTOTPFailed(userID string, maxAttempts int, lockDuration time.Duration) (bool, error)
-	ResetTOTPFailed(userID string) error
 	UpdateLastLoginAt(id string) (time.Time, error)
 
 	// Two-factor enrolment. Secret and enable are compare-and-swap writes that
@@ -42,6 +41,8 @@ type UserStore interface {
 	SetUserTOTPSecretContext(ctx context.Context, userID, encryptedSecret string) (bool, error)
 	EnableUserTOTPContext(ctx context.Context, userID, expectedEncryptedSecret string, backupCodeHashes StringArray) (bool, error)
 	DisableUserTOTP(userID string) error
+	// ConsumeTOTPStep reports false when the time step was already used.
+	ConsumeTOTPStep(ctx context.Context, userID string, step int64) (bool, error)
 	ConsumeTOTPBackupCode(ctx context.Context, userID, codeHash string) (bool, error)
 
 	// Profile and credentials.
@@ -111,10 +112,6 @@ func (s postgresUserStore) IncrementTOTPFailed(userID string, maxAttempts int, l
 	return incrementTOTPFailed(s.db, userID, maxAttempts, lockDuration)
 }
 
-func (s postgresUserStore) ResetTOTPFailed(userID string) error {
-	return resetTOTPFailed(s.db, userID)
-}
-
 func (s postgresUserStore) UpdateLastLoginAt(id string) (time.Time, error) {
 	return updateLastLoginAt(s.db, id)
 }
@@ -125,6 +122,10 @@ func (s postgresUserStore) SetUserTOTPSecretContext(ctx context.Context, userID,
 
 func (s postgresUserStore) EnableUserTOTPContext(ctx context.Context, userID, expectedEncryptedSecret string, backupCodeHashes StringArray) (bool, error) {
 	return enableUserTOTPContext(ctx, s.db, userID, expectedEncryptedSecret, backupCodeHashes)
+}
+
+func (s postgresUserStore) ConsumeTOTPStep(ctx context.Context, userID string, step int64) (bool, error) {
+	return consumeTOTPStep(ctx, s.db, userID, step)
 }
 
 func (s postgresUserStore) DisableUserTOTP(userID string) error {

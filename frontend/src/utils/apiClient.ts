@@ -41,6 +41,11 @@ export function getConfiguredAccessToken(): string {
   return clientConfig?.getAccessToken() ?? '';
 }
 
+/** Replaces the current access token after the server reissued it. */
+export function adoptAccessToken(token: string): void {
+  clientConfig?.setAccessToken(token);
+}
+
 export function resolveApiUrl(input: string): string {
   if (!clientConfig) return input;
   if (input.startsWith('http://') || input.startsWith('https://')) return input;

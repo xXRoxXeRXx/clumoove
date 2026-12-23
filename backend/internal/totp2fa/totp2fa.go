@@ -68,6 +68,23 @@ func Validate(secretBase32, code string) bool {
 	return err == nil && ok
 }
 
+// MatchStep checks a code like Validate and also returns the time step it belongs
+// to, so callers can reject a code that was already used.
+func MatchStep(secretBase32, code string, now time.Time) (int64, bool) {
+	period := int64(validateOpts.Period)
+	exact := validateOpts
+	exact.Skew = 0
+	current := now.Unix() / period
+	for _, offset := range []int64{0, -1, 1} {
+		step := current + offset
+		ok, err := totp.ValidateCustom(code, secretBase32, time.Unix(step*period, 0).UTC(), exact)
+		if err == nil && ok {
+			return step, true
+		}
+	}
+	return 0, false
+}
+
 // backupCodeLen is the number of characters in a generated backup code.
 // 10 characters over a 32-symbol alphabet yields ~50 bits of entropy, which is
 // infeasible to brute-force even offline.

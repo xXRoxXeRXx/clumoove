@@ -283,6 +283,9 @@ func egressDialer(configuredHost string) func(ctx context.Context, network, addr
 				if !configuredIP.Equal(ip) {
 					return nil, fmt.Errorf("egress: literal dial address %q does not match configured endpoint", host)
 				}
+				if blocked, reason := isBlockedIP(configuredIP); blocked {
+					return nil, fmt.Errorf("egress to %s is not allowed (%s)", host, reason)
+				}
 				addr = net.JoinHostPort(configuredIP.String(), port)
 			} else {
 				return nil, fmt.Errorf("egress: literal dial address %q forbidden for hostname endpoint %q", host, configuredHost)
@@ -380,17 +383,40 @@ func checkHostEgress(ctx context.Context, host string) error {
 }
 
 // isBlockedIP reports whether the address must be denied for outbound
-// connections. Loopback and link-local are always blocked; RFC1918/ULA only
-// when blockPrivateEgress is enabled.
+// connections. Loopback, unspecified, link-local, multicast and known metadata
+// addresses are always blocked; RFC1918/ULA and CGNAT only when
+// blockPrivateEgress is enabled, because self-hosted installations legitimately
+// reach LAN and overlay-network (e.g. Tailscale) storage.
 func isBlockedIP(ip net.IP) (bool, string) {
 	if ip.IsLoopback() {
 		return true, "loopback"
 	}
+	ipv4 := ip.To4()
+	// The kernel routes connections to 0.0.0.0 and :: to the local host.
+	if ip.IsUnspecified() || (ipv4 != nil && ipv4[0] == 0) {
+		return true, "unspecified"
+	}
 	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
 		return true, "link-local"
 	}
-	if blockPrivateEgress.Load() && ip.IsPrivate() {
+	if ip.IsMulticast() {
+		return true, "multicast"
+	}
+	if ip.Equal(alibabaMetadataIP) {
+		return true, "metadata"
+	}
+	if blockPrivateEgress.Load() && (ip.IsPrivate() || cgnatRange.Contains(ip)) {
 		return true, "private"
+	}
+	// A NAT64 gateway translates these to the embedded IPv4 address.
+	if ipv4 == nil && nat64Range.Contains(ip) {
+		return isBlockedIP(net.IP(ip[12:16]))
 	}
 	return false, ""
 }
+
+var (
+	alibabaMetadataIP = net.IPv4(100, 100, 100, 200)
+	cgnatRange        = &net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(10, 32)}
+	nat64Range        = &net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
+)

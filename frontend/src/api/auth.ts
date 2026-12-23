@@ -163,7 +163,7 @@ export function changePassword(request: {
   currentPassword: string;
   newPassword: string;
   confirmPassword: string;
-}): Promise<ApiJsonResult<void>> {
+}): Promise<ApiJsonResult<{ access_token?: string } | undefined>> {
   return apiJson('/api/auth/change-password', {
     method: 'POST',
     headers: json,

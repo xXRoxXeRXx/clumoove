@@ -282,13 +282,13 @@ func TestRequestLogMiddlewareSSELogsOnClose(t *testing.T) {
 }
 
 func TestClientIPCategoryTrustedProxyChain(t *testing.T) {
-	s := &APIServer{trustedProxy: true}
+	s := &APIServer{trustedProxy: true, trustedProxyHops: 2}
 	req := httptest.NewRequest(http.MethodGet, "http://api.example.test/api/settings", nil)
 	req.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
 	req.RemoteAddr = "10.0.0.1:54321"
 
 	if got := s.clientIPCategory(req); got != "public" {
-		t.Fatalf("clientIPCategory = %q, want public (leftmost XFF IP)", got)
+		t.Fatalf("clientIPCategory = %q, want public (entry added by the outermost trusted proxy)", got)
 	}
 }
 

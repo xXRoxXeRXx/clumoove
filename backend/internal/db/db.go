@@ -297,6 +297,16 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (totp_locked_until): %v\n", err)
 			}
 
+			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT NOT NULL DEFAULT 0`)
+			if err != nil {
+				log.Printf("Failed schema migration (totp_last_used_step): %v\n", err)
+			}
+
+			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version BIGINT NOT NULL DEFAULT 0`)
+			if err != nil {
+				log.Printf("Failed schema migration (token_version): %v\n", err)
+			}
+
 			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS login_failed_attempts INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (login_failed_attempts): %v\n", err)

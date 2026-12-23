@@ -25,6 +25,10 @@ const (
 	MaxRestorePackReadersCeiling = 4
 
 	MinJWTSecretBytes = 32
+	// MinEncryptionKeyBytes is recommended, not enforced; see KeyWarnings.
+	MinEncryptionKeyBytes = 32
+
+	maxTrustedProxyHops = 10
 )
 
 // Runtime holds process configuration shared by both the API and worker binaries.
@@ -43,6 +47,9 @@ type API struct {
 	JWTSecret    string
 	Port         string
 	TrustedProxy bool
+	// TrustedProxyHops is the number of trusted proxies that append to
+	// X-Forwarded-For before a request reaches the API; 0 when none is trusted.
+	TrustedProxyHops int
 }
 
 // Worker holds startup configuration for the background worker process.
@@ -69,6 +76,45 @@ func ValidateAPIKeys(encryptionKey, jwtSecret string) error {
 		return errors.New("jwt_key_too_short")
 	}
 	return nil
+}
+
+// publishedKeys were shipped as defaults in the CasaOS and TrueNAS manifests and
+// are therefore public.
+var publishedKeys = map[string]bool{
+	"enc_casaos_clumoove_encryption_key_v1_32b":      true,
+	"jwt_casaos_clumoove_jwt_signing_key_32bytes_v1": true,
+	"clumoove_32_byte_aes_encryption_key_default":    true,
+	"clumoove_32_byte_jwt_signing_key_default":       true,
+}
+
+// KeyWarnings reports weak or publicly known keys. It deliberately does not
+// refuse startup: an existing installation cannot replace its encryption key
+// without losing access to stored credentials. jwtSecret may be empty in
+// processes that do not sign tokens.
+func KeyWarnings(encryptionKey, jwtSecret string) []string {
+	var warnings []string
+	if publishedKeys[encryptionKey] {
+		warnings = append(warnings, "ENCRYPTION_SECRET_KEY is a publicly known default")
+	} else if len(encryptionKey) < MinEncryptionKeyBytes {
+		warnings = append(warnings, "ENCRYPTION_SECRET_KEY is shorter than 32 bytes")
+	}
+	if publishedKeys[jwtSecret] {
+		warnings = append(warnings, "JWT_SECRET_KEY is a publicly known default; replace it now, users only have to sign in again")
+	}
+	return warnings
+}
+
+// parseTrustedProxyHops accepts "true" (one proxy) or the number of trusted
+// proxies. Anything else trusts none.
+func parseTrustedProxyHops(raw string) int {
+	if strings.EqualFold(raw, "true") {
+		return 1
+	}
+	hops, err := strconv.Atoi(raw)
+	if err != nil || hops < 0 || hops > maxTrustedProxyHops {
+		return 0
+	}
+	return hops
 }
 
 // LoadRuntime parses and validates the environment variables shared by the API
@@ -108,13 +154,13 @@ func LoadAPI(getenv func(string) string) (API, error) {
 	if port == "" {
 		port = DefaultAPIPort
 	}
-	trustedProxyRaw := getenv("TRUSTED_PROXY")
-	trustedProxy := trustedProxyRaw == "1" || strings.EqualFold(trustedProxyRaw, "true")
+	trustedProxyHops := parseTrustedProxyHops(getenv("TRUSTED_PROXY"))
 	return API{
-		Runtime:      runtimeCfg,
-		JWTSecret:    jwtSecret,
-		Port:         port,
-		TrustedProxy: trustedProxy,
+		Runtime:          runtimeCfg,
+		JWTSecret:        jwtSecret,
+		Port:             port,
+		TrustedProxy:     trustedProxyHops > 0,
+		TrustedProxyHops: trustedProxyHops,
 	}, nil
 }
 

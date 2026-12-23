@@ -51,6 +51,9 @@ func RefreshClaimsFromAuthState(claims *Claims, state *db.UserAuthState) error {
 	if claims == nil || state == nil || !state.Active {
 		return errors.New("inactive or missing user")
 	}
+	if claims.TokenVersion != state.TokenVersion {
+		return errors.New("token superseded by a credential change")
+	}
 	claims.Role = state.Role
 	claims.MustChangePassword = claims.MustChangePassword || state.MustChangePassword
 	return nil

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -29,6 +30,9 @@ func (api *accountAPI) handleSMTPFeatureAvailable(w http.ResponseWriter, r *http
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"available": available})
 }
+
+// passwordResetSendTimeout bounds the detached password-reset delivery.
+const passwordResetSendTimeout = time.Minute
 
 func (api *accountAPI) instanceSMTPConfig() (email.SMTPConfig, error) {
 	settings, err := api.settings.GetInstanceSMTPSettings()
@@ -63,36 +67,47 @@ func (api *accountAPI) handleForgotPassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	smtpCfg, smtpErr := api.instanceSMTPConfig()
-	if smtpErr != nil {
-		api.logf(r, "handleForgotPassword: SMTP not configured, skipping\n")
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	// Everything that depends on whether the account exists runs after the
+	// response, so response time does not reveal registered addresses. The
+	// detached context keeps the request's logger but not its cancellation.
+	background := r.WithContext(context.WithoutCancel(r.Context()))
+	go api.sendPasswordReset(background, req.Email)
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+}
+
+// sendPasswordReset creates and mails a reset token when the address belongs to
+// an account. It loads the mailer credentials itself so that no plaintext secret
+// is handed to the goroutine it runs in.
+func (api *accountAPI) sendPasswordReset(r *http.Request, address string) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			api.logf(r, "sendPasswordReset: panic recovered\n")
+		}
+	}()
+	ctx, cancel := context.WithTimeout(r.Context(), passwordResetSendTimeout)
+	defer cancel()
+
+	smtpCfg, err := api.instanceSMTPConfig()
+	if err != nil {
+		api.logf(r, "sendPasswordReset: SMTP not configured, skipping\n")
 		return
 	}
-
-	u, err := api.users.GetUserByEmail(r.Context(), req.Email)
+	u, err := api.users.GetUserByEmail(ctx, address)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
-			return
+		if !errors.Is(err, sql.ErrNoRows) {
+			api.logf(r, "sendPasswordReset: error fetching user: %v\n", err)
 		}
-		api.logf(r, "handleForgotPassword: error fetching user: %v\n", err)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 		return
 	}
 
 	rawToken := generateRandomString(32)
 	if rawToken == "" {
-		api.logf(r, "handleForgotPassword: failed to generate token\n")
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+		api.logf(r, "sendPasswordReset: failed to generate token\n")
 		return
 	}
-	tokenHash := hashToken(rawToken)
-	expiresAt := time.Now().Add(4 * time.Hour)
-
-	if err := api.tokens.CreatePasswordResetToken(tokenHash, u.ID, expiresAt); err != nil {
-		api.logf(r, "handleForgotPassword: error storing token: %v\n", err)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	if err := api.tokens.CreatePasswordResetToken(hashToken(rawToken), u.ID, time.Now().Add(4*time.Hour)); err != nil {
+		api.logf(r, "sendPasswordReset: error storing token: %v\n", err)
 		return
 	}
 
@@ -103,15 +118,13 @@ func (api *accountAPI) handleForgotPassword(w http.ResponseWriter, r *http.Reque
 	resetURL := fmt.Sprintf("%s/?reset-token=%s", strings.TrimRight(frontendURL, "/"), rawToken)
 
 	htmlBody := email.BuildPasswordResetEmailLocalized(resetURL, u.Language)
-	if err := email.SendMail(smtpCfg, u.Email, email.PasswordResetSubject(u.Language), htmlBody); err != nil {
-		api.logf(r, "handleForgotPassword: error sending email: %v\n", err)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	if err := email.SendMailContext(ctx, smtpCfg, u.Email, email.PasswordResetSubject(u.Language), htmlBody); err != nil {
+		api.logf(r, "sendPasswordReset: error sending email: %v\n", err)
 		return
 	}
 
-	emailHash := sha256.Sum256([]byte(req.Email))
-	api.infof(r, "handleForgotPassword: reset email sent (hash: %x)", emailHash[:8])
-	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	emailHash := sha256.Sum256([]byte(address))
+	api.infof(r, "sendPasswordReset: reset email sent (hash: %x)", emailHash[:8])
 }
 
 func (api *accountAPI) handleResetPassword(w http.ResponseWriter, r *http.Request) {

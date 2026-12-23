@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"backend/internal/auth"
@@ -59,22 +58,35 @@ func (rl *distributedRateLimiter) Allow(ctx context.Context, scope, clientKey st
 
 // allowedOrigins defines the exact origins that may send credentialed cross-site requests.
 // Credentials (cookies) are only reflected for these origins; all others receive no Allow-Credentials header.
-var allowedOrigins = func() map[string]bool {
-	allowed := map[string]bool{
+var allowedOrigins = buildAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGIN"))
+
+// buildAllowedOrigins trusts only the configured production origin. The
+// localhost defaults apply to installations without one; trusting them in
+// production would let any local web server act on a user's session.
+func buildAllowedOrigins(configured string) map[string]bool {
+	if configured != "" {
+		return map[string]bool{configured: true}
+	}
+	return map[string]bool{
 		"http://localhost:5173": true, // Vite dev server
 		"http://localhost:3000": true, // alternative dev port
 		"http://localhost:3001": true, // docker compose port
 	}
-	// Allow the production domain if set via environment variable
-	if prod := os.Getenv("CORS_ALLOWED_ORIGIN"); prod != "" {
-		allowed[prod] = true
+}
+
+// fallbackPostMessageOrigin is the postMessage target for OAuth callbacks whose
+// own origin is missing or untrusted.
+func fallbackPostMessageOrigin() string {
+	if configured := os.Getenv("CORS_ALLOWED_ORIGIN"); configured != "" {
+		return configured
 	}
-	return allowed
-}()
+	return "http://localhost:5173"
+}
 
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
+		w.Header().Add("Vary", "Origin")
 		if origin != "" {
 			if !allowedOrigins[origin] {
 				// CORS controls response visibility, not request execution. Cookie-
@@ -192,25 +204,7 @@ func routePattern(r *http.Request) string {
 }
 
 func (s *APIServer) clientIPCategory(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	// Reuse the canonical leftmost-IP extraction so proxy chains
-	// ("client, proxy1, proxy2") are classified correctly rather than
-	// collapsing to "unknown".
-	if s.trustedProxy {
-		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-			candidate := strings.TrimSpace(forwarded)
-			if idx := strings.IndexByte(candidate, ','); idx >= 0 {
-				candidate = strings.TrimSpace(candidate[:idx])
-			}
-			if candidate != "" {
-				host = candidate
-			}
-		}
-	}
-	ip := net.ParseIP(host)
+	ip := net.ParseIP(s.clientIP(r))
 	if ip == nil {
 		return "unknown"
 	}

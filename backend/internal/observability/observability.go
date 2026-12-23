@@ -24,6 +24,11 @@ import (
 type contextKey struct{}
 
 var sensitiveName = regexp.MustCompile(`(?i)(^|[^a-z0-9_-])([a-z0-9_-]+)\s*[:=]\s*[^\s,&]+`)
+
+// jsonPair matches one JSON member, including members of JSON that is itself
+// embedded in an escaped string. Objects and arrays are not consumed, so
+// members nested inside them are matched on their own.
+var jsonPair = regexp.MustCompile(`(?i)(\\?")([a-z0-9_-]+)(\\?"\s*:\s*)(\\"[^"]*"|"(?:[^"\\]|\\.)*"|[^\s,"{}\[\]]+)`)
 var bearerToken = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[^\s,&]+`)
 var urlValue = regexp.MustCompile(`https?://[^\s"']+`)
 var emailValue = regexp.MustCompile(`(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b`)
@@ -110,6 +115,13 @@ func redactCore(value string) string {
 		return parsed.String()
 	})
 	value = bearerToken.ReplaceAllString(value, "$1 [redacted]")
+	value = jsonPair.ReplaceAllStringFunc(value, func(raw string) string {
+		parts := jsonPair.FindStringSubmatch(raw)
+		if len(parts) != 5 || !isSensitiveKey(parts[2]) {
+			return raw
+		}
+		return parts[1] + parts[2] + parts[3] + parts[1] + "[redacted]" + parts[1]
+	})
 	return sensitiveName.ReplaceAllStringFunc(value, func(raw string) string {
 		parts := sensitiveName.FindStringSubmatch(raw)
 		if len(parts) != 3 || !isSensitiveKey(parts[2]) {

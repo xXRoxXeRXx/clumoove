@@ -79,6 +79,11 @@ func (api *accountAPI) handleChangePassword(w http.ResponseWriter, r *http.Reque
 	userID := claims.UserID
 	mustChange := claims.MustChangePassword
 
+	if !api.rateLimiter.Allow(r.Context(), "change-password", userID, changePasswordRateLimit, changePasswordRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+
 	var req ChangePasswordRequest
 	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
 		return
@@ -126,13 +131,16 @@ func (api *accountAPI) handleChangePassword(w http.ResponseWriter, r *http.Reque
 
 	api.writeAudit(r, db.AuditSettingUpdated, "password", userID, map[string]interface{}{"type": "password_change", "forced": mustChange})
 
+	// The change invalidated every issued token, including the caller's own, so
+	// new tokens must carry the current token version.
+	rotated, lerr := api.users.GetUserByIDContext(r.Context(), userID)
+	if lerr != nil {
+		api.logf(r, "handleChangePassword: failed to load user for token rotation: %v\n", lerr)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+
 	if mustChange {
-		rotated, lerr := api.users.GetUserByIDContext(r.Context(), userID)
-		if lerr != nil {
-			api.logf(r, "handleChangePassword: failed to load user for token rotation: %v\n", lerr)
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return
-		}
 		rotated.MustChangePassword = false
 
 		if rotated.TotpEnabled {
@@ -153,7 +161,12 @@ func (api *accountAPI) handleChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	// Keep the session that made the change signed in; all others are revoked.
+	accessToken, ok := api.startSession(w, r, rotated)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "access_token": accessToken})
 }
 
 type SetAvatarRequest struct {

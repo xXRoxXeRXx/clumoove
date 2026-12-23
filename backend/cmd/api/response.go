@@ -281,23 +281,26 @@ func writeConflictError(w http.ResponseWriter, code APIErrorCode) {
 	writeError(w, http.StatusConflict, code)
 }
 
-// clientIP returns a stable per-client key for rate limiting. When a trusted
-// reverse proxy is configured, the leftmost X-Forwarded-For address is used;
-// otherwise the connection's remote address (port stripped) is used.
+// clientIP returns a stable per-client key for rate limiting. Behind trusted
+// proxies it is the X-Forwarded-For entry added by the outermost one; otherwise
+// it is the connection's remote address (port stripped).
 func (s *APIServer) clientIP(r *http.Request) string {
-	return clientIPFor(r, s.trustedProxy)
+	if !s.trustedProxy {
+		return clientIPFor(r, 0)
+	}
+	return clientIPFor(r, max(s.trustedProxyHops, 1))
 }
 
 // clientIPFor is the gateway-independent form of APIServer.clientIP.
-func clientIPFor(r *http.Request, trustedProxy bool) string {
+// Each proxy appends the address it saw, so only the last trustedHops entries
+// are trustworthy; anything further left was supplied by the client. A chain
+// that is too short or malformed falls back to the connection's address.
+func clientIPFor(r *http.Request, trustedHops int) string {
 	var raw string
-	if trustedProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			if idx := strings.IndexByte(xff, ','); idx >= 0 {
-				raw = strings.TrimSpace(xff[:idx])
-			} else {
-				raw = strings.TrimSpace(xff)
-			}
+	if trustedHops > 0 {
+		entries := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+		if len(entries) >= trustedHops {
+			raw = forwardedIP(entries[len(entries)-trustedHops])
 		}
 	}
 	if raw == "" {
@@ -309,6 +312,19 @@ func clientIPFor(r *http.Request, trustedProxy bool) string {
 		}
 	}
 	return sanitizeAuditToken(raw)
+}
+
+// forwardedIP parses one X-Forwarded-For entry, with or without a port. It
+// returns an empty string for anything that is not an IP address.
+func forwardedIP(entry string) string {
+	entry = strings.TrimSpace(entry)
+	if host, _, err := net.SplitHostPort(entry); err == nil {
+		entry = host
+	}
+	if ip := net.ParseIP(strings.Trim(entry, "[]")); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 // sanitizeAuditToken removes CR/LF and all control characters (C0 + DEL) from a

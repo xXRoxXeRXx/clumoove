@@ -101,14 +101,14 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 
 	if state == "" {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", nil, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthGenerationFailed)
 		return
 	}
 
 	parts := strings.SplitN(state, ":", 4)
 	if len(parts) < 3 {
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("error_kind", "validation"))
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", nil, ErrOauthGenerationFailed)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthGenerationFailed)
 		return
 	}
 	stateToken := parts[0]
@@ -123,7 +123,7 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 		logger.WarnContext(r.Context(), "oauth_callback_rejected", slog.String("operation", "callback"), slog.String("provider", provider), slog.String("error_kind", "authorization"))
 		// Never reflect an untrusted origin into the callback document. Besides not
 		// being a valid postMessage target, it would be embedded in an inline script.
-		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", "http://localhost:5173", nil, ErrOauthOriginUntrusted)
+		api.renderOAuthResultHTML(w, "", "", "", 0, "", "", fallbackPostMessageOrigin(), nil, ErrOauthOriginUntrusted)
 		return
 	}
 
@@ -207,7 +207,7 @@ func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, to
 	// sink-level guard even though callback callers validate the state origin,
 	// so future call paths cannot reflect an untrusted value into JavaScript.
 	if !allowedOrigins[targetOrigin] {
-		targetOrigin = "http://localhost:5173"
+		targetOrigin = fallbackPostMessageOrigin()
 	}
 
 	var errCode string
@@ -223,6 +223,7 @@ func (api *accountAPI) renderOAuthResultHTML(w http.ResponseWriter, provider, to
 	nonce := base64.StdEncoding.EncodeToString(nonceBytes)
 	w.Header().Set("Content-Security-Policy", "script-src 'nonce-"+nonce+"'; frame-ancestors 'none'; object-src 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 
 	// Keep request-influenced data out of executable JavaScript. The browser
 	// reads this inert JSON element from a fixed script template below.

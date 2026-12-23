@@ -211,7 +211,7 @@ func claimPasswordResetToken(db *sql.DB, ctx context.Context, tokenHash, newPass
 		return "", err
 	}
 
-	if _, err := tx.Exec(`UPDATE users SET password_hash = $1, must_change_password = FALSE, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, newPasswordHash, userID); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET password_hash = $1, must_change_password = FALSE, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, newPasswordHash, userID); err != nil {
 		return "", err
 	}
 
@@ -277,7 +277,7 @@ func claimEmailChangeToken(db *sql.DB, ctx context.Context, tokenHash string) (u
 		return "", "", err
 	}
 
-	if _, err := tx.Exec(`UPDATE users SET email = $1 WHERE id = $2`, newMail, uid); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET email = $1, token_version = token_version + 1 WHERE id = $2`, newMail, uid); err != nil {
 		return "", "", err
 	}
 

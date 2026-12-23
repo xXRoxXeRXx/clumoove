@@ -40,6 +40,7 @@ type gatewayConfig struct {
 	RateLimiter       rateLimiter
 	DummyPasswordHash string
 	TrustedProxy      bool
+	TrustedProxyHops  int
 	AuthStateLookup   auth.AuthStateLookup
 	OAuthCredentials  *oauth.CredentialSource
 }
@@ -107,6 +108,7 @@ func newAPIGateway(cfg gatewayConfig) (*APIServer, error) {
 		dummyPasswordHash: cfg.DummyPasswordHash,
 		streams:           newDefaultUserStreamPool(),
 		trustedProxy:      cfg.TrustedProxy,
+		trustedProxyHops:  cfg.TrustedProxyHops,
 		authStateLookup:   cfg.AuthStateLookup,
 		oauthCredentials:  oauthCreds,
 	}, nil

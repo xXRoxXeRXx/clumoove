@@ -53,6 +53,8 @@ type APIServer struct {
 	// when a trusted reverse proxy (that strips client-supplied copies of these
 	// headers) sits in front of the API — otherwise clients can spoof them.
 	trustedProxy bool
+	// trustedProxyHops is the number of trusted proxies in front of the API.
+	trustedProxyHops int
 	// providerFactory is nil in production, where storage.NewProvider is used.
 	// It lets handler tests exercise provider behavior without external egress.
 	providerFactory profileProviderFactory
@@ -80,6 +82,9 @@ const (
 	streamRateLimit       = 60
 	streamRateWindow      = 1 * time.Minute
 	maxStreamsPerUser     = 10
+
+	changePasswordRateLimit  = 5
+	changePasswordRateWindow = 5 * time.Minute
 
 	loginMaxAttempts  = 5
 	loginLockDuration = 15 * time.Minute
@@ -111,6 +116,9 @@ func main() {
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "api"), slog.String("error_kind", "configuration"), slog.String("reason", err.Error()))
 		os.Exit(1)
+	}
+	for _, warning := range config.KeyWarnings(apiCfg.EncryptionKey, apiCfg.JWTSecret) {
+		slog.Error("insecure_key_configuration", slog.String("component", "api"), slog.String("reason", warning))
 	}
 	if apiCfg.DatabaseURLDefaulted {
 		slog.Warn("database_url_defaulted", slog.String("component", "api"))
@@ -198,6 +206,7 @@ func main() {
 		RateLimiter:       &distributedRateLimiter{client: q.RedisClient()},
 		DummyPasswordHash: dummyPasswordHash,
 		TrustedProxy:      apiCfg.TrustedProxy,
+		TrustedProxyHops:  apiCfg.TrustedProxyHops,
 		OAuthCredentials:  oauthCreds,
 	})
 	if err != nil {

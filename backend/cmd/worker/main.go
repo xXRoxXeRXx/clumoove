@@ -33,6 +33,12 @@ type workerConfig struct {
 	maxRestorePackReaders int
 }
 
+// configuredKeyWarnings reports a weak or publicly known encryption key. The
+// worker never holds the JWT key.
+func configuredKeyWarnings(encryptionKey string) []string {
+	return config.KeyWarnings(encryptionKey, "")
+}
+
 func loadWorkerConfig(getenv func(string) string) (workerConfig, error) {
 	cfg, err := config.LoadWorker(getenv)
 	if err != nil {
@@ -106,6 +112,9 @@ func main() {
 	if err != nil {
 		slog.Error("startup_failed", slog.String("component", "worker"), slog.String("reason", "invalid_configuration"), slog.String("error_kind", "configuration"), observability.Error(err))
 		os.Exit(1)
+	}
+	for _, warning := range configuredKeyWarnings(config.encryptionKey) {
+		slog.Error("insecure_key_configuration", slog.String("component", "worker"), slog.String("reason", warning))
 	}
 	if config.databaseURLDefaulted {
 		// No explicit DATABASE_URL: default to TLS-required rather than

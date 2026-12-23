@@ -41,6 +41,7 @@ type User struct {
 	TotpLockedUntil     sql.NullTime `json:"-"`
 	LoginFailedAttempts int          `json:"-"`
 	LoginLockedUntil    sql.NullTime `json:"-"`
+	TokenVersion        int64        `json:"-"`
 }
 
 // UserAuthState contains only the mutable account attributes required to
@@ -50,6 +51,7 @@ type UserAuthState struct {
 	Role               string
 	Active             bool
 	MustChangePassword bool
+	TokenVersion       int64
 }
 
 type UserListParams struct {
@@ -160,7 +162,7 @@ func getUserByEmail(ctx context.Context, db *sql.DB, email string) (*User, error
 	query := `
 		SELECT id, email, password_hash, display_name, language, role, active, must_change_password, avatar, avatar_mime, created_at, updated_at,
 		       totp_enabled, totp_secret_enc, totp_backup_codes, totp_failed_attempts, totp_locked_until,
-		       login_failed_attempts, login_locked_until, last_login_at
+		       login_failed_attempts, login_locked_until, last_login_at, token_version
 		FROM users WHERE email = $1
 	`
 	var u User
@@ -169,7 +171,7 @@ func getUserByEmail(ctx context.Context, db *sql.DB, email string) (*User, error
 	var lastLogin sql.NullTime
 	err := db.QueryRowContext(ctx, query, email).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.Language, &u.Role, &u.Active, &u.MustChangePassword, &u.Avatar, &mime, &u.CreatedAt, &u.UpdatedAt,
 		&u.TotpEnabled, &totpSecret, &u.TotpBackupCodes, &u.TotpFailedAttempts, &u.TotpLockedUntil,
-		&u.LoginFailedAttempts, &u.LoginLockedUntil, &lastLogin)
+		&u.LoginFailedAttempts, &u.LoginLockedUntil, &lastLogin, &u.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +196,7 @@ func getUserByIDContext(ctx context.Context, db *sql.DB, id string) (*User, erro
 	query := `
 		SELECT id, email, password_hash, display_name, language, role, active, must_change_password, avatar, avatar_mime, created_at, updated_at,
 		       totp_enabled, totp_secret_enc, totp_backup_codes, totp_failed_attempts, totp_locked_until,
-		       login_failed_attempts, login_locked_until, last_login_at
+		       login_failed_attempts, login_locked_until, last_login_at, token_version
 		FROM users WHERE id = $1
 	`
 	var u User
@@ -203,7 +205,7 @@ func getUserByIDContext(ctx context.Context, db *sql.DB, id string) (*User, erro
 	var lastLogin sql.NullTime
 	err := db.QueryRowContext(ctx, query, id).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.Language, &u.Role, &u.Active, &u.MustChangePassword, &u.Avatar, &mime, &u.CreatedAt, &u.UpdatedAt,
 		&u.TotpEnabled, &totpSecret, &u.TotpBackupCodes, &u.TotpFailedAttempts, &u.TotpLockedUntil,
-		&u.LoginFailedAttempts, &u.LoginLockedUntil, &lastLogin)
+		&u.LoginFailedAttempts, &u.LoginLockedUntil, &lastLogin, &u.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +226,7 @@ func getUserByIDTx(tx *sql.Tx, id string) (*User, error) {
 	query := `
 		SELECT id, email, password_hash, display_name, language, role, active, must_change_password, avatar, avatar_mime, created_at, updated_at,
 		       totp_enabled, totp_secret_enc, totp_backup_codes, totp_failed_attempts, totp_locked_until,
-		       login_failed_attempts, login_locked_until, last_login_at
+		       login_failed_attempts, login_locked_until, last_login_at, token_version
 		FROM users WHERE id = $1
 	`
 	var u User
@@ -233,7 +235,7 @@ func getUserByIDTx(tx *sql.Tx, id string) (*User, error) {
 	var lastLogin sql.NullTime
 	err := tx.QueryRow(query, id).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.DisplayName, &u.Language, &u.Role, &u.Active, &u.MustChangePassword, &u.Avatar, &mime, &u.CreatedAt, &u.UpdatedAt,
 		&u.TotpEnabled, &totpSecret, &u.TotpBackupCodes, &u.TotpFailedAttempts, &u.TotpLockedUntil,
-		&u.LoginFailedAttempts, &u.LoginLockedUntil, &lastLogin)
+		&u.LoginFailedAttempts, &u.LoginLockedUntil, &lastLogin, &u.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -253,9 +255,9 @@ func getUserByIDTx(tx *sql.Tx, id string) (*User, error) {
 func getUserAuthState(database *sql.DB, id string) (*UserAuthState, error) {
 	var state UserAuthState
 	err := database.QueryRow(`
-		SELECT role, active, must_change_password
+		SELECT role, active, must_change_password, token_version
 		FROM users WHERE id = $1
-	`, id).Scan(&state.Role, &state.Active, &state.MustChangePassword)
+	`, id).Scan(&state.Role, &state.Active, &state.MustChangePassword, &state.TokenVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +346,7 @@ func updateUserLanguage(database *sql.DB, id, language string) error {
 }
 
 func updateUserPassword(db *sql.DB, id, newHash string) error {
-	_, err := db.Exec(`UPDATE users SET password_hash = $1, must_change_password = FALSE, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, newHash, id)
+	_, err := db.Exec(`UPDATE users SET password_hash = $1, must_change_password = FALSE, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, newHash, id)
 	return err
 }
 
@@ -735,8 +737,7 @@ func disableUserTOTP(database *sql.DB, userID string) error {
 // consumeTOTPBackupCode removes a verified backup-code hash only if it is still
 // present for an enabled user, and atomically clears the TOTP failure state.
 // PostgreSQL rechecks the predicate after waiting on a concurrent update, so a
-// recovery code can be consumed only once. Callers rely on a successful result
-// to skip resetTOTPFailed.
+// recovery code can be consumed only once.
 func consumeTOTPBackupCode(ctx context.Context, database *sql.DB, userID, codeHash string) (bool, error) {
 	// The JSONB - operator removes all exact duplicates. Bcrypt hashes are unique
 	// per generated backup code, so this consumes one code in practice.
@@ -751,6 +752,31 @@ func consumeTOTPBackupCode(ctx context.Context, database *sql.DB, userID, codeHa
 		  AND totp_backup_codes ? $2
 	`
 	result, err := database.ExecContext(ctx, query, userID, codeHash)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows == 1, nil
+}
+
+// consumeTOTPStep records a verified TOTP time step and clears the failure
+// state. It reports false when that step, or a later one, was already used, so a
+// code is accepted at most once even under concurrent submissions.
+func consumeTOTPStep(ctx context.Context, database *sql.DB, userID string, step int64) (bool, error) {
+	query := `
+		UPDATE users
+		SET totp_last_used_step = $2,
+		    totp_failed_attempts = 0,
+		    totp_locked_until = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+		  AND totp_enabled = TRUE
+		  AND totp_last_used_step < $2
+	`
+	result, err := database.ExecContext(ctx, query, userID, step)
 	if err != nil {
 		return false, err
 	}
@@ -782,18 +808,6 @@ func incrementTOTPFailed(database *sql.DB, userID string, maxAttempts int, lockD
 		return false, err
 	}
 	return locked, nil
-}
-
-func resetTOTPFailed(database *sql.DB, userID string) error {
-	query := `
-		UPDATE users
-		SET totp_failed_attempts = 0,
-		    totp_locked_until = NULL,
-		    updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1
-	`
-	_, err := database.Exec(query, userID)
-	return err
 }
 
 func incrementLoginFailed(database *sql.DB, userID string, maxAttempts int, lockDuration time.Duration) (bool, error) {

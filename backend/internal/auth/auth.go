@@ -21,6 +21,9 @@ type Claims struct {
 	Role               string `json:"role"`
 	TwoFAPending       bool   `json:"2fa_pending"`
 	MustChangePassword bool   `json:"must_change_password"`
+	// TokenVersion must match users.token_version. Credential changes bump the
+	// stored value, which invalidates every previously issued token at once.
+	TokenVersion int64 `json:"tv,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -70,6 +73,7 @@ func generateToken(user *db.User, secretKey string, ttl time.Duration, twoFA, mu
 		Role:               user.Role,
 		TwoFAPending:       twoFA,
 		MustChangePassword: mustChange,
+		TokenVersion:       user.TokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -99,7 +103,7 @@ func ValidateToken(tokenStr, secretKey string) (*Claims, error) {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return []byte(secretKey), nil
-	}, jwt.WithIssuer(tokenIssuer), jwt.WithLeeway(30*time.Second))
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer(tokenIssuer), jwt.WithLeeway(30*time.Second))
 
 	if err != nil {
 		return nil, err

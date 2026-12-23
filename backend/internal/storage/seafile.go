@@ -67,8 +67,21 @@ type seafileDirItem struct {
 const seafileResumableChunkSize int64 = 64 * 1024 * 1024
 
 // newSeafileIssuedLinkHTTPClient is a seam for transport-level tests. It must
-// retain NewEgressStreamingHTTPClient in production.
-var newSeafileIssuedLinkHTTPClient = NewEgressStreamingHTTPClient
+// retain newHTTPSIssuedLinkClient in production.
+var newSeafileIssuedLinkHTTPClient = newHTTPSIssuedLinkClient
+
+// newHTTPSIssuedLinkClient refuses plaintext links: a misconfigured Seafile
+// server can issue http:// transfer URLs even when its API is served over TLS.
+func newHTTPSIssuedLinkClient(rawURL string) (*http.Client, error) {
+	link, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid seafile issued link")
+	}
+	if !strings.EqualFold(link.Scheme, "https") {
+		return nil, fmt.Errorf("seafile server issued a non-HTTPS transfer link; set FILE_SERVER_ROOT to an https:// URL on the Seafile server")
+	}
+	return NewEgressStreamingHTTPClient(rawURL)
+}
 
 func wrapSeafileTransport(client *http.Client) {
 	if client != nil {

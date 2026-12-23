@@ -125,7 +125,7 @@ func (api *adminAPI) handleAdminTestSMTP(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "error_code": ErrInternalError})
 		return
 	}
-	if err := email.SendMail(email.SMTPConfig{Host: cfg.SMTPHost, Port: strconv.Itoa(cfg.SMTPPort), Username: cfg.SMTPUsername, Password: password, FromEmail: cfg.SMTPFromEmail, FromName: cfg.SMTPFromName, Encryption: cfg.SMTPEncryption}, user.Email, email.SMTPTestSubject(user.Language), email.BuildTestEmailLocalized(user.Language)); err != nil {
+	if err := email.SendMailContext(r.Context(), email.SMTPConfig{Host: cfg.SMTPHost, Port: strconv.Itoa(cfg.SMTPPort), Username: cfg.SMTPUsername, Password: password, FromEmail: cfg.SMTPFromEmail, FromName: cfg.SMTPFromName, Encryption: cfg.SMTPEncryption}, user.Email, email.SMTPTestSubject(user.Language), email.BuildTestEmailLocalized(user.Language)); err != nil {
 		api.logf(r, "instance SMTP test failed")
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "error_code": ErrSmtpTestFailed})
 		return
