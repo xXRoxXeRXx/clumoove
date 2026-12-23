@@ -41,6 +41,7 @@ type BackupJob struct {
 	RepositoryID                 string         `json:"-"`
 	RepositoryRoot               string         `json:"-"`
 	FormatVersion                int            `json:"-"` // fixed at creation; alone selects the repository format
+	EncryptionPublicKey          []byte         `json:"-"` // set only for encrypted repositories; the protected private key is never loaded here
 	CronExpression               string         `json:"cron_expression"`
 	Timezone                     string         `json:"timezone"`
 	RetentionCount               int            `json:"retention_count"`
@@ -581,7 +582,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
 			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
-			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version,
+			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
 			r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state, r.total_files, r.total_bytes, r.processed_files,
 			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
@@ -596,7 +597,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 		&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles,
 		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 	)
@@ -670,6 +671,27 @@ type BackupPackBlock struct {
 	PlaintextSize int
 	PayloadOffset int64
 	PayloadLength int
+	// PackBlockID and DataKeyID are set together, and only for encrypted blocks.
+	PackBlockID []byte
+	DataKeyID   string
+}
+
+// createBackupDataKeyContext stores a run's wrapped data key. It is fenced like
+// other run writes, so a superseded worker cannot add keys.
+func createBackupDataKeyContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID, dataKeyID string, wrappedKey []byte) error {
+	result, err := database.ExecContext(ctx, `
+		INSERT INTO backup_data_keys (id, backup_job_id, backup_run_id, wrapped_key)
+		SELECT $4, r.backup_job_id, r.id, $5
+		FROM backup_runs r JOIN backup_jobs j ON j.id = r.backup_job_id
+		WHERE r.id = $1 AND r.backup_job_id = $2 AND r.generation = $3 AND r.state = 'RUNNING'
+			AND j.run_generation = r.generation AND j.status = r.state`, runID, jobID, generation, dataKeyID, wrappedKey)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("backup run is no longer active")
+	}
+	return nil
 }
 
 // recordBackupPackAndBlocksContext records a fully validated immutable pack and
@@ -692,7 +714,7 @@ func recordBackupPackAndBlocksContext(ctx context.Context, database *sql.DB, job
 	ids := make(map[string]string, len(blocks))
 	for _, block := range blocks {
 		var blockID string
-		err = tx.QueryRowContext(ctx, `INSERT INTO backup_blocks (backup_job_id, sha256, plaintext_size, backup_pack_id, payload_offset, payload_length) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, jobID, block.Hash, block.PlaintextSize, packID, block.PayloadOffset, block.PayloadLength).Scan(&blockID)
+		err = tx.QueryRowContext(ctx, `INSERT INTO backup_blocks (backup_job_id, sha256, plaintext_size, backup_pack_id, payload_offset, payload_length, pack_block_id, data_key_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, jobID, block.Hash, block.PlaintextSize, packID, block.PayloadOffset, block.PayloadLength, block.PackBlockID, nullableBackupString(block.DataKeyID)).Scan(&blockID)
 		if err != nil {
 			return nil, err
 		}
@@ -1469,7 +1491,7 @@ func getBackupJobForOwnerContext(ctx context.Context, database *sql.DB, jobID, u
 			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
 			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
 			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at, format_version
+			error_code, deletion_state, created_at, updated_at, format_version, encryption_public_key
 		FROM backup_jobs WHERE id = $1 AND user_id = $2
 	`, jobID, userID).Scan(
 		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
@@ -1478,7 +1500,7 @@ func getBackupJobForOwnerContext(ctx context.Context, database *sql.DB, jobID, u
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 	)
 	if err != nil {
 		return nil, err
@@ -1564,7 +1586,7 @@ func listBackupJobsForOwnerContext(ctx context.Context, database *sql.DB, userID
 			target_mega_session_id_encrypted, target_mega_master_key_encrypted, source_provider, target_provider, selected_paths,
 			target_dir, repository_id, repository_root, cron_expression, timezone, retention_count, threads, status, run_generation,
 			last_run_at, last_run_status, total_files, total_bytes, processed_files, processed_bytes, deduplicated_bytes, failed_files,
-			error_code, deletion_state, created_at, updated_at, format_version
+			error_code, deletion_state, created_at, updated_at, format_version, encryption_public_key
 		FROM backup_jobs WHERE user_id = $1 ORDER BY created_at DESC
 	`, userID)
 	if err != nil {
@@ -1598,7 +1620,7 @@ func scanBackupJob(row backupJobScanner, job *BackupJob) error {
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
-		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion,
+		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 	)
 }
 

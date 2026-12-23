@@ -69,24 +69,29 @@ func ReconstructFile(ctx context.Context, format backuprepo.Format, destination 
 		extracted := make([][]byte, len(group))
 		foundCount := 0
 
-		_, validateErr := format.ValidatePack(reader, packSHA256, func(offset int64, entry backuprepo.Entry) error {
+		_, validateErr := format.ValidatePack(reader, packSHA256, func(offset int64, block backuprepo.StoredBlock) error {
 			for idx, recipe := range group {
 				if recipe.PayloadOffset == offset {
-					if entry.Hash != recipe.BlockSHA256 || len(entry.Data) != recipe.PlaintextSize {
+					plaintext, err := format.OpenBlock(backuprepo.BlockRef{Hash: recipe.BlockSHA256}, block.Payload, nil)
+					if err != nil {
+						return err
+					}
+					if len(plaintext) != recipe.PlaintextSize {
 						return errors.New("restore block locator does not match pack entry")
 					}
 					if extracted[idx] != nil {
 						return errors.New("restore block locator is ambiguous")
 					}
-					blockData := make([]byte, len(entry.Data))
-					copy(blockData, entry.Data)
-					extracted[idx] = blockData
+					extracted[idx] = plaintext
 					foundCount++
 				}
 			}
 			return nil
 		})
 		closeErr := reader.Close()
+		if backuprepo.IsKeyError(validateErr) {
+			return validateErr
+		}
 		if validateErr != nil {
 			return fmt.Errorf("%w: validate restore pack: %v", ErrRepositoryCorrupt, validateErr)
 		}
@@ -154,7 +159,10 @@ func ReconstructFileWithRanges(ctx context.Context, format backuprepo.Format, de
 		if len(payload) != recipe.PayloadLength {
 			return fmt.Errorf("%w: restore pack range length mismatch", ErrRepositoryCorrupt)
 		}
-		block, err := format.DecodeBlock(payload, recipe.BlockSHA256)
+		block, err := format.OpenBlock(backuprepo.BlockRef{Hash: recipe.BlockSHA256}, payload, nil)
+		if backuprepo.IsKeyError(err) {
+			return err
+		}
 		if err != nil {
 			return fmt.Errorf("%w: decode restore block: %v", ErrRepositoryCorrupt, err)
 		}

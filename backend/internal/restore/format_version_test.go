@@ -18,8 +18,9 @@ func mustFormatV1(t *testing.T) backuprepo.Format {
 	return format
 }
 
-func TestUnknownFormatVersionFailsRestoreItemWithoutReadingPacks(t *testing.T) {
-	for _, version := range []int{0, 99} {
+func TestUnsupportedFormatVersionFailsRestoreItemWithoutReadingPacks(t *testing.T) {
+	// Version 2 can be written, but not restored yet.
+	for _, version := range []int{0, 2, 99} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			repoSrv := newBoxRestoreFakeServer("box-repo-token")
 			defer repoSrv.close()
@@ -28,7 +29,7 @@ func TestUnknownFormatVersionFailsRestoreItemWithoutReadingPacks(t *testing.T) {
 			// The repository holds a valid v1 pack, which must not be tried.
 			coord, store := newBoxRestoreTestSetupWithTargetFactory(t, repoSrv, targetSrv, []byte("payload"), "/restored/target.txt", "RENAME",
 				func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
-					t.Error("restore target was opened for an unknown repository format")
+					t.Error("restore target was opened for an unsupported repository format")
 					return nil, context.Canceled
 				})
 			store.repoConn.FormatVersion = version

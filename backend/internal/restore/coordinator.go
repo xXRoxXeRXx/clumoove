@@ -686,6 +686,10 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 	if err != nil {
 		return err
 	}
+	if format.Encrypted() {
+		// Restore runs do not carry data keys yet.
+		return fmt.Errorf("%w: restoring version %d", backuprepo.ErrUnsupportedFormat, repository.FormatVersion)
+	}
 	repository.PasswordEncrypted, err = c.ensureFreshRepositoryOAuthToken(ctx, repository)
 	if err != nil {
 		return err

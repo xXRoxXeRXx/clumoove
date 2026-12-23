@@ -402,6 +402,12 @@ type inMemoryBoxBackupStore struct {
 	reclaimable []db.BackupPack
 	deletedPack []string
 	nextSeq     int
+
+	recorded     map[string]db.BackupPackBlock // by catalog block ID
+	blockPack    map[string]string             // catalog block ID to pack ID
+	dataKeys     map[string][]byte             // wrapped keys by data key ID
+	damagedPacks []string
+	catalogErr   error // fails the next snapshot catalog write
 }
 
 func newInMemoryBoxBackupStore(job *db.BackupJob, run *db.BackupRun) *inMemoryBoxBackupStore {
@@ -412,6 +418,9 @@ func newInMemoryBoxBackupStore(job *db.BackupJob, run *db.BackupRun) *inMemoryBo
 		items:     make(map[string][]db.BatchSnapshotItem),
 		packs:     make(map[string]db.BackupPack),
 		blocks:    make(map[string]string),
+		recorded:  make(map[string]db.BackupPackBlock),
+		blockPack: make(map[string]string),
+		dataKeys:  make(map[string][]byte),
 	}
 }
 
@@ -484,13 +493,31 @@ func (s *inMemoryBoxBackupStore) RecordBackupPackAndBlocksContext(_ context.Cont
 		s.nextSeq++
 		bid := "blk-" + strconv.Itoa(s.nextSeq)
 		s.blocks[string(blk.Hash)] = bid
+		s.recorded[bid] = blk
+		s.blockPack[bid] = packID
 		ids[string(blk.Hash)] = bid
 	}
 	return ids, nil
 }
+func (s *inMemoryBoxBackupStore) CreateBackupDataKeyContext(_ context.Context, _ string, _ int, _, dataKeyID string, wrappedKey []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dataKeys[dataKeyID] = append([]byte(nil), wrappedKey...)
+	return nil
+}
+func (s *inMemoryBoxBackupStore) MarkBackupPackDamagedContext(_ context.Context, _, packID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.damagedPacks = append(s.damagedPacks, packID)
+	return nil
+}
 func (s *inMemoryBoxBackupStore) BatchCreateBackupSnapshotItemsAndBlocksContext(_ context.Context, snapshotID string, items []db.BatchSnapshotItem) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.catalogErr; err != nil {
+		s.catalogErr = nil
+		return err
+	}
 	s.items[snapshotID] = append(s.items[snapshotID], items...)
 	return nil
 }
