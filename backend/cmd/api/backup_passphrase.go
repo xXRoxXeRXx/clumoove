@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	// Attempts are counted per user and shared by every operation that takes a
-	// passphrase, so that switching the operation or the address gives no more.
+	// Attempts are counted per user and shared by every operation that checks an
+	// existing passphrase (test, change, restore), so that switching the operation
+	// or the address gives no more. Creating a job is not counted: it sets a
+	// passphrase, so there is nothing to guess.
 	passphraseRateLimit  = 10
 	passphraseRateWindow = 5 * time.Minute
 
@@ -45,7 +47,8 @@ func (p *passphraseInput) UnmarshalJSON(data []byte) error {
 
 func (passphraseInput) Format(state fmt.State, _ rune) { _, _ = io.WriteString(state, "[REDACTED]") }
 
-// allowPassphraseAttempt counts one attempt of the user and answers the request
+// allowPassphraseAttempt counts one attempt of the user to enter an existing
+// passphrase and answers the request
 // if there were too many.
 func (api *backupAPI) allowPassphraseAttempt(w http.ResponseWriter, r *http.Request, userID string) bool {
 	if api.rateLimiter == nil || !api.rateLimiter.Allow(r.Context(), "backup-passphrase", userID, passphraseRateLimit, passphraseRateWindow) {

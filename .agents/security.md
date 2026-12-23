@@ -46,7 +46,7 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
   - TOTP: 10/min.
   - SSE Stream: 60/min (max 10 concurrent streams per user).
   - Change password: 5 per 5 min per user.
-  - Backup passphrase attempts: 10 per 5 min per user, shared by all operations (`allowPassphraseAttempt`). Every key derivation takes a slot from `backupAPI.keyDerivations` (64 MiB each).
+  - Backup passphrase attempts: 10 per 5 min per user, shared by all operations that check an existing passphrase: test, change, and restore (`allowPassphraseAttempt`). Job creation is not counted, because it sets a new one. Every key derivation takes a slot from `backupAPI.keyDerivations` (64 MiB each).
   - Email change: 3/min per IP, 5/h per user, 3/h per new address (hashed key).
   - `TRUSTED_PROXY` is the number of trusted proxies; the client IP is read that many `X-Forwarded-For` entries from the right. Never use the leftmost entry.
 - **Account Lockouts**: 5 failed logins or 5 failed TOTP attempts result in an atomic 15-minute lockout in DB.
