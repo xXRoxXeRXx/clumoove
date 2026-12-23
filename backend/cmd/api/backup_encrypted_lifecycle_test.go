@@ -1,0 +1,470 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"path"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"backend/internal/backup"
+	"backend/internal/crypto"
+	"backend/internal/db"
+	"backend/internal/queue"
+	"backend/internal/restore"
+	"backend/internal/scheduler"
+	"backend/internal/storage"
+)
+
+// memoryStorage is one storage account. It is the source, the backup target or
+// the restore target, whichever a worker asks for.
+type memoryStorage struct {
+	mu    sync.Mutex
+	files map[string][]byte
+	dirs  map[string]bool
+}
+
+func newMemoryStorage() *memoryStorage {
+	return &memoryStorage{files: map[string][]byte{}, dirs: map[string]bool{"/": true}}
+}
+
+func (m *memoryStorage) Close() error                          { return nil }
+func (m *memoryStorage) Connect(context.Context) (bool, error) { return true, nil }
+
+func (m *memoryStorage) resource(name string) (storage.CloudResource, bool) {
+	content, isFile := m.files[name]
+	return storage.CloudResource{
+		Path: name, Name: path.Base(name), Size: int64(len(content)), IsDir: !isFile,
+		LastModified: time.Date(2026, 4, 10, 9, 30, 0, 0, time.UTC),
+	}, isFile || m.dirs[name]
+}
+
+func (m *memoryStorage) InspectResource(_ context.Context, _, name string) (storage.CloudResource, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	resource, ok := m.resource(name)
+	if !ok {
+		return storage.CloudResource{}, errors.New("not found")
+	}
+	return resource, nil
+}
+
+func (m *memoryStorage) GetDirectoryListing(_ context.Context, _, dir string) ([]storage.CloudResource, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var listing []storage.CloudResource
+	add := func(name string) {
+		if name != "/" && path.Dir(name) == dir {
+			resource, _ := m.resource(name)
+			listing = append(listing, resource)
+		}
+	}
+	for name := range m.files {
+		add(name)
+	}
+	for name := range m.dirs {
+		add(name)
+	}
+	return listing, nil
+}
+
+func (m *memoryStorage) FileExists(_ context.Context, _, name string) (bool, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	resource, ok := m.resource(name)
+	return ok, resource.Size, nil
+}
+
+func (m *memoryStorage) StreamDownload(_ context.Context, _, name string) (io.ReadCloser, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	content, ok := m.files[name]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return io.NopCloser(bytes.NewReader(content)), nil
+}
+
+func (m *memoryStorage) StreamUpload(_ context.Context, _, name string, stream io.Reader, _ int64) error {
+	content, err := io.ReadAll(stream)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.files[name] = content
+	return nil
+}
+
+func (m *memoryStorage) DeleteFile(_ context.Context, _, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.files, name)
+	return nil
+}
+
+func (m *memoryStorage) RenameFile(_ context.Context, _, from, to string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.files[to] = m.files[from]
+	delete(m.files, from)
+	return nil
+}
+
+func (m *memoryStorage) CreateDirectory(_ context.Context, _, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for ; name != "/" && name != "."; name = path.Dir(name) {
+		m.dirs[name] = true
+	}
+	return nil
+}
+
+func (m *memoryStorage) CreateParentDirectories(ctx context.Context, resourceType, name string) error {
+	return m.CreateDirectory(ctx, resourceType, path.Dir(name))
+}
+
+func (m *memoryStorage) ApplyMetadata(context.Context, string, string, storage.FileMetadata) error {
+	return nil
+}
+func (m *memoryStorage) SupportsAtomicRename() bool { return true }
+func (m *memoryStorage) VerificationMode() storage.VerificationMode {
+	return storage.VerificationSizeOnly
+}
+func (m *memoryStorage) GetFileHash(context.Context, string, string) (string, error) {
+	return "", nil
+}
+
+type noOAuthLocker struct{}
+
+func (noOAuthLocker) TryClaimOAuthLock(context.Context, string, string, string, time.Duration) (string, bool, error) {
+	return "", true, nil
+}
+func (noOAuthLocker) ReleaseOAuthLock(context.Context, string, string, string, string) error {
+	return nil
+}
+
+// newGrantingQueue connects to a Redis stand-in that grants every lock.
+func newGrantingQueue(t *testing.T) *queue.Queue {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				for {
+					var fields int
+					if _, err := fmt.Fscanf(reader, "*%d\r\n", &fields); err != nil {
+						return
+					}
+					var command string
+					for i := range fields {
+						var size int
+						if _, err := fmt.Fscanf(reader, "$%d\r\n", &size); err != nil {
+							return
+						}
+						value := make([]byte, size+2)
+						if _, err := io.ReadFull(reader, value); err != nil {
+							return
+						}
+						if i == 0 {
+							command = strings.ToUpper(string(value[:size]))
+						}
+					}
+					reply := "+OK\r\n"
+					if command == "HELLO" {
+						reply = "-ERR unknown command\r\n"
+					}
+					if _, err := io.WriteString(conn, reply); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	q, err := queue.NewQueue(listener.Addr().String(), "a-test-only-redis-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return q
+}
+
+// lifecycle is an installation with one user, whose requests go through the
+// HTTP routes, and with the scheduler and the workers of a deployment.
+type lifecycle struct {
+	t                          *testing.T
+	db                         *sql.DB
+	mux                        *http.ServeMux
+	userID, sourceID, targetID string
+	source, target             *memoryStorage
+}
+
+func newLifecycle(t *testing.T) *lifecycle {
+	t.Helper()
+	database := setupChangePassword2FATestDB(t)
+	t.Cleanup(func() { _ = database.Close() })
+	l := &lifecycle{t: t, db: database, mux: http.NewServeMux(), source: newMemoryStorage(), target: newMemoryStorage()}
+	l.scan(`INSERT INTO users (email, password_hash, display_name) VALUES ('lifecycle@example.test', 'hash', 'Lifecycle') RETURNING id`, &l.userID)
+	password, err := crypto.EncryptWithDomain("password", testAPISecret, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, id := range map[string]*string{"source": &l.sourceID, "target": &l.targetID} {
+		if err := database.QueryRow(`INSERT INTO connection_profiles (user_id, name, provider, url, username, password_encrypted) VALUES ($1, $2, 'nextcloud', $3, 'alice', $4) RETURNING id`,
+			l.userID, name, "https://"+name+".example.test", password).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := &APIServer{db: database, encryptionKey: testAPISecret, rateLimiter: allowAllFileRateLimiter{}}
+	server.backups().registerRoutes(l.mux, headerAuthMiddleware)
+	return l
+}
+
+func (l *lifecycle) scan(query string, destination any, args ...any) {
+	l.t.Helper()
+	if err := l.db.QueryRow(query, args...).Scan(destination); err != nil {
+		l.t.Fatalf("%s: %v", query, err)
+	}
+}
+
+// request sends a request of the user and decodes the answer into result.
+func (l *lifecycle) request(method, target string, body map[string]any, status int, result any) {
+	l.t.Helper()
+	encoded := ""
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		encoded = string(raw)
+	}
+	rec := performBackupModuleRequest(l.mux, method, target, l.userID, encoded)
+	if rec.Code != status {
+		l.t.Fatalf("%s %s = %d %s, want %d", method, target, rec.Code, rec.Body, status)
+	}
+	if strings.Contains(rec.Body.String(), "battery") {
+		l.t.Errorf("%s %s answers with a passphrase: %s", method, target, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), result); err != nil {
+		l.t.Fatalf("%s %s = %s: %v", method, target, rec.Body, err)
+	}
+}
+
+func (l *lifecycle) createBackup(encryption map[string]any) (jobID string) {
+	l.t.Helper()
+	body := map[string]any{
+		"source_profile_id": l.sourceID, "target_profile_id": l.targetID, "selected_paths": []string{"/Docs"}, "target_dir": "/Backups",
+		"cron_expression": "0 2 * * *", "timezone": "Europe/Berlin", "retention_count": 7, "threads": 2,
+	}
+	for key, value := range encryption {
+		body[key] = value
+	}
+	var created struct{ ID string }
+	l.request(http.MethodPost, "/api/backup", body, http.StatusOK, &created)
+	return created.ID
+}
+
+// runOnSchedule lets the time of the next run come. The scheduler queues the
+// run, and a worker executes it.
+func (l *lifecycle) runOnSchedule(jobID string) {
+	l.t.Helper()
+	if _, err := l.db.Exec(`UPDATE schedules SET next_run_at = now() - interval '1 minute' WHERE task_type = 'backup' AND task_id = $1`, jobID); err != nil {
+		l.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go scheduler.NewScheduler(scheduler.Config{
+		Backups: db.NewBackupStore(l.db), Migrations: db.NewMigrationStore(l.db), Schedules: db.NewScheduleStore(l.db),
+		Syncs: db.NewSyncStore(l.db), AuditLog: db.NewAuditStore(l.db), Queue: newGrantingQueue(l.t),
+	}).Run(ctx)
+
+	coordinator, err := backup.NewCoordinator(backup.Config{
+		EncryptionKey: testAPISecret, OAuthLocker: noOAuthLocker{}, Store: db.NewBackupStore(l.db), Locker: backup.NewSQLAdvisoryLocker(l.db), MaxPackWriters: 1,
+		ProviderFactory: func(context.Context, *db.BackupJob) (backup.SourceProvider, backup.TargetProvider, error) {
+			return l.source, l.target, nil
+		},
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.until("the scheduled backup", func() bool {
+		if _, err := coordinator.PollOnce(ctx); err != nil {
+			l.t.Fatal(err)
+		}
+		var runs []struct {
+			State     string
+			ErrorCode string `json:"error_code"`
+		}
+		l.request(http.MethodGet, "/api/backup/"+jobID+"/runs", nil, http.StatusOK, &runs)
+		if len(runs) == 0 {
+			return false
+		}
+		if runs[0].State == "FAILED" {
+			l.t.Fatalf("backup run = %+v", runs[0])
+		}
+		return runs[0].State == "COMPLETED"
+	})
+	var trigger string
+	l.scan(`SELECT trigger FROM backup_runs WHERE backup_job_id = $1`, &trigger, jobID)
+	if trigger != "schedule" {
+		l.t.Errorf("run was triggered by %q, want the schedule", trigger)
+	}
+}
+
+func (l *lifecycle) until(what string, done func() bool) {
+	l.t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if done() {
+			return
+		}
+	}
+	l.t.Fatalf("%s did not finish", what)
+}
+
+func (l *lifecycle) pollRestore() {
+	l.t.Helper()
+	readers, err := restore.NewPackReaderLimiter(1)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	coordinator, err := restore.NewCoordinator(restore.Config{
+		EncryptionKey: testAPISecret, OAuthLocker: noOAuthLocker{}, Store: db.NewRestoreStore(l.db), PackReaders: readers,
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (restore.RepositorySource, error) {
+			return l.target, nil
+		},
+		PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (restore.PreviewTargetClient, error) {
+			return l.source, nil
+		},
+		RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (restore.RestoreTarget, error) {
+			return l.source, nil
+		},
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	if _, err := coordinator.PollOnce(context.Background()); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// previewRestore previews restoring everything into /Restored of the source.
+func (l *lifecycle) previewRestore(jobID string) (previewID string) {
+	l.t.Helper()
+	var snapshots []struct{ ID string }
+	l.request(http.MethodGet, "/api/backup/"+jobID+"/snapshots", nil, http.StatusOK, &snapshots)
+	if len(snapshots) != 1 {
+		l.t.Fatalf("%d snapshots, want 1", len(snapshots))
+	}
+	var preview struct{ ID, Status string }
+	l.request(http.MethodPost, "/api/backup/"+jobID+"/snapshots/"+snapshots[0].ID+"/restore/previews",
+		map[string]any{"target_profile_id": l.sourceID, "selected_paths": []string{"Docs"}, "target_root": "/Restored"}, http.StatusAccepted, &preview)
+	previewID = preview.ID
+	l.until("the preview", func() bool {
+		l.pollRestore()
+		l.request(http.MethodGet, "/api/restore/previews/"+previewID, nil, http.StatusOK, &preview)
+		return preview.Status == "READY"
+	})
+	return previewID
+}
+
+func (l *lifecycle) restore(previewID string, body map[string]any) {
+	l.t.Helper()
+	var started struct {
+		RunID string `json:"restore_run_id"`
+	}
+	l.request(http.MethodPost, "/api/restore/previews/"+previewID+"/consume", body, http.StatusAccepted, &started)
+	var run struct{ Status string }
+	l.until("the restore", func() bool {
+		l.pollRestore()
+		l.request(http.MethodGet, "/api/restore/runs/"+started.RunID, nil, http.StatusOK, &run)
+		return run.Status == "COMPLETED"
+	})
+}
+
+func TestBackupCreatedThroughTheAPIRunsOnScheduleAndIsRestored(t *testing.T) {
+	const secretContent = "The merger is announced on Friday."
+	const wrong = "incorrect horse battery staple"
+	for name, test := range map[string]struct {
+		encryption map[string]any
+		encrypted  bool
+	}{
+		"encrypted":   {map[string]any{"passphrase": testPassphrase, "passphrase_loss_acknowledged": true}, true},
+		"unencrypted": {map[string]any{"unencrypted": true}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			defer slog.SetDefault(previous)
+
+			l := newLifecycle(t)
+			l.source.dirs["/Docs"] = true
+			l.source.files["/Docs/memo.txt"] = []byte(secretContent)
+			jobID := l.createBackup(test.encryption)
+
+			// Editing the job cannot switch its encryption.
+			var job struct{ Encrypted bool }
+			l.request(http.MethodPut, "/api/backup/"+jobID, map[string]any{
+				"cron_expression": "0 3 * * *", "timezone": "Europe/Berlin", "retention_count": 5, "threads": 1,
+				"unencrypted": test.encrypted, "passphrase": testPassphrase, "passphrase_loss_acknowledged": true,
+			}, http.StatusOK, &job)
+			if job.Encrypted != test.encrypted {
+				t.Fatalf("encrypted after an edit = %v, want %v", job.Encrypted, test.encrypted)
+			}
+
+			l.runOnSchedule(jobID)
+			var readable bool
+			for _, content := range l.target.files {
+				readable = readable || bytes.Contains(content, []byte("merger"))
+			}
+			if len(l.target.files) == 0 || readable == test.encrypted {
+				t.Errorf("%d objects at the target, contents readable = %v", len(l.target.files), readable)
+			}
+
+			preview, start := l.previewRestore(jobID), map[string]any(nil)
+			if test.encrypted {
+				var refusal struct {
+					Code APIErrorCode `json:"error_code"`
+				}
+				l.request(http.MethodPost, "/api/restore/previews/"+preview+"/consume", map[string]any{"passphrase": wrong}, http.StatusBadRequest, &refusal)
+				if refusal.Code != ErrBackupPassphraseWrong {
+					t.Errorf("restore with a wrong passphrase = %s, want %s", refusal.Code, ErrBackupPassphraseWrong)
+				}
+				start = map[string]any{"passphrase": testPassphrase}
+			}
+			l.restore(preview, start)
+			if got := string(l.source.files["/Restored/Docs/memo.txt"]); got != secretContent {
+				t.Errorf("restored file = %q, want the original (files: %d)", got, len(l.source.files))
+			}
+
+			var stored string
+			l.scan(`SELECT COALESCE((SELECT string_agg(a::text, ' ') FROM audit_log a), '') || COALESCE((SELECT string_agg(j::text, ' ') FROM backup_jobs j), '')`, &stored)
+			if !strings.Contains(stored, "BACKUP_CREATED") {
+				t.Error("the audit log does not mention the new backup")
+			}
+			if strings.Contains(stored, "battery") || strings.Contains(logs.String(), "battery") {
+				t.Error("a passphrase was logged, audited or stored")
+			}
+		})
+	}
+}

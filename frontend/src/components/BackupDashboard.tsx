@@ -24,6 +24,7 @@ import { TransferProgress } from './TransferProgress';
 import { TransferEndpoints } from './TransferEndpoints';
 import { LoadingIndicator } from './LoadingIndicator';
 import { Tabs, type TabItem } from './Tabs';
+import { BackupEncryptionBadge } from './BackupEncryptionBadge';
 import { EditBackupModal } from './EditBackupModal';
 import { BackupSnapshotBrowser } from './BackupSnapshotBrowser';
 import { ChangePassphraseDialog, TestPassphraseDialog } from './BackupPassphraseDialogs';
@@ -418,18 +419,22 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                 </div>
               </Card>
 
-              {job.encrypted && (
-                <div className="md:col-span-2">
-                  <Card padding={5}>
-                    <div className="space-y-4">
-                      <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
-                        <LockClosedIcon className="size-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
-                        <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
-                          {t('backup.passphrase')}
-                        </h3>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-4">
-                        <p className="max-w-prose text-sm text-[var(--color-text-secondary)]">{t('backup.passphraseCardHint')}</p>
+              {/* Encryption Card */}
+              <div className="md:col-span-2">
+                <Card padding={5}>
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                      <LockClosedIcon className="size-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                      <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
+                        {t('backup.encryption')}
+                      </h3>
+                      <BackupEncryptionBadge encrypted={job.encrypted} />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <p className="max-w-prose text-sm text-[var(--color-text-secondary)]">
+                        {t(job.encrypted ? 'backup.passphraseCardHint' : 'backup.moveToEncryption')}
+                      </p>
+                      {job.encrypted && (
                         <div className="flex flex-wrap gap-2">
                           <Button variant="secondary" size="sm" disabled={job.status === 'DELETING'} onClick={() => setPassphraseDialog('test')}>
                             {t('backup.testPassphrase')}
@@ -438,11 +443,11 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                             {t('backup.changePassphrase')}
                           </Button>
                         </div>
-                      </div>
+                      )}
                     </div>
-                  </Card>
-                </div>
-              )}
+                  </div>
+                </Card>
+              </div>
             </div>
           </div>
         )}

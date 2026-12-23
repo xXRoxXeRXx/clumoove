@@ -48,6 +48,7 @@ function makeOptions(overrides: Partial<JobOptions> = {}): JobOptions {
     backupCronExpression: '0 2 * * *',
     backupTimezone: 'UTC',
     backupRetentionCount: 7,
+    backupEncryption: { enabled: false, passphrase: '', confirmation: '', acknowledged: false },
     ...overrides,
   };
 }
@@ -202,9 +203,27 @@ describe('buildJobRequest', () => {
           timezone: 'Europe/Berlin',
           retention_count: 14,
           threads: 6,
+          unencrypted: true,
         },
       },
     });
+  });
+
+  it('sends either a complete passphrase entry or the opt-out', () => {
+    const complete = { enabled: true, passphrase: 'correct horse battery staple', confirmation: 'correct horse battery staple', acknowledged: true };
+    const build = (backupEncryption: JobOptions['backupEncryption']) => buildJobRequest('backup', makeSelection(), makeOptions({ backupEncryption }));
+    const payloadOf = (backupEncryption: JobOptions['backupEncryption']) => {
+      const built = build(backupEncryption);
+      return built.ok ? built.request.payload : undefined;
+    };
+
+    expect(payloadOf(complete)).toMatchObject({ passphrase: 'correct horse battery staple', passphrase_loss_acknowledged: true });
+    expect(payloadOf(complete)).not.toHaveProperty('unencrypted');
+    expect(payloadOf({ ...complete, enabled: false })).toMatchObject({ unencrypted: true });
+    expect(JSON.stringify(payloadOf({ ...complete, enabled: false }))).not.toContain('passphrase');
+    for (const incomplete of [{ passphrase: 'elevenchars', confirmation: 'elevenchars' }, { confirmation: 'something else' }, { acknowledged: false }]) {
+      expect(build({ ...complete, ...incomplete })).toEqual({ ok: false, messageKey: 'backup.encryptionIncomplete' });
+    }
   });
 });
 

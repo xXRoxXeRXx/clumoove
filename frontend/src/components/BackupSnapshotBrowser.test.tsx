@@ -279,6 +279,12 @@ describe('BackupSnapshotBrowser', () => {
     expect(container.textContent).toContain('RUNNING');
   });
 
+  it.each([true, false])('says what the check of an encrypted backup proves (encrypted: %s)', async (encrypted) => {
+    vi.mocked(apiJson).mockImplementation(async (url: string) => jsonResult(url.endsWith('/snapshots') ? mockSnapshots : []));
+    await act(async () => { root.render(<BackupSnapshotBrowser jobID="job-1" encrypted={encrypted} onBack={vi.fn()} />); });
+    expect(container.textContent?.includes('not that your passphrase is right')).toBe(encrypted);
+  });
+
   it('downloads restore report when available in history', async () => {
     vi.mocked(apiJson).mockImplementation(async (url: string) => {
       if (url.endsWith('/snapshots')) {

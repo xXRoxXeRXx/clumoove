@@ -46,6 +46,7 @@ describe('BackupOptionsForm', () => {
       threads: 4,
       setThreads: vi.fn(),
       error: null,
+      encryption: null,
       ...props,
     };
 
@@ -75,16 +76,6 @@ describe('BackupOptionsForm', () => {
     // Live summary shows readable text
     expect(container.textContent).toContain('Täglich um 02:00 Uhr');
     expect(container.textContent).toContain('Europe/Berlin');
-  });
-
-  it.each(['de', 'en'])('warns that backups are not encrypted (%s)', async (language) => {
-    await i18n.changeLanguage(language);
-    await renderForm();
-
-    const notes = Array.from(container.querySelectorAll('[role="note"]'));
-    const warning = notes.find((note) => note.textContent?.includes(i18n.t('backup.unencryptedTitle')));
-    expect(warning?.textContent).toContain(i18n.t('backup.unencryptedHint'));
-    expect(warning?.textContent).not.toContain('backup.unencrypted');
   });
 
   it('switches to weekly mode and updates cronExpression when weekday is selected', async () => {

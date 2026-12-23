@@ -536,6 +536,14 @@ describe('MigrationsDashboard tabs', () => {
       expect(isControlDisabled(control(i18n.t(label)))).toBe(disabled);
     });
 
+    it('labels every backup as encrypted or not', async () => {
+      await renderWith({ backups: [{ ...createBackupJob('backup-1'), encrypted: true }, createBackupJob('backup-2')] });
+      await openTab('backup');
+      const rows = Array.from(container.querySelectorAll('tbody tr')).map((row) => row.textContent);
+      expect(rows[0]).toContain(i18n.t('backup.encrypted'));
+      expect(rows[1]).toContain(i18n.t('backup.notEncrypted'));
+    });
+
     it('renders the backup run and pause controls from the backend actions', async () => {
       await renderWith({ backups: [{ ...createBackupJob('backup-1'), status: 'IDLE', allowed_actions: [] }, { ...createBackupJob('backup-2'), status: 'PAUSED', allowed_actions: ['resume'] }] });
       await openTab('backup');

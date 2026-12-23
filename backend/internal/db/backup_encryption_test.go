@@ -175,6 +175,7 @@ func TestJobKeysMustMatchItsFormat(t *testing.T) {
 func TestBackupEncryptionUpgradesExistingInstallation(t *testing.T) {
 	database := newBackupTestDatabase(t)
 	ctx, store := context.Background(), NewBackupStore(database.DB)
+	jobID := database.createJob(t)
 	if _, err := database.Exec(`
 		ALTER TABLE backup_jobs DROP COLUMN encryption_public_key, DROP COLUMN encrypted_private_key, DROP COLUMN private_key_salt,
 			DROP COLUMN private_key_kdf_time, DROP COLUMN private_key_kdf_memory_kib, DROP COLUMN private_key_kdf_threads;
@@ -185,7 +186,6 @@ func TestBackupEncryptionUpgradesExistingInstallation(t *testing.T) {
 		DROP TABLE backup_data_keys`); err != nil {
 		t.Fatal(err)
 	}
-	jobID := database.createJob(t)
 	if _, err := database.Exec(`
 		WITH pack AS (INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state) VALUES ($1, '/packs/old', $2, 100, 'READY') RETURNING id)
 		INSERT INTO backup_blocks (backup_job_id, sha256, plaintext_size, backup_pack_id, payload_offset, payload_length) SELECT $1, $2, 4194304, id, 52, 4194304 FROM pack`,

@@ -330,6 +330,32 @@ describe('BackupDashboard', () => {
       expect(button('Change passphrase')).toBeUndefined();
     });
 
+    it.each(['de', 'en'])('labels an unencrypted backup and explains how to move to encryption (%s)', async (language) => {
+      await open({ encrypted: false });
+      await act(async () => { await i18n.changeLanguage(language); });
+      expect(container.textContent).toContain(i18n.t('backup.notEncrypted'));
+      expect(container.textContent).toContain(i18n.t('backup.moveToEncryption'));
+      expect(i18n.t('backup.moveToEncryption')).not.toContain('backup.');
+      const labels = Array.from(container.querySelectorAll('button')).map((candidate) => candidate.textContent ?? '');
+      expect(labels.filter((label) => /encrypt|convert|verschl|umwandeln/i.test(label))).toEqual([]);
+    });
+
+    it('labels an encrypted backup', async () => {
+      await open();
+      expect(container.textContent).toContain('Encrypted');
+      expect(container.textContent).not.toContain('Not encrypted');
+      expect(container.textContent).not.toContain(i18n.t('backup.moveToEncryption'));
+    });
+
+    it.each([true, false])('says when editing that encryption is fixed (encrypted: %s)', async (encrypted) => {
+      await open({ encrypted });
+      await click('Edit settings');
+      const dialog = document.querySelector('dialog')!;
+      expect(dialog.textContent).toContain(i18n.t(encrypted ? 'backup.encryptionFixed' : 'backup.moveToEncryption'));
+      expect(dialog.querySelector('[role="switch"]')).toBeNull();
+      expect(dialog.querySelector('input[type="password"]')).toBeNull();
+    });
+
     it('disables both actions during deletion', async () => {
       await open({ status: 'DELETING' });
       expect(button('Test passphrase')!.getAttribute('aria-disabled')).toBe('true');

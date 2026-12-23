@@ -33,7 +33,7 @@ func TestCreateBackupUsesProfileResolvedCredentials(t *testing.T) {
 		"target-profile": profileTestRow("target-profile", "user-1", "webdav", "https://target.example.test", "target-user", targetPassword),
 	})
 	server := &APIServer{db: database, encryptionKey: key, rateLimiter: allowAllFileRateLimiter{}}
-	request := httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewBufferString(`{"source_profile_id":"source-profile","target_profile_id":"target-profile","selected_paths":["/Documents"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewBufferString(`{"source_profile_id":"source-profile","target_profile_id":"target-profile","selected_paths":["/Documents"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2,"unencrypted":true}`))
 	request = request.WithContext(context.WithValue(request.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
 	recorder := httptest.NewRecorder()
 
@@ -70,7 +70,7 @@ func TestCreateBackupMapsProfileCredentialFailureToBackupConnectionError(t *test
 		"source-profile": profileTestRow("source-profile", "user-1", "nextcloud", "https://source.example.test", "source-user", "not-valid-ciphertext"),
 	})
 	server := &APIServer{db: database, encryptionKey: key, rateLimiter: allowAllFileRateLimiter{}}
-	request := httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewBufferString(`{"source_profile_id":"source-profile","target_profile_id":"target-profile","selected_paths":["/Documents"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/backups", bytes.NewBufferString(`{"source_profile_id":"source-profile","target_profile_id":"target-profile","selected_paths":["/Documents"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2,"unencrypted":true}`))
 	request = request.WithContext(context.WithValue(request.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
 	recorder := httptest.NewRecorder()
 

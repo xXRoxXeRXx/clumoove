@@ -255,14 +255,14 @@ func TestBackupModuleLifecycleOwnershipAndStateTransitions(t *testing.T) {
 	limiter.blocked["migration-sync-mutation"] = false
 
 	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src"}`), http.StatusBadRequest, ErrMissingRequiredFields, "missing target profile")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-other"}`), http.StatusNotFound, ErrProfileNotFound, "cross-user target profile")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-src-same","selected_paths":["/Docs"],"target_dir":"/Docs/Backup","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2}`), http.StatusBadRequest, ErrBackupSourceTargetOverlap, "same-account overlap")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"invalid","timezone":"UTC","retention_count":7,"threads":2}`), http.StatusBadRequest, ErrBackupCronInvalid, "invalid cron")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"Invalid/Zone","retention_count":7,"threads":2}`), http.StatusBadRequest, ErrBackupTimezoneInvalid, "invalid timezone")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":0,"threads":2}`), http.StatusBadRequest, ErrBackupRetentionInvalid, "invalid retention")
-	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":17}`), http.StatusBadRequest, ErrThreadsOutOfRange, "invalid threads")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-other","unencrypted":true}`), http.StatusNotFound, ErrProfileNotFound, "cross-user target profile")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-src-same","selected_paths":["/Docs"],"target_dir":"/Docs/Backup","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupSourceTargetOverlap, "same-account overlap")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"invalid","timezone":"UTC","retention_count":7,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupCronInvalid, "invalid cron")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"Invalid/Zone","retention_count":7,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupTimezoneInvalid, "invalid timezone")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":0,"threads":2,"unencrypted":true}`), http.StatusBadRequest, ErrBackupRetentionInvalid, "invalid retention")
+	assertAPIResponseError(t, performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":17,"unencrypted":true}`), http.StatusBadRequest, ErrThreadsOutOfRange, "invalid threads")
 
-	recCreate := performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":4}`)
+	recCreate := performBackupModuleRequest(mux, http.MethodPost, "/api/backup", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backups","cron_expression":"0 0 * * *","timezone":"UTC","retention_count":7,"threads":4,"unencrypted":true}`)
 	if recCreate.Code != http.StatusOK {
 		t.Fatalf("create backup = %d %s", recCreate.Code, recCreate.Body.String())
 	}
@@ -1472,7 +1472,6 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "INSERT INTO backup_jobs"):
 		now := time.Now().UTC()
 		id := s.nextID("backup")
-		repoID := s.nextID("repo")
 		targetDir := asString(args[20].Value)
 		job := &backupModuleJobRecord{
 			id:                    id,
@@ -1497,8 +1496,8 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			targetProvider:        asString(args[18].Value),
 			selectedPaths:         asStringArray(args[19].Value),
 			targetDir:             targetDir,
-			repositoryID:          repoID,
-			repositoryRoot:        targetDir + "/.clumoove-backup/" + repoID,
+			repositoryID:          asString(args[25].Value),
+			repositoryRoot:        targetDir + "/.clumoove-backup/" + asString(args[25].Value),
 			cronExpression:        asString(args[21].Value),
 			timezone:              asString(args[22].Value),
 			retentionCount:        asInt(args[23].Value),

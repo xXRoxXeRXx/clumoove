@@ -14,6 +14,7 @@ import { backupBadgeStatus } from '../../utils/backupPresentation';
 import { canPerform, pauseResumeAction } from '../../utils/jobActions';
 import { StatusBadge } from '../StatusBadge';
 import { Button } from '../Button';
+import { BackupEncryptionBadge } from '../BackupEncryptionBadge';
 import { BackupSnapshotBrowser } from '../BackupSnapshotBrowser';
 import {
   ArrowPathIcon,
@@ -137,6 +138,7 @@ export function BackupTab({
                       {job.selected_paths.join(', ')}
                     </p>
                   </button>
+                  <div className="mt-2"><BackupEncryptionBadge encrypted={job.encrypted} /></div>
                 </td>
                 <td data-label={t('migrations.status')} className="px-4 py-4">
                   <StatusBadge status={badgeStatus} size="sm" />
