@@ -193,11 +193,29 @@ func (api *backupAPI) handleChangeBackupPassphrase(w http.ResponseWriter, r *htt
 	api.finishPassphraseOperation(w, r, id, userID, "change", db.AuditBackupPassphraseChanged, err)
 }
 
+// auditRejectedPassphrase records a wrong passphrase for a backup.
+func (api *backupAPI) auditRejectedPassphrase(r *http.Request, target, userID, operation string) {
+	api.writeAudit(r, db.AuditBackupPassphraseRejected, target, userID, map[string]interface{}{"operation": operation})
+}
+
+// auditRejectedRestorePassphrase records a wrong passphrase at the start of a
+// restore. The entry names the backup, as for the other operations, or the
+// preview if the backup cannot be looked up: the attempt must not go unrecorded.
+func (api *backupAPI) auditRejectedRestorePassphrase(r *http.Request, previewID, userID string) {
+	target := previewID
+	if preview, err := api.restores.GetRestorePreviewForOwnerContext(r.Context(), previewID, userID); err != nil {
+		api.logf(r, "look up backup of a rejected restore passphrase failed: %v", err)
+	} else {
+		target = preview.BackupJobID
+	}
+	api.auditRejectedPassphrase(r, target, userID, "restore")
+}
+
 // finishPassphraseOperation answers a passphrase test or change on an owned
 // job. It audits success and wrong passphrases.
 func (api *backupAPI) finishPassphraseOperation(w http.ResponseWriter, r *http.Request, jobID, userID, operation string, success db.AuditAction, err error) {
 	if errors.Is(err, backuprepo.ErrWrongPassphrase) {
-		api.writeAudit(r, db.AuditBackupPassphraseRejected, jobID, userID, map[string]interface{}{"operation": operation})
+		api.auditRejectedPassphrase(r, jobID, userID, operation)
 	}
 	switch {
 	case err == nil:

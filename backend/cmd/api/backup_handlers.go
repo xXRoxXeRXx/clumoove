@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/backuprepo"
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/restore"
@@ -369,6 +370,9 @@ func (api *backupAPI) handleConsumeRestorePreview(w http.ResponseWriter, r *http
 	}
 	job, run, err := restore.StartRun(r.Context(), api.restores, api.keyDerivations, api.encryptionKey, r.PathValue("previewID"), userID, req.Passphrase)
 	if err != nil {
+		if errors.Is(err, backuprepo.ErrWrongPassphrase) {
+			api.auditRejectedRestorePassphrase(r, r.PathValue("previewID"), userID)
+		}
 		if api.writePassphraseError(w, r, err) {
 			return
 		}

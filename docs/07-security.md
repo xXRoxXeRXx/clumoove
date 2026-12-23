@@ -90,7 +90,7 @@ never changes:
 - A wrong passphrase changes nothing: the restore preview stays usable, and the backup is not marked as damaged.
 - The user can test the passphrase without downloading packs, and change it by entering the current one. A change
   only encrypts the private key again. Stored data, schedules, and running restores are not affected.
-  Both actions, and wrong passphrases entered in them, are recorded in the audit log.
+  Both actions are recorded in the audit log, as are wrong passphrases entered in them or when starting a restore.
 - **Older database copies still accept the old passphrase.** If the old one may be known to someone else, changing
   it is not enough: create a new backup job and delete the old one.
 

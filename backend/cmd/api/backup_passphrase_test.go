@@ -59,11 +59,13 @@ func TestBackupJobResponsesSayWhetherTheJobIsEncryptedWithoutKeyMaterial(t *test
 // belongs to one user.
 type encryptedPreviewStore struct {
 	db.RestoreAPIStore
-	owner    string
-	keys     db.BackupKeys
-	keysErr  error
-	consumed bool
-	dataKeys db.RestoreDataKeys
+	owner   string
+	keys    db.BackupKeys
+	keysErr error
+	// previewErr fails only the lookup of the preview itself.
+	previewErr error
+	consumed   bool
+	dataKeys   db.RestoreDataKeys
 }
 
 func (s *encryptedPreviewStore) GetRestorePreviewKeysContext(_ context.Context, previewID, userID string) (*db.BackupKeys, error) {
@@ -77,6 +79,13 @@ func (s *encryptedPreviewStore) GetRestorePreviewKeysContext(_ context.Context, 
 		return nil, db.ErrRestorePreviewInvalidState
 	}
 	return &s.keys, nil
+}
+
+func (s *encryptedPreviewStore) GetRestorePreviewForOwnerContext(_ context.Context, previewID, userID string) (*db.RestorePreview, error) {
+	if s.previewErr != nil {
+		return nil, s.previewErr
+	}
+	return &db.RestorePreview{ID: previewID, UserID: userID, BackupJobID: "b1"}, nil
 }
 
 func (s *encryptedPreviewStore) ConsumeRestorePreviewContext(_ context.Context, _, _ string, dataKeys db.RestoreDataKeys) (*db.RestoreJob, *db.RestoreRun, error) {
@@ -468,5 +477,23 @@ func TestPassphraseActionsAreAuditedWithoutSecrets(t *testing.T) {
 		"BACKUP_PASSPHRASE_CHANGED b1 user-1 map[]\n"
 	if got := p.seen.String(); got != want {
 		t.Errorf("audit and log = %q, want %q", got, want)
+	}
+}
+
+func TestWrongPassphraseAtTheStartOfARestoreIsAudited(t *testing.T) {
+	p := newPassphraseTest(t)
+	p.refused("", http.StatusBadRequest, ErrBackupPassphraseRequired)
+	if got := p.seen.String(); got != "" {
+		t.Errorf("audited although no passphrase was checked: %s", got)
+	}
+	p.refused(passphraseBody(wrongPassphrase), http.StatusBadRequest, ErrBackupPassphraseWrong)
+	if got, want := p.seen.String(), "BACKUP_PASSPHRASE_REJECTED b1 user-1 map[operation:restore]\n"; got != want {
+		t.Errorf("audit and log = %q, want %q", got, want)
+	}
+
+	p.store.previewErr = errors.New("connection lost")
+	p.refused(passphraseBody(wrongPassphrase), http.StatusBadRequest, ErrBackupPassphraseWrong)
+	if got, want := p.seen.String(), "BACKUP_PASSPHRASE_REJECTED p1 user-1 map[operation:restore]\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("audit and log = %q, want it to end with %q", got, want)
 	}
 }
