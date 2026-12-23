@@ -214,6 +214,7 @@ func newGrantingQueue(t *testing.T) *queue.Queue {
 type lifecycle struct {
 	t                          *testing.T
 	db                         *sql.DB
+	secret                     string
 	mux                        *http.ServeMux
 	userID, sourceID, targetID string
 	source, target             *memoryStorage
@@ -221,11 +222,18 @@ type lifecycle struct {
 
 func newLifecycle(t *testing.T) *lifecycle {
 	t.Helper()
+	return newLifecycleWith(t, testAPISecret, newMemoryStorage())
+}
+
+// newLifecycleWith is an installation with its own secret and database, whose
+// backup target may already hold something.
+func newLifecycleWith(t *testing.T, secret string, target *memoryStorage) *lifecycle {
+	t.Helper()
 	database := setupChangePassword2FATestDB(t)
 	t.Cleanup(func() { _ = database.Close() })
-	l := &lifecycle{t: t, db: database, mux: http.NewServeMux(), source: newMemoryStorage(), target: newMemoryStorage()}
+	l := &lifecycle{t: t, db: database, secret: secret, mux: http.NewServeMux(), source: newMemoryStorage(), target: target}
 	l.scan(`INSERT INTO users (email, password_hash, display_name) VALUES ('lifecycle@example.test', 'hash', 'Lifecycle') RETURNING id`, &l.userID)
-	password, err := crypto.EncryptWithDomain("password", testAPISecret, crypto.ConnectionCredentialDomain(false))
+	password, err := crypto.EncryptWithDomain("password", secret, crypto.ConnectionCredentialDomain(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +243,13 @@ func newLifecycle(t *testing.T) *lifecycle {
 			t.Fatal(err)
 		}
 	}
-	server := &APIServer{db: database, encryptionKey: testAPISecret, rateLimiter: allowAllFileRateLimiter{}}
+	server := &APIServer{db: database, encryptionKey: secret, rateLimiter: allowAllFileRateLimiter{}}
+	server.providerFactory = func(_ context.Context, _, url, _, _ string, _ ...storage.ProviderOption) (profileProvider, error) {
+		if strings.Contains(url, "target") {
+			return l.target, nil
+		}
+		return l.source, nil
+	}
 	server.backups().registerRoutes(l.mux, headerAuthMiddleware)
 	return l
 }
@@ -298,15 +312,7 @@ func (l *lifecycle) runOnSchedule(jobID string) {
 		Syncs: db.NewSyncStore(l.db), AuditLog: db.NewAuditStore(l.db), Queue: newGrantingQueue(l.t),
 	}).Run(ctx)
 
-	coordinator, err := backup.NewCoordinator(backup.Config{
-		EncryptionKey: testAPISecret, OAuthLocker: noOAuthLocker{}, Store: db.NewBackupStore(l.db), Locker: backup.NewSQLAdvisoryLocker(l.db), MaxPackWriters: 1,
-		ProviderFactory: func(context.Context, *db.BackupJob) (backup.SourceProvider, backup.TargetProvider, error) {
-			return l.source, l.target, nil
-		},
-	})
-	if err != nil {
-		l.t.Fatal(err)
-	}
+	coordinator := l.backupWorker()
 	l.until("the scheduled backup", func() bool {
 		if _, err := coordinator.PollOnce(ctx); err != nil {
 			l.t.Fatal(err)
@@ -331,6 +337,58 @@ func (l *lifecycle) runOnSchedule(jobID string) {
 	}
 }
 
+func (l *lifecycle) backupWorker() *backup.Coordinator {
+	l.t.Helper()
+	readers, err := restore.NewPackReaderLimiter(1)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	coordinator, err := backup.NewCoordinator(backup.Config{
+		EncryptionKey: l.secret, OAuthLocker: noOAuthLocker{}, Store: db.NewBackupStore(l.db), AuditLog: db.NewAuditStore(l.db), Locker: backup.NewSQLAdvisoryLocker(l.db), MaxPackWriters: 1, PackReaders: readers,
+		ProviderFactory: func(context.Context, *db.BackupJob) (backup.SourceProvider, backup.TargetProvider, error) {
+			return l.source, l.target, nil
+		},
+	})
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return coordinator
+}
+
+// job polls a backup worker until the job satisfies the condition.
+func (l *lifecycle) job(jobID, what string, done func(job lifecycleJob) bool) {
+	l.t.Helper()
+	coordinator := l.backupWorker()
+	l.until(what, func() bool {
+		if _, err := coordinator.PollOnce(context.Background()); err != nil {
+			l.t.Fatal(err)
+		}
+		var job lifecycleJob
+		l.request(http.MethodGet, "/api/backup/"+jobID, nil, http.StatusOK, &job)
+		return done(job)
+	})
+}
+
+type lifecycleJob struct {
+	Status          string
+	Imported        bool
+	Encrypted       bool
+	ErrorCode       string   `json:"error_code"`
+	CatalogCopiedAt string   `json:"catalog_copied_at"`
+	AllowedActions  []string `json:"allowed_actions"`
+}
+
+func (l *lifecycle) refused(target string, body map[string]any, status int, want APIErrorCode) {
+	l.t.Helper()
+	var refusal struct {
+		Code APIErrorCode `json:"error_code"`
+	}
+	l.request(http.MethodPost, target, body, status, &refusal)
+	if refusal.Code != want {
+		l.t.Errorf("POST %s = %s, want %s", target, refusal.Code, want)
+	}
+}
+
 func (l *lifecycle) until(what string, done func() bool) {
 	l.t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -348,7 +406,7 @@ func (l *lifecycle) pollRestore() {
 		l.t.Fatal(err)
 	}
 	coordinator, err := restore.NewCoordinator(restore.Config{
-		EncryptionKey: testAPISecret, OAuthLocker: noOAuthLocker{}, Store: db.NewRestoreStore(l.db), PackReaders: readers,
+		EncryptionKey: l.secret, OAuthLocker: noOAuthLocker{}, Store: db.NewRestoreStore(l.db), PackReaders: readers,
 		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (restore.RepositorySource, error) {
 			return l.target, nil
 		},
@@ -466,5 +524,71 @@ func TestBackupCreatedThroughTheAPIRunsOnScheduleAndIsRestored(t *testing.T) {
 				t.Error("a passphrase was logged, audited or stored")
 			}
 		})
+	}
+}
+
+// The first installation is lost with its database and its secrets. What is left
+// is the target and the passphrase.
+func TestBackupIsRestoredByAnotherInstallation(t *testing.T) {
+	const content = "The merger is announced on Friday."
+	first := newLifecycle(t)
+	first.source.dirs["/Docs"] = true
+	first.source.files["/Docs/memo.txt"] = []byte(content)
+	jobID := first.createBackup(map[string]any{"passphrase": testPassphrase, "passphrase_loss_acknowledged": true})
+	first.runOnSchedule(jobID)
+	first.job(jobID, "the catalog copy", func(job lifecycleJob) bool { return job.CatalogCopiedAt != "" })
+	_ = first.db.Close()
+
+	second := newLifecycleWith(t, "another-encryption-secret-of-32-bytes!", first.target)
+	location := map[string]any{"target_profile_id": second.targetID, "target_dir": "/Backups"}
+	var found []struct {
+		ID         string `json:"repository_id"`
+		Importable bool
+		CopiedAt   time.Time `json:"copied_at"`
+	}
+	second.request(http.MethodPost, "/api/backup/import/find", location, http.StatusOK, &found)
+	if len(found) != 1 || !found[0].Importable || found[0].CopiedAt.IsZero() {
+		t.Fatalf("found repositories = %+v, want one that can be imported", found)
+	}
+	with := func(changes map[string]any) map[string]any {
+		body := map[string]any{"repository_id": found[0].ID, "passphrase": testPassphrase}
+		for _, values := range []map[string]any{location, changes} {
+			for key, value := range values {
+				body[key] = value
+			}
+		}
+		return body
+	}
+	second.refused("/api/backup/import", with(map[string]any{"passphrase": "incorrect horse battery staple"}), http.StatusBadRequest, ErrBackupPassphraseWrong)
+	second.refused("/api/backup/import", with(map[string]any{"passphrase": ""}), http.StatusBadRequest, ErrBackupPassphraseRequired)
+	second.refused("/api/backup/import", with(map[string]any{"repository_id": "../../etc"}), http.StatusBadRequest, ErrBackupImportNoCopy)
+
+	var created struct{ ID string }
+	second.request(http.MethodPost, "/api/backup/import", with(nil), http.StatusAccepted, &created)
+	second.refused("/api/backup/import", with(nil), http.StatusConflict, ErrBackupImportExists)
+	second.job(created.ID, "the import", func(job lifecycleJob) bool {
+		if job.Status == "IMPORT_FAILED" || !job.Imported || !job.Encrypted || len(job.AllowedActions) != 0 {
+			t.Fatalf("import = %+v", job)
+		}
+		return job.Status == "IMPORTED"
+	})
+	var refusal struct {
+		Code APIErrorCode `json:"error_code"`
+	}
+	second.request(http.MethodPut, "/api/backup/"+created.ID+"/passphrase", map[string]any{"current_passphrase": testPassphrase, "new_passphrase": "a different passphrase"}, http.StatusConflict, &refusal)
+	if refusal.Code != ErrBackupImportRestoreOnly {
+		t.Errorf("passphrase change = %s, want %s", refusal.Code, ErrBackupImportRestoreOnly)
+	}
+
+	second.restore(second.previewRestore(created.ID), map[string]any{"passphrase": testPassphrase})
+	if got := string(second.source.files["/Restored/Docs/memo.txt"]); got != content {
+		t.Errorf("restored file = %q, want the original", got)
+	}
+	var stored string
+	second.scan(`SELECT string_agg(a::text, ' ') FROM audit_log a`, &stored)
+	for _, action := range []string{"BACKUP_IMPORT_STARTED", "BACKUP_IMPORTED"} {
+		if !strings.Contains(stored, action) {
+			t.Errorf("the audit log lacks %s", action)
+		}
 	}
 }

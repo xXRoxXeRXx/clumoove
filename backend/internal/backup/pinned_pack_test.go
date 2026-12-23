@@ -42,7 +42,7 @@ func (i *restoreTestInstallation) tryMaintain() error {
 	if err != nil {
 		return err
 	}
-	coord, err := NewCoordinator(Config{Store: db.NewBackupStore(i.DB), Locker: noopAdvisoryLocker{}, OAuthLocker: stubLocker{}, MaxPackWriters: 1, PackReaders: readers, ProviderFactory: targetOnly(i.repository)})
+	coord, err := NewCoordinator(Config{EncryptionKey: i.secret, Store: db.NewBackupStore(i.DB), Locker: noopAdvisoryLocker{}, OAuthLocker: stubLocker{}, MaxPackWriters: 1, PackReaders: readers, ProviderFactory: targetOnly(i.repository)})
 	if err != nil {
 		return err
 	}

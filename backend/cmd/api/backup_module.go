@@ -69,6 +69,8 @@ func (api *backupAPI) routes() []routeSpec {
 		{pattern: "GET /api/backup", access: routeAuthenticated, handler: api.handleListBackups},
 		{pattern: "GET /api/backup/stream", access: routeAuthenticated, handler: api.handleBackupStream},
 		{pattern: "POST /api/backup", access: routeAuthenticated, handler: api.handleCreateBackup},
+		{pattern: "POST /api/backup/import/find", access: routeAuthenticated, handler: api.handleFindBackupRepositories},
+		{pattern: "POST /api/backup/import", access: routeAuthenticated, handler: api.handleImportBackup},
 		{pattern: "GET /api/backup/{id}", access: routeAuthenticated, handler: api.handleGetBackup},
 		{pattern: "PUT /api/backup/{id}", access: routeAuthenticated, handler: api.handleUpdateBackup},
 		{pattern: "GET /api/backup/{id}/runs", access: routeAuthenticated, handler: api.handleListBackupRuns},

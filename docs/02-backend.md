@@ -402,6 +402,38 @@ The passphrase is normalized to Unicode NFC first, so that it works across keybo
 (`backuprepo.IsKeyError`) are separate from damaged data and never mark packs or snapshots as damaged. At most two key
 derivations run at once per API process (`backuprepo.DerivationLimiter`).
 
+#### Catalog Copies
+
+Encrypted repositories also hold copies of their catalog, `.clumoove-backup/<repository-id>/catalog/<sequence>.catalog`
+(18 digits), so that another instance can restore without this database. `backuprepo/catalog.go` implements the file
+format, `backup/catalog.go` writes and imports copies, and `db/backup_catalog.go` exports and imports the rows.
+
+| Part | Contents |
+| :--- | :------- |
+| Magic, 8 bytes | `CLMCAT01` |
+| Header length (4 bytes) and header (JSON) | Versions, repository ID, sequence, protected private key with its Argon2id parameters, and the key of the copy, wrapped with the public key (HPKE). Readable by the target. The public key is omitted, because it would allow forging a copy; it follows from the private key. |
+| SHA-256 of the header, 32 bytes | Tells a damaged header from a wrong passphrase. |
+| Chunks of up to 1 MiB | Final flag, length, and AES-256-GCM ciphertext. The associated data covers the header, the position, and the final flag, so chunks cannot be changed, moved, or cut off. |
+
+The plaintext is gzip-compressed JSON, one record per line: job, data keys, packs, blocks, then each snapshot followed by its
+items. It covers visible snapshots that are not damaged. The list of blocks of a large file continues in further records
+(`more_blocks`), so that no record needs much memory.
+
+The size of a copy is limited to 4 GiB (`BackupCatalogSizeLimit`), counting its text and a fixed amount per row. The same limit
+applies to all imports of a user together. If a catalog is larger, the copy leaves out the oldest snapshots, and
+`catalog_copy_omitted` says how many.
+
+- `RETENTION`, which follows every completed run and every passphrase change, and the last step of `COMPACTION` store a
+  copy: export to a temporary file (ciphertext only), upload, read back, compare. Only then are packs deleted. If
+  storing fails, the task is retried and no pack is deleted. A copy that would equal the last one is not stored again.
+- If an old copy cannot be deleted, the task still succeeds and the next one tries again. After a passphrase change,
+  `catalog_copy_outdated_at` stays set until no copy accepts the old passphrase, and queues a `RETENTION` task daily.
+- The previous copy is kept, unless it accepts an old passphrase. Workers need free space for one copy in their temporary directory.
+- Jobs without a copy, as after an upgrade, get a `RETENTION` task automatically.
+- An import is a job with `imported = TRUE`. An `IMPORT` maintenance task fills its catalog in one transaction, falls back to
+  the previous copy if the newest is damaged, and gives up after 20 attempts, also if these crashed the worker. Nothing in a copy is trusted. All other tasks
+  except checks and deletion are skipped, and deletion removes only the rows.
+
 ### Restore Engine (`internal/restore`)
 - `restore.Coordinator` executes two-phase restore operations.
 - Preview phase: read-only evaluation of target tree conflicts (matching size/mtime, type collisions, directory merges).
@@ -419,7 +451,7 @@ derivations run at once per API process (`backuprepo.DerivationLimiter`).
 - `DecryptBytesWithDomain(cipherText, secretKey, domain)` → reverse and returns the actual GCM
   plaintext buffer for callers to clear. It can read the legacy unversioned `hex(nonce+cipher)` envelope
   (which had no AAD) so existing rows remain usable. Empty strings round-trip to empty.
-- Used **only** for credentials, sealed file-manager references, and the temporary data keys of running restores
+- Used **only** for credentials, sealed file-manager references, and the temporary keys of running restores and imports
   (never JWT signing). The keys of encrypted backups are handled in `internal/backuprepo`. See
   [Security](./07-security.md#1-key-segregation).
 

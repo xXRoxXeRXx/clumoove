@@ -281,10 +281,12 @@ chmod 775 ./local-storage
 
 ## 11. Backing Up the Instance
 
-Backups cannot be restored without the Clumoove database. The target holds only packs. The catalog, which says which
-blocks make up which file, exists only in PostgreSQL, as do the encrypted private key and the wrapped data keys of
-encrypted backups. **If the database is lost, every backup is lost**, even if the target and the passphrase are still
-there. Clumoove cannot import a repository into a new database.
+**If the database is lost, every unencrypted backup is lost**, even if the target is still there. The catalog, which says
+which blocks make up which file, exists only in PostgreSQL.
+
+Encrypted backups also keep an encrypted copy of their catalog at the target, so their users can restore on another or a new
+instance; see [Restoring on another instance](#restoring-an-encrypted-backup-on-another-instance). The copy does not
+replace a database backup: accounts, connections, schedules, and all other jobs are not in it.
 
 Copy the database regularly and store the copy away from the server, for example:
 
@@ -302,6 +304,17 @@ Use the value of `DB_USER` if it is not `postgres`.
 - **Protect the copies.** They contain file names and content hashes. A copy made before a passphrase change still
   accepts the old passphrase.
 
+### Restoring an encrypted backup on another instance
+
+The user needs access to the target and the passphrase:
+
+1. Save a connection to the target storage.
+2. Choose **Import existing backup** in the backup tab, and enter the target folder of the backup and the passphrase.
+3. Once the import has finished, browse its snapshots and restore as usual.
+
+The import cannot continue the backup. Create a new job with an empty target folder for that. Backups without a catalog
+copy cannot be imported; the overview of a job shows when its last copy was stored.
+
 ### If `ENCRYPTION_SECRET_KEY` is lost or replaced
 
 The secret does not protect the contents of encrypted backups, so these stay readable with their passphrase in
@@ -310,6 +323,9 @@ no longer be decrypted. **There is currently no way to enter the credentials of 
 the interface nor through the API: saving a connection profile again does not update the job. Runs, checks, restores,
 and the deletion of these jobs then fail. Connections to local storage have no stored credentials and are not affected.
 Restores that were running also lose their temporary data keys.
+
+Encrypted backups with a catalog copy can still be imported and restored on an instance with an empty database. The
+affected instance itself refuses the import, because it still has the job.
 
 Treat the secret as part of the backup and do not replace it while backup jobs are still needed.
 
@@ -340,3 +356,10 @@ An older worker does not know encrypted repositories:
 
 **Rolling back is not supported once an encrypted job exists**, for the same reasons. If a rollback is unavoidable,
 restore the database copy from before the upgrade. The encrypted backups made since then are lost with it.
+
+### Upgrading to catalog copies
+
+Versions with [catalog copies](./07-security.md#catalog-copy-at-the-target) store one for every existing encrypted backup soon
+after the upgrade. This puts the encrypted private key at the target, so users with a weak passphrase should change it before
+the upgrade. Upgrade the API and all workers together: an older worker deletes packs without updating the copy, and it
+cannot process imports. Workers need free space in their temporary directory for one catalog copy.

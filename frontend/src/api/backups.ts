@@ -60,6 +60,32 @@ export function createBackup(request: { payload: Record<string, unknown>; signal
   });
 }
 
+export type FoundRepository = {
+  repository_id: string;
+  /** False without a catalog copy, as for unencrypted backups. */
+  importable: boolean;
+  copied_at?: string;
+};
+export type BackupLocation = { targetProfileId: string; targetDir: string };
+
+const locationPayload = ({ targetProfileId, targetDir }: BackupLocation) => ({ target_profile_id: targetProfileId, target_dir: targetDir });
+
+export function findBackupRepositories(request: BackupLocation): Promise<ApiJsonResult<FoundRepository[]>> {
+  return apiJson<FoundRepository[]>('/api/backup/import/find', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(locationPayload(request)),
+  });
+}
+
+export function importBackup(request: BackupLocation & { repositoryId: string; passphrase: string }): Promise<ApiJsonResult<{ id: string }>> {
+  return apiJson<{ id: string }>('/api/backup/import', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ ...locationPayload(request), repository_id: request.repositoryId, passphrase: request.passphrase }),
+  });
+}
+
 export function updateBackup<T>(request: BackupRequest & { payload: UpdateBackupPayload }): Promise<ApiJsonResult<T>> {
   return apiJson<T>(url(request), {
     method: 'PUT',

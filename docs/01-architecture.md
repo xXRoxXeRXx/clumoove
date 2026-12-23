@@ -132,6 +132,7 @@ passive data-port range; no inbound port publishing is needed.
 4. **Pack Upload** — When a pack reaches 64 MiB or the run finishes, it is uploaded to `.clumoove-backup/<repo-id>/packs/<pack-id>.pack`, downloaded once for verification, and recorded in `backup_packs`. In an encrypted backup each block is encrypted with a data key of the run, which needs no passphrase. Unencrypted backups store **plaintext**; see [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality).
 5. **Snapshot Publication** — Metadata is saved to `backup_snapshots`, `backup_snapshot_items`, and `backup_snapshot_item_blocks`. The snapshot transitions to `READY` (or `PARTIAL` if non-fatal read errors occurred).
 6. **Retention Pruning** — Oldest snapshots beyond `retention_count` are pruned via `backup_maintenance`, removing unreferenced blocks and unlinking orphaned pack files.
+7. **Catalog Copy** — For encrypted backups, the same maintenance task first stores an encrypted copy of the catalog at the target. With it and the passphrase, any Clumoove instance can import the backup and restore from it; see [Catalog Copies](./02-backend.md#catalog-copies).
 
 ### Two-Phase Restore Workflow
 

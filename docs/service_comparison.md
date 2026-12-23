@@ -40,7 +40,7 @@ Although all three services transfer data via the `StorageProvider` interface (`
 
 ### 2.3. Backup & Restore (Point-in-Time Snapshots)
 1. **Initiation & Scheduling:** A backup job uses exclusively two saved, owned connection profiles, selected source paths, a five-field cron expression with an IANA timezone, and a retention count between 1 and 365 snapshots. Immich endpoints are excluded.
-2. **Repository Structure:** The backup target hosts an immutable repository root under `.clumoove-backup/<repository-id>` containing `format-v1.json` and a `packs/` directory. New jobs encrypt block contents with keys protected by a passphrase that only the user holds, unless the user turns encryption off. Without encryption, confidentiality depends on the target storage. See [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality).
+2. **Repository Structure:** The backup target hosts an immutable repository root under `.clumoove-backup/<repository-id>` containing `format-v1.json` and a `packs/` directory, and for encrypted backups a `catalog/` directory with encrypted catalog copies, from which another instance can restore. New jobs encrypt block contents with keys protected by a passphrase that only the user holds, unless the user turns encryption off. Without encryption, confidentiality depends on the target storage. See [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality).
 3. **Execution (Backup Run):**
    - The scheduler queues a generation-fenced `backup_runs` entry.
    - A worker claims the run with a PostgreSQL advisory lock, scans selected source paths, and splits files into 4 MiB fixed blocks (SHA-256).

@@ -84,6 +84,30 @@ func (stubStore) PublishBackupSnapshotAndFinalizeContext(context.Context, string
 func (stubStore) ExpireBackupSnapshotsContext(context.Context, string, int) error {
 	panic("unexpected call to Store.ExpireBackupSnapshotsContext")
 }
+func (stubStore) GetBackupKeysContext(context.Context, string, string) (*db.BackupKeys, error) {
+	panic("unexpected call to Store.GetBackupKeysContext")
+}
+func (stubStore) ExportBackupCatalogContext(context.Context, string, func(db.BackupCatalogRecord) error) (int, error) {
+	panic("unexpected call to Store.ExportBackupCatalogContext")
+}
+func (stubStore) GetBackupCatalogCopyContext(context.Context, string) (db.BackupCatalogCopy, bool, error) {
+	return db.BackupCatalogCopy{}, false, nil
+}
+func (stubStore) ConfirmBackupCatalogCopiesContext(context.Context, string, []byte) error {
+	panic("unexpected call to Store.ConfirmBackupCatalogCopiesContext")
+}
+func (stubStore) RecordBackupCatalogCopyContext(context.Context, string, db.BackupCatalogCopy) error {
+	panic("unexpected call to Store.RecordBackupCatalogCopyContext")
+}
+func (stubStore) GetBackupImportCopiesContext(context.Context, string) (db.BackupImportCopies, error) {
+	panic("unexpected call to Store.GetBackupImportCopiesContext")
+}
+func (stubStore) ImportBackupCatalogContext(context.Context, db.Lease, string, func(*db.BackupCatalogRecord) error) error {
+	panic("unexpected call to Store.ImportBackupCatalogContext")
+}
+func (stubStore) FailBackupImportContext(context.Context, db.Lease, string, string) error {
+	panic("unexpected call to Store.FailBackupImportContext")
+}
 func (stubStore) EnqueueBackupMaintenanceContext(context.Context, string, string) error {
 	panic("unexpected call to Store.EnqueueBackupMaintenanceContext")
 }

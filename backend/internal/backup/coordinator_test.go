@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"path"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -901,8 +904,25 @@ type minimalBackupTarget struct {
 
 func (t *minimalBackupTarget) Close() error                       { return nil }
 func (t *minimalBackupTarget) Connect(context.Context) (bool, error) { return true, nil }
-func (t *minimalBackupTarget) GetDirectoryListing(_ context.Context, _, dirPath string) ([]storage.CloudResource, error) {
-	return t.dirs[dirPath], nil
+// GetDirectoryListing returns what a test set, or else what the stored files imply.
+func (t *minimalBackupTarget) GetDirectoryListing(_ context.Context, _, dir string) ([]storage.CloudResource, error) {
+	if t.dirs != nil {
+		return t.dirs[dir], nil
+	}
+	entries := map[string]storage.CloudResource{}
+	for name, data := range t.files {
+		rest, inside := strings.CutPrefix(name, strings.TrimSuffix(dir, "/")+"/")
+		if !inside {
+			continue
+		}
+		first, _, isDir := strings.Cut(rest, "/")
+		entry := storage.CloudResource{Path: path.Join(dir, first), Name: first, IsDir: isDir}
+		if !isDir {
+			entry.Size, entry.LastModified = int64(len(data)), time.Date(2026, 4, 10, 9, 30, 0, 0, time.UTC)
+		}
+		entries[first] = entry
+	}
+	return slices.Collect(maps.Values(entries)), nil
 }
 
 func (t *minimalBackupTarget) FileExists(_ context.Context, _, filePath string) (bool, int64, error) {

@@ -42,6 +42,19 @@ type BackupStore interface {
 	PublishBackupSnapshotAndFinalizeContext(ctx context.Context, jobID string, generation int, runID, snapshotID, snapshotState, runState string, totalFiles, totalDirs int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, unstableFiles, failedFiles int) (bool, error)
 	ExpireBackupSnapshotsContext(ctx context.Context, jobID string, keep int) error
 
+	// Catalog copies at the target of encrypted backups, and their import.
+	GetBackupKeysContext(ctx context.Context, jobID, userID string) (*BackupKeys, error)
+	ExportBackupCatalogContext(ctx context.Context, jobID string, emit func(BackupCatalogRecord) error) (omittedSnapshots int, err error)
+	GetBackupCatalogCopyContext(ctx context.Context, jobID string) (last BackupCatalogCopy, restorable bool, err error)
+	RecordBackupCatalogCopyContext(ctx context.Context, jobID string, stored BackupCatalogCopy) error
+	ConfirmBackupCatalogCopiesContext(ctx context.Context, jobID string, privateKey []byte) error
+	GetBackupImportCopiesContext(ctx context.Context, jobID string) (BackupImportCopies, error)
+	// ImportBackupCatalogContext reads records until next returns io.EOF and
+	// makes the job restorable, or changes nothing. Records that are invalid
+	// yield ErrBackupCatalogInvalid.
+	ImportBackupCatalogContext(ctx context.Context, lease Lease, jobID string, next func(*BackupCatalogRecord) error) error
+	FailBackupImportContext(ctx context.Context, lease Lease, jobID, errorCode string) error
+
 	// Repository maintenance: retention, compaction, deletion and verification.
 	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
 	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*BackupMaintenance, error)
@@ -175,6 +188,38 @@ func (s postgresBackupStore) PublishBackupSnapshotAndFinalizeContext(ctx context
 
 func (s postgresBackupStore) ExpireBackupSnapshotsContext(ctx context.Context, jobID string, keep int) error {
 	return expireBackupSnapshotsContext(ctx, s.db, jobID, keep)
+}
+
+func (s postgresBackupStore) GetBackupKeysContext(ctx context.Context, jobID, userID string) (*BackupKeys, error) {
+	return getBackupKeysContext(ctx, s.db, jobID, userID)
+}
+
+func (s postgresBackupStore) ExportBackupCatalogContext(ctx context.Context, jobID string, emit func(BackupCatalogRecord) error) (int, error) {
+	return exportBackupCatalogContext(ctx, s.db, jobID, BackupCatalogSizeLimit, emit)
+}
+
+func (s postgresBackupStore) GetBackupCatalogCopyContext(ctx context.Context, jobID string) (BackupCatalogCopy, bool, error) {
+	return getBackupCatalogCopyContext(ctx, s.db, jobID)
+}
+
+func (s postgresBackupStore) ConfirmBackupCatalogCopiesContext(ctx context.Context, jobID string, privateKey []byte) error {
+	return confirmBackupCatalogCopiesContext(ctx, s.db, jobID, privateKey)
+}
+
+func (s postgresBackupStore) RecordBackupCatalogCopyContext(ctx context.Context, jobID string, stored BackupCatalogCopy) error {
+	return recordBackupCatalogCopyContext(ctx, s.db, jobID, stored)
+}
+
+func (s postgresBackupStore) GetBackupImportCopiesContext(ctx context.Context, jobID string) (BackupImportCopies, error) {
+	return getBackupImportCopiesContext(ctx, s.db, jobID)
+}
+
+func (s postgresBackupStore) ImportBackupCatalogContext(ctx context.Context, lease Lease, jobID string, next func(*BackupCatalogRecord) error) error {
+	return importBackupCatalogContext(ctx, s.db, lease, jobID, BackupCatalogSizeLimit, next)
+}
+
+func (s postgresBackupStore) FailBackupImportContext(ctx context.Context, lease Lease, jobID, errorCode string) error {
+	return failBackupImportContext(ctx, s.db, lease, jobID, errorCode)
 }
 
 func (s postgresBackupStore) EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error {

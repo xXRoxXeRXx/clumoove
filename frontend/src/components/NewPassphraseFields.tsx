@@ -24,8 +24,8 @@ export function NewPassphraseFields({ value, onChange, label, confirmationLabel,
       <PassphraseField
         ref={passphraseRef}
         label={label}
-        hint={problem === 'tooShort' ? undefined : t('backup.passphraseMinLength', { min: MIN_PASSPHRASE_LENGTH })}
-        error={problem === 'tooShort' && t('backup.passphraseMinLength', { min: MIN_PASSPHRASE_LENGTH })}
+        hint={problem === 'tooShort' || problem === 'tooSimple' ? undefined : t('backup.passphraseMinLength', { min: MIN_PASSPHRASE_LENGTH })}
+        error={problem === 'tooShort' ? t('backup.passphraseMinLength', { min: MIN_PASSPHRASE_LENGTH }) : problem === 'tooSimple' && t('errors.BACKUP_PASSPHRASE_TOO_SIMPLE')}
         value={value.passphrase}
         onChange={(passphrase) => onChange({ ...value, passphrase })}
         disabled={disabled}

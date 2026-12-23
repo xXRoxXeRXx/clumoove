@@ -144,6 +144,8 @@ var expectedRouteContracts = []routeContract{
 	{pattern: "GET /api/backup", access: routeAuthenticated},
 	{pattern: "GET /api/backup/stream", access: routeAuthenticated},
 	{pattern: "POST /api/backup", access: routeAuthenticated},
+	{pattern: "POST /api/backup/import/find", access: routeAuthenticated},
+	{pattern: "POST /api/backup/import", access: routeAuthenticated},
 	{pattern: "GET /api/backup/{id}", access: routeAuthenticated},
 	{pattern: "PUT /api/backup/{id}", access: routeAuthenticated},
 	{pattern: "GET /api/backup/{id}/runs", access: routeAuthenticated},

@@ -137,22 +137,24 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 ## 4. Backup & Snapshot Catalog
 
 All backup routes are JWT-protected and owner-scoped. Only creating an encrypted backup, starting a
-restore of one, and testing or changing its passphrase take the passphrase.
+restore of one, importing one, and testing or changing its passphrase take the passphrase.
 
 | Method | Path | Protection | Description |
 | :----- | :--- | :--------- | :---------- |
 | `GET` | `/backup` | JWT | List the user's backup jobs, with the same fields as `GET /backup/{id}`. |
 | `GET` | `/backup/stream` | JWT | SSE stream of the caller's `backup_jobs` updates, with keepalives; this is not a WebSocket. |
 | `POST` | `/backup` | JWT | Create a new backup job. Body: `source_profile_id`, `target_profile_id`, `selected_paths`, `target_dir`, `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`), and the [encryption choice](#encryption-of-a-new-backup). Answers `200` with `{ "id" }`. |
-| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents, or is `null` if this version does not know the repository format; key material is never returned. |
+| `POST` | `/backup/import/find` | JWT | List the backup repositories in a folder of a saved connection. See [Importing a backup](#importing-a-backup). |
+| `POST` | `/backup/import` | JWT | Import an encrypted repository to restore from it. See [Importing a backup](#importing-a-backup). |
+| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents, or is `null` if this version does not know the repository format; key material is never returned. `catalog_copied_at` is the time of the last catalog copy at the target, `catalog_omitted_snapshots` the number of oldest snapshots that did not fit into it, and `imported` marks restore-only jobs. |
 | `PUT` | `/backup/{id}` | JWT (own) | Update cron schedule, timezone, retention, and threads. Body: `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`). Encryption cannot be changed; other fields are ignored. |
 | `GET` | `/backup/{id}/runs` | JWT (own) | List run history for a backup job. |
 | `POST` | `/backup/{id}/run` | JWT (own) | Manually queue a backup run. |
 | `POST` | `/backup/{id}/pause` | JWT (own) | Pause an active backup job/run. |
 | `POST` | `/backup/{id}/resume` | JWT (own) | Resume a paused backup job. |
 | `POST` | `/backup/{id}/passphrase/test` | JWT (own) | Check that a passphrase opens every data key of an encrypted backup, without downloading packs. Body: `{ "passphrase" }`. |
-| `PUT` | `/backup/{id}/passphrase` | JWT (own) | Change the passphrase of an encrypted backup. Body: `{ "current_passphrase", "new_passphrase" }`. The new one needs at least 12 characters. |
-| `DELETE` | `/backup/{id}` | JWT (own) | Queue the deletion of a backup job, its snapshots, and its recorded packs at the target (`202`). Needs no passphrase. |
+| `PUT` | `/backup/{id}/passphrase` | JWT (own) | Change the passphrase of an encrypted backup. Body: `{ "current_passphrase", "new_passphrase" }`. The new one needs at least 12 characters and must not be too simple. |
+| `DELETE` | `/backup/{id}` | JWT (own) | Queue the deletion of a backup job, its snapshots, and its recorded packs at the target (`202`). Needs no passphrase. For an imported job, only the import is removed and the target stays unchanged. |
 | `GET` | `/backup/{id}/snapshots` | JWT (own) | List completed point-in-time snapshots for the backup job. |
 | `GET` | `/backup/{id}/snapshots/{snapshotID}/items` | JWT (own) | Browse files and directories within a specific point-in-time snapshot. |
 
@@ -171,6 +173,7 @@ by accident. No job is created when the request ends with one of these errors:
 | :----- | :----------- | :------ |
 | `400` | `BACKUP_PASSPHRASE_REQUIRED` | Neither a passphrase nor `"unencrypted": true` was sent. |
 | `400` | `BACKUP_PASSPHRASE_TOO_SHORT` | The passphrase has fewer than 12 characters, counted as described below. |
+| `400` | `BACKUP_PASSPHRASE_TOO_SIMPLE` | The passphrase has only digits, fewer than 6 different characters, or repeats a shorter text. |
 | `400` | `BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED` | `passphrase_loss_acknowledged` is missing or `false`. |
 | `400` | `BACKUP_ENCRYPTION_CHOICE_INVALID` | `"unencrypted": true` was combined with a passphrase or the acknowledgement. |
 | `503` | `BACKUP_PASSPHRASE_BUSY` | Too many passphrases are being processed at once. Try again. |
@@ -184,16 +187,42 @@ listed here has not changed the passphrase itself:
 | :----- | :----------- | :------ |
 | `400` | `BACKUP_PASSPHRASE_REQUIRED` | The passphrase, or the current one for a change, is missing. |
 | `400` | `BACKUP_PASSPHRASE_TOO_SHORT` | The new passphrase has fewer than 12 characters. Characters are Unicode code points after NFC normalization, not bytes. |
+| `400` | `BACKUP_PASSPHRASE_TOO_SIMPLE` | The new passphrase is too easy to guess, as for a new backup. |
 | `400` | `BACKUP_PASSPHRASE_WRONG` | The passphrase, or the current one for a change, is wrong. |
 | `404` | `BACKUP_NOT_FOUND` | The job does not exist or belongs to someone else. |
 | `409` | `BACKUP_NOT_ENCRYPTED` | The job is not encrypted. |
 | `409` | `BACKUP_INVALID_STATE` | The job is being deleted. |
+| `409` | `BACKUP_IMPORT_RESTORE_ONLY` | The passphrase of an imported job cannot be changed here. |
 | `409` | `BACKUP_PASSPHRASE_CONFLICT` | Another change was stored, or the deletion started, during this change. This one was not applied. |
 | `409` | `BACKUP_KEY_INVALID` | Stored keys are unusable. |
-| `429` | `RATE_LIMITED` | Too many attempts; the limit is shared with starting restores. |
+| `429` | `RATE_LIMITED` | Too many attempts; the limit is shared with starting restores and importing. |
 | `503` | `BACKUP_PASSPHRASE_BUSY` | Too many passphrases are being checked at once; nothing was tried. |
 
 If a change gets no answer or `INTERNAL_ERROR`, test which passphrase works.
+
+### Importing a backup
+
+An encrypted backup of another or a lost instance can be imported from its target. The import can only be used to
+restore, and it never changes the target.
+
+1. `POST /backup/import/find` with `target_profile_id` and `target_dir`, the folder that was chosen for the backup.
+   Answers `200` with a list of `{ "repository_id", "importable", "copied_at" }`. `importable` is `false` without a
+   catalog copy, as for unencrypted backups.
+2. `POST /backup/import` with the same fields plus `repository_id` and `passphrase`. Answers `202` with `{ "id" }`.
+3. The new job has the status `IMPORTING` until a worker has read the catalog. It then becomes `IMPORTED`, or
+   `IMPORT_FAILED` with `BACKUP_IMPORT_DAMAGED`, `BACKUP_IMPORT_FAILED`, `BACKUP_IMPORT_INTERRUPTED`,
+   `BACKUP_IMPORT_OUTDATED` (the copies were replaced meanwhile), `BACKUP_IMPORT_TOO_LARGE` (all imports of a user together
+   are limited to 4 GiB), `BACKUP_CONNECTION_FAILED`, or `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED`. To try again, delete the job first.
+
+| Status | `error_code` | Meaning |
+| :----- | :----------- | :------ |
+| `400` | `BACKUP_PASSPHRASE_REQUIRED`, `BACKUP_PASSPHRASE_WRONG` | As for testing the passphrase. |
+| `400` | `BACKUP_IMPORT_NO_COPY` | `repository_id` is not a repository ID. |
+| `409` | `BACKUP_IMPORT_NO_COPY` | The repository has no usable catalog copy. |
+| `409` | `BACKUP_IMPORT_EXISTS` | A job of this instance already uses the repository. |
+| `409` | `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` | The copy was written by a newer version. |
+| `429` | `RATE_LIMITED` | Too many attempts; the limit is shared with the other passphrase operations. |
+| `502` | `BACKUP_CONNECTION_FAILED`, `BACKUP_IMPORT_READ_FAILED` | The target could not be reached or read. |
 
 ---
 

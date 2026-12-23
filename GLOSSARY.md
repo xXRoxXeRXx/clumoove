@@ -29,8 +29,16 @@ An immutable object at the target that holds many blocks.
 _Avoid_: Bundle, container
 
 **Catalog**:
-The record, kept by the Clumoove instance, of file paths and the blocks that make up each file. A backup repository cannot be restored without it.
+The record, kept by the Clumoove instance, of file paths and the blocks that make up each file. A backup repository cannot be restored without it or a catalog copy.
 _Avoid_: Index, manifest
+
+**Catalog Copy**:
+An encrypted copy of the catalog at the target of an encrypted backup, from which another Clumoove instance can restore. The user interface calls it recovery copy.
+_Avoid_: Catalog backup, export
+
+**Import**:
+A backup taken over from a catalog copy, only to restore from it. It never changes the target.
+_Avoid_: Adoption, migration
 
 ### Encryption
 

@@ -66,6 +66,8 @@ frontend/src/
 │   ├── PassphraseField.tsx  # Labelled backup passphrase input with show/hide
 │   ├── NewPassphraseFields.tsx # New backup passphrase, entered twice
 │   ├── BackupPassphraseDialogs.tsx # Test and change the passphrase of an encrypted backup
+│   ├── PassphraseForm.tsx   # Dialog with a form that sends a passphrase
+│   ├── ImportBackupDialog.tsx # Find and import an encrypted backup of another instance
 │   └── Toggle.tsx
 ├── api/
 │   ├── files.ts             # File-manager API requests and binary upload/thumbnail helpers
@@ -244,12 +246,12 @@ progress, reports, and damage counters; all progress state is safe to refresh af
 
 ### 8.2 Encrypted Backups
 
-The setup form creates encrypted backups by default. It asks for the passphrase twice, can generate a strong one, and
+The setup form creates encrypted backups by default. It recommends generating the passphrase, or asks for an own one twice, and
 requires the user to acknowledge that a lost passphrase cannot be reset. It also explains what stays visible to the
-target and the operator, and that a restore needs the Clumoove database. Turning encryption off shows the warning about
-unencrypted contents instead. Encryption cannot be changed when a job is edited.
+target and the operator, and that the target and the passphrase are enough to restore. Turning encryption off shows
+that contents are unencrypted and that a restore then needs the Clumoove database. Encryption cannot be changed when a job is edited.
 
-"Create backup" sends nothing until both entries match, have at least 12 characters, and the acknowledgement is set;
+"Create backup" sends nothing until both entries match, have at least 12 characters and are not too simple (the rules of the backend), and the acknowledgement is set;
 it shows what is missing and moves the focus there. `generatePassphrase` in `src/utils/passphrase.ts` draws 25
 characters (125 bits) from `crypto.getRandomValues`. It is shown as text
 because copying to the clipboard works only over HTTPS.
@@ -259,6 +261,10 @@ Every job is labelled "Encrypted" or "Not encrypted", based on `encrypted` in th
 explain how to move to an encrypted one. Encrypted jobs offer testing and changing the passphrase in the overview of
 their dashboard, and their repository check says that it proves unchanged packs, not the right passphrase. Passphrases are
 never written to browser storage.
+
+The overview of an encrypted job shows when the last recovery copy (catalog copy) was stored at the target, and how many of the oldest snapshots did not fit into it.
+"Import existing backup" in the backup tab searches a folder of a saved connection and imports a repository with its
+passphrase. Imported jobs only offer browsing, restoring, checking, testing the passphrase, and removing the import.
 
 See [Backup Repository Confidentiality](./07-security.md#25-backup-repository-confidentiality) for what the texts
 have to convey.

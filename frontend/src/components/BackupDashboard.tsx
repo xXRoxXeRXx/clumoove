@@ -144,9 +144,9 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
 
   const handleDelete = async () => {
     const accepted = await confirm({
-      title: t('backup.deleteTitle'),
-      message: t('backup.deleteConfirm'),
-      confirmLabel: t('backup.deleteRepository'),
+      title: t(job?.imported ? 'backup.removeImportTitle' : 'backup.deleteTitle'),
+      message: t(job?.imported ? 'backup.removeImportConfirm' : 'backup.deleteConfirm'),
+      confirmLabel: t(job?.imported ? 'backup.removeImport' : 'backup.deleteRepository'),
     });
     if (!accepted) return;
 
@@ -156,7 +156,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
       if (result.ok === false) {
         throw new Error(apiErrorMessage(result, translateApiError, t('backup.actionFailed')));
       }
-      toast(t('backup.deleteRepository'), 'success');
+      toast(t(job?.imported ? 'backup.removeImport' : 'backup.deleteRepository'), 'success');
       onBack();
     } catch (err: unknown) {
       toast(err instanceof Error ? err.message : t('backup.actionFailed'), 'error');
@@ -215,36 +215,40 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
         id={job.id}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              loading={actionLoading === 'run'}
-              disabled={!canRun || actionLoading !== null}
-              onClick={() => void handleAction('run')}
-            >
-              <PlayIcon className="size-4" aria-hidden="true" />
-              <span>{t('backup.run')}</span>
-            </Button>
+            {!job.imported && (
+              <>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={actionLoading === 'run'}
+                  disabled={!canRun || actionLoading !== null}
+                  onClick={() => void handleAction('run')}
+                >
+                  <PlayIcon className="size-4" aria-hidden="true" />
+                  <span>{t('backup.run')}</span>
+                </Button>
 
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={toggleAction !== null && actionLoading === toggleAction}
-              disabled={actionLoading !== null || toggleAction === null}
-              onClick={() => { if (toggleAction) void handleAction(toggleAction); }}
-            >
-              {toggleAction === 'resume' ? (
-                <PlayIcon className="size-4" aria-hidden="true" />
-              ) : (
-                <PauseIcon className="size-4" aria-hidden="true" />
-              )}
-              <span>{toggleAction === 'resume' ? t('backup.resume') : t('backup.pause')}</span>
-            </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={toggleAction !== null && actionLoading === toggleAction}
+                  disabled={actionLoading !== null || toggleAction === null}
+                  onClick={() => { if (toggleAction) void handleAction(toggleAction); }}
+                >
+                  {toggleAction === 'resume' ? (
+                    <PlayIcon className="size-4" aria-hidden="true" />
+                  ) : (
+                    <PauseIcon className="size-4" aria-hidden="true" />
+                  )}
+                  <span>{toggleAction === 'resume' ? t('backup.resume') : t('backup.pause')}</span>
+                </Button>
 
-            <Button variant="secondary" size="sm" onClick={() => setIsEditing(true)}>
-              <PencilIcon className="size-4" aria-hidden="true" />
-              <span>{t('backup.edit')}</span>
-            </Button>
+                <Button variant="secondary" size="sm" onClick={() => setIsEditing(true)}>
+                  <PencilIcon className="size-4" aria-hidden="true" />
+                  <span>{t('backup.edit')}</span>
+                </Button>
+              </>
+            )}
 
             <Button
               variant="danger"
@@ -253,7 +257,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
               onClick={() => void handleDelete()}
             >
               <TrashIcon className="size-4" aria-hidden="true" />
-              <span>{t('backup.deleteRepository')}</span>
+              <span>{t(job.imported ? 'backup.removeImport' : 'backup.deleteRepository')}</span>
             </Button>
           </div>
         }
@@ -323,45 +327,53 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
               </div>
             )}
 
+            {job.imported && job.status !== 'IMPORT_FAILED' && (
+              <div role="status">
+                <Banner status="info" title={t(job.status === 'IMPORTING' ? 'backup.importRunning' : 'backup.importedTitle')} description={t('backup.importedHint')} />
+              </div>
+            )}
+
             {/* Info Grid */}
             <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
               {/* Schedule Card */}
-              <Card padding={5}>
-                <div className="space-y-4">
-                  <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
-                    <CalendarDaysIcon className="size-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
-                    <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
-                      {t('backup.nextSchedule')}
-                    </h3>
-                  </div>
-
-                <div className="space-y-3 text-xs">
-                  <div>
-                    <span className="text-[var(--color-text-muted)]">{t('backup.scheduleSummary')}:</span>
-                    <p className="mt-0.5 text-sm font-semibold text-[var(--color-text-primary)]">
-                      {formatCronHuman(job.cron_expression, t)}
-                    </p>
-                    <p className="mt-0.5 text-[10px] text-[var(--color-text-muted)]">
-                      {job.timezone} · {job.cron_expression}
-                    </p>
-                  </div>
-
-                  <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2.5">
-                    <span className="text-[var(--color-text-muted)]">{t('backup.lastRun')}:</span>
-                    <span className="font-medium text-[var(--color-text-primary)]">
-                      {job.last_run_at ? formatDateTime(job.last_run_at) : t('common.never')}
-                    </span>
-                  </div>
-
-                  {job.last_run_status && (
-                    <div className="flex justify-between border-t border-[var(--color-border)] pt-2.5">
-                      <span className="text-[var(--color-text-secondary)]">{t('migrations.status')}:</span>
-                      <StatusBadge status={job.last_run_status} size="sm" />
+              {!job.imported && (
+                <Card padding={5}>
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-2.5">
+                      <CalendarDaysIcon className="size-4 text-[var(--color-text-secondary)]" aria-hidden="true" />
+                      <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-[var(--color-text-primary)]">
+                        {t('backup.nextSchedule')}
+                      </h3>
                     </div>
-                  )}
-                </div>
-                </div>
-              </Card>
+
+                  <div className="space-y-3 text-xs">
+                    <div>
+                      <span className="text-[var(--color-text-muted)]">{t('backup.scheduleSummary')}:</span>
+                      <p className="mt-0.5 text-sm font-semibold text-[var(--color-text-primary)]">
+                        {formatCronHuman(job.cron_expression, t)}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-[var(--color-text-muted)]">
+                        {job.timezone} · {job.cron_expression}
+                      </p>
+                    </div>
+
+                    <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2.5">
+                      <span className="text-[var(--color-text-muted)]">{t('backup.lastRun')}:</span>
+                      <span className="font-medium text-[var(--color-text-primary)]">
+                        {job.last_run_at ? formatDateTime(job.last_run_at) : t('common.never')}
+                      </span>
+                    </div>
+
+                    {job.last_run_status && (
+                      <div className="flex justify-between border-t border-[var(--color-border)] pt-2.5">
+                        <span className="text-[var(--color-text-secondary)]">{t('migrations.status')}:</span>
+                        <StatusBadge status={job.last_run_status} size="sm" />
+                      </div>
+                    )}
+                  </div>
+                  </div>
+                </Card>
+              )}
 
               {/* Repository Statistics Card */}
               <Card padding={5}>
@@ -388,33 +400,37 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                     </span>
                   </div>
 
-                  <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
-                    <span className="text-[var(--color-text-muted)]">{t('backup.dedupSavings')}:</span>
-                    <span className="font-semibold text-[var(--color-success-text)]">
-                      {formatBytes(deduplicatedBytes)} ({formatPercent(dedupPercentage)})
-                    </span>
-                  </div>
+                  {!job.imported && (
+                    <>
+                      <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
+                        <span className="text-[var(--color-text-muted)]">{t('backup.dedupSavings')}:</span>
+                        <span className="font-semibold text-[var(--color-success-text)]">
+                          {formatBytes(deduplicatedBytes)} ({formatPercent(dedupPercentage)})
+                        </span>
+                      </div>
 
-                  <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
-                    <span className="text-[var(--color-text-muted)]">{t('backup.newlyUploaded')}:</span>
-                    <span className="font-semibold text-[var(--color-text-primary)]">
-                      {formatBytes(newlyUploadedBytes)}
-                    </span>
-                  </div>
+                      <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
+                        <span className="text-[var(--color-text-muted)]">{t('backup.newlyUploaded')}:</span>
+                        <span className="font-semibold text-[var(--color-text-primary)]">
+                          {formatBytes(newlyUploadedBytes)}
+                        </span>
+                      </div>
 
-                  <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
-                    <span className="text-[var(--color-text-muted)]">{t('backup.retentionLimit')}:</span>
-                    <span className="font-semibold text-[var(--color-text-primary)]">
-                      {t('backup.retentionCountValue', { count: job.retention_count })}
-                    </span>
-                  </div>
+                      <div className="flex justify-between border-t border-[var(--color-border-light)] pt-2">
+                        <span className="text-[var(--color-text-muted)]">{t('backup.retentionLimit')}:</span>
+                        <span className="font-semibold text-[var(--color-text-primary)]">
+                          {t('backup.retentionCountValue', { count: job.retention_count })}
+                        </span>
+                      </div>
 
-                  <div className="flex justify-between border-t border-[var(--color-border)] pt-2">
-                    <span className="text-[var(--color-text-secondary)]">{t('backup.threads')}:</span>
-                    <span className="font-semibold text-[var(--color-text-primary)]">
-                      {job.threads}
-                    </span>
-                  </div>
+                      <div className="flex justify-between border-t border-[var(--color-border)] pt-2">
+                        <span className="text-[var(--color-text-secondary)]">{t('backup.threads')}:</span>
+                        <span className="font-semibold text-[var(--color-text-primary)]">
+                          {job.threads}
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </div>
                 </div>
               </Card>
@@ -431,17 +447,28 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                       <BackupEncryptionBadge encrypted={job.encrypted} />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-4">
-                      <p className="max-w-prose text-sm text-[var(--color-text-secondary)]">
-                        {job.encrypted === null ? translateApiError('BACKUP_REPOSITORY_FORMAT_UNSUPPORTED') : t(job.encrypted ? 'backup.passphraseCardHint' : 'backup.moveToEncryption')}
-                      </p>
+                      <div className="max-w-prose space-y-2 text-sm text-[var(--color-text-secondary)]">
+                        <p>{job.encrypted === null ? translateApiError('BACKUP_REPOSITORY_FORMAT_UNSUPPORTED') : t(job.encrypted ? 'backup.passphraseCardHint' : 'backup.moveToEncryption')}</p>
+                        {job.encrypted === true && !job.imported && (
+                          <p>
+                            {job.catalog_copied_at
+                              ? t('backup.recoveryCopyStored', { time: formatDateTime(job.catalog_copied_at) })
+                              : t('backup.recoveryCopyMissing')}
+                            {job.catalog_copied_at && !!job.catalog_omitted_snapshots && ` ${t('backup.recoveryCopyOmitted', { count: job.catalog_omitted_snapshots })}`}
+                          </p>
+                        )}
+                        {job.encrypted === false && <p>{t('backup.databaseNeeded')}</p>}
+                      </div>
                       {job.encrypted && (
                         <div className="flex flex-wrap gap-2">
-                          <Button variant="secondary" size="sm" disabled={job.status === 'DELETING'} onClick={() => setPassphraseDialog('test')}>
+                          <Button variant="secondary" size="sm" disabled={['DELETING', 'IMPORTING', 'IMPORT_FAILED'].includes(job.status)} onClick={() => setPassphraseDialog('test')}>
                             {t('backup.testPassphrase')}
                           </Button>
-                          <Button variant="secondary" size="sm" disabled={job.status === 'DELETING'} onClick={() => setPassphraseDialog('change')}>
-                            {t('backup.changePassphrase')}
-                          </Button>
+                          {!job.imported && (
+                            <Button variant="secondary" size="sm" disabled={job.status === 'DELETING'} onClick={() => setPassphraseDialog('change')}>
+                              {t('backup.changePassphrase')}
+                            </Button>
+                          )}
                         </div>
                       )}
                     </div>

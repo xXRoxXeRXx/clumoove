@@ -444,11 +444,28 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     private_key_kdf_time INT CHECK (private_key_kdf_time > 0),
     private_key_kdf_memory_kib INT CHECK (private_key_kdf_memory_kib > 0),
     private_key_kdf_threads INT CHECK (private_key_kdf_threads BETWEEN 1 AND 255),
+    -- Last catalog copy that was stored at the target of an encrypted backup.
+    catalog_copy_sequence BIGINT NOT NULL DEFAULT 0 CHECK (catalog_copy_sequence >= 0),
+    catalog_copied_at TIMESTAMP WITH TIME ZONE,
+    -- Checksum of what the last copy contains, so that it is not stored again.
+    catalog_copy_hash BYTEA,
+    -- Snapshots that the last copy leaves out because it would become too large.
+    catalog_copy_omitted INT NOT NULL DEFAULT 0 CHECK (catalog_copy_omitted >= 0),
+    -- Set by a passphrase change until no copy accepts the old passphrase.
+    catalog_copy_outdated_at TIMESTAMP WITH TIME ZONE,
+    -- An imported backup can only be restored: another installation may still
+    -- write to its repository.
+    imported BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Catalog copies to import, with their keys encrypted with
+    -- ENCRYPTION_SECRET_KEY. Cleared when the import ends.
+    import_copies JSONB,
+    -- Size of the imported catalog, which counts towards the limit of the user.
+    import_size BIGINT NOT NULL DEFAULT 0 CHECK (import_size >= 0),
     cron_expression TEXT NOT NULL,
     timezone TEXT NOT NULL,
     retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1),
     threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
-    status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING')),
+    status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')),
     run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
     last_run_at TIMESTAMP WITH TIME ZONE,
     last_run_status TEXT,
@@ -616,7 +633,7 @@ CREATE INDEX IF NOT EXISTS idx_backup_snapshot_item_blocks_block ON backup_snaps
 CREATE TABLE IF NOT EXISTS backup_maintenance (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL CHECK (kind IN ('RETENTION','COMPACTION','DELETE_REPOSITORY','VERIFY')),
+    kind TEXT NOT NULL CHECK (kind IN ('RETENTION','COMPACTION','DELETE_REPOSITORY','VERIFY','IMPORT')),
     state TEXT NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING','CANCELLED','COMPLETED','FAILED')),
     byte_budget BIGINT CHECK (byte_budget IS NULL OR byte_budget > 0),
     claim_deadline TIMESTAMP WITH TIME ZONE,

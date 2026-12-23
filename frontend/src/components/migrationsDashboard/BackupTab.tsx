@@ -16,6 +16,7 @@ import { StatusBadge } from '../StatusBadge';
 import { Button } from '../Button';
 import { BackupEncryptionBadge } from '../BackupEncryptionBadge';
 import { BackupSnapshotBrowser } from '../BackupSnapshotBrowser';
+import { ImportBackupDialog } from '../ImportBackupDialog';
 import {
   ArrowPathIcon,
   CloudArrowDownIcon,
@@ -48,6 +49,7 @@ export function BackupTab({
   const toast = useToast();
   const confirm = useConfirm();
   const [controlLoading, setControlLoading] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
   const [browseJob, setBrowseJob] = useState<BackupJob | null>(null);
 
   const handleAction = async (job: BackupJob, action: 'run' | 'pause' | 'resume') => {
@@ -64,7 +66,11 @@ export function BackupTab({
   };
 
   const handleDelete = async (job: BackupJob) => {
-    const accepted = await confirm({ title: t('backup.deleteTitle'), message: t('backup.deleteConfirm'), confirmLabel: t('backup.deleteRepository') });
+    const accepted = await confirm({
+      title: t(job.imported ? 'backup.removeImportTitle' : 'backup.deleteTitle'),
+      message: t(job.imported ? 'backup.removeImportConfirm' : 'backup.deleteConfirm'),
+      confirmLabel: t(job.imported ? 'backup.removeImport' : 'backup.deleteRepository'),
+    });
     if (!accepted) return;
     setControlLoading(`${job.id}:delete`);
     try {
@@ -87,19 +93,43 @@ export function BackupTab({
       </div>
     );
   }
+
+  const importControls = (
+    <>
+      <div className="mb-4 flex justify-end">
+        <Button variant="secondary" size="sm" onClick={() => setImporting(true)}>
+          <CloudArrowDownIcon className="size-4" aria-hidden="true" />
+          <span>{t('backup.import')}</span>
+        </Button>
+      </div>
+      {importing && (
+        <ImportBackupDialog
+          onClose={() => setImporting(false)}
+          onImported={(id) => {
+            setImporting(false);
+            onSelectActiveBackup?.(id);
+          }}
+        />
+      )}
+    </>
+  );
   if (backupJobs.length === 0) {
     return (
-      <div className="py-12">
-        <EmptyState
-          title={t('backup.none')}
-          description={t('backup.noneHint')}
-        />
-      </div>
+      <>
+        {importControls}
+        <div className="py-12">
+          <EmptyState
+            title={t('backup.none')}
+            description={t('backup.noneHint')}
+          />
+        </div>
+      </>
     );
   }
 
   return (
     <div className="overflow-x-auto">
+      {importControls}
       <table className="ui-responsive-table w-full border-collapse text-left">
         <thead>
           <tr className="border-b border-[var(--color-border)]/60 text-[10px] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
@@ -130,7 +160,7 @@ export function BackupTab({
                     title={t('backup.openDetail')}
                   >
                     <div className="flex items-center gap-2 text-xs font-semibold text-[var(--color-text-primary)]">
-                      <span className="capitalize">{job.source_provider}</span>
+                      <span className="capitalize">{job.source_provider || '…'}</span>
                       <span aria-hidden="true">→</span>
                       <span className="capitalize">{job.target_provider}</span>
                     </div>
@@ -153,34 +183,38 @@ export function BackupTab({
                   <div className="mt-1 text-[10px] text-[var(--color-text-muted)]">{formatBytes(job.processed_bytes)} · {t('backup.deduplicated', { value: formatBytes(job.deduplicated_bytes) })}</div>
                 </td>
                 <td data-label={t('backup.nextSchedule')} className="px-4 py-4 text-xs text-[var(--color-text-secondary)]">
-                  <div className="font-medium text-[var(--color-text-primary)]">{formatCronHuman(job.cron_expression, t)}</div>
+                  <div className="font-medium text-[var(--color-text-primary)]">{job.imported ? t('backup.importedSchedule') : formatCronHuman(job.cron_expression, t)}</div>
                 </td>
                 <td data-label={t('migrations.actions')} className="px-4 py-4 text-right whitespace-nowrap">
                   <div className="flex justify-end items-center gap-2">
-                    <Button
-                      variant="icon"
-                      size="sm"
-                      onClick={() => void handleAction(job, 'run')}
-                      disabled={!canPerform(job, 'start') || controlLoading !== null}
-                      ariaLabel={t('backup.run')}
-                    >
-                      <ArrowPathIcon className={`size-4${controlLoading === `${job.id}:run` ? ' animate-spin' : ''}`} aria-hidden="true" />
-                    </Button>
-                    <PauseResumeIconButton
-                      toggleAction={toggleAction}
-                      loading={Boolean(controlLoading?.startsWith(`${job.id}:pause`) || controlLoading?.startsWith(`${job.id}:resume`))}
-                      disabled={controlLoading !== null}
-                      pauseLabel={t('backup.pause')}
-                      resumeLabel={t('backup.resume')}
-                      onClick={() => { if (toggleAction) void handleAction(job, toggleAction); }}
-                    />
+                    {!job.imported && (
+                      <>
+                        <Button
+                          variant="icon"
+                          size="sm"
+                          onClick={() => void handleAction(job, 'run')}
+                          disabled={!canPerform(job, 'start') || controlLoading !== null}
+                          ariaLabel={t('backup.run')}
+                        >
+                          <ArrowPathIcon className={`size-4${controlLoading === `${job.id}:run` ? ' animate-spin' : ''}`} aria-hidden="true" />
+                        </Button>
+                        <PauseResumeIconButton
+                          toggleAction={toggleAction}
+                          loading={Boolean(controlLoading?.startsWith(`${job.id}:pause`) || controlLoading?.startsWith(`${job.id}:resume`))}
+                          disabled={controlLoading !== null}
+                          pauseLabel={t('backup.pause')}
+                          resumeLabel={t('backup.resume')}
+                          onClick={() => { if (toggleAction) void handleAction(job, toggleAction); }}
+                        />
+                      </>
+                    )}
                     <Button
                       variant="icon"
                       size="sm"
                       onClick={() => void handleDelete(job)}
                       disabled={controlLoading !== null || job.status === 'DELETING'}
                       className="text-[var(--color-error-text)] hover:bg-[var(--color-error-bg)]"
-                      ariaLabel={t('backup.deleteRepository')}
+                      ariaLabel={t(job.imported ? 'backup.removeImport' : 'backup.deleteRepository')}
                     >
                       {controlLoading === `${job.id}:delete` ? (
                         <ArrowPathIcon className="size-4 animate-spin" aria-hidden="true" />

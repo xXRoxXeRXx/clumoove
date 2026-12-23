@@ -49,7 +49,7 @@ never changes:
 | :-- | :-- | :-- |
 | Used by | New jobs, unless the user turns encryption off | Jobs created before encrypted backups existed, and jobs with encryption turned off |
 | File contents at the target | Encrypted, readable only with the passphrase | Plaintext |
-| Needed to restore | Database, access to the target, and passphrase | Database and access to the target |
+| Needed to restore | Access to the target and passphrase, on any Clumoove instance | Database and access to the target |
 
 ### Who can see what in an encrypted backup
 
@@ -70,28 +70,33 @@ never changes:
   `ENCRYPTION_SECRET_KEY`. Until the restore ends, whoever has the database and that secret can decrypt every
   block those keys protect. A database copy made during that time contains them too, permanently.
 - **Restored files** are written to the restore target unencrypted.
-- **Guessing:** a database copy contains everything needed to try passphrases offline. Argon2id makes each guess
-  expensive, but only a strong passphrase makes guessing hopeless. Use the generator in the setup form.
+- **Guessing:** whoever can read the target or a database copy has everything needed to try passphrases offline,
+  without any rate limit. Argon2id makes each guess expensive, but only a strong passphrase makes guessing hopeless.
+  Use the generator in the setup form.
 - **Changes at the target:** a changed block, or one swapped with another, is rejected instead of being restored.
-  Someone who can write to the target can still delete packs.
+  Someone who can write to the target can still delete packs, or put back an older catalog copy, which an import
+  cannot recognize as outdated.
 
 ### Passphrase
 
-- Each encrypted backup has its own passphrase of at least 12 characters. Only the user holds it.
+- Each encrypted backup has its own passphrase of at least 12 characters. Only the user holds it. New ones that are
+  obviously weak are rejected: only digits, fewer than 6 different characters, or a repeated text. Passing this check does
+  not make a passphrase strong. Passphrases set before this rule stay valid; change them if they are weak.
 - A new job needs either a passphrase and the acknowledgement that it cannot be reset, or an explicit opt-out. The
   API rejects a request with neither, so a job never ends up unencrypted unnoticed.
 - **A lost passphrase cannot be reset.** Neither an administrator nor the operator can recover it, and the
   backup is then permanently unreadable. The job can still be deleted without the passphrase.
-- **The passphrase alone is not enough.** A restore also needs the Clumoove database: it holds the encrypted
-  private key, the wrapped data keys, and the catalog. The target contains none of them. Ask the operator whether
-  the database is backed up; see [Backing Up the Instance](./08-deployment.md#11-backing-up-the-instance).
+- **The target and the passphrase are enough to restore**, on any Clumoove instance; see
+  [Catalog copy at the target](#catalog-copy-at-the-target). Until the first copy is stored, the database is needed too.
 - Scheduled, manual, and catch-up runs, retention, and repository checks work without the passphrase. Browsing
   snapshots and previewing a restore do too. Starting a restore always asks for it, also when a restore is repeated.
 - A wrong passphrase changes nothing: the restore preview stays usable, and the backup is not marked as damaged.
 - The user can test the passphrase without downloading packs, and change it by entering the current one. A change
   only encrypts the private key again. Stored data, schedules, and running restores are not affected.
-  Both actions are recorded in the audit log, as are wrong passphrases entered in them or when starting a restore.
-- **Older database copies still accept the old passphrase.** If the old one may be known to someone else, changing
+  Both actions are recorded in the audit log, as are wrong passphrases entered in them, when starting a restore, or
+  when importing.
+- **Older database copies still accept the old passphrase,** and so do older catalog copies if the target keeps
+  deleted files or old versions. If the old one may be known to someone else, changing
   it is not enough: create a new backup job and delete the old one.
 
 ### Keys
@@ -101,12 +106,34 @@ never changes:
 - **Data keys:** a run that stores new blocks creates a random data key and encrypts those blocks with it. Before
   the first upload, the data key is wrapped with the public key and stored. Its plaintext exists only in the memory
   of that worker and is dropped when the run ends.
-- `ENCRYPTION_SECRET_KEY` protects only the temporary data keys of a running restore. They are deleted together with
+- `ENCRYPTION_SECRET_KEY` protects only the temporary data keys of a running restore and the temporary catalog keys of a
+  running import. The data keys are deleted together with
   the run's target credentials when it succeeds, fails, or is cancelled, and when the user is deactivated.
   `JWT_SECRET_KEY` is not used for backups.
 
 [Pack Format](./02-backend.md#pack-format) and [Backup Keys](./02-backend.md#backup-keys) list the algorithms and
 parameters.
+
+### Catalog copy at the target
+
+After every run, after retention and compaction, and after a passphrase change, a worker stores an encrypted copy of the
+catalog in the repository. It contains the snapshots, file names, and locators as well as the wrapped data keys.
+
+- The target can read the private key in its encrypted form, the Argon2id parameters, the repository ID, and the size and
+  time of each copy. Everything else is encrypted with the repository's public key.
+- The public key is not in the copy, because it would let the target forge a catalog and matching blocks.
+- An import can only be used to restore. It never changes the target, so the original instance can keep using it.
+- The keys of the copies are kept, encrypted with `ENCRYPTION_SECRET_KEY`, only while an import runs. Deactivating the user
+  ends the import and deletes them.
+- An imported copy is not trusted: it can only describe files and blocks of its own repository. The memory for a record is
+  limited, and all imports of a user together are limited to 4 GiB, so that nobody can fill the shared database.
+- After a passphrase change, Clumoove deletes the copies that accept the old passphrase. If the target refuses that, it tries
+  again every day. Until then the old passphrase opens those copies.
+- Encrypted backups from before this feature get a copy automatically after the upgrade, **including their encrypted
+  private key**.
+- Unencrypted backups have no copy, because it would reveal their file names to the target.
+
+The reasons are recorded in [ADR 0002](./adr/0002-encrypted-catalog-copy.md).
 
 ### What a repository check proves
 

@@ -122,6 +122,15 @@ type Store interface {
 	PublishBackupSnapshotAndFinalizeContext(ctx context.Context, jobID string, generation int, runID, snapshotID, snapshotState, runState string, totalFiles, totalDirs int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, unstableFiles, failedFiles int) (bool, error)
 	ExpireBackupSnapshotsContext(ctx context.Context, jobID string, keep int) error
 
+	GetBackupKeysContext(ctx context.Context, jobID, userID string) (*db.BackupKeys, error)
+	ExportBackupCatalogContext(ctx context.Context, jobID string, emit func(db.BackupCatalogRecord) error) (omittedSnapshots int, err error)
+	GetBackupCatalogCopyContext(ctx context.Context, jobID string) (last db.BackupCatalogCopy, restorable bool, err error)
+	RecordBackupCatalogCopyContext(ctx context.Context, jobID string, stored db.BackupCatalogCopy) error
+	ConfirmBackupCatalogCopiesContext(ctx context.Context, jobID string, privateKey []byte) error
+	GetBackupImportCopiesContext(ctx context.Context, jobID string) (db.BackupImportCopies, error)
+	ImportBackupCatalogContext(ctx context.Context, lease db.Lease, jobID string, next func(*db.BackupCatalogRecord) error) error
+	FailBackupImportContext(ctx context.Context, lease db.Lease, jobID, errorCode string) error
+
 	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
 	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*db.BackupMaintenance, error)
 	IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error)
@@ -450,17 +459,27 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 		return err
 	}
 	ctx = storage.WithLocalUserScope(ctx, job.UserID)
-	_, target, err := c.providers(ctx, job)
+	if job.Imported {
+		// The repository may belong to another installation, so nothing here may
+		// change it.
+		switch maintenance.Kind {
+		case "IMPORT":
+			return c.runImport(ctx, maintenance, job)
+		case "DELETE_REPOSITORY":
+			return c.removeImport(ctx, maintenance, job)
+		case "VERIFY":
+		default:
+			return nil
+		}
+	}
+	target, err := c.connectTarget(ctx, job)
 	if err != nil {
 		return err
 	}
 	defer target.Close()
-	if ok, err := target.Connect(ctx); err != nil || !ok {
-		return errors.New("backup maintenance connection failed")
-	}
 	switch maintenance.Kind {
 	case "RETENTION":
-		if err := c.applyRetention(ctx, maintenance.Lease(), job, target); err != nil {
+		if err := c.applyRetention(ctx, maintenance.Lease(), job, format, target); err != nil {
 			return err
 		}
 		return c.deleteUnusedDataKeys(ctx, job, format)
@@ -476,6 +495,22 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 	default:
 		return fmt.Errorf("unsupported backup maintenance %q", maintenance.Kind)
 	}
+}
+
+// connectTarget opens the repository of a job for maintenance.
+func (c *Coordinator) connectTarget(ctx context.Context, job *db.BackupJob) (TargetProvider, error) {
+	source, target, err := c.providers(ctx, job)
+	if err != nil {
+		return nil, err
+	}
+	if source != nil {
+		defer source.Close()
+	}
+	if ok, err := target.Connect(ctx); err != nil || !ok {
+		_ = target.Close()
+		return nil, errors.New("backup maintenance connection failed")
+	}
+	return target, nil
 }
 
 func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob, format backuprepo.Format, target packVerifierTarget) error {
@@ -675,8 +710,11 @@ func (c *Coordinator) reclaimPacks(ctx context.Context, lease db.Lease, job *db.
 	return len(packs) == limit, nil
 }
 
-func (c *Coordinator) applyRetention(ctx context.Context, lease db.Lease, job *db.BackupJob, target packDeleterTarget) error {
+func (c *Coordinator) applyRetention(ctx context.Context, lease db.Lease, job *db.BackupJob, format backuprepo.Format, target maintenanceTarget) error {
 	if err := c.store.ExpireBackupSnapshotsContext(ctx, job.ID, job.RetentionCount); err != nil {
+		return err
+	}
+	if err := c.storeCatalogCopy(ctx, job, format, target); err != nil {
 		return err
 	}
 	more, err := c.reclaimPacks(ctx, lease, job, target)
@@ -715,7 +753,7 @@ func packBlockRef(format backuprepo.Format, block db.BackupLiveBlock) (backuprep
 // compactOnePack rewrites a pack without its dead blocks. Encrypted blocks are
 // copied as they are, so no key is needed, and the catalog keeps their ID and
 // data key reference.
-func (c *Coordinator) compactOnePack(ctx context.Context, lease db.Lease, job *db.BackupJob, format backuprepo.Format, target compactionTarget) error {
+func (c *Coordinator) compactOnePack(ctx context.Context, lease db.Lease, job *db.BackupJob, format backuprepo.Format, target maintenanceTarget) error {
 	pack, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID)
 	if err != nil || pack == nil {
 		return err
@@ -811,6 +849,20 @@ func (c *Coordinator) compactOnePack(ctx context.Context, lease db.Lease, job *d
 	if _, err := c.store.ReplaceBackupPackLocatorsContext(ctx, job.ID, pack.ID, remotePath, replacement.ID[:], replacement.Size, locators, blockIDs); err != nil {
 		return err
 	}
+	if format.Encrypted() {
+		// The old packs are deleted only after a catalog copy that no longer needs
+		// them. One copy for all of them is enough, so they wait for the last.
+		next, err := c.store.FindBackupCompactionCandidateContext(ctx, job.ID)
+		if err != nil {
+			return err
+		}
+		if next != nil {
+			return c.store.EnqueueBackupMaintenanceContext(ctx, job.ID, "COMPACTION")
+		}
+		if err := c.storeCatalogCopy(ctx, job, format, target); err != nil {
+			return err
+		}
+	}
 	// An active restore or check may still read the old pack. It then stays
 	// DELETE_PENDING, and the store queues RETENTION once nothing protects it.
 	if _, err := c.reclaimPacks(ctx, lease, job, target); err != nil {
@@ -824,7 +876,7 @@ func (c *Coordinator) compactOnePack(ctx context.Context, lease db.Lease, job *d
 	return nil
 }
 
-func (c *Coordinator) deleteRepository(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob, target packDeleterTarget) error {
+func (c *Coordinator) deleteRepository(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob, target catalogDeleterTarget) error {
 	packs, err := c.store.ListBackupPacksForDeletionContext(ctx, job.ID, 1000)
 	if err != nil {
 		return err
@@ -851,6 +903,10 @@ func (c *Coordinator) deleteRepository(ctx context.Context, maintenance *db.Back
 		return err
 	}
 	if exists {
+		// The marker goes last, so that a repeated attempt still finds the copies.
+		if err := deleteCatalogCopies(ctx, target, job.RepositoryRoot); err != nil {
+			return err
+		}
 		if err := target.DeleteFile(ctx, "files", formatPath); err != nil {
 			return err
 		}
@@ -1307,23 +1363,30 @@ func (c *Coordinator) providers(ctx context.Context, job *db.BackupJob) (SourceP
 }
 
 func (c *Coordinator) defaultProviders(ctx context.Context, job *db.BackupJob) (SourceProvider, TargetProvider, error) {
-	if err := c.ensureFreshOAuthToken(ctx, job, "source"); err != nil {
-		return nil, nil, err
+	// An imported backup has no source.
+	if !job.Imported {
+		if err := c.ensureFreshOAuthToken(ctx, job, "source"); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := c.ensureFreshOAuthToken(ctx, job, "target"); err != nil {
 		return nil, nil, err
 	}
 	conn := providerconn.New(c.encryptionKey, nil)
-	source, err := conn.Open(ctx, providerconn.Spec{
-		Provider:               job.SourceProvider,
-		URL:                    job.SourceURL,
-		Username:               job.SourceUsername,
-		PasswordEncrypted:      job.SourcePasswordEncrypted,
-		MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted.String,
-		MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted.String,
-	})
-	if err != nil {
-		return nil, nil, err
+	var source SourceProvider
+	if !job.Imported {
+		opened, err := conn.Open(ctx, providerconn.Spec{
+			Provider:               job.SourceProvider,
+			URL:                    job.SourceURL,
+			Username:               job.SourceUsername,
+			PasswordEncrypted:      job.SourcePasswordEncrypted,
+			MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted.String,
+			MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted.String,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		source = opened
 	}
 	target, err := conn.Open(ctx, providerconn.Spec{
 		Provider:               job.TargetProvider,
@@ -1334,7 +1397,9 @@ func (c *Coordinator) defaultProviders(ctx context.Context, job *db.BackupJob) (
 		MegaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted.String,
 	})
 	if err != nil {
-		source.Close()
+		if source != nil {
+			source.Close()
+		}
 		return nil, nil, err
 	}
 	return source, target, nil

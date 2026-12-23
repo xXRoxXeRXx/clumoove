@@ -1406,7 +1406,7 @@ func jobRowValues(j *backupModuleJobRecord) []driver.Value {
 		tgtMegaSess, tgtMegaKey, j.sourceProvider, j.targetProvider, pathsRaw,
 		j.targetDir, j.repositoryID, j.repositoryRoot, j.cronExpression, j.timezone, int64(j.retentionCount), int64(j.threads), j.status, int64(j.runGeneration),
 		lastRun, lastRunStatus, int64(j.totalFiles), j.totalBytes, int64(j.processedFiles), j.processedBytes, j.deduplicatedBytes, int64(j.failedFiles),
-		errCode, j.deletionState, j.createdAt, j.updatedAt, int64(1), nil,
+		errCode, j.deletionState, j.createdAt, j.updatedAt, int64(1), nil, int64(0), nil, int64(0), false,
 	}
 }
 
@@ -1523,7 +1523,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 				rows = append(rows, jobRowValues(j))
 			}
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 45}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 49}, nil
 
 	case strings.Contains(query, "SELECT cron_expression, timezone FROM backup_jobs WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[]) FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]
@@ -1535,9 +1535,9 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "FROM backup_jobs j WHERE id = $1 AND user_id = $2"):
 		j, ok := s.jobs[asString(args[0].Value)]
 		if !ok || j.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 45}, nil
+			return &backupProfileConnectionRows{columns: 49}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 45}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 49}, nil
 
 	case strings.Contains(query, "SELECT status, run_generation FROM backup_jobs WHERE id = $1 FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]
@@ -1712,12 +1712,12 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{p.status, expiresAt, p.backupJobID, p.backupSnapshotID, pathsRaw}}, columns: 5}, nil
 
-	case strings.Contains(query, "SELECT j.format_version, j.repository_id, j.encryption_public_key"):
+	case strings.Contains(query, "SELECT j.format_version, j.repository_id, j.imported, j.encryption_public_key"):
 		if !s.restorable(asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)) {
-			return &backupProfileConnectionRows{columns: 8}, nil
+			return &backupProfileConnectionRows{columns: 9}, nil
 		}
 		repositoryID := s.jobs[asString(args[1].Value)].repositoryID
-		return &backupProfileConnectionRows{rows: [][]driver.Value{{int64(1), repositoryID, nil, nil, nil, int64(0), int64(0), int64(0)}}, columns: 8}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{{int64(1), repositoryID, false, nil, nil, nil, int64(0), int64(0), int64(0)}}, columns: 9}, nil
 
 	case strings.Contains(query, "SELECT k.id, k.wrapped_key FROM backup_data_keys k"):
 		return &backupProfileConnectionRows{columns: 2}, nil

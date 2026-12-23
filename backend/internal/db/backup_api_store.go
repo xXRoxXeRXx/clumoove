@@ -27,7 +27,11 @@ type BackupAPIStore interface {
 	VerifyBackupJobOwnershipContext(ctx context.Context, jobID, userID string) (bool, error)
 	// CreateBackupJobContext inserts the job and its schedule in one transaction.
 	CreateBackupJobContext(ctx context.Context, p CreateBackupJobParams) (string, error)
-	// UpdateBackupJobContext returns sql.ErrNoRows for an absent, foreign or deleting job.
+	// CreateBackupImportContext inserts a restore-only job and queues the import of
+	// its catalog. It returns ErrBackupRepositoryExists if a job of this
+	// installation already uses the repository.
+	CreateBackupImportContext(ctx context.Context, p CreateBackupImportParams) (string, error)
+	// UpdateBackupJobContext returns sql.ErrNoRows for an absent, foreign, imported or deleting job.
 	UpdateBackupJobContext(ctx context.Context, jobID, userID, cronExpression, timezone string, retentionCount, threads int, nextRun *time.Time) error
 	// PauseBackupJobContext and ResumeBackupJobContext report false, changing
 	// nothing, when the job is not in a state that allows the transition.
@@ -42,7 +46,7 @@ type BackupAPIStore interface {
 	// sql.ErrNoRows for an absent, foreign or deleting job.
 	GetBackupKeysContext(ctx context.Context, jobID, userID string) (*BackupKeys, error)
 	// ReplaceBackupPrivateKeyContext reports false, changing nothing, when the
-	// stored private key is not current, or the job is absent, foreign or deleting.
+	// stored private key is not current, or the job is absent, foreign, imported or deleting.
 	ReplaceBackupPrivateKeyContext(ctx context.Context, jobID, userID string, current, replacement backuprepo.ProtectedKey) (bool, error)
 
 	// Runs and snapshots.
@@ -85,6 +89,10 @@ func (s postgresBackupAPIStore) VerifyBackupJobOwnershipContext(ctx context.Cont
 
 func (s postgresBackupAPIStore) CreateBackupJobContext(ctx context.Context, p CreateBackupJobParams) (string, error) {
 	return createBackupJobContext(ctx, s.db, p)
+}
+
+func (s postgresBackupAPIStore) CreateBackupImportContext(ctx context.Context, p CreateBackupImportParams) (string, error) {
+	return createBackupImportContext(ctx, s.db, p)
 }
 
 func (s postgresBackupAPIStore) UpdateBackupJobContext(ctx context.Context, jobID, userID, cronExpression, timezone string, retentionCount, threads int, nextRun *time.Time) error {

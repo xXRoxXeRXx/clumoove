@@ -1,6 +1,7 @@
 package backuprepo
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -45,8 +47,8 @@ const (
 	saltSize   = 16
 )
 
-// MinPassphraseLength is the only rule for new passphrases. The frontend checks
-// the same number.
+// MinPassphraseLength is the minimum for new passphrases. The frontend checks the
+// same number.
 const MinPassphraseLength = 12
 
 // PassphraseLongEnough applies MinPassphraseLength to a new passphrase. It
@@ -56,6 +58,35 @@ func PassphraseLongEnough(passphrase []byte) bool {
 	normalized := norm.NFC.Append(nil, passphrase...)
 	defer clear(normalized)
 	return utf8.RuneCount(normalized) >= MinPassphraseLength
+}
+
+// minPassphraseCharacters is how many different characters a new passphrase needs.
+const minPassphraseCharacters = 6
+
+// PassphraseTooSimple finds new passphrases that a guesser tries first: few
+// different characters, only digits, or a shorter text repeated. The protected
+// private key lies at the target, where guessing cannot be limited. Passing the
+// check does not make a passphrase strong. The frontend applies the same rules.
+func PassphraseTooSimple(passphrase []byte) bool {
+	normalized := norm.NFC.Append(nil, passphrase...)
+	defer clear(normalized)
+	characters := bytes.Runes(normalized)
+	defer clear(characters)
+	different := map[rune]struct{}{}
+	onlyDigits := true
+	for _, character := range characters {
+		different[character] = struct{}{}
+		onlyDigits = onlyDigits && character >= '0' && character <= '9'
+	}
+	if onlyDigits || len(different) < minPassphraseCharacters {
+		return true
+	}
+	for period := 1; period <= len(characters)/2; period++ {
+		if len(characters)%period == 0 && slices.Equal(characters[period:], characters[:len(characters)-period]) {
+			return true
+		}
+	}
+	return false
 }
 
 // KDFParams are the Argon2id cost parameters a private key was protected with.
@@ -153,20 +184,36 @@ func protectPrivateKey(repositoryID string, raw, passphrase []byte) (ProtectedKe
 // Unlock opens the private key. It takes the memory configured in the key's
 // KDFParams, so callers bound how many run at once.
 func (p KeyPair) Unlock(repositoryID string, passphrase []byte) (*PrivateKey, error) {
-	if len(p.PublicKey) == 0 || len(p.Private.Salt) == 0 || len(p.Private.Ciphertext) == 0 || !p.Private.KDF.valid() {
+	if len(p.PublicKey) == 0 {
 		return nil, ErrInvalidKeyMaterial
 	}
-	aead, err := p.Private.aead(passphrase)
+	private, err := p.Private.Unlock(repositoryID, passphrase)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := aead.Open(nil, nil, p.Private.Ciphertext, []byte(privateKeyLabel+repositoryID))
+	if string(private.PublicKey()) != string(p.PublicKey) {
+		return nil, ErrInvalidKeyMaterial
+	}
+	return private, nil
+}
+
+// Unlock opens a protected key whose public key is not known, as in a catalog
+// copy. Otherwise use KeyPair.Unlock, which compares the two.
+func (p ProtectedKey) Unlock(repositoryID string, passphrase []byte) (*PrivateKey, error) {
+	if len(p.Salt) == 0 || len(p.Ciphertext) == 0 || !p.KDF.valid() {
+		return nil, ErrInvalidKeyMaterial
+	}
+	aead, err := p.aead(passphrase)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := aead.Open(nil, nil, p.Ciphertext, []byte(privateKeyLabel+repositoryID))
 	if err != nil {
 		return nil, ErrWrongPassphrase
 	}
 	defer clear(raw)
 	private, err := dataKeyKEM().NewPrivateKey(raw)
-	if err != nil || string(private.PublicKey().Bytes()) != string(p.PublicKey) {
+	if err != nil {
 		return nil, ErrInvalidKeyMaterial
 	}
 	return &PrivateKey{repositoryID: repositoryID, key: private}, nil
@@ -188,6 +235,9 @@ type PrivateKey struct {
 	repositoryID string
 	key          hpke.PrivateKey
 }
+
+// PublicKey returns the storable public key. The backup target must not learn it.
+func (k *PrivateKey) PublicKey() []byte { return k.key.PublicKey().Bytes() }
 
 // UnwrapDataKey opens a wrapped data key that was stored under id.
 func (k *PrivateKey) UnwrapDataKey(id string, wrapped []byte) (*DataKey, error) {
