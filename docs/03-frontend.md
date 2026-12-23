@@ -61,6 +61,7 @@ frontend/src/
 │   ├── ConfirmEmailChangeForm.tsx
 │   ├── AvatarCropper.tsx
 │   ├── LanguageSwitcher.tsx
+│   ├── PassphraseField.tsx  # Labelled backup passphrase input with show/hide
 │   └── Toggle.tsx
 ├── api/
 │   ├── files.ts             # File-manager API requests and binary upload/thumbnail helpers
@@ -225,7 +226,8 @@ half the width.
 
 ### 8.1 Restore and Repository-Check UI
 
-The snapshot browser supports a saved target profile or a direct files target. Direct passwords/access
+Starting a restore of an encrypted backup asks for its passphrase once the preview is ready. The browser keeps it
+only while the restore dialog is open. The snapshot browser supports a saved target profile or a direct files target. Direct passwords/access
 tokens and OAuth refresh tokens exist only in component state until preview submission, then the browser
 clears them. Immich is omitted from both pickers. The mandatory preview dialog presents point-in-time
 conflict counts, type conflicts, expected skips/renames, unavailable items, metadata warnings, and a bounded

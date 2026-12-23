@@ -220,6 +220,13 @@ describe('feature API clients', () => {
     expect(apiJson).toHaveBeenNthCalledWith(13, '/api/restore/runs/run%201/items');
     expect(apiJson).toHaveBeenNthCalledWith(14, '/api/restore/runs/run%201/cancel', { method: 'POST' });
     expect(apiFetch).toHaveBeenCalledWith('/api/restore/runs/run%201/report');
+
+    await consumeRestorePreview({ previewId: 'prev 1', passphrase: 'correct horse battery staple' });
+    expect(apiJson).toHaveBeenLastCalledWith('/api/restore/previews/prev%201/consume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"passphrase":"correct horse battery staple"}',
+    });
   });
 
   it('routes migration connect helpers and profile list through apiJson', async () => {

@@ -1125,6 +1125,13 @@ type backupModuleTestState struct {
 	restoreItems    map[string][]*backupModuleRestoreItemRecord
 }
 
+// restorable mirrors the condition for starting a restore. The caller holds mu.
+func (s *backupModuleTestState) restorable(snapshotID, jobID, userID string) bool {
+	sn, ok := s.snapshots[snapshotID]
+	j := s.jobs[jobID]
+	return ok && j != nil && j.userID == userID && j.deletionState == "ACTIVE" && sn.backupJobID == jobID && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
+}
+
 func (s *backupModuleTestState) nextID(prefix string) string {
 	s.seq++
 	return prefix + "-" + strconv.Itoa(s.seq)
@@ -1691,12 +1698,33 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		restorable := ok && sn.backupJobID == asString(args[1].Value) && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{restorable}}, columns: 1}, nil
 
+	case strings.Contains(query, "SELECT status, expires_at, backup_job_id, backup_snapshot_id, selected_paths FROM restore_previews"):
+		p, ok := s.restorePreviews[asString(args[0].Value)]
+		if !ok || p.userID != asString(args[1].Value) {
+			return &backupProfileConnectionRows{columns: 5}, nil
+		}
+		pathsRaw, _ := p.selectedPaths.Value()
+		if pathsRaw == nil {
+			pathsRaw = []byte("[]") // the column is NOT NULL
+		}
+		var expiresAt driver.Value
+		if p.expiresAt.Valid {
+			expiresAt = p.expiresAt.Time
+		}
+		return &backupProfileConnectionRows{rows: [][]driver.Value{{p.status, expiresAt, p.backupJobID, p.backupSnapshotID, pathsRaw}}, columns: 5}, nil
+
+	case strings.Contains(query, "SELECT j.format_version, j.repository_id, j.encryption_public_key"):
+		if !s.restorable(asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)) {
+			return &backupProfileConnectionRows{columns: 8}, nil
+		}
+		repositoryID := s.jobs[asString(args[1].Value)].repositoryID
+		return &backupProfileConnectionRows{rows: [][]driver.Value{{int64(1), repositoryID, nil, nil, nil, int64(0), int64(0), int64(0)}}, columns: 8}, nil
+
+	case strings.Contains(query, "SELECT k.id, k.wrapped_key FROM backup_data_keys k"):
+		return &backupProfileConnectionRows{columns: 2}, nil
+
 	case strings.Contains(query, "SELECT j.format_version FROM backup_snapshots s JOIN backup_jobs j"):
-		snapID, jobID, userID := asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)
-		sn, ok := s.snapshots[snapID]
-		j := s.jobs[jobID]
-		restorable := ok && j != nil && j.userID == userID && j.deletionState == "ACTIVE" && sn.backupJobID == jobID && (sn.state == "READY" || sn.state == "PARTIAL") && sn.integrityState != "DAMAGED"
-		if !restorable {
+		if !s.restorable(asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)) {
 			return &backupProfileConnectionRows{columns: 1}, nil
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{int64(1)}}, columns: 1}, nil

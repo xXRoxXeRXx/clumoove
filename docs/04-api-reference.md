@@ -143,7 +143,7 @@ All backup routes are JWT-protected and owner-scoped.
 | `GET` | `/backup` | JWT | List the user's backup jobs. |
 | `GET` | `/backup/stream` | JWT | SSE stream of the caller's `backup_jobs` updates, with keepalives; this is not a WebSocket. |
 | `POST` | `/backup` | JWT | Create a new backup job (profile IDs, selected paths, cron schedule, timezone, retention). |
-| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. |
+| `GET` | `/backup/{id}` | JWT (own) | Get backup job details, status, latest run stats. `encrypted` says whether a passphrase protects the contents; key material is never returned. |
 | `PUT` | `/backup/{id}` | JWT (own) | Update cron schedule, timezone, retention, and threads. Body: `cron_expression`, `timezone`, `retention_count` (`1..365`), `threads` (`1..16`). |
 | `GET` | `/backup/{id}/runs` | JWT (own) | List run history for a backup job. |
 | `POST` | `/backup/{id}/run` | JWT (own) | Manually queue a backup run. |
@@ -164,7 +164,7 @@ All restore routes are JWT-protected and owner-scoped. An unknown or foreign pre
 | `POST` | `/backup/{id}/snapshots/{snapshotID}/restore/previews` | JWT (own) | Queues a mandatory async preview. Body accepts selected paths, target profile/credentials, root, conflict strategy, `threads` (`1..16`), `bandwidth_mbps` (`0..1000`). |
 | `GET` | `/restore/previews/{previewID}` | JWT (own) | Reads preview status and conflict counts. Ready previews expire after 30 minutes. |
 | `POST` | `/restore/previews/{previewID}/cancel` | JWT (own) | Cancels an unconsumed preview. |
-| `POST` | `/restore/previews/{previewID}/consume` | JWT (own) | Consumes one ready preview and creates a queued restore run. |
+| `POST` | `/restore/previews/{previewID}/consume` | JWT (own) | Consumes one ready preview and creates a queued restore run. For an encrypted backup the body must be `{ "passphrase" }`; unencrypted ones need no body. `BACKUP_PASSPHRASE_REQUIRED` and `BACKUP_PASSPHRASE_WRONG` (`400`) and `BACKUP_PASSPHRASE_BUSY` (`503`) leave the preview ready for another attempt. |
 | `GET` | `/restore` or `/restore/runs` | JWT | Lists restore-run history for the caller. |
 | `GET` | `/restore/runs/{runID}` | JWT (own) | Reads one restore run and progress counters. |
 | `GET` | `/restore/runs/{runID}/stream` | JWT (own) | SSE stream for owner-scoped live run progress, including initial event and keepalives. |

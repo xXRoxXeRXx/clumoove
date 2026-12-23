@@ -133,7 +133,7 @@ func encryptPack(t *testing.T, path string, key *backuprepo.DataKey, chunks [][]
 }
 
 func (r *encryptedRestore) start(passphrase string) error {
-	_, _, err := StartRun(context.Background(), r.store, encryptedTestSecret, "preview-1", "user-1", []byte(passphrase))
+	_, _, err := StartRun(context.Background(), r.store, backuprepo.NewDerivationLimiter(1, 0), encryptedTestSecret, "preview-1", "user-1", []byte(passphrase))
 	return err
 }
 

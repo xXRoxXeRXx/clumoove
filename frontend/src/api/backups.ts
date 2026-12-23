@@ -109,9 +109,10 @@ export function getRestorePreview<T>(request: { previewId: string }): Promise<Ap
   return apiJson<T>(restoreUrl(`/previews/${encodeURIComponent(request.previewId)}`));
 }
 
-export function consumeRestorePreview(request: { previewId: string }): Promise<ApiJsonResult<{ restore_run_id: string }>> {
+export function consumeRestorePreview(request: { previewId: string; passphrase?: string }): Promise<ApiJsonResult<{ restore_run_id: string }>> {
   return apiJson<{ restore_run_id: string }>(restoreUrl(`/previews/${encodeURIComponent(request.previewId)}/consume`), {
     method: 'POST',
+    ...(request.passphrase !== undefined && { headers: jsonHeaders, body: JSON.stringify({ passphrase: request.passphrase }) }),
   });
 }
 

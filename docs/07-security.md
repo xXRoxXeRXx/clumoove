@@ -151,6 +151,7 @@ endpoint group from consuming another group's request budget. Limits:
 | Migration/sync create or start | 10 / 1 min |
 | Backup create / trigger run | 10 / 1 min |
 | Restore preview / consume | 10 / 1 min |
+| Backup passphrase attempts (per user) | 10 / 5 min |
 | TOTP | 10 / 1 min |
 | Change password (per user) | 5 / 5 min |
 | Email change (per IP) | 3 / 1 min |
@@ -161,6 +162,9 @@ endpoint group from consuming another group's request budget. Limits:
 All JSON request bodies pass through `http.MaxBytesReader` before decoding. Normal API requests are limited to 1 MiB; avatar JSON is limited to 3 MiB to support its existing 2 MiB decoded-image cap; authentication and TOTP requests are limited to 64 KiB. Malformed, oversized, trailing-data, and otherwise invalid JSON bodies return `INVALID_BODY`, except password-reset requests preserve their generic success response for anti-enumeration.
 
 The API's normal HTTP timeouts are read 30 seconds, write 60 seconds, and idle 120 seconds. Migration, sync, restore, and verify SSE handlers explicitly clear their per-response write deadline through `http.ResponseController`, so the normal write timeout does not terminate healthy long-lived streams; 15-second SSE comment heartbeats keep intermediary proxies from treating them as idle.
+
+Deriving a key from a backup passphrase (Argon2id) takes 64 MiB. Each API process therefore runs at most two
+derivations at once; other requests wait up to 10 seconds and then get `BACKUP_PASSPHRASE_BUSY`.
 
 **Account lockouts** (mirror the TOTP lockout): 5 failed logins → 15-minute lockout; 5 failed TOTP
 attempts → 15-minute lockout. Both are enforced in `db` with single-statement atomic increments.

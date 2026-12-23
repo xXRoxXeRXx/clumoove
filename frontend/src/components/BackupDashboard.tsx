@@ -521,6 +521,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
           <div className="pt-4">
             <BackupSnapshotBrowser
               jobID={backupId}
+              encrypted={job.encrypted}
               onBack={() => setActiveTab('overview')}
             />
           </div>

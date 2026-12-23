@@ -33,6 +33,7 @@ function createBackupJob(status: BackupJob['status'] = 'IDLE', allowed_actions: 
   return {
     id: 'backup-123',
     status,
+    encrypted: false,
     allowed_actions,
     source_provider: 'nextcloud',
     source_url: 'https://source.example.test',

@@ -70,6 +70,7 @@ function createBackupJob(id = 'backup-1'): BackupJob {
   return {
     id,
     status: 'IDLE',
+    encrypted: false,
     source_provider: 'nextcloud',
     source_url: 'https://source.example.test',
     target_provider: 's3',

@@ -16,6 +16,7 @@ import (
 
 	"backend/internal/db"
 	"backend/internal/oauth"
+	"backend/internal/restore"
 	"backend/internal/scheduler"
 	"backend/internal/storage"
 )
@@ -49,6 +50,11 @@ type createRestorePreviewRequest struct {
 	ConflictStrategy     string   `json:"conflict_strategy"`
 	Threads              int      `json:"threads"`
 	BandwidthMbps        int      `json:"bandwidth_mbps"`
+}
+
+type startRestoreRequest struct {
+	// Passphrase is required for encrypted backups and ignored for others.
+	Passphrase passphraseInput `json:"passphrase"`
 }
 
 type createBackupVerifyRequest struct {
@@ -350,8 +356,19 @@ func (api *backupAPI) handleConsumeRestorePreview(w http.ResponseWriter, r *http
 	if !authenticated {
 		return
 	}
-	job, run, err := api.restores.ConsumeRestorePreviewContext(r.Context(), r.PathValue("previewID"), userID, nil)
+	var req startRestoreRequest
+	defer func() { clear(req.Passphrase) }()
+	if !decodeOptionalJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	if len(req.Passphrase) > 0 && !api.allowPassphraseAttempt(w, r, userID) {
+		return
+	}
+	job, run, err := restore.StartRun(r.Context(), api.restores, api.keyDerivations, api.encryptionKey, r.PathValue("previewID"), userID, req.Passphrase)
 	if err != nil {
+		if api.writePassphraseError(w, r, err) {
+			return
+		}
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, db.ErrRestorePreviewNotFound) {
 			writeError(w, http.StatusNotFound, ErrRestoreNotFound)
 		} else if errors.Is(err, db.ErrRestorePreviewExpired) {

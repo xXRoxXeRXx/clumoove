@@ -194,7 +194,7 @@ func (i *restoreTestInstallation) preview(paths ...string) string {
 }
 
 func (i *restoreTestInstallation) start(previewID, passphrase string) (string, error) {
-	_, run, err := restore.StartRun(context.Background(), db.NewRestoreAPIStore(i.DB), i.secret, previewID, i.userID, []byte(passphrase))
+	_, run, err := restore.StartRun(context.Background(), db.NewRestoreAPIStore(i.DB), backuprepo.NewDerivationLimiter(1, 0), i.secret, previewID, i.userID, []byte(passphrase))
 	if err != nil {
 		return "", err
 	}
@@ -355,7 +355,7 @@ func TestRestoreOfAnEncryptedBackup(t *testing.T) {
 	if _, _, err := db.NewRestoreAPIStore(i.DB).ConsumeRestorePreviewContext(context.Background(), previewID, i.userID, nil); !errors.Is(err, db.ErrRestoreDataKeysMissing) {
 		t.Errorf("consume without keys = %v, want ErrRestoreDataKeysMissing", err)
 	}
-	if _, _, err := restore.StartRun(context.Background(), db.NewRestoreAPIStore(i.DB), i.secret, previewID, "00000000-0000-0000-0000-000000000009", []byte(encryptedTestPassphrase)); !errors.Is(err, db.ErrRestorePreviewNotFound) {
+	if _, _, err := restore.StartRun(context.Background(), db.NewRestoreAPIStore(i.DB), backuprepo.NewDerivationLimiter(1, 0), i.secret, previewID, "00000000-0000-0000-0000-000000000009", []byte(encryptedTestPassphrase)); !errors.Is(err, db.ErrRestorePreviewNotFound) {
 		t.Errorf("start by another user = %v, want ErrRestorePreviewNotFound", err)
 	}
 	runID, err := i.start(previewID, encryptedTestPassphrase)

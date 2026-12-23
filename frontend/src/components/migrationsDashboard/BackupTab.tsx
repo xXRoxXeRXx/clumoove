@@ -47,7 +47,7 @@ export function BackupTab({
   const toast = useToast();
   const confirm = useConfirm();
   const [controlLoading, setControlLoading] = useState<string | null>(null);
-  const [browseJobID, setBrowseJobID] = useState<string | null>(null);
+  const [browseJob, setBrowseJob] = useState<BackupJob | null>(null);
 
   const handleAction = async (job: BackupJob, action: 'run' | 'pause' | 'resume') => {
     setControlLoading(`${job.id}:${action}`);
@@ -77,7 +77,7 @@ export function BackupTab({
     }
   };
 
-  if (browseJobID) return <BackupSnapshotBrowser jobID={browseJobID} onBack={() => setBrowseJobID(null)} />;
+  if (browseJob) return <BackupSnapshotBrowser jobID={browseJob.id} encrypted={browseJob.encrypted} onBack={() => setBrowseJob(null)} />;
   if (loading) return <div className="py-20 text-center text-xs text-[var(--color-text-muted)]">{t('common.loading')}</div>;
   if (error) {
     return (
@@ -122,7 +122,7 @@ export function BackupTab({
                       if (onSelectActiveBackup) {
                         onSelectActiveBackup(job.id);
                       } else {
-                        setBrowseJobID(job.id);
+                        setBrowseJob(job);
                       }
                     }}
                     className="flex flex-col text-left group hover:opacity-80 transition-opacity"
