@@ -103,7 +103,7 @@ func mustFormatV1(t *testing.T) backuprepo.Format {
 }
 
 func TestPackBuilderDeduplicatesPendingBlocksAndPreservesCatalogIDs(t *testing.T) {
-	builder := newPackBuilder(nil, nil, mustFormatV1(t), nil)
+	builder := newPackBuilder(nil, nil, nil, mustFormatV1(t), nil)
 	entry := backuprepo.Entry{Data: []byte("repeated backup data")}
 	entry.Hash = sha256.Sum256(entry.Data)
 	hashKey := string(entry.Hash[:])

@@ -1399,7 +1399,7 @@ func jobRowValues(j *backupModuleJobRecord) []driver.Value {
 		tgtMegaSess, tgtMegaKey, j.sourceProvider, j.targetProvider, pathsRaw,
 		j.targetDir, j.repositoryID, j.repositoryRoot, j.cronExpression, j.timezone, int64(j.retentionCount), int64(j.threads), j.status, int64(j.runGeneration),
 		lastRun, lastRunStatus, int64(j.totalFiles), j.totalBytes, int64(j.processedFiles), j.processedBytes, j.deduplicatedBytes, int64(j.failedFiles),
-		errCode, j.deletionState, j.createdAt, j.updatedAt, int64(1),
+		errCode, j.deletionState, j.createdAt, j.updatedAt, int64(1), nil,
 	}
 }
 
@@ -1517,7 +1517,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 				rows = append(rows, jobRowValues(j))
 			}
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 44}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 45}, nil
 
 	case strings.Contains(query, "SELECT cron_expression, timezone FROM backup_jobs WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[]) FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]
@@ -1529,9 +1529,9 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "FROM backup_jobs WHERE id = $1 AND user_id = $2"):
 		j, ok := s.jobs[asString(args[0].Value)]
 		if !ok || j.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 44}, nil
+			return &backupProfileConnectionRows{columns: 45}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 44}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 45}, nil
 
 	case strings.Contains(query, "SELECT status, run_generation FROM backup_jobs WHERE id = $1 FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]

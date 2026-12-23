@@ -36,6 +36,7 @@ type BackupStore interface {
 	GetLatestValidBackupSnapshotIDContext(ctx context.Context, jobID string) (string, error)
 	GetBackupSnapshotFileCatalogContext(ctx context.Context, snapshotID string) (map[string]BackupSnapshotCatalogItem, error)
 	FindBackupBlockContext(ctx context.Context, jobID string, hash []byte) (string, bool, error)
+	CreateBackupDataKeyContext(ctx context.Context, jobID string, generation int, runID, dataKeyID string, wrappedKey []byte) error
 	RecordBackupPackAndBlocksContext(ctx context.Context, jobID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock) (map[string]string, error)
 	BatchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, snapshotID string, items []BatchSnapshotItem) error
 	PublishBackupSnapshotAndFinalizeContext(ctx context.Context, jobID string, generation int, runID, snapshotID, snapshotState, runState string, totalFiles, totalDirs int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, unstableFiles, failedFiles int) (bool, error)
@@ -151,6 +152,10 @@ func (s postgresBackupStore) GetBackupSnapshotFileCatalogContext(ctx context.Con
 
 func (s postgresBackupStore) FindBackupBlockContext(ctx context.Context, jobID string, hash []byte) (string, bool, error) {
 	return findBackupBlockContext(ctx, s.db, jobID, hash)
+}
+
+func (s postgresBackupStore) CreateBackupDataKeyContext(ctx context.Context, jobID string, generation int, runID, dataKeyID string, wrappedKey []byte) error {
+	return createBackupDataKeyContext(ctx, s.db, jobID, generation, runID, dataKeyID, wrappedKey)
 }
 
 func (s postgresBackupStore) RecordBackupPackAndBlocksContext(ctx context.Context, jobID, remotePath string, packHash []byte, packSize int64, blocks []BackupPackBlock) (map[string]string, error) {

@@ -1164,6 +1164,32 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_blocks index): %v\n", err)
 			}
+			// Encrypted repositories (format v2). Constraints are added only once,
+			// so a restart does not scan the block catalog again.
+			_, err = db.Exec(`
+				ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS encryption_public_key BYTEA, ADD COLUMN IF NOT EXISTS encrypted_private_key BYTEA, ADD COLUMN IF NOT EXISTS private_key_salt BYTEA, ADD COLUMN IF NOT EXISTS private_key_kdf_time INT CHECK (private_key_kdf_time > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_memory_kib INT CHECK (private_key_kdf_memory_kib > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_threads INT CHECK (private_key_kdf_threads BETWEEN 1 AND 255);
+				CREATE TABLE IF NOT EXISTS backup_data_keys (
+					id UUID PRIMARY KEY, backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, backup_run_id UUID REFERENCES backup_runs(id) ON DELETE SET NULL, wrapped_key BYTEA NOT NULL, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+					UNIQUE (backup_job_id, id)
+				);
+				CREATE INDEX IF NOT EXISTS idx_backup_data_keys_run ON backup_data_keys(backup_run_id);
+				ALTER TABLE backup_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID;
+				CREATE INDEX IF NOT EXISTS idx_backup_blocks_data_key ON backup_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
+				DO $$
+				BEGIN
+					IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'backup_jobs'::regclass AND conname = 'chk_backup_jobs_encryption_keys') THEN
+						ALTER TABLE backup_jobs ADD CONSTRAINT chk_backup_jobs_encryption_keys CHECK (num_nonnulls(encryption_public_key, encrypted_private_key, private_key_salt, private_key_kdf_time, private_key_kdf_memory_kib, private_key_kdf_threads) = CASE WHEN format_version = 1 THEN 0 ELSE 6 END);
+					END IF;
+					IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'backup_blocks'::regclass AND conname = 'chk_backup_blocks_payload_length') THEN
+						ALTER TABLE backup_blocks DROP CONSTRAINT IF EXISTS backup_blocks_payload_length_check,
+							ADD CONSTRAINT chk_backup_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
+							ADD CONSTRAINT chk_backup_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL)),
+							ADD CONSTRAINT fk_backup_blocks_data_key FOREIGN KEY (backup_job_id, data_key_id) REFERENCES backup_data_keys(backup_job_id, id);
+					END IF;
+				END $$`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup encryption): %v\n", err)
+			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_snapshot_items (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), backup_snapshot_id UUID NOT NULL REFERENCES backup_snapshots(id) ON DELETE CASCADE, relative_path TEXT NOT NULL, is_dir BOOLEAN NOT NULL, size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0), mtime TIMESTAMP WITH TIME ZONE, metadata JSONB, file_sha256 BYTEA CHECK (file_sha256 IS NULL OR octet_length(file_sha256) = 32), state TEXT NOT NULL DEFAULT 'AVAILABLE' CHECK (state IN ('AVAILABLE','UNSTABLE','ERROR')), error_code TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1226,6 +1252,21 @@ $$ language 'plpgsql'`)
 			CREATE TABLE IF NOT EXISTS restore_pack_pins (restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, backup_pack_id UUID NOT NULL REFERENCES backup_packs(id) ON DELETE RESTRICT, PRIMARY KEY (restore_run_id, backup_pack_id))`)
 			if err != nil {
 				log.Printf("Failed schema migration (restore): %v\n", err)
+			}
+			// The restore plan copies the encrypted block's identity and key reference.
+			_, err = db.Exec(`
+				ALTER TABLE restore_item_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID;
+				CREATE INDEX IF NOT EXISTS idx_restore_item_blocks_data_key ON restore_item_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
+				DO $$
+				BEGIN
+					IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'restore_item_blocks'::regclass AND conname = 'chk_restore_item_blocks_payload_length') THEN
+						ALTER TABLE restore_item_blocks DROP CONSTRAINT IF EXISTS restore_item_blocks_payload_length_check,
+							ADD CONSTRAINT chk_restore_item_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
+							ADD CONSTRAINT chk_restore_item_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL));
+					END IF;
+				END $$`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_item_blocks encryption): %v\n", err)
 			}
 			// Release-2 additions are kept as idempotent upgrade DDL so an active
 			// installation retains its restore history and pack pins.

@@ -1,4 +1,5 @@
-// Package backuprepo implements the Clumoove backup repository v1 wire format.
+// Package backuprepo implements the Clumoove backup repository wire formats and
+// the keys of encrypted repositories.
 package backuprepo
 
 import (
@@ -16,16 +17,30 @@ import (
 )
 
 const (
-	FormatVersion  uint16 = 1
-	BlockSize             = 4 * 1024 * 1024
-	MaxPackSize           = 64 * 1024 * 1024
-	packPrefixSize        = 16
-	packFooterSize        = 20
+	// FormatVersion stores plaintext blocks.
+	FormatVersion uint16 = 1
+	// FormatVersionEncrypted stores each block encrypted.
+	FormatVersionEncrypted uint16 = 2
+
+	BlockSize      = 4 * 1024 * 1024
+	MaxPackSize    = 64 * 1024 * 1024
+	packPrefixSize = 16
+	packFooterSize = 20
 )
 
+// packLayout is the framing shared by all versions. Each block is stored as a
+// fixed-size label, a 4-byte length and its payload.
+type packLayout struct {
+	version     uint16
+	magic       [8]byte
+	footerMagic [8]byte
+	labelSize   int
+	maxPayload  int
+}
+
 var (
-	packMagic   = [8]byte{'C', 'L', 'M', 'P', 'A', 'C', 'K', '1'}
-	footerMagic = [8]byte{'C', 'L', 'M', 'E', 'N', 'D', '0', '1'}
+	layoutV1 = packLayout{version: FormatVersion, magic: [8]byte([]byte("CLMPACK1")), footerMagic: [8]byte([]byte("CLMEND01")), labelSize: sha256.Size, maxPayload: BlockSize}
+	layoutV2 = packLayout{version: FormatVersionEncrypted, magic: [8]byte([]byte("CLMPACK2")), footerMagic: [8]byte([]byte("CLMEND02")), labelSize: len(BlockID{}), maxPayload: BlockSize + blockOverhead}
 )
 
 // Entry is one plaintext block in a pack. Hash is the SHA-256 of Data.
@@ -89,22 +104,49 @@ func SplitBlocks(ctx context.Context, source io.Reader, callback func(Entry) err
 
 // EncodePack writes a complete v1 pack and returns its full-stream SHA-256.
 func EncodePack(destination io.Writer, entries []Entry) (Pack, error) {
+	for _, entry := range entries {
+		if sha256.Sum256(entry.Data) != entry.Hash {
+			return Pack{}, errors.New("block hash does not match payload")
+		}
+	}
+	return layoutV1.encode(destination, len(entries), func(i int) ([]byte, []byte) {
+		return entries[i].Hash[:], entries[i].Data
+	})
+}
+
+// ValidatePack parses and validates a v1 pack. It verifies framing, all block
+// hashes, footer metadata, the expected full-stream hash, and trailing data.
+// callback receives the payload offset and block entry after validation.
+func ValidatePack(source io.Reader, expectedID [sha256.Size]byte, callback func(offset int64, entry Entry) error) (Pack, error) {
+	return layoutV1.validate(source, expectedID, func(offset int64, label, payload []byte) error {
+		entry := Entry{Hash: [sha256.Size]byte(label), Data: payload}
+		if sha256.Sum256(payload) != entry.Hash {
+			return errors.New("block payload hash mismatch")
+		}
+		if callback == nil {
+			return nil
+		}
+		return callback(offset, entry)
+	})
+}
+
+// encode writes a complete pack and returns its full-stream SHA-256. block
+// returns the label and payload of the entry at an index.
+func (l packLayout) encode(destination io.Writer, count int, block func(index int) (label, payload []byte)) (Pack, error) {
 	if destination == nil {
 		return Pack{}, errors.New("pack destination is required")
 	}
 
-	if len(entries) > int(^uint32(0)) {
+	if count > int(^uint32(0)) {
 		return Pack{}, errors.New("too many pack entries")
 	}
 	var payloadSize int64
-	for _, entry := range entries {
-		if len(entry.Data) == 0 || len(entry.Data) > BlockSize {
-			return Pack{}, fmt.Errorf("invalid block length: %d", len(entry.Data))
+	for i := range count {
+		_, payload := block(i)
+		if len(payload) == 0 || len(payload) > l.maxPayload {
+			return Pack{}, fmt.Errorf("invalid block length: %d", len(payload))
 		}
-		if sha256.Sum256(entry.Data) != entry.Hash {
-			return Pack{}, errors.New("block hash does not match payload")
-		}
-		payloadSize += int64(sha256.Size + 4 + len(entry.Data))
+		payloadSize += int64(l.labelSize + 4 + len(payload))
 	}
 	if int64(packPrefixSize+packFooterSize)+payloadSize > MaxPackSize {
 		return Pack{}, errors.New("encoded pack exceeds maximum size")
@@ -112,48 +154,48 @@ func EncodePack(destination io.Writer, entries []Entry) (Pack, error) {
 
 	hasher := sha256.New()
 	writer := io.MultiWriter(destination, hasher)
-	if _, err := writer.Write(packMagic[:]); err != nil {
+	if _, err := writer.Write(l.magic[:]); err != nil {
 		return Pack{}, fmt.Errorf("write pack magic: %w", err)
 	}
 	var prefix [8]byte
-	binary.BigEndian.PutUint16(prefix[:2], FormatVersion)
-	// The reserved bytes and v1 header length intentionally remain zero.
+	binary.BigEndian.PutUint16(prefix[:2], l.version)
+	// The reserved bytes and header length intentionally remain zero.
 	if _, err := writer.Write(prefix[:]); err != nil {
 		return Pack{}, fmt.Errorf("write pack prefix: %w", err)
 	}
 
-	dataEnd := int64(packPrefixSize)
-	for _, entry := range entries {
-		if _, err := writer.Write(entry.Hash[:]); err != nil {
-			return Pack{}, fmt.Errorf("write block hash: %w", err)
+	for i := range count {
+		label, payload := block(i)
+		if _, err := writer.Write(label); err != nil {
+			return Pack{}, fmt.Errorf("write block label: %w", err)
 		}
 		var length [4]byte
-		binary.BigEndian.PutUint32(length[:], uint32(len(entry.Data)))
+		binary.BigEndian.PutUint32(length[:], uint32(len(payload)))
 		if _, err := writer.Write(length[:]); err != nil {
 			return Pack{}, fmt.Errorf("write block length: %w", err)
 		}
-		if _, err := writer.Write(entry.Data); err != nil {
+		if _, err := writer.Write(payload); err != nil {
 			return Pack{}, fmt.Errorf("write block payload: %w", err)
 		}
-		dataEnd += int64(sha256.Size + 4 + len(entry.Data))
 	}
-	if _, err := writer.Write(footerMagic[:]); err != nil {
+	dataEnd := packPrefixSize + payloadSize
+	if _, err := writer.Write(l.footerMagic[:]); err != nil {
 		return Pack{}, fmt.Errorf("write pack footer: %w", err)
 	}
 	var footer [12]byte
-	binary.BigEndian.PutUint32(footer[:4], uint32(len(entries)))
+	binary.BigEndian.PutUint32(footer[:4], uint32(count))
 	binary.BigEndian.PutUint64(footer[4:], uint64(dataEnd))
 	if _, err := writer.Write(footer[:]); err != nil {
 		return Pack{}, fmt.Errorf("write pack footer fields: %w", err)
 	}
 
-	return Pack{ID: sha256Sum(hasher), Size: dataEnd + packFooterSize, EntryCount: uint32(len(entries))}, nil
+	return Pack{ID: sha256Sum(hasher), Size: dataEnd + packFooterSize, EntryCount: uint32(count)}, nil
 }
 
-// ValidatePack parses and validates a v1 pack. It verifies framing, all block
-// hashes, footer metadata, the expected full-stream hash, and trailing data.
-// callback receives the payload offset and block entry after validation.
-func ValidatePack(source io.Reader, expectedID [sha256.Size]byte, callback func(offset int64, entry Entry) error) (Pack, error) {
+// validate parses a pack. It verifies framing, footer metadata, the expected
+// full-stream hash, and trailing data. onBlock must not be nil; it receives
+// each payload offset, label and payload before the full-stream hash is known.
+func (l packLayout) validate(source io.Reader, expectedID [sha256.Size]byte, onBlock func(offset int64, label, payload []byte) error) (Pack, error) {
 	if source == nil {
 		return Pack{}, errors.New("pack source is required")
 	}
@@ -170,14 +212,14 @@ func ValidatePack(source io.Reader, expectedID [sha256.Size]byte, callback func(
 	}
 
 	var magic [8]byte
-	if err := read(magic[:]); err != nil || magic != packMagic {
+	if err := read(magic[:]); err != nil || magic != l.magic {
 		return Pack{}, errors.New("invalid pack magic")
 	}
 	var prefix [8]byte
 	if err := read(prefix[:]); err != nil {
 		return Pack{}, fmt.Errorf("read pack prefix: %w", err)
 	}
-	if binary.BigEndian.Uint16(prefix[:2]) != FormatVersion || prefix[2] != 0 || prefix[3] != 0 || binary.BigEndian.Uint32(prefix[4:]) != 0 {
+	if binary.BigEndian.Uint16(prefix[:2]) != l.version || prefix[2] != 0 || prefix[3] != 0 || binary.BigEndian.Uint32(prefix[4:]) != 0 {
 		return Pack{}, errors.New("unsupported pack version, flags, or header")
 	}
 
@@ -187,22 +229,22 @@ func ValidatePack(source io.Reader, expectedID [sha256.Size]byte, callback func(
 		if err != nil {
 			return Pack{}, fmt.Errorf("read pack entry or footer: %w", err)
 		}
-		if bytes.Equal(leading, footerMagic[:]) {
+		if bytes.Equal(leading, l.footerMagic[:]) {
 			break
 		}
-		if offset+int64(sha256.Size+4)+packFooterSize > MaxPackSize {
+		if offset+int64(l.labelSize+4)+packFooterSize > MaxPackSize {
 			return Pack{}, errors.New("pack exceeds maximum size")
 		}
-		var blockHash [sha256.Size]byte
-		if err := read(blockHash[:]); err != nil {
-			return Pack{}, fmt.Errorf("read block hash: %w", err)
+		label := make([]byte, l.labelSize)
+		if err := read(label); err != nil {
+			return Pack{}, fmt.Errorf("read block label: %w", err)
 		}
 		var encodedLength [4]byte
 		if err := read(encodedLength[:]); err != nil {
 			return Pack{}, fmt.Errorf("read block length: %w", err)
 		}
 		length := binary.BigEndian.Uint32(encodedLength[:])
-		if length == 0 || length > BlockSize || offset+int64(length)+packFooterSize > MaxPackSize {
+		if length == 0 || int64(length) > int64(l.maxPayload) || offset+int64(length)+packFooterSize > MaxPackSize {
 			return Pack{}, errors.New("invalid block length")
 		}
 		payload := make([]byte, length)
@@ -210,17 +252,12 @@ func ValidatePack(source io.Reader, expectedID [sha256.Size]byte, callback func(
 		if err := read(payload); err != nil {
 			return Pack{}, fmt.Errorf("read block payload: %w", err)
 		}
-		if sha256.Sum256(payload) != blockHash {
-			return Pack{}, errors.New("block payload hash mismatch")
-		}
 		if count == ^uint32(0) {
 			return Pack{}, errors.New("too many pack entries")
 		}
 		count++
-		if callback != nil {
-			if err := callback(payloadOffset, Entry{Hash: blockHash, Data: payload}); err != nil {
-				return Pack{}, err
-			}
+		if err := onBlock(payloadOffset, label, payload); err != nil {
+			return Pack{}, err
 		}
 	}
 
@@ -229,7 +266,7 @@ func ValidatePack(source io.Reader, expectedID [sha256.Size]byte, callback func(
 	if err := read(footer[:]); err != nil {
 		return Pack{}, fmt.Errorf("read pack footer: %w", err)
 	}
-	if !bytes.Equal(footer[:8], footerMagic[:]) || binary.BigEndian.Uint32(footer[8:12]) != count || binary.BigEndian.Uint64(footer[12:]) != uint64(dataEnd) {
+	if !bytes.Equal(footer[:8], l.footerMagic[:]) || binary.BigEndian.Uint32(footer[8:12]) != count || binary.BigEndian.Uint64(footer[12:]) != uint64(dataEnd) {
 		return Pack{}, errors.New("pack footer does not match entries")
 	}
 	if offset > MaxPackSize {
