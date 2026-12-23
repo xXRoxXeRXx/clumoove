@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-23
 - **Issue:** [#146](https://github.com/xXRoxXeRXx/clumoove/issues/146)
+- **Follow-up:** [#151](https://github.com/xXRoxXeRXx/clumoove/issues/151) tracks the v2 work
 
 ## Context
 
