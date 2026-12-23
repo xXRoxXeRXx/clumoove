@@ -312,7 +312,7 @@ Administrator-managed OAuth2 client credentials (no environment variables). `cli
 | `idx_backup_jobs_user_created`, `idx_backup_jobs_status` | `backup_jobs(user_id, created_at DESC)`; `backup_jobs(status)` | backup ownership/listing and lifecycle work |
 | `idx_backup_runs_scheduled_local_key`, `idx_backup_runs_queued`, `idx_backup_runs_job_created` | `backup_runs` schedule key, queued rows, and job chronology | deduplicated scheduled runs, worker claims, and history |
 | `idx_backup_snapshots_job_created`, `idx_backup_snapshots_visible` | `backup_snapshots` chronology and visible-state subset | snapshot listing |
-| `idx_backup_packs_job_state`, `idx_backup_blocks_job_pack` | pack state and block-to-pack locators | repository maintenance and block reads |
+| `idx_backup_packs_job_state`, `idx_backup_packs_delete_pending`, `idx_backup_blocks_job_pack` | pack state, packs awaiting deletion, and block-to-pack locators | repository maintenance and block reads |
 | `idx_backup_snapshot_items_snapshot`, `idx_backup_snapshot_item_blocks_block` | snapshot item paths and block mappings | catalog browsing and retention safety |
 | `idx_backup_maintenance_pending`, `idx_backup_maintenance_job`, `idx_backup_maintenance_active_verify` | maintenance claim queue, job history, and active verification | fenced retention/repository checks |
 | `idx_backup_verify_targets_claim` | `backup_verify_targets(backup_maintenance_id, state)` | repository-check worker claims |
@@ -341,7 +341,8 @@ durable queue with `claim_epoch`, `worker_hash`, and `claim_deadline`; it is not
 Repository verification uses `backup_maintenance` (`VERIFY`) as a fenced coordinator record and
 `backup_verify_targets` as one copied pack catalog per check. A target's live pack foreign key is retained
 until terminalization, so retention, compaction, repository deletion, account cleanup, and restores cannot
-delete an object with active restore/check evidence. Confirmed pack damage propagates only to snapshots
+delete an object with active restore/check evidence. Compaction leaves such a pack `DELETE_PENDING`; workers
+queue `RETENTION` for it once nothing protects it anymore. Confirmed pack damage propagates only to snapshots
 referencing that pack.
 
 ---

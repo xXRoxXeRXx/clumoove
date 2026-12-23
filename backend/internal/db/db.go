@@ -1143,7 +1143,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_packs): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state)`)
+			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state); CREATE INDEX IF NOT EXISTS idx_backup_packs_delete_pending ON backup_packs(backup_job_id) WHERE state = 'DELETE_PENDING'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_packs index): %v\n", err)
 			}

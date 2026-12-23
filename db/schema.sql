@@ -533,6 +533,7 @@ CREATE TABLE IF NOT EXISTS backup_packs (
     UNIQUE (backup_job_id, sha256)
 );
 CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state);
+CREATE INDEX IF NOT EXISTS idx_backup_packs_delete_pending ON backup_packs(backup_job_id) WHERE state = 'DELETE_PENDING';
 
 -- Data key of one backup run, wrapped with the repository's public key. Blocks
 -- keep a key alive for as long as they reference it, even without its run.

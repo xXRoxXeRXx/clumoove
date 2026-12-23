@@ -1163,6 +1163,9 @@ func claimNextBackupMaintenanceForWorkerContext(ctx context.Context, database *s
 	if _, err := tx.ExecContext(ctx, `UPDATE backup_maintenance SET state = 'PENDING', claim_deadline = NULL, coordinator_lease_until = NULL, worker_hash = NULL, error_code = 'REPOSITORY_CHECK_RECOVERED' WHERE kind = 'VERIFY' AND state = 'RUNNING' AND (coordinator_lease_until < CURRENT_TIMESTAMP OR (coordinator_lease_until IS NULL AND claim_deadline < CURRENT_TIMESTAMP))`); err != nil {
 		return nil, err
 	}
+	if err := enqueueOverdueBackupPackReclamationContext(ctx, tx); err != nil {
+		return nil, err
+	}
 	maintenance := &BackupMaintenance{}
 	err = tx.QueryRowContext(ctx, `
 		SELECT m.id, m.backup_job_id, j.user_id, j.lock_id, m.kind, m.state, m.byte_budget, m.verify_mode, m.processed_bytes, m.coordinator_generation, m.coordinator_lease_until, m.worker_hash
@@ -1342,12 +1345,10 @@ func expireBackupSnapshotsContext(ctx context.Context, database *sql.DB, jobID s
 	return err
 }
 
-func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jobID string, limit int) ([]BackupPack, error) {
-	rows, err := database.QueryContext(ctx, `
-		SELECT p.id, p.remote_rel_path, p.sha256, p.size_bytes, p.state, p.last_checked_at
-		FROM backup_packs p
-		WHERE p.backup_job_id = $1 AND p.state IN ('READY', 'DELETE_PENDING')
-			AND NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
+// backupPackUnneeded holds for a pack p that no active restore, active check or
+// visible snapshot needs.
+const backupPackUnneeded = `
+			NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
 			AND NOT EXISTS (
 				SELECT 1 FROM backup_verify_targets t
 				JOIN backup_maintenance m ON m.id = t.backup_maintenance_id
@@ -1360,7 +1361,31 @@ func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jo
 				JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
 				JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 				WHERE b.backup_pack_id = p.id AND s.state IN ('READY', 'PARTIAL')
-			)
+			)`
+
+// enqueueOverdueBackupPackReclamationContext queues RETENTION for jobs with a
+// compacted pack that was still needed when it was replaced, but no longer is.
+// It uses the condition by which RETENTION selects packs, so a task that ends
+// leaves nothing to queue again. A worker that died in RUNNING does not block it.
+func enqueueOverdueBackupPackReclamationContext(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO backup_maintenance (backup_job_id, kind)
+		SELECT j.id, 'RETENTION' FROM backup_jobs j JOIN users u ON u.id = j.user_id
+		WHERE u.active AND j.deletion_state = 'ACTIVE'
+			AND EXISTS (SELECT 1 FROM backup_packs p WHERE p.backup_job_id = j.id AND p.state = 'DELETE_PENDING' AND `+backupPackUnneeded+`)
+			AND NOT EXISTS (
+				SELECT 1 FROM backup_maintenance queued
+				WHERE queued.backup_job_id = j.id AND queued.kind IN ('RETENTION', 'COMPACTION')
+				AND (queued.state IN ('PENDING', 'RETRY_WAIT') OR (queued.state = 'RUNNING' AND queued.claim_deadline > CURRENT_TIMESTAMP))
+			)`)
+	return err
+}
+
+func listBackupReclaimablePacksContext(ctx context.Context, database *sql.DB, jobID string, limit int) ([]BackupPack, error) {
+	rows, err := database.QueryContext(ctx, `
+		SELECT p.id, p.remote_rel_path, p.sha256, p.size_bytes, p.state, p.last_checked_at
+		FROM backup_packs p
+		WHERE p.backup_job_id = $1 AND p.state IN ('READY', 'DELETE_PENDING') AND `+backupPackUnneeded+`
 		ORDER BY p.created_at LIMIT $2`, jobID, limit)
 	if err != nil {
 		return nil, err
@@ -1430,6 +1455,13 @@ func replaceBackupPackLocatorsContext(ctx context.Context, database *sql.DB, job
 		return "", err
 	}
 	defer tx.Rollback()
+	// Restore planning holds this lock while it reads locators and pins packs. A
+	// plan either has its pins committed before this swap, which keeps the old
+	// pack, or it reads the new locators afterwards.
+	var locked bool
+	if err := tx.QueryRowContext(ctx, `SELECT TRUE FROM backup_jobs WHERE id = $1 FOR UPDATE`, jobID).Scan(&locked); err != nil {
+		return "", err
+	}
 	var replacementID string
 	if err := tx.QueryRowContext(ctx, `INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state, generation) VALUES ($1, $2, $3, $4, 'READY', 1) RETURNING id`, jobID, remotePath, packHash, packSize).Scan(&replacementID); err != nil {
 		return "", err
