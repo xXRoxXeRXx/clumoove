@@ -557,6 +557,24 @@ describe('BackupSnapshotBrowser', () => {
       expect(passphraseField()!.getAttribute('aria-invalid')).toBeNull();
     });
 
+    it('stays open while the restore starts, so that a failure is seen', async () => {
+      await openPreview(true);
+      const answer = vi.mocked(apiJson).getMockImplementation()!;
+      let refuse = () => {};
+      vi.mocked(apiJson).mockImplementation((url, options) => url.endsWith('/consume')
+        ? new Promise((resolve) => { refuse = () => resolve({ ok: false, networkError: false, status: 400, errorCode: 'BACKUP_PASSPHRASE_WRONG' }); })
+        : answer(url, options));
+      await enter('incorrect horse battery staple');
+      await submit();
+      await click('Close');
+      expect(passphraseField()).not.toBeNull();
+
+      await act(async () => { refuse(); });
+      expect(document.querySelector('dialog')!.textContent).toContain('passphrase is wrong');
+      await click('Close');
+      expect(passphraseField()).toBeNull();
+    });
+
     it('forgets the passphrase when the dialog closes', async () => {
       await openPreview(true);
       await enter(passphrase);

@@ -221,6 +221,8 @@ export function BackupSnapshotBrowser({ jobID, encrypted, onBack }: Props) {
     return [...current.filter((selected) => !selected.startsWith(`${value}/`)), value];
   });
   const changeRestoreOpen = (open: boolean) => {
+    // The outcome of a running start must not go unseen.
+    if (restoreStarting) return;
     clearPassphrase();
     setError('');
     setRestoreOpen(open);
