@@ -64,6 +64,21 @@ cd frontend && npx tsc --noEmit --project tsconfig.app.json
 cd frontend && npx eslint src
 ```
 
+### Database tests
+
+Tests that need PostgreSQL are skipped unless `DATABASE_URL` is set. In CI (`CI` is set) they fail instead,
+so a missing database cannot look like a pass. To run them locally:
+
+```bash
+docker run -d --name clumoove-test-db -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 postgres:15-alpine
+cd backend && DATABASE_URL='postgres://postgres:postgres@localhost:55432/postgres?sslmode=disable' go test ./...
+```
+
+The role in `DATABASE_URL` must be allowed to create databases. Every test creates its own database, loads
+`db/schema.sql`, runs `InitDB()` and drops the database afterwards; the database named in the URL is not changed.
+Use `dbtest.New` (`backend/internal/dbtest`) for new tests, and never a hand-written copy of a table: such
+copies hide differences from the deployed schema.
+
 File-scoped commands referenced in `AGENTS.md`:
 
 | Task | Command |

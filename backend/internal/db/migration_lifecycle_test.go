@@ -11,14 +11,14 @@ import (
 // terminal transitions can create their outbox rows.
 func newLifecycleMigration(t *testing.T, status string) *sql.DB {
 	t.Helper()
-	database := setupNotificationsTestDB(t)
-	if _, err := database.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+	database := newTestDatabase(t)
+	if _, err := database.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(`INSERT INTO notification_channels (user_id, type, enabled, config_encrypted) VALUES ($1, 'gotify', TRUE, 'enc_config')`, testUserUUID); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.notification_channels (user_id, type, enabled, config_encrypted) VALUES ($1, 'gotify', TRUE, 'enc_config')`, testUserUUID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(`INSERT INTO migrations (id, user_id, status) VALUES ($1, $2, $3)`, testMigrationID, testUserUUID, status); err != nil {
+	if _, err := database.Exec(`INSERT INTO fixture.migrations (id, user_id, status) VALUES ($1, $2, $3)`, testMigrationID, testUserUUID, status); err != nil {
 		t.Fatal(err)
 	}
 	return database
@@ -189,12 +189,12 @@ func TestFailSyncJobIfActive(t *testing.T) {
 		{"FAILED", false, "FAILED"},
 	} {
 		t.Run(tc.from, func(t *testing.T) {
-			database := setupNotificationsTestDB(t)
-			if _, err := database.Exec(`INSERT INTO users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
+			database := newTestDatabase(t)
+			if _, err := database.Exec(`INSERT INTO fixture.users (id, email) VALUES ($1, 'test@example.com')`, testUserUUID); err != nil {
 				t.Fatal(err)
 			}
 			const syncJobID = "00000000-0000-0000-0000-000000000010"
-			if _, err := database.Exec(`INSERT INTO sync_jobs (id, user_id, status) VALUES ($1, $2, $3)`, syncJobID, testUserUUID, tc.from); err != nil {
+			if _, err := database.Exec(`INSERT INTO fixture.sync_jobs (id, user_id, status) VALUES ($1, $2, $3)`, syncJobID, testUserUUID, tc.from); err != nil {
 				t.Fatal(err)
 			}
 			errMsg := "OAuth token refresh failed (dropbox)"

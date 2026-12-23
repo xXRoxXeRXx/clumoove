@@ -7,10 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
-	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +17,7 @@ import (
 	"backend/internal/backuprepo"
 	"backend/internal/crypto"
 	"backend/internal/db"
+	"backend/internal/dbtest"
 	"backend/internal/restore"
 	"backend/internal/storage"
 
@@ -48,40 +46,7 @@ func (metadataTarget) ApplyMetadata(context.Context, string, string, storage.Fil
 
 func newRestoreTestInstallation(t *testing.T, formatVersion int) *restoreTestInstallation {
 	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping backup and restore integration test")
-	}
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
-	schemaName := fmt.Sprintf("restore_test_%d", time.Now().UnixNano())
-	if _, err := admin.Exec("CREATE SCHEMA " + schemaName); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = admin.Exec("DROP SCHEMA " + schemaName + " CASCADE") })
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	query := parsed.Query()
-	query.Set("search_path", schemaName)
-	parsed.RawQuery = query.Encode()
-	schema, err := os.ReadFile(filepath.Join("..", "..", "..", "db", "schema.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bootstrap, err := sql.Open("postgres", parsed.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer bootstrap.Close()
-	if _, err := bootstrap.Exec(string(schema)); err != nil {
-		t.Fatalf("load schema.sql: %v", err)
-	}
-	database, err := db.InitDB(parsed.String(), db.DefaultMaxConns)
+	database, err := db.InitDB(dbtest.New(t), db.DefaultMaxConns)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +59,7 @@ func newRestoreTestInstallation(t *testing.T, formatVersion int) *restoreTestIns
 		target:     newBoxTestServer("target-token"),
 	}
 	t.Cleanup(i.target.close)
-	i.scan(`INSERT INTO users (email, password_hash, display_name) VALUES ($1, 'hash', 'Restore Test') RETURNING id`, []any{schemaName + "@example.test"}, &i.userID)
+	i.scan(`INSERT INTO users (email, password_hash, display_name) VALUES ($1, 'hash', 'Restore Test') RETURNING id`, []any{"restore@example.test"}, &i.userID)
 	endpoint := func(name string) db.BackupConnectionSnapshot {
 		snapshot := db.BackupConnectionSnapshot{Provider: "nextcloud", URL: "https://" + name + ".example.test", PasswordEncrypted: i.password()}
 		i.scan(`INSERT INTO connection_profiles (user_id, name, provider) VALUES ($1, $2, 'nextcloud') RETURNING id`, []any{i.userID, name}, &snapshot.ProfileID)

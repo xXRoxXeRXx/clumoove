@@ -26,7 +26,7 @@ func demoteActiveAdmin(database *sql.DB, id string) error {
 }
 
 func TestCreateInitialAdmin_ConcurrentRequestsCreateOnlyOneAdmin(t *testing.T) {
-	database := setupTestDB(t)
+	database := newTestDatabase(t)
 
 	start := make(chan struct{})
 	errs := make(chan error, 2)
@@ -76,7 +76,7 @@ func TestCreateInitialAdmin_ConcurrentRequestsCreateOnlyOneAdmin(t *testing.T) {
 }
 
 func TestUpdateLastLoginAt_And_ListUsers(t *testing.T) {
-	database := setupTestDB(t)
+	database := newTestDatabase(t)
 
 	u, err := createUser(database, "testlastlogin@example.com", "hash", "Test User", "de")
 	if err != nil {
@@ -155,7 +155,7 @@ func TestActiveAdminGovernanceMutationsAreConcurrentSafe(t *testing.T) {
 
 	for _, mutation := range mutations {
 		t.Run(mutation.name, func(t *testing.T) {
-			database := setupTestDB(t)
+			database := newTestDatabase(t)
 			adminA, err := createUserWithRole(database, "admin-a@example.test", "hash", "Admin A", "ADMIN", false, "en")
 			if err != nil {
 				t.Fatalf("create admin A: %v", err)
@@ -206,7 +206,7 @@ func TestActiveAdminGovernanceMutationsAreConcurrentSafe(t *testing.T) {
 }
 
 func TestConsumeTOTPBackupCode_ConcurrentRequestsConsumeOnlyOnce(t *testing.T) {
-	database := setupTestDB(t)
+	database := newTestDatabase(t)
 	user, err := createUser(database, "totp-recovery@example.test", "hash", "Recovery User", "en")
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -274,7 +274,7 @@ func TestConsumeTOTPBackupCode_ConcurrentRequestsConsumeOnlyOnce(t *testing.T) {
 }
 
 func TestSetUserTOTPSecret_RejectsWhenAlreadyEnabled(t *testing.T) {
-	database := setupTestDB(t)
+	database := newTestDatabase(t)
 	user, err := createUser(database, "totp-setup-guard@example.test", "hash", "Guard User", "en")
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -318,7 +318,7 @@ func TestSetUserTOTPSecret_RejectsWhenAlreadyEnabled(t *testing.T) {
 }
 
 func TestEnableUserTOTP_RejectsMismatchedSecretOrAlreadyEnabled(t *testing.T) {
-	database := setupTestDB(t)
+	database := newTestDatabase(t)
 	user, err := createUser(database, "totp-enable-guard@example.test", "hash", "Enable User", "en")
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -372,4 +372,3 @@ func TestEnableUserTOTP_RejectsMismatchedSecretOrAlreadyEnabled(t *testing.T) {
 		t.Fatal("expected enableUserTOTP to be rejected when already enabled")
 	}
 }
-

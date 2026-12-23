@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Session refresh, logout and OAuth sign-in now accept the API's own origin without `CORS_ALLOWED_ORIGIN`. Other origins are still rejected unless configured.
   - The bundled nginx preserves the port in `Host` and the scheme reported by an upstream proxy. Derived OAuth redirect URIs can therefore change, for example by gaining a port: compare the URI under **Administration → System** with the one registered at the provider.
   - Added `ALLOW_INSECURE_HTTP_COOKIES` (off by default, enabled in the three packages) so sessions can be renewed over plain HTTP on a LAN.
+- **Notifications, Verification and Database Setup**:
+  - Sync job notifications are now created on installations set up from `db/schema.sql`. Until now, storing them always failed there.
+  - A migration whose checksum check finds a mismatch can be verified again as soon as the file has been copied again, instead of up to two minutes later.
+  - `InitDB()` now sets up a completely empty database without errors.
 
 ## [0.19.0] - 2026-09-16
 

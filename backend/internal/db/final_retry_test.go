@@ -2,96 +2,16 @@ package db
 
 import (
 	"context"
-	"database/sql"
-	"os"
 	"testing"
-
-	_ "github.com/lib/pq"
 )
 
-func setupFinalRetryTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping final retry DB test")
-	}
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	database.SetMaxOpenConns(1)
-	if err := database.Ping(); err != nil {
-		database.Close()
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`CREATE TEMP TABLE migrations (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001'::uuid,
-			status TEXT NOT NULL DEFAULT 'RUNNING',
-			verification_generation INT NOT NULL DEFAULT 0,
-			verification_lease_until TIMESTAMPTZ,
-			notification_generation INT NOT NULL DEFAULT 0,
-			total_files INT NOT NULL DEFAULT 0,
-			processed_files INT NOT NULL DEFAULT 0,
-			failed_files INT NOT NULL DEFAULT 0,
-			skipped_files INT NOT NULL DEFAULT 0,
-			processed_bytes BIGINT NOT NULL DEFAULT 0,
-			live_bytes BIGINT NOT NULL DEFAULT 0,
-			failed_retry_done BOOLEAN NOT NULL DEFAULT FALSE,
-			error_message TEXT,
-			updated_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`CREATE TEMP TABLE tasks (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			migration_id UUID NOT NULL,
-			status TEXT NOT NULL,
-			attempts INT NOT NULL DEFAULT 0,
-			file_size BIGINT NOT NULL DEFAULT 100,
-			checksum_verified BOOLEAN NOT NULL DEFAULT FALSE,
-			worker_hash TEXT,
-			target_hash TEXT,
-			error_message TEXT,
-			next_retry_at TIMESTAMPTZ,
-			updated_at TIMESTAMPTZ DEFAULT NOW()
-		)`,
-		`CREATE TEMP TABLE indexing_errors (migration_id UUID NOT NULL)`,
-		`CREATE TEMP TABLE notification_events (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			user_id UUID NOT NULL,
-			kind TEXT NOT NULL,
-			migration_id UUID,
-			run_generation INT NOT NULL,
-			run_at TIMESTAMPTZ NOT NULL,
-			payload JSONB NOT NULL
-		)`,
-		`CREATE UNIQUE INDEX notification_events_migration_generation ON notification_events (migration_id, run_generation) WHERE migration_id IS NOT NULL`,
-		`CREATE TEMP TABLE notification_deliveries (
-			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-			event_id UUID NOT NULL,
-			channel_type TEXT NOT NULL,
-			config_encrypted TEXT NOT NULL,
-			UNIQUE (event_id, channel_type)
-		)`,
-		`CREATE TEMP TABLE notification_channels (user_id UUID NOT NULL, type TEXT NOT NULL, enabled BOOLEAN NOT NULL, config_encrypted TEXT NOT NULL)`,
-		`CREATE TEMP TABLE instance_smtp_settings (id INT PRIMARY KEY)`,
-	} {
-		if _, err := database.Exec(statement); err != nil {
-			database.Close()
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() { database.Close() })
-	return database
-}
-
 func TestMaybeRetryFailedMigrationTasks(t *testing.T) {
-	database := setupFinalRetryTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	ctx := context.Background()
 
 	var migID string
 	err := database.QueryRow(`
-		INSERT INTO migrations (status, failed_retry_done)
+		INSERT INTO fixture.migrations (status, failed_retry_done)
 		VALUES ('RUNNING', FALSE)
 		RETURNING id::text
 	`).Scan(&migID)
@@ -101,7 +21,7 @@ func TestMaybeRetryFailedMigrationTasks(t *testing.T) {
 
 	// Insert tasks: 1 COMPLETED, 2 terminally FAILED (next_retry_at NULL), 1 retryable FAILED (next_retry_at NOT NULL)
 	_, err = database.Exec(`
-		INSERT INTO tasks (migration_id, status, attempts, error_message, next_retry_at) VALUES
+		INSERT INTO fixture.tasks (migration_id, status, attempts, error_message, next_retry_at) VALUES
 		($1, 'COMPLETED', 1, NULL, NULL),
 		($1, 'FAILED', 3, 'network error', NULL),
 		($1, 'FAILED', 3, 'timeout error', NULL),
@@ -180,12 +100,12 @@ func TestMaybeRetryFailedMigrationTasks(t *testing.T) {
 }
 
 func TestTransitionResetsFailedRetryDoneFlag(t *testing.T) {
-	database := setupFinalRetryTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	ctx := context.Background()
 
 	var migID string
 	err := database.QueryRow(`
-		INSERT INTO migrations (status, failed_retry_done)
+		INSERT INTO fixture.migrations (status, failed_retry_done)
 		VALUES ('INDEXING', TRUE)
 		RETURNING id::text
 	`).Scan(&migID)
@@ -213,7 +133,7 @@ func TestTransitionResetsFailedRetryDoneFlag(t *testing.T) {
 	}
 
 	// resetFailedTasksForRetry should also reset failed_retry_done to false
-	_, err = database.Exec(`INSERT INTO tasks (migration_id, status) VALUES ($1, 'FAILED')`, migID)
+	_, err = database.Exec(`INSERT INTO fixture.tasks (migration_id, status) VALUES ($1, 'FAILED')`, migID)
 	if err != nil {
 		t.Fatalf("failed to insert task: %v", err)
 	}

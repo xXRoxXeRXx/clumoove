@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -19,69 +18,13 @@ const (
 	dequeueSyncJobID    = "00000000-0000-0000-0000-000000000004"
 )
 
-// setupDequeueTestDB creates a connection-local temporary schema used by
-// TaskStore.DequeueTask. It mirrors the queue-relevant production constraints.
-func setupDequeueTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	t.Parallel()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping dequeue DB test")
-	}
-
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	database.SetMaxOpenConns(1) // Temporary tables are connection-local.
-	if err := database.Ping(); err != nil {
-		_ = database.Close()
-		t.Fatalf("ping db: %v", err)
-	}
-	if _, err := database.Exec(`
-		CREATE TEMP TABLE migrations (id UUID PRIMARY KEY, status TEXT NOT NULL, threads INTEGER NOT NULL);
-		CREATE TEMP TABLE sync_jobs (id UUID PRIMARY KEY, status TEXT NOT NULL, threads INTEGER NOT NULL, run_generation INTEGER NOT NULL DEFAULT 0);
-		CREATE TEMP TABLE tasks (
-			id UUID PRIMARY KEY,
-			migration_id UUID REFERENCES migrations(id) ON DELETE CASCADE,
-			sync_job_id UUID REFERENCES sync_jobs(id) ON DELETE CASCADE,
-			file_path TEXT NOT NULL DEFAULT '',
-			file_size BIGINT NOT NULL DEFAULT 0,
-			source_hash TEXT,
-			target_hash TEXT,
-			resource_type TEXT NOT NULL DEFAULT 'files',
-			status TEXT NOT NULL,
-			metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-			error_message TEXT,
-			attempts INTEGER NOT NULL DEFAULT 0,
-			checksum_verified BOOLEAN NOT NULL DEFAULT FALSE,
-			next_retry_at TIMESTAMP WITH TIME ZONE,
-			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			updated_at TIMESTAMP WITH TIME ZONE,
-			worker_hash TEXT,
-			claim_epoch BIGINT NOT NULL DEFAULT 0,
-			pass_generation INTEGER NOT NULL DEFAULT 0,
-			prerequisite_task_id UUID REFERENCES tasks(id),
-			CONSTRAINT chk_task_job_type CHECK (
-				(migration_id IS NOT NULL AND sync_job_id IS NULL) OR
-				(migration_id IS NULL AND sync_job_id IS NOT NULL)
-			)
-		);
-	`); err != nil {
-		_ = database.Close()
-		t.Fatalf("create temp queue tables: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	return database
-}
-
 func TestDequeueTaskSkipsSaturatedJobToClaimNext(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO migrations (id, status, threads) VALUES
+		INSERT INTO fixture.migrations (id, status, threads) VALUES
 			('00000000-0000-0000-0000-000000000001', 'RUNNING', 1),
 			('00000000-0000-0000-0000-000000000002', 'RUNNING', 1);
-		INSERT INTO tasks (id, migration_id, status, metadata, created_at) VALUES
+		INSERT INTO fixture.tasks (id, migration_id, status, metadata, created_at) VALUES
 			('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000001', 'RUNNING', '{}', '2020-01-01'),
 			('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000001', 'PENDING', '{}', '2020-01-02'),
 			('00000000-0000-0000-0000-000000000103', '00000000-0000-0000-0000-000000000002', 'PENDING', '{}', '2020-01-03');
@@ -101,32 +44,18 @@ func TestDequeueTaskSkipsSaturatedJobToClaimNext(t *testing.T) {
 // TestDequeueTaskSerializesMigrationCapacity uses separate PostgreSQL
 // connections. A thread cap of one must permit exactly one concurrent claim.
 func TestDequeueTaskSerializesMigrationCapacity(t *testing.T) {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping dequeue concurrency DB test")
-	}
+	database := newTestDatabase(t)
 
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	database.SetMaxOpenConns(4)
-	t.Cleanup(func() { _ = database.Close() })
-
-	testEmail := fmt.Sprintf("queue-migration-capacity-test-%d@example.invalid", time.Now().UnixNano())
 	var userID, createdMigrationID string
 	if err := database.QueryRow(`
-		INSERT INTO users (email, password_hash, display_name)
-		VALUES ($1, 'unused', 'Queue test')
+		INSERT INTO fixture.users (email, password_hash, display_name)
+		VALUES ('queue@example.test', 'unused', 'Queue test')
 		RETURNING id
-	`, testEmail).Scan(&userID); err != nil {
+	`).Scan(&userID); err != nil {
 		t.Fatalf("create migration test user: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = database.Exec(`DELETE FROM users WHERE id = $1`, userID)
-	})
 	if err := database.QueryRow(`
-		INSERT INTO migrations (
+		INSERT INTO fixture.migrations (
 			user_id, source_url, source_username, source_password_encrypted,
 			target_url, target_username, target_password_encrypted, status, threads
 		) VALUES ($1, 'https://source.example', 'source', 'secret', 'https://target.example', 'target', 'secret', 'RUNNING', 1)
@@ -135,7 +64,7 @@ func TestDequeueTaskSerializesMigrationCapacity(t *testing.T) {
 		t.Fatalf("create migration: %v", err)
 	}
 	if _, err := database.Exec(`
-		INSERT INTO tasks (migration_id, file_path, file_size, status, metadata)
+		INSERT INTO fixture.tasks (migration_id, file_path, file_size, status, metadata)
 		VALUES ($1, '/one', 1, 'PENDING', '{}'::jsonb), ($1, '/two', 1, 'PENDING', '{}'::jsonb)
 	`, createdMigrationID); err != nil {
 		t.Fatalf("create tasks: %v", err)
@@ -193,32 +122,18 @@ func TestDequeueTaskSerializesMigrationCapacity(t *testing.T) {
 // exceed a sync pass's thread cap. The generation is part of the capacity key,
 // so tasks from a different pass must not affect this assertion.
 func TestDequeueTaskSerializesSyncCapacity(t *testing.T) {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping dequeue concurrency DB test")
-	}
+	database := newTestDatabase(t)
 
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	database.SetMaxOpenConns(4)
-	t.Cleanup(func() { _ = database.Close() })
-
-	testEmail := fmt.Sprintf("queue-sync-capacity-test-%d@example.invalid", time.Now().UnixNano())
 	var userID, createdSyncJobID string
 	if err := database.QueryRow(`
-		INSERT INTO users (email, password_hash, display_name)
-		VALUES ($1, 'unused', 'Queue test')
+		INSERT INTO fixture.users (email, password_hash, display_name)
+		VALUES ('queue@example.test', 'unused', 'Queue test')
 		RETURNING id
-	`, testEmail).Scan(&userID); err != nil {
+	`).Scan(&userID); err != nil {
 		t.Fatalf("create sync test user: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = database.Exec(`DELETE FROM users WHERE id = $1`, userID)
-	})
 	if err := database.QueryRow(`
-		INSERT INTO sync_jobs (
+		INSERT INTO fixture.sync_jobs (
 			user_id, source_url, source_username, source_password_encrypted,
 			target_url, target_username, target_password_encrypted, status, threads, run_generation
 		) VALUES ($1, 'https://source.example', 'source', 'secret', 'https://target.example', 'target', 'secret', 'RUNNING', 1, 1)
@@ -227,7 +142,7 @@ func TestDequeueTaskSerializesSyncCapacity(t *testing.T) {
 		t.Fatalf("create sync job: %v", err)
 	}
 	if _, err := database.Exec(`
-		INSERT INTO tasks (sync_job_id, file_path, file_size, status, metadata, pass_generation)
+		INSERT INTO fixture.tasks (sync_job_id, file_path, file_size, status, metadata, pass_generation)
 		VALUES ($1, '/one', 1, 'PENDING', '{}'::jsonb, 1), ($1, '/two', 1, 'PENDING', '{}'::jsonb, 1)
 	`, createdSyncJobID); err != nil {
 		t.Fatalf("create sync tasks: %v", err)
@@ -285,32 +200,18 @@ func TestDequeueTaskSerializesSyncCapacity(t *testing.T) {
 // candidate to pass the optimistic filter, then reduces its parent capacity
 // while DequeueTask waits to acquire the authoritative parent lock.
 func TestDequeueTaskCommitsEmptyWhenCapacitySaturatesAfterCandidateLock(t *testing.T) {
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping dequeue capacity DB test")
-	}
+	database := newTestDatabase(t)
 
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	database.SetMaxOpenConns(4)
-	t.Cleanup(func() { _ = database.Close() })
-
-	testEmail := fmt.Sprintf("queue-capacity-race-test-%d@example.invalid", time.Now().UnixNano())
 	var userID, createdMigrationID, taskID string
 	if err := database.QueryRow(`
-		INSERT INTO users (email, password_hash, display_name)
-		VALUES ($1, 'unused', 'Queue test')
+		INSERT INTO fixture.users (email, password_hash, display_name)
+		VALUES ('queue@example.test', 'unused', 'Queue test')
 		RETURNING id
-	`, testEmail).Scan(&userID); err != nil {
+	`).Scan(&userID); err != nil {
 		t.Fatalf("create capacity test user: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = database.Exec(`DELETE FROM users WHERE id = $1`, userID)
-	})
 	if err := database.QueryRow(`
-		INSERT INTO migrations (
+		INSERT INTO fixture.migrations (
 			user_id, source_url, source_username, source_password_encrypted,
 			target_url, target_username, target_password_encrypted, status, threads
 		) VALUES ($1, 'https://source.example', 'source', 'secret', 'https://target.example', 'target', 'secret', 'RUNNING', 1)
@@ -319,7 +220,7 @@ func TestDequeueTaskCommitsEmptyWhenCapacitySaturatesAfterCandidateLock(t *testi
 		t.Fatalf("create capacity test migration: %v", err)
 	}
 	if err := database.QueryRow(`
-		INSERT INTO tasks (migration_id, file_path, file_size, status, metadata)
+		INSERT INTO fixture.tasks (migration_id, file_path, file_size, status, metadata)
 		VALUES ($1, '/capacity-race', 1, 'PENDING', '{}'::jsonb)
 		RETURNING id
 	`, createdMigrationID).Scan(&taskID); err != nil {
@@ -398,12 +299,12 @@ func TestDequeueTaskCommitsEmptyWhenCapacitySaturatesAfterCandidateLock(t *testi
 }
 
 func TestDequeueTaskConflictCopyDependency(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
-		INSERT INTO tasks (id, sync_job_id, file_path, resource_type, status, metadata, created_at)
+		INSERT INTO fixture.sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
+		INSERT INTO fixture.tasks (id, sync_job_id, file_path, resource_type, status, metadata, created_at)
 		VALUES ('00000000-0000-0000-0000-000000000104', '00000000-0000-0000-0000-000000000004', '/file.txt', 'files', 'PENDING', '{"action":"conflict_copy"}', '2020-01-01');
-		INSERT INTO tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata, created_at)
+		INSERT INTO fixture.tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata, created_at)
 		VALUES ('00000000-0000-0000-0000-000000000105', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000104', '/file.txt', 'files', 'PENDING', '{"action":"upload"}', '2020-01-02');
 	`); err != nil {
 		t.Fatalf("insert conflict dependency tasks: %v", err)
@@ -439,12 +340,12 @@ func TestDequeueTaskConflictCopyDependency(t *testing.T) {
 }
 
 func TestDequeueTaskSkipsUploadWhenConflictCopyFails(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
-		INSERT INTO tasks (id, sync_job_id, file_path, resource_type, status, metadata)
+		INSERT INTO fixture.sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
+		INSERT INTO fixture.tasks (id, sync_job_id, file_path, resource_type, status, metadata)
 		VALUES ('00000000-0000-0000-0000-000000000104', '00000000-0000-0000-0000-000000000004', '/file.txt', 'files', 'FAILED', '{"action":"conflict_copy"}');
-		INSERT INTO tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata)
+		INSERT INTO fixture.tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata)
 		VALUES ('00000000-0000-0000-0000-000000000105', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000104', '/file.txt', 'files', 'PENDING', '{"action":"upload"}');
 	`); err != nil {
 		t.Fatalf("insert failed conflict dependency tasks: %v", err)
@@ -468,12 +369,12 @@ func TestDequeueTaskSkipsUploadWhenConflictCopyFails(t *testing.T) {
 }
 
 func TestDequeueTaskWaitsForRetryableConflictCopy(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
-		INSERT INTO tasks (id, sync_job_id, file_path, resource_type, status, metadata, next_retry_at)
+		INSERT INTO fixture.sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
+		INSERT INTO fixture.tasks (id, sync_job_id, file_path, resource_type, status, metadata, next_retry_at)
 		VALUES ('00000000-0000-0000-0000-000000000104', '00000000-0000-0000-0000-000000000004', '/file.txt', 'files', 'FAILED', '{"action":"conflict_copy"}', CURRENT_TIMESTAMP + INTERVAL '1 hour');
-		INSERT INTO tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata)
+		INSERT INTO fixture.tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata)
 		VALUES ('00000000-0000-0000-0000-000000000105', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000104', '/file.txt', 'files', 'PENDING', '{"action":"upload"}');
 	`); err != nil {
 		t.Fatalf("insert retryable conflict dependency tasks: %v", err)
@@ -527,13 +428,13 @@ func TestDequeueTaskWaitsForRetryableConflictCopy(t *testing.T) {
 }
 
 func TestDequeueTaskUsesOnlyDirectPrerequisite(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
-		INSERT INTO tasks (id, sync_job_id, file_path, resource_type, status, metadata) VALUES
+		INSERT INTO fixture.sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'RUNNING', 1);
+		INSERT INTO fixture.tasks (id, sync_job_id, file_path, resource_type, status, metadata) VALUES
 			('00000000-0000-0000-0000-000000000104', '00000000-0000-0000-0000-000000000004', '/file.txt', 'files', 'COMPLETED', '{"action":"conflict_copy"}'),
 			('00000000-0000-0000-0000-000000000106', '00000000-0000-0000-0000-000000000004', '/file.txt', 'files', 'PENDING', '{"action":"conflict_copy"}');
-		INSERT INTO tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata)
+		INSERT INTO fixture.tasks (id, sync_job_id, prerequisite_task_id, file_path, resource_type, status, metadata)
 		VALUES ('00000000-0000-0000-0000-000000000105', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000106', '/file.txt', 'files', 'PENDING', '{"action":"upload"}');
 	`); err != nil {
 		t.Fatalf("insert direct prerequisite tasks: %v", err)
@@ -549,10 +450,10 @@ func TestDequeueTaskUsesOnlyDirectPrerequisite(t *testing.T) {
 }
 
 func TestDequeueTaskClaimsTaskWithoutConflictDependency(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO migrations (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000003', 'RUNNING', 1);
-		INSERT INTO tasks (id, migration_id, status, metadata)
+		INSERT INTO fixture.migrations (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000003', 'RUNNING', 1);
+		INSERT INTO fixture.tasks (id, migration_id, status, metadata)
 		VALUES ('00000000-0000-0000-0000-000000000106', '00000000-0000-0000-0000-000000000003', 'PENDING', '{"action":"upload"}');
 	`); err != nil {
 		t.Fatalf("insert ordinary upload task: %v", err)
@@ -579,10 +480,10 @@ func TestDequeueTaskClaimsTaskWithoutConflictDependency(t *testing.T) {
 }
 
 func TestDequeueTaskSyncTasksWaitForRunning(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'INDEXING', 1);
-		INSERT INTO tasks (id, sync_job_id, status) VALUES ('00000000-0000-0000-0000-000000000107', '00000000-0000-0000-0000-000000000004', 'PENDING');
+		INSERT INTO fixture.sync_jobs (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000004', 'INDEXING', 1);
+		INSERT INTO fixture.tasks (id, sync_job_id, status) VALUES ('00000000-0000-0000-0000-000000000107', '00000000-0000-0000-0000-000000000004', 'PENDING');
 	`); err != nil {
 		t.Fatalf("insert indexing sync task: %v", err)
 	}
@@ -617,10 +518,10 @@ func TestDequeueTaskSyncTasksWaitForRunning(t *testing.T) {
 }
 
 func TestDequeueTaskMigrationTasksMayRunWhileIndexing(t *testing.T) {
-	database := setupDequeueTestDB(t)
+	database := newTestDatabaseWithUser(t)
 	if _, err := database.Exec(`
-		INSERT INTO migrations (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000003', 'INDEXING', 1);
-		INSERT INTO tasks (id, migration_id, status) VALUES ('00000000-0000-0000-0000-000000000108', '00000000-0000-0000-0000-000000000003', 'PENDING');
+		INSERT INTO fixture.migrations (id, status, threads) VALUES ('00000000-0000-0000-0000-000000000003', 'INDEXING', 1);
+		INSERT INTO fixture.tasks (id, migration_id, status) VALUES ('00000000-0000-0000-0000-000000000108', '00000000-0000-0000-0000-000000000003', 'PENDING');
 	`); err != nil {
 		t.Fatalf("insert indexing migration task: %v", err)
 	}

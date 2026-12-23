@@ -145,6 +145,8 @@ func markMigrationTaskChecksumMismatchWhileVerifying(db *sql.DB, ctx context.Con
 		)
 		UPDATE migrations m
 		SET status = CASE WHEN $3::timestamptz IS NOT NULL THEN 'RUNNING' ELSE m.status END,
+		    -- The pass ends here, so the next one must not wait for its lease.
+		    verification_lease_until = CASE WHEN $3::timestamptz IS NOT NULL THEN NULL ELSE m.verification_lease_until END,
 		    updated_at = CURRENT_TIMESTAMP
 		FROM updated_task t
 		WHERE m.id = t.migration_id

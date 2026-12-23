@@ -932,21 +932,6 @@ func migrationTaskTotals(db *sql.DB, migrationID string) (int, int64, error) {
 	return files, bytes, err
 }
 
-func incrementMigrationProgress(db *sql.DB, ctx context.Context, id string, filesDelta int, bytesDelta int64, skippedDelta int, failedDelta int) error {
-	query := `
-		UPDATE migrations
-		SET processed_files = processed_files + $1,
-		    processed_bytes = processed_bytes + $2,
-		    live_bytes      = live_bytes + $2,
-		    skipped_files   = skipped_files + $3,
-		    failed_files    = failed_files + $4,
-		    updated_at      = CURRENT_TIMESTAMP
-		WHERE id = $5
-	`
-	_, err := db.ExecContext(ctx, query, filesDelta, bytesDelta, skippedDelta, failedDelta, id)
-	return err
-}
-
 func addLiveBytes(db *sql.DB, ctx context.Context, id string, bytesDelta int64) error {
 	query := `
 		UPDATE migrations

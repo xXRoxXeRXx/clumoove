@@ -4,63 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
 	_ "github.com/lib/pq"
 )
-
-// setupTokenSinkDB creates temp tables carrying only the columns the token sinks
-// touch, one per owner type, so every adapter runs against a real PostgreSQL
-// UPDATE with the same CAS semantics as production.
-func setupTokenSinkDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping OAuth token sink contract test")
-	}
-	database, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	database.SetMaxOpenConns(1)
-	if err := database.Ping(); err != nil {
-		database.Close()
-		t.Fatalf("ping db: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-
-	const credentials = `
-		source_password_encrypted TEXT,
-		source_refresh_token_encrypted TEXT,
-		source_token_expires_at TIMESTAMP WITH TIME ZONE,
-		target_password_encrypted TEXT,
-		target_refresh_token_encrypted TEXT,
-		target_token_expires_at TIMESTAMP WITH TIME ZONE,
-		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP`
-	if _, err := database.Exec(`
-		CREATE TEMP TABLE migrations (id TEXT PRIMARY KEY, ` + credentials + `);
-		CREATE TEMP TABLE sync_jobs (id TEXT PRIMARY KEY, ` + credentials + `);
-		CREATE TEMP TABLE backup_jobs (id TEXT PRIMARY KEY, deletion_state TEXT NOT NULL DEFAULT 'ACTIVE', ` + credentials + `);
-		CREATE TEMP TABLE restore_runs (
-			id TEXT PRIMARY KEY,
-			status TEXT NOT NULL DEFAULT 'RUNNING',
-			target_password_encrypted TEXT,
-			target_refresh_token_encrypted TEXT,
-			target_token_expires_at TIMESTAMP WITH TIME ZONE
-		);
-		CREATE TEMP TABLE connection_profiles (
-			id TEXT PRIMARY KEY,
-			password_encrypted TEXT,
-			refresh_token_encrypted TEXT,
-			token_expires_at TIMESTAMP WITH TIME ZONE,
-			updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-		);`); err != nil {
-		t.Fatalf("create temp tables: %v", err)
-	}
-	return database
-}
 
 type tokenSinkOwner struct {
 	name string
@@ -78,7 +26,7 @@ type tokenSinkOwner struct {
 func seedCredentialRow(table string) func(t *testing.T, database *sql.DB, access, refresh string, expires time.Time) {
 	return func(t *testing.T, database *sql.DB, access, refresh string, expires time.Time) {
 		t.Helper()
-		query := `INSERT INTO ` + table + ` (id, source_password_encrypted, source_refresh_token_encrypted, source_token_expires_at, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at) VALUES ('owner-1', $1, $2, $3, $1, $2, $3)`
+		query := `INSERT INTO fixture.` + table + ` (id, source_password_encrypted, source_refresh_token_encrypted, source_token_expires_at, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at) VALUES (md5('owner-1')::uuid, $1, $2, $3, $1, $2, $3)`
 		if _, err := database.Exec(query, access, refresh, expires); err != nil {
 			t.Fatalf("seed %s: %v", table, err)
 		}
@@ -89,7 +37,7 @@ func readCredentialSlot(table, role string) func(t *testing.T, database *sql.DB)
 	return func(t *testing.T, database *sql.DB) (string, string) {
 		t.Helper()
 		var access, refresh string
-		query := `SELECT ` + role + `_password_encrypted, ` + role + `_refresh_token_encrypted FROM ` + table + ` WHERE id = 'owner-1'`
+		query := `SELECT ` + role + `_password_encrypted, ` + role + `_refresh_token_encrypted FROM ` + table + ` WHERE id = md5('owner-1')::uuid`
 		if err := database.QueryRow(query).Scan(&access, &refresh); err != nil {
 			t.Fatalf("read %s %s: %v", table, role, err)
 		}
@@ -118,11 +66,11 @@ func tokenSinkOwners() []tokenSinkOwner {
 			}
 			switch table {
 			case "migrations":
-				owner.sink = func(database *sql.DB) OAuthTokenSink { return newMigrationTokenSink(database, "owner-1", role) }
+				owner.sink = func(database *sql.DB) OAuthTokenSink { return newMigrationTokenSink(database, testID("owner-1"), role) }
 			case "sync_jobs":
-				owner.sink = func(database *sql.DB) OAuthTokenSink { return newSyncJobTokenSink(database, "owner-1", role) }
+				owner.sink = func(database *sql.DB) OAuthTokenSink { return newSyncJobTokenSink(database, testID("owner-1"), role) }
 			default:
-				owner.sink = func(database *sql.DB) OAuthTokenSink { return NewBackupJobTokenSink(database, "owner-1", role) }
+				owner.sink = func(database *sql.DB) OAuthTokenSink { return NewBackupJobTokenSink(database, testID("owner-1"), role) }
 			}
 			owners = append(owners, owner)
 		}
@@ -131,7 +79,9 @@ func tokenSinkOwners() []tokenSinkOwner {
 		tokenSinkOwner{
 			name: "backup_repository",
 			seed: seedCredentialRow("backup_jobs"),
-			sink: func(database *sql.DB) OAuthTokenSink { return NewBackupRepositoryTokenSink(database, "owner-1") },
+			sink: func(database *sql.DB) OAuthTokenSink {
+				return NewBackupRepositoryTokenSink(database, testID("owner-1"))
+			},
 			read: readCredentialSlot("backup_jobs", "target"),
 			readOther: func(t *testing.T, database *sql.DB) (string, string, bool) {
 				access, refresh := readCredentialSlot("backup_jobs", "source")(t, database)
@@ -142,11 +92,12 @@ func tokenSinkOwners() []tokenSinkOwner {
 			name: "restore_run",
 			seed: func(t *testing.T, database *sql.DB, access, refresh string, expires time.Time) {
 				t.Helper()
-				if _, err := database.Exec(`INSERT INTO restore_runs (id, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at) VALUES ('owner-1', $1, $2, $3)`, access, refresh, expires); err != nil {
+				if _, err := database.Exec(`WITH job AS (INSERT INTO fixture.restore_jobs DEFAULT VALUES RETURNING id)
+					INSERT INTO restore_runs (id, restore_job_id, generation, status, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at) SELECT md5('owner-1')::uuid, id, 1, 'RUNNING', $1, $2, $3 FROM job`, access, refresh, expires); err != nil {
 					t.Fatalf("seed restore_runs: %v", err)
 				}
 			},
-			sink: func(database *sql.DB) OAuthTokenSink { return NewRestoreRunTokenSink(database, "owner-1") },
+			sink: func(database *sql.DB) OAuthTokenSink { return NewRestoreRunTokenSink(database, testID("owner-1")) },
 			read: readCredentialSlot("restore_runs", "target"),
 			readOther: func(*testing.T, *sql.DB) (string, string, bool) {
 				return "", "", false
@@ -156,15 +107,17 @@ func tokenSinkOwners() []tokenSinkOwner {
 			name: "connection_profile",
 			seed: func(t *testing.T, database *sql.DB, access, refresh string, expires time.Time) {
 				t.Helper()
-				if _, err := database.Exec(`INSERT INTO connection_profiles (id, password_encrypted, refresh_token_encrypted, token_expires_at) VALUES ('owner-1', $1, $2, $3)`, access, refresh, expires); err != nil {
+				if _, err := database.Exec(`INSERT INTO fixture.connection_profiles (id, password_encrypted, refresh_token_encrypted, token_expires_at) VALUES (md5('owner-1')::uuid, $1, $2, $3)`, access, refresh, expires); err != nil {
 					t.Fatalf("seed connection_profiles: %v", err)
 				}
 			},
-			sink: func(database *sql.DB) OAuthTokenSink { return newConnectionProfileTokenSink(database, "owner-1") },
+			sink: func(database *sql.DB) OAuthTokenSink {
+				return newConnectionProfileTokenSink(database, testID("owner-1"))
+			},
 			read: func(t *testing.T, database *sql.DB) (string, string) {
 				t.Helper()
 				var access, refresh string
-				if err := database.QueryRow(`SELECT password_encrypted, refresh_token_encrypted FROM connection_profiles WHERE id = 'owner-1'`).Scan(&access, &refresh); err != nil {
+				if err := database.QueryRow(`SELECT password_encrypted, refresh_token_encrypted FROM connection_profiles WHERE id = md5('owner-1')::uuid`).Scan(&access, &refresh); err != nil {
 					t.Fatalf("read connection_profiles: %v", err)
 				}
 				return access, refresh
@@ -187,7 +140,7 @@ func TestOAuthTokenSinkContract(t *testing.T) {
 	for _, owner := range tokenSinkOwners() {
 		owner := owner
 		t.Run(owner.name, func(t *testing.T) {
-			database := setupTokenSinkDB(t)
+			database := newTestDatabaseWithUser(t)
 			owner.seed(t, database, "old-access", "old-refresh", time.Now().Truncate(time.Second))
 			sink := owner.sink(database)
 
@@ -275,7 +228,7 @@ func TestOAuthReauthSinkReplacesTokensUnconditionally(t *testing.T) {
 		}
 		covered++
 		t.Run(owner.name, func(t *testing.T) {
-			database := setupTokenSinkDB(t)
+			database := newTestDatabaseWithUser(t)
 			owner.seed(t, database, "old-access", "old-refresh", time.Now().Truncate(time.Second))
 			reauth := owner.sink(database).(OAuthReauthSink)
 			if err := reauth.Reauthorize(ctx, rotated("fresh-access", "fresh-refresh")); err != nil {
