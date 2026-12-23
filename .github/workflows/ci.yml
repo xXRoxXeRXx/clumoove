@@ -77,3 +77,7 @@ jobs:
         run: npx tsc --noEmit --project tsconfig.app.json
       - name: Lint
         run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
