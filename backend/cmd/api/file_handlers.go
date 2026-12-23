@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
@@ -16,6 +18,7 @@ import (
 
 	"backend/internal/crypto"
 	"backend/internal/db"
+	"backend/internal/observability"
 	"backend/internal/storage"
 	"github.com/redis/go-redis/v9"
 )
@@ -31,7 +34,12 @@ const (
 	fileTicketTTL          = time.Minute
 	fileStreamLease           = 2 * time.Minute
 	fileMaxStreamsPerUser     = 4
+	fileThumbnailMaximumBytes = 10 * 1024 * 1024
 )
+
+// errFileByteLimit reports that a provider delivered more bytes than allowed,
+// regardless of any size it declared.
+var errFileByteLimit = errors.New("file byte limit exceeded")
 
 type fileReference struct {
 	UserID       string                 `json:"user_id"`
@@ -787,7 +795,7 @@ func (api *fileAPI) handleFileThumbnail(w http.ResponseWriter, r *http.Request) 
 
 	width, height := computeThumbnailDimensions(request.Width, request.Height)
 
-	stream, contentType, thumbnailErr := resolved.manager.ThumbnailManager(resolved.ctx, reference.Locator, width, height)
+	stream, declaredType, thumbnailErr := resolved.manager.ThumbnailManager(resolved.ctx, reference.Locator, width, height)
 	if thumbnailErr != nil {
 		if errors.Is(thumbnailErr, storage.ErrUnsupportedMedia) {
 			writeError(w, http.StatusUnsupportedMediaType, ErrFilesUnsupportedOperation)
@@ -802,18 +810,89 @@ func (api *fileAPI) handleFileThumbnail(w http.ResponseWriter, r *http.Request) 
 	}
 	defer stream.Close()
 
-	if contentType == "" {
-		contentType = "image/jpeg"
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	// Only the sniffed prefix is held in memory; the rest is streamed.
+	prefix := make([]byte, 512)
+	count, err := io.ReadFull(stream, prefix)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		api.writeFileProviderError(w, err)
+		return
+	}
+	prefix = prefix[:count]
+	contentType, err := thumbnailContentType(prefix, declaredType)
+	if errors.Is(err, storage.ErrUnsupportedMedia) {
+		writeError(w, http.StatusUnsupportedMediaType, ErrFilesUnsupportedOperation)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, ErrFilesProviderUnavailable)
+		return
 	}
 
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	h := w.Header()
 	h.Set("Content-Type", contentType)
 	h.Set("Cache-Control", "private, max-age=3600")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, stream)
+	// The status is already committed, so abort the connection on failure: a
+	// clean end of response would present a truncated image as complete.
+	body := io.MultiReader(bytes.NewReader(prefix), stream)
+	if _, err := copyWithinByteLimit(w, body, fileThumbnailMaximumBytes); err != nil {
+		if errors.Is(err, errFileByteLimit) {
+			observability.Logger(r.Context()).WarnContext(r.Context(), "file_thumbnail_aborted", slog.String("reason", "byte_limit"))
+		}
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// thumbnailContentType derives the served type from the content itself, never
+// from the untrusted declared type. storage.ErrUnsupportedMedia means the
+// provider sent real media that is not an allowed raster image, which clients
+// remember as permanent. Any other error means an empty or unrelated body, such
+// as a login or maintenance page, which may succeed on a later request.
+func thumbnailContentType(prefix []byte, declaredType string) (string, error) {
+	if len(prefix) == 0 {
+		return "", errors.New("empty thumbnail")
+	}
+	detected := http.DetectContentType(prefix)
+	if isRasterThumbnailType(detected) {
+		return detected, nil
+	}
+	declared, _, _ := mime.ParseMediaType(declaredType)
+	declaredOtherImage := strings.HasPrefix(declared, "image/") && !isRasterThumbnailType(declared)
+	if declaredOtherImage || detected == "application/pdf" || strings.HasPrefix(detected, "image/") ||
+		strings.HasPrefix(detected, "video/") || strings.HasPrefix(detected, "audio/") {
+		return "", storage.ErrUnsupportedMedia
+	}
+	return "", errors.New("unrecognized thumbnail content")
+}
+
+func isRasterThumbnailType(contentType string) bool {
+	switch contentType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+// copyWithinByteLimit copies at most limit bytes and returns errFileByteLimit
+// when the source still has data after that.
+func copyWithinByteLimit(destination io.Writer, source io.Reader, limit int64) (int64, error) {
+	written, err := io.Copy(destination, io.LimitReader(source, limit))
+	if err != nil || written < limit {
+		return written, err
+	}
+	var probe [1]byte
+	count, err := io.ReadFull(source, probe[:])
+	if count > 0 {
+		return written, errFileByteLimit
+	}
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return written, err
 }
 
 func computeThumbnailDimensions(requestedWidth, requestedHeight int) (int, int) {

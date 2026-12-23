@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/observability"
 	"backend/internal/storage"
 )
 
@@ -287,6 +289,13 @@ func (api *fileAPI) handleFileArchive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, ErrFilesProviderUnavailable)
 		return
 	}
+	streamFileArchive(w, resolved, members, fileArchiveMaximumBytes)
+}
+
+// streamFileArchive sends the ZIP response. The status is already committed
+// when the byte limit trips, so the connection is aborted: a clean end of
+// response would present the truncated archive as a complete download.
+func streamFileArchive(w http.ResponseWriter, resolved *resolvedFileProfile, members []fileArchiveMember, maximumBytes int64) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	h := w.Header()
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "clumoove-archive.zip"}))
@@ -296,12 +305,18 @@ func (api *fileAPI) handleFileArchive(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'none'")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	_ = writeFileArchive(w, resolved, members)
+	if err := writeFileArchive(w, resolved, members, maximumBytes); errors.Is(err, errFileByteLimit) {
+		observability.Logger(resolved.ctx).WarnContext(resolved.ctx, "file_archive_aborted", slog.String("error_code", string(ErrFilesArchiveLimitExceeded)))
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // writeFileArchive streams each member directly into ZIP entries. Individual
 // provider failures are represented in the manifest after streaming begins.
-func writeFileArchive(output io.Writer, resolved *resolvedFileProfile, members []fileArchiveMember) error {
+// maximumBytes bounds the uncompressed bytes actually received; exceeding it
+// returns errFileByteLimit without finalizing the ZIP.
+func writeFileArchive(output io.Writer, resolved *resolvedFileProfile, members []fileArchiveMember, maximumBytes int64) error {
+	remaining := maximumBytes
 	archive := zip.NewWriter(output)
 	failures := make([]map[string]string, 0)
 	for _, member := range members {
@@ -312,9 +327,14 @@ func writeFileArchive(output io.Writer, resolved *resolvedFileProfile, members [
 		}
 		entry, createErr := archive.Create(member.name)
 		if createErr == nil {
-			_, createErr = io.Copy(entry, download.Stream)
+			var written int64
+			written, createErr = copyWithinByteLimit(entry, download.Stream, remaining)
+			remaining -= written
 		}
 		_ = download.Stream.Close()
+		if errors.Is(createErr, errFileByteLimit) {
+			return createErr
+		}
 		if createErr != nil {
 			failures = append(failures, map[string]string{"error_code": string(ErrFilesProviderUnavailable)})
 		}

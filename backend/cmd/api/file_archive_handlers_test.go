@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"backend/internal/db"
@@ -88,7 +90,7 @@ func TestPlanFileArchiveRejectsCyclesAndLimits(t *testing.T) {
 func TestWriteFileArchiveAddsFailureManifest(t *testing.T) {
 	provider := &legacyFileManagerTestProvider{downloadErr: errors.New("provider failure")}
 	var output bytes.Buffer
-	if err := writeFileArchive(&output, archiveTestResolved(provider), []fileArchiveMember{{locator: storage.ManagerLocator{Path: "/missing.txt"}, name: "missing.txt"}}); err != nil {
+	if err := writeFileArchive(&output, archiveTestResolved(provider), []fileArchiveMember{{locator: storage.ManagerLocator{Path: "/missing.txt"}, name: "missing.txt"}}, fileArchiveMaximumBytes); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := zip.NewReader(bytes.NewReader(output.Bytes()), int64(output.Len()))
@@ -106,5 +108,66 @@ func TestWriteFileArchiveAddsFailureManifest(t *testing.T) {
 	manifest, err := io.ReadAll(stream)
 	if err != nil || !bytes.Contains(manifest, []byte(ErrFilesProviderUnavailable)) || bytes.Contains(manifest, []byte("missing.txt")) {
 		t.Fatalf("manifest = %q, err = %v", manifest, err)
+	}
+}
+
+// underReportingProvider declares one byte per file but delivers five.
+func underReportingProvider() *legacyFileManagerTestProvider {
+	return &legacyFileManagerTestProvider{
+		downloadContent: "12345",
+		listings:        map[string][]storage.CloudResource{"/": {archiveFile("/a.txt", 1), archiveFile("/b.txt", 1)}},
+	}
+}
+
+func TestWriteFileArchiveEnforcesReceivedBytes(t *testing.T) {
+	resolved := archiveTestResolved(underReportingProvider())
+	members := []fileArchiveMember{
+		{locator: storage.ManagerLocator{Path: "/a.txt"}, name: "a.txt", size: 1},
+		{locator: storage.ManagerLocator{Path: "/b.txt"}, name: "b.txt", size: 1},
+	}
+
+	var exact bytes.Buffer
+	if err := writeFileArchive(&exact, resolved, members, 10); err != nil {
+		t.Fatalf("archive at the exact limit: %v", err)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(exact.Bytes()), int64(exact.Len()))
+	if err != nil || len(reader.File) != 2 {
+		t.Fatalf("archive at the exact limit is incomplete: reader = %+v, err = %v", reader, err)
+	}
+
+	var exceeded bytes.Buffer
+	if err := writeFileArchive(&exceeded, resolved, members, 9); !errors.Is(err, errFileByteLimit) {
+		t.Fatalf("error = %v, want %v", err, errFileByteLimit)
+	}
+	if _, err := zip.NewReader(bytes.NewReader(exceeded.Bytes()), int64(exceeded.Len())); err == nil {
+		t.Fatal("archive over the limit was finalized as a valid ZIP")
+	}
+}
+
+func TestStreamFileArchiveAbortsResponseOverLimit(t *testing.T) {
+	resolved := archiveTestResolved(underReportingProvider())
+	members := []fileArchiveMember{{locator: storage.ManagerLocator{Path: "/a.txt"}, name: "a.txt", size: 1}}
+	for _, test := range []struct {
+		name      string
+		limit     int64
+		wantAbort bool
+	}{
+		{name: "within limit", limit: 5},
+		{name: "over limit", limit: 4, wantAbort: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				streamFileArchive(w, resolved, members, test.limit)
+			}))
+			defer server.Close()
+			response, err := http.Get(server.URL)
+			if err == nil {
+				_, err = io.Copy(io.Discard, response.Body)
+				_ = response.Body.Close()
+			}
+			if (err != nil) != test.wantAbort {
+				t.Fatalf("download error = %v, want abort = %t", err, test.wantAbort)
+			}
+		})
 	}
 }

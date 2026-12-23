@@ -193,6 +193,8 @@ type featureFileProvider struct {
 	uploadedNames []string
 	copied        [][2]string
 	thumbnailErr  error
+	thumbnailBody string
+	thumbnailType string
 }
 
 func (p *featureFileProvider) CreateDirectory(_ context.Context, _ string, dirPath string) error {
@@ -215,7 +217,7 @@ func (p *featureFileProvider) ThumbnailManager(_ context.Context, _ storage.Mana
 	if p.thumbnailErr != nil {
 		return nil, "", p.thumbnailErr
 	}
-	return io.NopCloser(strings.NewReader("jpeg-bytes")), "image/jpeg", nil
+	return io.NopCloser(strings.NewReader(p.thumbnailBody)), p.thumbnailType, nil
 }
 
 type scopedRateLimiter struct {
@@ -450,9 +452,50 @@ func TestFileModuleHTTPWorkflowsAndErrorSemantics(t *testing.T) {
 	assertAPIResponseError(t, recArchReplay, http.StatusNotFound, ErrFilesDownloadTicketInvalid, "archive ticket replay")
 
 	// 6. Thumbnail success & unsupported media mapping.
+	const jpegBody = "\xff\xd8\xffjpeg-bytes"
+	provider.thumbnailBody, provider.thumbnailType = jpegBody, "text/html"
 	recThumb := doReq(http.MethodPost, "/api/files/profiles/p-nc/thumbnail", "user-1", `{"ref":"`+photoRef+`","width":128}`, nil)
-	if recThumb.Code != http.StatusOK || recThumb.Body.String() != "jpeg-bytes" {
+	if recThumb.Code != http.StatusOK || recThumb.Body.String() != jpegBody {
 		t.Fatalf("thumbnail status = %d, body = %q", recThumb.Code, recThumb.Body.String())
+	}
+	if got := recThumb.Header().Get("Content-Type"); got != "image/jpeg" {
+		t.Fatalf("thumbnail Content-Type = %q, want the detected image/jpeg", got)
+	}
+	for name, thumbnail := range map[string]struct {
+		body, contentType string
+		status            int
+		code              APIErrorCode
+	}{
+		"svg":          {`<svg xmlns="http://www.w3.org/2000/svg"/>`, "image/svg+xml", http.StatusUnsupportedMediaType, ErrFilesUnsupportedOperation},
+		"pdf as jpeg":  {"%PDF-1.7", "image/jpeg", http.StatusUnsupportedMediaType, ErrFilesUnsupportedOperation},
+		"html as jpeg": {"<html><script>alert(1)</script></html>", "image/jpeg", http.StatusBadGateway, ErrFilesProviderUnavailable},
+		"html login":   {"<!DOCTYPE html><title>Login</title>", "text/html; charset=utf-8", http.StatusBadGateway, ErrFilesProviderUnavailable},
+		"empty":        {"", "image/jpeg", http.StatusBadGateway, ErrFilesProviderUnavailable},
+		"unrecognized": {"\x00\x01\x02", "image/jpeg", http.StatusBadGateway, ErrFilesProviderUnavailable},
+	} {
+		provider.thumbnailBody, provider.thumbnailType = thumbnail.body, thumbnail.contentType
+		rec := doReq(http.MethodPost, "/api/files/profiles/p-nc/thumbnail", "user-1", `{"ref":"`+photoRef+`"}`, nil)
+		assertAPIResponseError(t, rec, thumbnail.status, thumbnail.code, "thumbnail "+name)
+	}
+	// Limits are enforced mid-stream, so an oversized image must fail the transfer.
+	thumbServer := httptest.NewServer(mux)
+	defer thumbServer.Close()
+	for _, extra := range []int{0, 1} {
+		provider.thumbnailBody = jpegBody + strings.Repeat("x", fileThumbnailMaximumBytes-len(jpegBody)+extra)
+		req, err := http.NewRequest(http.MethodPost, thumbServer.URL+"/api/files/profiles/p-nc/thumbnail", strings.NewReader(`{"ref":"`+photoRef+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Test-User", "user-1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		received, err := io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if (err != nil) != (extra > 0) || (extra == 0 && received != fileThumbnailMaximumBytes) {
+			t.Fatalf("thumbnail %d bytes over limit: received = %d, err = %v", extra, received, err)
+		}
 	}
 	provider.thumbnailErr = storage.ErrUnsupportedMedia
 	recThumbUnsupported := doReq(http.MethodPost, "/api/files/profiles/p-nc/thumbnail", "user-1", `{"ref":"`+photoRef+`"}`, nil)
