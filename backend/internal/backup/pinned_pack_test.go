@@ -125,11 +125,9 @@ func TestCompactionKeepsAPackUntilTheCheckThatTargetsItEnds(t *testing.T) {
 	forEachFormat(t, func(t *testing.T, version int) {
 		i, oldPack := newInstallationToCompact(t, version)
 		// The check pauses between two claims, as after 512 MiB of reading.
-		var checkID string
-		i.scan(`INSERT INTO backup_maintenance (backup_job_id, kind, verify_mode, state, next_retry_at) VALUES ($1, 'VERIFY', 'FULL', 'RETRY_WAIT', CURRENT_TIMESTAMP + INTERVAL '1 hour') RETURNING id`, []any{i.jobID}, &checkID)
-		if err := db.NewBackupStore(i.DB).SnapshotBackupVerifyTargetsContext(context.Background(), checkID, i.jobID); err != nil {
-			t.Fatal(err)
-		}
+		i.exec(`UPDATE backup_maintenance SET next_retry_at = CURRENT_TIMESTAMP + INTERVAL '1 hour'`)
+		checkID := i.startCheck().ID
+		i.exec(`UPDATE backup_maintenance SET state = CASE WHEN id = $1 THEN 'RETRY_WAIT' ELSE state END, next_retry_at = CASE WHEN id = $1 THEN CURRENT_TIMESTAMP + INTERVAL '1 hour' END`, checkID)
 
 		i.maintain()
 		i.assertPack(oldPack, "DELETE_PENDING", true)

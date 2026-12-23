@@ -167,7 +167,7 @@ func (s *maintainedStore) DeleteUnusedBackupDataKeysContext(context.Context, str
 	return nil
 }
 
-func (s *maintainedStore) SnapshotBackupVerifyTargetsContext(context.Context, string, string) error {
+func (s *maintainedStore) SnapshotBackupVerifyTargetsContext(context.Context, db.Lease, string) error {
 	for _, id := range slices.Sorted(maps.Keys(s.packs)) {
 		pack := s.packs[id]
 		s.targets = append(s.targets, db.BackupVerifyTarget{ID: "check-" + id, PackID: sql.NullString{String: id, Valid: true}, RemotePath: pack.RemotePath, SHA256: pack.SHA256, SizeBytes: pack.SizeBytes, ClaimEpoch: 1})
@@ -203,13 +203,13 @@ func (s *maintainedStore) MarkBackupVerifyTargetReadContext(context.Context, db.
 func (s *maintainedStore) MarkBackupVerifyTargetDamagedContext(context.Context, db.Lease) error {
 	return nil
 }
-func (s *maintainedStore) AdvanceBackupVerifyCursorContext(context.Context, string, string) error {
+func (s *maintainedStore) AdvanceBackupVerifyCursorContext(context.Context, db.Lease, string) error {
 	return nil
 }
-func (s *maintainedStore) AddBackupVerifyProcessedBytesContext(context.Context, string, int64) error {
+func (s *maintainedStore) AddBackupVerifyProcessedBytesContext(context.Context, db.Lease, int64) error {
 	return nil
 }
-func (s *maintainedStore) CompleteBackupVerifyContext(context.Context, string) error { return nil }
+func (s *maintainedStore) CompleteBackupVerifyContext(context.Context, db.Lease) error { return nil }
 
 func (s *maintainedStore) ListBackupPacksForDeletionContext(context.Context, string, int) ([]db.BackupPack, error) {
 	return slices.Collect(maps.Values(s.packs)), nil

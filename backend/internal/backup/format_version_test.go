@@ -154,7 +154,7 @@ func (s *maintenanceStore) CompleteBackupMaintenanceContext(context.Context, db.
 	s.completed = true
 	return nil
 }
-func (s *maintenanceStore) SnapshotBackupVerifyTargetsContext(context.Context, string, string) error {
+func (s *maintenanceStore) SnapshotBackupVerifyTargetsContext(context.Context, db.Lease, string) error {
 	return nil
 }
 func (s *maintenanceStore) ClaimNextBackupVerifyTargetContext(context.Context, string, string) (*db.BackupVerifyTarget, error) {
@@ -177,13 +177,13 @@ func (s *maintenanceStore) MarkBackupVerifyTargetReadContext(context.Context, db
 func (s *maintenanceStore) MarkBackupVerifyTargetDamagedContext(context.Context, db.Lease) error {
 	return nil
 }
-func (s *maintenanceStore) AdvanceBackupVerifyCursorContext(context.Context, string, string) error {
+func (s *maintenanceStore) AdvanceBackupVerifyCursorContext(context.Context, db.Lease, string) error {
 	return nil
 }
-func (s *maintenanceStore) AddBackupVerifyProcessedBytesContext(context.Context, string, int64) error {
+func (s *maintenanceStore) AddBackupVerifyProcessedBytesContext(context.Context, db.Lease, int64) error {
 	return nil
 }
-func (s *maintenanceStore) CompleteBackupVerifyContext(context.Context, string) error { return nil }
+func (s *maintenanceStore) CompleteBackupVerifyContext(context.Context, db.Lease) error { return nil }
 func (s *maintenanceStore) MarkBackupPacksCheckedContext(_ context.Context, _ string, ids []string) error {
 	s.checked = append(s.checked, ids...)
 	return nil

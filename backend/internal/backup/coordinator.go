@@ -138,15 +138,15 @@ type Store interface {
 	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
 	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
 	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
-	SnapshotBackupVerifyTargetsContext(ctx context.Context, maintenanceID, backupJobID string) error
+	SnapshotBackupVerifyTargetsContext(ctx context.Context, lease db.Lease, backupJobID string) error
 	ClaimNextBackupVerifyTargetContext(ctx context.Context, maintenanceID, workerID string) (*db.BackupVerifyTarget, error)
 	ReleaseBackupVerifyTargetClaimContext(ctx context.Context, lease db.Lease) error
 	CompleteBackupVerifyTargetContext(ctx context.Context, lease db.Lease, exists bool, expectedSize, actualSize int64) (string, error)
 	MarkBackupVerifyTargetReadContext(ctx context.Context, lease db.Lease, bytes int64) error
 	MarkBackupVerifyTargetDamagedContext(ctx context.Context, lease db.Lease) error
-	AdvanceBackupVerifyCursorContext(ctx context.Context, maintenanceID, targetID string) error
-	AddBackupVerifyProcessedBytesContext(ctx context.Context, maintenanceID string, bytes int64) error
-	CompleteBackupVerifyContext(ctx context.Context, maintenanceID string) error
+	AdvanceBackupVerifyCursorContext(ctx context.Context, lease db.Lease, targetID string) error
+	AddBackupVerifyProcessedBytesContext(ctx context.Context, lease db.Lease, bytes int64) error
+	CompleteBackupVerifyContext(ctx context.Context, lease db.Lease) error
 }
 
 // AuditStore is the narrow audit-log seam required by Coordinator.
@@ -481,7 +481,7 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 	if maintenance.VerifyMode.String != db.BackupVerifyMetadata && maintenance.VerifyMode.String != db.BackupVerifyFull && maintenance.VerifyMode.String != db.BackupVerifyBudgeted {
 		return errors.New("invalid repository check mode")
 	}
-	if err := c.store.SnapshotBackupVerifyTargetsContext(ctx, maintenance.ID, job.ID); err != nil {
+	if err := c.store.SnapshotBackupVerifyTargetsContext(ctx, maintenance.Lease(), job.ID); err != nil {
 		return err
 	}
 	const maxVerifyClaimBytes int64 = 512 << 20
@@ -565,7 +565,7 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 			} else {
 				claimRead += verifyTarget.SizeBytes
 				totalRead += verifyTarget.SizeBytes
-				if err := c.store.AddBackupVerifyProcessedBytesContext(ctx, maintenance.ID, verifyTarget.SizeBytes); err != nil {
+				if err := c.store.AddBackupVerifyProcessedBytesContext(ctx, maintenance.Lease(), verifyTarget.SizeBytes); err != nil {
 					return err
 				}
 				if err := c.store.MarkBackupVerifyTargetReadContext(ctx, verifyTarget.Lease(), verifyTarget.SizeBytes); err != nil {
@@ -592,11 +592,11 @@ func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance 
 				return err
 			}
 		}
-		if err := c.store.AdvanceBackupVerifyCursorContext(ctx, maintenance.ID, verifyTarget.ID); err != nil {
+		if err := c.store.AdvanceBackupVerifyCursorContext(ctx, maintenance.Lease(), verifyTarget.ID); err != nil {
 			return err
 		}
 	}
-	return c.store.CompleteBackupVerifyContext(ctx, maintenance.ID)
+	return c.store.CompleteBackupVerifyContext(ctx, maintenance.Lease())
 }
 
 // packDownload records the size and checksum of what was read from a pack.
