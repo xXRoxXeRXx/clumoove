@@ -31,16 +31,28 @@ vi.mock('../../api/files', () => ({
 vi.mock('react-pdf', () => ({
   Document: ({
     children,
+    externalLinkTarget,
+    onItemClick,
     onLoadSuccess,
   }: {
     children: React.ReactNode;
+    externalLinkTarget?: string;
+    onItemClick?: (item: { pageIndex: number; pageNumber: number }) => void;
     onLoadSuccess?: (pdf: { numPages: number }) => void;
   }) => {
     React.useEffect(() => {
       const timer = setTimeout(() => onLoadSuccess?.({ numPages: 5 }), 0);
       return () => clearTimeout(timer);
     }, [onLoadSuccess]);
-    return <div data-testid="mock-pdf-document">{children}</div>;
+    return (
+      <div data-testid="mock-pdf-document">
+        <a data-testid="mock-pdf-external-link" href="https://example.test" target={externalLinkTarget}>External</a>
+        <button type="button" data-testid="mock-pdf-internal-link" onClick={() => onItemClick?.({ pageIndex: 2, pageNumber: 3 })}>
+          Internal
+        </button>
+        {children}
+      </div>
+    );
   },
   Page: ({ pageNumber, scale }: { pageNumber: number; scale?: number }) => (
     <div data-testid="mock-pdf-page" data-page={pageNumber} data-scale={scale}>
@@ -256,7 +268,7 @@ describe('FilePreviewDialog', () => {
     expect(onNavigate).toHaveBeenCalledWith(file3);
   });
 
-  it('loads and renders a PDF with page controls', async () => {
+  it('loads and renders a PDF with page controls and working links', async () => {
     vi.mocked(createDownloadTicket).mockResolvedValue({
       ok: true,
       status: 200,
@@ -295,6 +307,15 @@ describe('FilePreviewDialog', () => {
     const pdfDoc = document.querySelector('[data-testid="mock-pdf-document"]');
     expect(pdfDoc).not.toBeNull();
     expect(document.body.textContent).toContain('1 / 5');
+
+    const externalLink = document.querySelector<HTMLAnchorElement>('[data-testid="mock-pdf-external-link"]');
+    expect(externalLink?.target).toBe('_blank');
+
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-testid="mock-pdf-internal-link"]')?.click();
+    });
+    expect(document.querySelector('[data-testid="mock-pdf-page"]')?.getAttribute('data-page')).toBe('3');
+    expect(document.body.textContent).toContain('3 / 5');
 
     fetchSpy.mockRestore();
   });

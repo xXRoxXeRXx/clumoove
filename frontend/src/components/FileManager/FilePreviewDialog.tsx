@@ -193,7 +193,14 @@ function FilePreviewContent({ request, entry, supportsThumbnails, onDownload }: 
             </button>
           </div>
           <div className="overflow-auto max-h-full">
-            <Document file={pdfFile} onLoadSuccess={({ numPages }) => { setPages(numPages); setPage(1); }} onLoadError={fallback}>
+            <Document
+              file={pdfFile}
+              externalLinkTarget="_blank"
+              // Only the current page is rendered, so react-pdf cannot scroll to internal link targets itself.
+              onItemClick={({ pageNumber }) => setPage(pageNumber)}
+              onLoadSuccess={({ numPages }) => { setPages(numPages); setPage(1); }}
+              onLoadError={fallback}
+            >
               <Page pageNumber={page} scale={zoom} className="mx-auto w-fit max-w-full" />
             </Document>
           </div>
