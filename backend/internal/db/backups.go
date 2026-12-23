@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/backuprepo"
+
 	"github.com/lib/pq"
 )
 
@@ -77,8 +79,10 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		LastRunStatus        *string     `json:"last_run_status,omitempty"`
 		ErrorCode            *string     `json:"error_code,omitempty"`
 		AllowedActions       []JobAction `json:"allowed_actions"`
+		Encrypted            bool        `json:"encrypted"`
 	}{
 		alias:                (*alias)(&b),
+		Encrypted:            b.FormatVersion == int(backuprepo.FormatVersionEncrypted),
 		AllowedActions:       AllowedBackupActions(b.Status),
 		SourceProfileID:      nullStringPtr(b.SourceProfileID),
 		TargetProfileID:      nullStringPtr(b.TargetProfileID),

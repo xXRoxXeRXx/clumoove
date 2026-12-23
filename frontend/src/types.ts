@@ -170,6 +170,7 @@ export interface BackupJob {
   id: string;
   status: string;
   allowed_actions?: JobAction[];
+  encrypted: boolean;
   source_provider: string;
   source_url: string | null;
   target_provider: string;

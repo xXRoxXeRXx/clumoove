@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"backend/internal/backuprepo"
 	"backend/internal/db"
 )
 
@@ -17,6 +18,7 @@ type backupDependencies struct {
 	restores           db.RestoreAPIStore
 	encryptionKey      string
 	rateLimiter        rateLimiter
+	keyDerivations     *backuprepo.DerivationLimiter
 	profiles           *ownedProfileAccess
 	streamPool         streamSlotPool
 	streamPollInterval time.Duration
@@ -31,6 +33,9 @@ func newBackupAPI(deps backupDependencies) *backupAPI {
 	deps.requestEnv = deps.requestEnv.withDefaults("backup")
 	if deps.profiles == nil {
 		deps.profiles = newOwnedProfileAccess(deps.db, deps.encryptionKey, nil, nil, nil)
+	}
+	if deps.keyDerivations == nil {
+		deps.keyDerivations = sharedKeyDerivations
 	}
 	if deps.streamPool == nil {
 		deps.streamPool = newDefaultUserStreamPool()
