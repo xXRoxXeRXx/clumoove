@@ -235,7 +235,7 @@ func TestPacksAreOnlyDeletedOnceANewCatalogCopyIsStored(t *testing.T) {
 	} {
 		target.onUpload = func(_ string, data []byte) ([]byte, error) { return damage(data) }
 		i.exec(`UPDATE backup_maintenance SET next_retry_at = NULL WHERE state = 'RETRY_WAIT'`)
-		i.wait(name, i.startPoll(i.catalogWorker(target)))
+		i.wait(name, i.startPoll(i.worker(target)))
 		if copies := i.catalogs(); len(copies) != 1 || copies[0] != oldCopy || i.repository.files[oldPack] == nil {
 			t.Fatalf("%s: copies = %v, packs = %v; want the old ones", name, copies, i.packs())
 		}
@@ -252,7 +252,7 @@ func TestPacksAreOnlyDeletedOnceANewCatalogCopyIsStored(t *testing.T) {
 		}
 	}
 	i.exec(`UPDATE backup_maintenance SET next_retry_at = NULL WHERE state = 'RETRY_WAIT'`)
-	i.wait("retention", i.startPoll(i.catalogWorker(target)))
+	i.wait("retention", i.startPoll(i.worker(target)))
 	if !deleted {
 		t.Fatal("the pack of the expired snapshot was not deleted")
 	}
@@ -319,14 +319,6 @@ func TestUnencryptedBackupsHaveNothingToImport(t *testing.T) {
 	}
 }
 
-// catalogWorker renews its claim at the normal pace. That of worker is so fast that
-// a slow computer can lose the claim before a catalog copy is stored.
-func (i *restoreTestInstallation) catalogWorker(target TargetProvider) *Coordinator {
-	c := i.worker(target)
-	c.maintenanceRenewal = maintenanceClaimRenewal
-	return c
-}
-
 // refusingTarget refuses to delete what refuse selects.
 type refusingTarget struct {
 	*minimalBackupTarget
@@ -344,7 +336,7 @@ func (i *restoreTestInstallation) retain(name string, target TargetProvider) {
 	i.t.Helper()
 	i.exec(`DELETE FROM backup_maintenance`)
 	i.exec(`INSERT INTO backup_maintenance (backup_job_id, kind) VALUES ($1, 'RETENTION')`, i.jobID)
-	i.wait(name, i.startPoll(i.catalogWorker(target)))
+	i.wait(name, i.startPoll(i.worker(target)))
 }
 
 func TestTargetThatRefusesDeletionsDoesNotFillUp(t *testing.T) {
@@ -390,7 +382,7 @@ func TestOldPassphraseIsRemovedFromTheTargetEvenIfTheTaskIsLost(t *testing.T) {
 		return outdated
 	}
 	target := &refusingTarget{i.repository, func(name string) bool { return name == old }}
-	i.wait("refused deletion", i.startPoll(i.catalogWorker(target)))
+	i.wait("refused deletion", i.startPoll(i.worker(target)))
 	if copies := i.catalogs(); len(copies) != 2 || !outdated() {
 		t.Fatalf("catalog copies = %v, outdated = %v; want a new one and the job still marked", copies, outdated())
 	}
