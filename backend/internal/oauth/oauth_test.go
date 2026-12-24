@@ -200,7 +200,7 @@ func TestGetUserInfoProviders(t *testing.T) {
 	for provider, account := range map[string]Account{
 		"dropbox":  {ID: "dbid:1", Name: "Ada Dropbox"},
 		"google":   {ID: "2", Name: "Ada Google"},
-		"hidrive":  {ID: "ada/Ada HiDrive", Name: "Ada HiDrive"},
+		"hidrive":  {ID: "ada", Name: "Ada HiDrive"},
 		"onedrive": {ID: "4", Name: "Ada OneDrive"},
 		"box":      {ID: "11446498", Name: "Ada Box"},
 	} {

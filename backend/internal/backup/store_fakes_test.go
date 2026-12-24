@@ -135,6 +135,9 @@ func (stubStore) ListBackupSnapshotPacksContext(context.Context, string, string)
 func (stubStore) ListBackupPacksForDeletionContext(context.Context, string, int) ([]db.BackupPack, error) {
 	panic("unexpected call to Store.ListBackupPacksForDeletionContext")
 }
+func (stubStore) HasBackupPacksContext(context.Context, string) (bool, error) {
+	panic("unexpected call to Store.HasBackupPacksContext")
+}
 func (stubStore) ListBackupReclaimablePacksContext(context.Context, string, int) ([]db.BackupPack, error) {
 	panic("unexpected call to Store.ListBackupReclaimablePacksContext")
 }

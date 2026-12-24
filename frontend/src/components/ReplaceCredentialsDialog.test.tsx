@@ -93,6 +93,36 @@ describe('ReplaceCredentialsDialog', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('asks to confirm the account when only its name could be compared', async () => {
+    failure = 'BACKUP_ACCOUNT_UNCONFIRMED';
+    await open();
+    await choose('backup.credentialsConnection', 'p-1');
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+    await submit();
+    expect(document.body.textContent).toContain(i18n.t('errors.BACKUP_ACCOUNT_UNCONFIRMED'));
+    await submit();
+    expect(requests).toHaveLength(1);
+
+    failure = null;
+    await act(async () => { document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+    await submit();
+    expect(requests[1].body).toEqual({ role: 'source', profile_id: 'p-1', account_confirmed: true });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('asks again after another connection was chosen', async () => {
+    failure = 'BACKUP_ACCOUNT_UNCONFIRMED';
+    await open();
+    await choose('backup.credentialsConnection', 'p-1');
+    await submit();
+    await act(async () => { document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+    await choose('backup.credentialsRole', 'target');
+    await choose('backup.credentialsConnection', 'p-2');
+    expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+    await submit();
+    expect(requests[1].body).toEqual({ role: 'target', profile_id: 'p-2' });
+  });
+
   it('offers only the target of an imported backup', async () => {
     await open({ imported: true, source_provider: '' });
     expect(control('backup.credentialsRole')).toBeNull();

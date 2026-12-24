@@ -26,6 +26,9 @@ export function ReplaceCredentialsDialog({ job, onClose }: ReplaceCredentialsDia
   // An imported backup has no source.
   const [role, setRole] = useState<BackupConnectionRole>(job.imported ? 'target' : 'source');
   const [profileId, setProfileId] = useState('');
+  // The server can only compare the name of the account, so the user has to vouch for it.
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
+  const [accountConfirmed, setAccountConfirmed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -40,10 +43,20 @@ export function ReplaceCredentialsDialog({ job, onClose }: ReplaceCredentialsDia
   const provider = role === 'source' ? job.source_provider : job.target_provider;
   const matching = profiles?.filter((profile) => profile.provider === provider);
 
+  const chooseProfile = (id: string) => {
+    setProfileId(id);
+    setNeedsConfirmation(false);
+    setAccountConfirmed(false);
+    clear();
+  };
+
   const submit = async () => {
     const replaced = await send(
-      () => replaceBackupCredentials({ backupId: job.id, role, profileId }),
-      (failure) => apiErrorMessage(failure, translateApiError, t('backup.actionFailed')),
+      () => replaceBackupCredentials({ backupId: job.id, role, profileId, accountConfirmed }),
+      (failure) => {
+        if (failure.errorCode === 'BACKUP_ACCOUNT_UNCONFIRMED') setNeedsConfirmation(true);
+        return apiErrorMessage(failure, translateApiError, t('backup.actionFailed'));
+      },
     );
     if (!replaced) return;
     toast(t(role === 'source' ? 'backup.credentialsSourceReplaced' : 'backup.credentialsTargetReplaced'), 'success');
@@ -55,7 +68,7 @@ export function ReplaceCredentialsDialog({ job, onClose }: ReplaceCredentialsDia
       title={t('backup.credentialsTitle')}
       submitLabel={t('backup.credentialsSubmit')}
       busy={busy}
-      canSubmit={profileId !== ''}
+      canSubmit={profileId !== '' && (!needsConfirmation || accountConfirmed)}
       error={error || profilesError}
       onSubmit={() => void submit()}
       onClose={onClose}
@@ -63,14 +76,14 @@ export function ReplaceCredentialsDialog({ job, onClose }: ReplaceCredentialsDia
       <p className="text-sm text-[var(--color-text-secondary)]">{t('backup.credentialsHint')}</p>
       {!job.imported && (
         <Field label={t('backup.credentialsRole')}>
-          <select className="ui-input w-full px-3 py-2" value={role} disabled={busy} onChange={(event) => { setRole(event.target.value as BackupConnectionRole); setProfileId(''); clear(); }}>
+          <select className="ui-input w-full px-3 py-2" value={role} disabled={busy} onChange={(event) => { setRole(event.target.value as BackupConnectionRole); chooseProfile(''); }}>
             <option value="source">{t('migrations.source')} ({job.source_provider})</option>
             <option value="target">{t('migrations.target')} ({job.target_provider})</option>
           </select>
         </Field>
       )}
       <Field label={t('backup.credentialsConnection')} hint={matching?.length === 0 ? t('backup.credentialsNoConnections', { provider }) : t('backup.credentialsConnectionHint')}>
-        <select className="ui-input w-full px-3 py-2" value={profileId} disabled={busy || !matching?.length} onChange={(event) => { setProfileId(event.target.value); clear(); }}>
+        <select className="ui-input w-full px-3 py-2" value={profileId} disabled={busy || !matching?.length} onChange={(event) => chooseProfile(event.target.value)}>
           <option value="">{t('backup.restoreChooseTarget')}</option>
           {matching?.map((profile) => {
             const account = profile.oauth_user || profile.username;
@@ -78,6 +91,18 @@ export function ReplaceCredentialsDialog({ job, onClose }: ReplaceCredentialsDia
           })}
         </select>
       </Field>
+      {needsConfirmation && (
+        <label className="flex items-start gap-2 text-sm text-[var(--color-text-primary)]">
+          <input
+            type="checkbox"
+            className="mt-0.5 shrink-0"
+            checked={accountConfirmed}
+            disabled={busy}
+            onChange={(event) => setAccountConfirmed(event.target.checked)}
+          />
+          <span>{t('backup.credentialsConfirmAccount')}</span>
+        </label>
+      )}
     </PassphraseForm>
   );
 }

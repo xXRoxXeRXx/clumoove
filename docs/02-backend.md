@@ -285,6 +285,10 @@ conditionally. If a worker stalls between this step and its delete request until
 backup stores the same pack at the same path in the meantime, the late request removes the new object. The next
 check reports the pack as missing. v2 packs never return to an earlier path.
 
+Packs that a restore or check of an import on the same instance reads are kept as well, although the import has pack rows
+of its own. They are matched by repository ID and checksum. Deleting the whole repository waits for them, too. An import
+on another instance is not visible and gets no such protection.
+
 ---
 
 ## 6. Scheduler (`internal/scheduler`)

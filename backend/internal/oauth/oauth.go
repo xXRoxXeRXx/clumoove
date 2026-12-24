@@ -380,12 +380,8 @@ func (s *CredentialSource) GetAccount(ctx context.Context, provider, token strin
 			Alias   string `json:"alias"`
 		}
 		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
-		// Users of one HiDrive account differ in their alias.
-		id := info.Account
-		if id != "" && info.Alias != "" {
-			id += "/" + info.Alias
-		}
-		return newAccount(err, id, info.Alias, info.Account, "HiDrive User")
+		// The account ID, such as 54321.1, names one user. The alias can be changed.
+		return newAccount(err, info.Account, info.Alias, info.Account, "HiDrive User")
 	case "onedrive", "sharepoint":
 		var info struct {
 			DisplayName       string `json:"displayName"`

@@ -337,7 +337,8 @@ restore, or deletion is using the credentials, they cannot be replaced. A deleti
 its credentials continues by itself afterwards.
 
 - **OAuth accounts** are recognized by the account ID of the provider, which is recorded during a run. Jobs that have not run
-  since this was introduced are compared by the display name of the account. If that is missing or was changed, the
+  since this was introduced are compared by the display name of the account. Because several accounts can have the same
+  name, the user has to confirm the account then. If the name is missing or was changed, the
   source of such a job cannot be replaced, and a new job is needed. For the target, finding the repository is enough.
 - **Connections to local storage** have no stored credentials and are not affected.
 - **Running restores** lose their temporary data keys. Start them again after replacing the target credentials.

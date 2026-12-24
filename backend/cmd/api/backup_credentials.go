@@ -18,6 +18,9 @@ type replaceBackupCredentialsRequest struct {
 	// Role is "source" or "target".
 	Role      string `json:"role"`
 	ProfileID string `json:"profile_id"`
+	// AccountConfirmed is the user's word that the connection leads to the same
+	// account. It only counts where nothing but the display name can be compared.
+	AccountConfirmed bool `json:"account_confirmed"`
 }
 
 // backupSide is the connection that a job has recorded for one role.
@@ -48,21 +51,27 @@ func (s backupSide) sameLocation(profile *db.ConnectionProfile) bool {
 
 // sameAccount compares an OAuth account with the recorded one. A job that never
 // recorded an account ID only has the display name, which several accounts can
-// share. There, the marker of the repository is the better proof, and the name
-// is only used without one.
-func (s backupSide) sameAccount(account oauth.Account, repositoryFound bool) bool {
+// share. There, the marker of the repository is the better proof. Without one, a
+// matching name is not enough unless the user confirms the account.
+func (s backupSide) sameAccount(account oauth.Account, repositoryFound, confirmed bool) error {
 	if s.accountID.Valid {
-		return account.ID == s.accountID.String
+		if account.ID != s.accountID.String {
+			return errBackupAccountMismatch
+		}
+		return nil
 	}
 	if repositoryFound {
-		return true
+		return nil
 	}
 	name := strings.TrimSpace(s.username)
 	// These stand for an unknown name.
-	if name == "" || name == s.provider || name == "OAuth User" {
-		return false
+	if name == "" || name == s.provider || name == "OAuth User" || name != strings.TrimSpace(account.Name) {
+		return errBackupAccountMismatch
 	}
-	return name == strings.TrimSpace(account.Name)
+	if !confirmed {
+		return errBackupAccountUnconfirmed
+	}
+	return nil
 }
 
 // handleReplaceBackupCredentials takes over the credentials of a saved
@@ -133,7 +142,7 @@ func (api *backupAPI) handleReplaceBackupCredentials(w http.ResponseWriter, r *h
 		writeConflictError(w, ErrBackupAccountMismatch)
 		return
 	}
-	accountID, repositoryFound, err := api.checkReplacementConnection(connection, side, job, req.Role)
+	accountID, repositoryFound, err := api.checkReplacementConnection(connection, side, job, req)
 	if err != nil {
 		api.writeReplaceCredentialsError(w, r, err)
 		return
@@ -178,11 +187,14 @@ func (api *backupAPI) handleReplaceBackupCredentials(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
-var errBackupAccountMismatch = errors.New("connection leads to a different account")
+var (
+	errBackupAccountMismatch    = errors.New("connection leads to a different account")
+	errBackupAccountUnconfirmed = errors.New("only the display name of the account matches")
+)
 
 // checkReplacementConnection tests a connection and confirms that it leads to
 // the account and, for the target, to the repository of the job.
-func (api *backupAPI) checkReplacementConnection(connection *ownedProfileConnection, side backupSide, job *db.BackupJob, role string) (accountID string, repositoryFound bool, err error) {
+func (api *backupAPI) checkReplacementConnection(connection *ownedProfileConnection, side backupSide, job *db.BackupJob, req replaceBackupCredentialsRequest) (accountID string, repositoryFound bool, err error) {
 	ctx := connection.Context()
 	if ok, err := connection.Provider().Connect(ctx); err != nil || !ok {
 		if err == nil {
@@ -190,7 +202,7 @@ func (api *backupAPI) checkReplacementConnection(connection *ownedProfileConnect
 		}
 		return "", false, err
 	}
-	if role == "target" {
+	if req.Role == "target" {
 		target, supported := connection.Provider().(backup.RepositoryReader)
 		if !supported {
 			return "", false, errProfileInvalidProvider
@@ -206,8 +218,8 @@ func (api *backupAPI) checkReplacementConnection(connection *ownedProfileConnect
 	if err != nil {
 		return "", false, err
 	}
-	if !side.sameAccount(account, repositoryFound) {
-		return "", false, errBackupAccountMismatch
+	if err := side.sameAccount(account, repositoryFound, req.AccountConfirmed); err != nil {
+		return "", false, err
 	}
 	return account.ID, repositoryFound, nil
 }
@@ -222,6 +234,8 @@ func (api *backupAPI) writeReplaceCredentialsError(w http.ResponseWriter, r *htt
 		writeConflictError(w, ErrBackupProfileUnreadable)
 	case errors.Is(err, errBackupAccountMismatch):
 		writeConflictError(w, ErrBackupAccountMismatch)
+	case errors.Is(err, errBackupAccountUnconfirmed):
+		writeConflictError(w, ErrBackupAccountUnconfirmed)
 	case errors.Is(err, backup.ErrOtherRepository), errors.Is(err, db.ErrBackupRepositoryMissing):
 		writeConflictError(w, ErrBackupRepositoryMismatch)
 	case errors.Is(err, backuprepo.ErrUnsupportedFormat):

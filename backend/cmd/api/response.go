@@ -244,6 +244,7 @@ const (
 	// New credentials for an existing backup.
 	ErrBackupAccountMismatch    APIErrorCode = "BACKUP_ACCOUNT_MISMATCH"
 	ErrBackupRepositoryMismatch APIErrorCode = "BACKUP_REPOSITORY_MISMATCH"
+	ErrBackupAccountUnconfirmed APIErrorCode = "BACKUP_ACCOUNT_UNCONFIRMED"
 	ErrBackupCredentialsInUse   APIErrorCode = "BACKUP_CREDENTIALS_IN_USE"
 	ErrBackupProfileUnreadable  APIErrorCode = "BACKUP_PROFILE_UNREADABLE"
 

@@ -335,3 +335,78 @@ func TestPackIsReservedForDeletionOnlyWhileNothingNeedsIt(t *testing.T) {
 		t.Errorf("reclaimable packs = (%v, %v), want the reserved one", packs, err)
 	}
 }
+
+// An import has pack rows of its own, but reads the same objects as the job that
+// writes to the repository.
+func TestPacksThatAnImportReadsAreNotDeleted(t *testing.T) {
+	c := newEncryptedCatalog(t)
+	ctx := context.Background()
+	c.start()
+	blocks := c.record(1, "content")
+	var packID string
+	c.must(c.QueryRow(`SELECT backup_pack_id FROM backup_blocks WHERE id = $1`, blocks["content"]).Scan(&packID))
+	lease := c.retention(t, c.jobID)
+
+	// Two users have imported the repository.
+	importJob := func(name string) (jobID, importedPack string) {
+		c.must(c.QueryRow(`INSERT INTO users (email, password_hash, display_name) VALUES ($1, 'hash', 'Name') RETURNING id`, name+"@example.test").Scan(&jobID))
+		c.must(c.QueryRow(`
+			INSERT INTO backup_jobs (user_id, repository_id, imported, source_url, source_username, source_password_encrypted, target_url, target_username,
+				target_password_encrypted, source_provider, target_provider, target_dir, repository_root, cron_expression, timezone)
+			SELECT $2, repository_id, TRUE, '', '', '', '', '', '', '', '', '/', '/', '', 'UTC' FROM backup_jobs WHERE id = $1 RETURNING id`, c.jobID, jobID).Scan(&jobID))
+		c.must(c.QueryRow(`
+			INSERT INTO backup_packs (backup_job_id, remote_rel_path, sha256, size_bytes, state)
+			SELECT $2, remote_rel_path, sha256, size_bytes, 'READY' FROM backup_packs WHERE id = $1 RETURNING id`, packID, jobID).Scan(&importedPack))
+		return jobID, importedPack
+	}
+	importID, importedPack := importJob("first")
+	otherImportID, _ := importJob("second")
+
+	var checkID string
+	expect := func(when string, free bool) {
+		t.Helper()
+		for list, find := range map[string]func(context.Context, string, int) ([]BackupPack, error){
+			"reclaimable": c.store.ListBackupReclaimablePacksContext, "deletable": c.store.ListBackupPacksForDeletionContext,
+		} {
+			packs, err := find(ctx, c.jobID, 10)
+			c.must(err)
+			if (len(packs) == 1) != free {
+				t.Errorf("%s: %d %s packs, want free = %v", when, len(packs), list, free)
+			}
+		}
+		reserved, err := c.store.MarkBackupPackDeletePendingContext(ctx, lease, c.jobID, packID)
+		c.must(err)
+		if reserved != free {
+			t.Errorf("%s: reserved = %v, want %v", when, reserved, free)
+		}
+		// Another import can be removed at any time, since that deletes no object.
+		packs, err := c.store.ListBackupPacksForDeletionContext(ctx, otherImportID, 10)
+		if err != nil || len(packs) != 1 {
+			t.Errorf("%s: another import cannot be removed: %d packs, %v", when, len(packs), err)
+		}
+	}
+
+	c.must(c.QueryRow(`INSERT INTO backup_maintenance (backup_job_id, kind, state, verify_mode) VALUES ($1, 'VERIFY', 'RUNNING', 'FULL') RETURNING id`, importID).Scan(&checkID))
+	_, err := c.Exec(`INSERT INTO backup_verify_targets (backup_maintenance_id, backup_pack_id, pack_remote_path, pack_sha256, pack_size_bytes)
+		SELECT $1, id, remote_rel_path, sha256, size_bytes FROM backup_packs WHERE id = $2`, checkID, importedPack)
+	c.must(err)
+	expect("check of the import", false)
+	_, err = c.Exec(`UPDATE backup_maintenance SET state = 'COMPLETED' WHERE id = $1`, checkID)
+	c.must(err)
+
+	var runID string
+	c.must(c.QueryRow(`
+		WITH job AS (
+			INSERT INTO restore_jobs (user_id, backup_job_id, source_backup_ref, source_snapshot_ref, target_provider, target_root, conflict_strategy, config_fingerprint)
+			SELECT user_id, id, id, id, 'nextcloud', '/', 'SKIP', decode(repeat('00', 32), 'hex') FROM backup_jobs WHERE id = $1 RETURNING id
+		) INSERT INTO restore_runs (restore_job_id, generation, status) SELECT id, 1, 'RUNNING' FROM job RETURNING id`, importID).Scan(&runID))
+	_, err = c.Exec(`INSERT INTO restore_pack_pins (restore_run_id, backup_pack_id) VALUES ($1, $2)`, runID, importedPack)
+	c.must(err)
+	expect("restore from the import", false)
+	if left, err := c.store.HasBackupPacksContext(ctx, c.jobID); err != nil || !left {
+		t.Errorf("packs left = (%v, %v), want true", left, err)
+	}
+	_, err = c.Exec(`DELETE FROM restore_pack_pins WHERE restore_run_id = $1`, runID)
+	c.must(err)
+	expect("nothing", true)
+}

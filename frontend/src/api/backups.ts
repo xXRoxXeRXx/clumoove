@@ -137,11 +137,11 @@ export function changeBackupPassphrase(request: BackupRequest & { currentPassphr
 
 export type BackupConnectionRole = 'source' | 'target';
 
-export function replaceBackupCredentials(request: BackupRequest & { role: BackupConnectionRole; profileId: string }): Promise<ApiJsonResult<void>> {
+export function replaceBackupCredentials(request: BackupRequest & { role: BackupConnectionRole; profileId: string; accountConfirmed?: boolean }): Promise<ApiJsonResult<void>> {
   return apiJson(url(request, '/credentials'), {
     method: 'PUT',
     headers: jsonHeaders,
-    body: JSON.stringify({ role: request.role, profile_id: request.profileId }),
+    body: JSON.stringify({ role: request.role, profile_id: request.profileId, ...(request.accountConfirmed && { account_confirmed: true }) }),
   });
 }
 

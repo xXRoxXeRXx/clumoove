@@ -140,6 +140,7 @@ type Store interface {
 	RenewBackupMaintenanceContext(ctx context.Context, lease db.Lease) (bool, error)
 	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]db.BackupPack, error)
 	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
+	HasBackupPacksContext(ctx context.Context, jobID string) (bool, error)
 	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
 	ListBackupLiveBlocksContext(ctx context.Context, jobID, packID string) ([]db.BackupLiveBlock, error)
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*db.BackupPack, error)
@@ -908,6 +909,13 @@ func (c *Coordinator) deleteRepository(ctx context.Context, maintenance *db.Back
 	if len(packs) == 1000 {
 		// The claim's object budget is complete. A subsequent request resumes
 		// from catalog state instead of relying on a remote directory listing.
+		return c.store.RetryBackupMaintenanceContext(ctx, maintenance.Lease(), "")
+	}
+	// Packs that a restore from an import still reads are left. The rest of the
+	// repository stays until they can go as well.
+	if left, err := c.store.HasBackupPacksContext(ctx, job.ID); err != nil {
+		return err
+	} else if left {
 		return c.store.RetryBackupMaintenanceContext(ctx, maintenance.Lease(), "")
 	}
 	formatPath, err := repositoryPath(job.RepositoryRoot, backuprepo.MarkerName)

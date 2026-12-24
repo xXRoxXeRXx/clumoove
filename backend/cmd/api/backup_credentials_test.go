@@ -244,6 +244,10 @@ func TestReplaceOAuthBackupCredentials(t *testing.T) {
 	l.refusesCredentials("another account name", jobID, "source", l.sourceID, http.StatusConflict, ErrBackupAccountMismatch)
 	l.account = func(token string) (oauth.Account, error) { return oauth.Account{ID: token, Name: "Ada"}, nil }
 
+	// Several accounts can share a name, so the user has to confirm the account.
+	l.refusesCredentials("an unconfirmed account", jobID, "source", l.sourceID, http.StatusConflict, ErrBackupAccountUnconfirmed)
+	l.request(http.MethodPut, "/api/backup/"+jobID+"/credentials", map[string]any{"role": "source", "profile_id": l.sourceID, "account_confirmed": true}, http.StatusOK, new(struct{}))
+
 	for role, profiles := range map[string][2]string{"source": {l.sourceID, otherSource}, "target": {l.targetID, otherTarget}} {
 		l.replaceCredentials(jobID, role, profiles[0])
 		var account, refresh string
@@ -255,6 +259,8 @@ func TestReplaceOAuthBackupCredentials(t *testing.T) {
 		// The recorded account now tells accounts with the same name apart, even
 		// if the other one holds a copy of the repository.
 		l.refusesCredentials("another "+role+" account", jobID, role, profiles[1], http.StatusConflict, ErrBackupAccountMismatch)
+		// A confirmation does not outweigh the recorded account.
+		l.request(http.MethodPut, "/api/backup/"+jobID+"/credentials", map[string]any{"role": role, "profile_id": profiles[1], "account_confirmed": true}, http.StatusConflict, new(struct{}))
 	}
 	l.account = func(string) (oauth.Account, error) { return oauth.Account{}, context.DeadlineExceeded }
 	l.refusesCredentials("an unknown account", jobID, "source", l.sourceID, http.StatusBadGateway, ErrBackupConnectionFailed)

@@ -66,6 +66,7 @@ type BackupStore interface {
 	RetryBackupMaintenanceContext(ctx context.Context, lease Lease, errorCode string) error
 	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]BackupPack, error)
 	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
+	HasBackupPacksContext(ctx context.Context, jobID string) (bool, error)
 	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
 	ListBackupLiveBlocksContext(ctx context.Context, jobID, packID string) ([]BackupLiveBlock, error)
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*BackupPack, error)
@@ -258,6 +259,10 @@ func (s postgresBackupStore) ListBackupSnapshotPacksContext(ctx context.Context,
 
 func (s postgresBackupStore) ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error) {
 	return listBackupPacksForDeletionContext(ctx, s.db, jobID, limit)
+}
+
+func (s postgresBackupStore) HasBackupPacksContext(ctx context.Context, jobID string) (bool, error) {
+	return hasBackupPacksContext(ctx, s.db, jobID)
 }
 
 func (s postgresBackupStore) ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error) {
