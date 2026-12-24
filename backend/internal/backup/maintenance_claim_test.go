@@ -145,7 +145,8 @@ func TestWorkerSkipsMaintenanceItLostWhileWaitingForTheRepository(t *testing.T) 
 	waiting := i.startPoll(worker)
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var blocked bool
-		i.scan(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)`, nil, &blocked)
+		// pg_locks covers the whole server, on which other tests run as well.
+		i.scan(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`, nil, &blocked)
 		if blocked {
 			break
 		}
