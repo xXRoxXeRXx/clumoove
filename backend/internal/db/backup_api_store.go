@@ -28,8 +28,8 @@ type BackupAPIStore interface {
 	// CreateBackupJobContext inserts the job and its schedule in one transaction.
 	CreateBackupJobContext(ctx context.Context, p CreateBackupJobParams) (string, error)
 	// CreateBackupImportContext inserts a restore-only job and queues the import of
-	// its catalog. It returns ErrBackupRepositoryExists if a job of this
-	// installation already uses the repository.
+	// its catalog. It returns ErrBackupRepositoryExists if the user
+	// has already imported the repository.
 	CreateBackupImportContext(ctx context.Context, p CreateBackupImportParams) (string, error)
 	// UpdateBackupJobContext returns sql.ErrNoRows for an absent, foreign, imported or deleting job.
 	UpdateBackupJobContext(ctx context.Context, jobID, userID, cronExpression, timezone string, retentionCount, threads int, nextRun *time.Time) error

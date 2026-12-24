@@ -1515,7 +1515,7 @@ func deleteUnusedBackupDataKeysContext(ctx context.Context, database *sql.DB, jo
 	_, err := database.ExecContext(ctx, `
 		DELETE FROM backup_data_keys k
 		WHERE k.backup_job_id = $1
-			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.data_key_id = k.id)
+			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_job_id = k.backup_job_id AND b.data_key_id = k.id)
 			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING'))
 			AND NOT EXISTS (
 				SELECT 1 FROM restore_item_blocks rb

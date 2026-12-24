@@ -306,7 +306,8 @@ Use the value of `DB_USER` if it is not `postgres`.
 
 ### Restoring an encrypted backup on another instance
 
-The user needs access to the target and the passphrase:
+Any instance can restore an encrypted backup with a catalog copy, including the one that made it. Its database, secret, and
+user accounts are not needed, only access to the target and the passphrase:
 
 1. Save a connection to the target storage.
 2. Choose **Import existing backup** in the backup tab, and enter the target folder of the backup and the passphrase.
@@ -343,8 +344,8 @@ its credentials continues by itself afterwards.
 
 The same steps apply after a password was changed or access to an OAuth account was revoked, without the first one.
 
-If the database is lost as well, encrypted backups with a catalog copy can still be [imported on another
-instance](#restoring-an-encrypted-backup-on-another-instance). Still treat the secret as part of the backup: every user has to
+Encrypted backups with a catalog copy can be restored without any of these steps: [import
+them](#restoring-an-encrypted-backup-on-another-instance) on this or any other instance. Still treat the secret as part of the backup: every user has to
 act after it was replaced.
 
 ---

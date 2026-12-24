@@ -241,7 +241,7 @@ restore, and it never changes the target.
 | `400` | `BACKUP_PASSPHRASE_REQUIRED`, `BACKUP_PASSPHRASE_WRONG` | As for testing the passphrase. |
 | `400` | `BACKUP_IMPORT_NO_COPY` | `repository_id` is not a repository ID. |
 | `409` | `BACKUP_IMPORT_NO_COPY` | The repository has no usable catalog copy. |
-| `409` | `BACKUP_IMPORT_EXISTS` | A job of this instance already uses the repository. |
+| `409` | `BACKUP_IMPORT_EXISTS` | You have already imported the repository. The job that writes to it does not prevent an import. |
 | `409` | `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` | The copy was written by a newer version. |
 | `429` | `RATE_LIMITED` | Too many attempts; the limit is shared with the other passphrase operations. |
 | `502` | `BACKUP_CONNECTION_FAILED`, `BACKUP_IMPORT_READ_FAILED` | The target could not be reached or read. |

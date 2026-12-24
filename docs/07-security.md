@@ -124,7 +124,8 @@ catalog in the repository. It contains the snapshots, file names, and locators a
 - The target can read the private key in its encrypted form, the Argon2id parameters, the repository ID, and the size and
   time of each copy. Everything else is encrypted with the repository's public key.
 - The public key is not in the copy, because it would let the target forge a catalog and matching blocks.
-- An import can only be used to restore. It never changes the target, so the original instance can keep using it.
+- An import can only be used to restore. It never changes the target, so the original job can keep using it, on this or
+  another instance.
 - The keys of the copies are kept, encrypted with `ENCRYPTION_SECRET_KEY`, only while an import runs. Deactivating the user
   ends the import and deletes them.
 - An imported copy is not trusted: it can only describe files and blocks of its own repository. The memory for a record is

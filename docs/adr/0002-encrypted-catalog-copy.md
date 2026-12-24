@@ -47,6 +47,8 @@ with access to the target and the passphrase. [Catalog Copies](../02-backend.md#
 - An import is **restore-only**. It never writes to or deletes from the target, because the original instance may
   still use the repository. Running, editing, and changing the passphrase are not possible, and deleting the import
   removes only its rows.
+- An import is possible on every instance, also next to the job that writes to the repository and for other users of its
+  instance. A restore must not depend on what an instance knows. Each user can import a repository once.
 - The contents of a copy are untrusted, since a user can create one. Every row gets a new ID and belongs to the
   importing job, references are positions within the copy, and pack paths are derived from checksums. Records are limited in
   size, and all imports of a user together to 4 GiB of catalog, because all users share the database.

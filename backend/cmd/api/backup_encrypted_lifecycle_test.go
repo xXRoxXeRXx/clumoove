@@ -620,3 +620,59 @@ func TestBackupIsRestoredByAnotherInstallation(t *testing.T) {
 		}
 	}
 }
+
+// The installation still has the job but cannot use it, because its secret was
+// replaced. Its owner and other users can restore with only the target and the
+// passphrase, and that leaves the job alone.
+func TestBackupIsRestoredNextToItsOwnJob(t *testing.T) {
+	const content = "The merger is announced on Friday."
+	l := newLifecycle(t)
+	l.source.dirs["/Docs"] = true
+	l.source.files["/Docs/memo.txt"] = []byte(content)
+	jobID := l.createBackup(map[string]any{"passphrase": testPassphrase, "passphrase_loss_acknowledged": true})
+	l.runOnSchedule(jobID)
+	l.job(jobID, "the catalog copy", func(job lifecycleJob) bool { return job.CatalogCopiedAt != "" })
+	l.serve(replacedSecret)
+	var repositoryID, otherUser string
+	l.scan(`SELECT repository_id FROM backup_jobs WHERE id = $1`, &repositoryID, jobID)
+	l.scan(`INSERT INTO users (email, password_hash, display_name) VALUES ('other@example.test', 'hash', 'Other') RETURNING id`, &otherUser)
+	credentials := l.credentials(jobID)
+
+	for _, userID := range []string{l.userID, otherUser} {
+		l.userID = userID
+		l.sourceID = l.saveProfile(userID, "source again", "nextcloud", "https://source.example.test", "alice", "new")
+		l.targetID = l.saveProfile(userID, "target again", "nextcloud", "https://target.example.test", "alice", "new")
+		request := map[string]any{"target_profile_id": l.targetID, "target_dir": "/Backups", "repository_id": repositoryID, "passphrase": testPassphrase}
+		var created struct{ ID string }
+		l.request(http.MethodPost, "/api/backup/import", request, http.StatusAccepted, &created)
+		l.refused("/api/backup/import", request, http.StatusConflict, ErrBackupImportExists)
+		l.job(created.ID, "the import", func(job lifecycleJob) bool {
+			if job.Status == "IMPORT_FAILED" {
+				t.Fatalf("import = %+v", job)
+			}
+			return job.Status == "IMPORTED"
+		})
+		delete(l.source.files, "/Restored/Docs/memo.txt")
+		l.restore(l.previewRestore(created.ID), map[string]any{"passphrase": testPassphrase})
+		if got := string(l.source.files["/Restored/Docs/memo.txt"]); got != content {
+			t.Errorf("restored file = %q, want the original", got)
+		}
+		stored := len(l.target.files)
+		l.request(http.MethodDelete, "/api/backup/"+created.ID, nil, http.StatusAccepted, new(struct{}))
+		worker := l.backupWorker()
+		l.until("the removal of the import", func() bool {
+			if _, err := worker.PollOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			var jobs int
+			l.scan(`SELECT COUNT(*) FROM backup_jobs WHERE id = $1`, &jobs, created.ID)
+			return jobs == 0
+		})
+		if len(l.target.files) != stored {
+			t.Error("removing the import changed the target")
+		}
+	}
+	if l.credentials(jobID) != credentials {
+		t.Error("an import changed the original job")
+	}
+}

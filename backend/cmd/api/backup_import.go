@@ -120,8 +120,8 @@ func (api *backupAPI) handleFindBackupRepositories(w http.ResponseWriter, r *htt
 	writeJSON(w, http.StatusOK, repositories)
 }
 
-// handleImportBackup creates a restore-only job for a repository that this
-// installation does not know. It opens the keys with the passphrase; a worker
+// handleImportBackup creates a restore-only job for a repository. It does not
+// matter whether the job that writes to it is on this installation. It opens the keys with the passphrase; a worker
 // then reads the catalog.
 func (api *backupAPI) handleImportBackup(w http.ResponseWriter, r *http.Request) {
 	if !api.allowRateLimit(r, "migration-sync-mutation", jobMutationRateLimit, jobMutationRateWindow) {

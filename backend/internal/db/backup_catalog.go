@@ -26,9 +26,9 @@ var (
 	// ErrBackupCatalogInvalid reports a decrypted catalog copy whose records
 	// contradict each other or the limits of the catalog.
 	ErrBackupCatalogInvalid = errors.New("backup catalog copy has invalid records")
-	// ErrBackupRepositoryExists reports a repository that already belongs to a
-	// job of this installation.
-	ErrBackupRepositoryExists = errors.New("backup repository is already known")
+	// ErrBackupRepositoryExists reports a repository that the user has
+	// already imported.
+	ErrBackupRepositoryExists = errors.New("backup repository is already imported")
 	// ErrBackupImportTooLarge reports a catalog that exceeds what one user may
 	// import in total.
 	ErrBackupImportTooLarge  = errors.New("imported backup catalogs are too large")
@@ -471,7 +471,7 @@ func createBackupImportContext(ctx context.Context, database *sql.DB, p CreateBa
 			imported, import_copies, status, source_url, source_username, source_password_encrypted, source_provider, cron_expression, timezone)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::uuid, $11 || '/.clumoove-backup/' || $12::uuid::text,
 			$13, $14, $15, $16, $17, $18, $19, TRUE, $20, 'IMPORTING', '', '', '', '', '', 'UTC')
-		ON CONFLICT (repository_id) DO NOTHING RETURNING id`,
+		ON CONFLICT (user_id, repository_id) WHERE imported DO NOTHING RETURNING id`,
 		p.UserID, p.Target.ProfileID, p.Target.URL, p.Target.Username, p.Target.PasswordEncrypted, p.Target.RefreshTokenEncrypted,
 		p.Target.TokenExpiresAt, p.Target.MegaSessionIDEncrypted, p.Target.MegaMasterKeyEncrypted, p.Target.Provider, p.TargetDir, p.RepositoryID,
 		backuprepo.FormatVersionEncrypted, p.KeyPair.PublicKey, private.Ciphertext, private.Salt, private.KDF.Time, private.KDF.MemoryKiB, private.KDF.Threads, p.Copies).Scan(&id)

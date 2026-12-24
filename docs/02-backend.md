@@ -430,7 +430,8 @@ applies to all imports of a user together. If a catalog is larger, the copy leav
   `catalog_copy_outdated_at` stays set until no copy accepts the old passphrase, and queues a `RETENTION` task daily.
 - The previous copy is kept, unless it accepts an old passphrase. Workers need free space for one copy in their temporary directory.
 - Jobs without a copy, as after an upgrade, get a `RETENTION` task automatically.
-- An import is a job with `imported = TRUE`. An `IMPORT` maintenance task fills its catalog in one transaction, falls back to
+- An import is a job with `imported = TRUE`. It does not depend on the job that writes to the repository, which can be on the
+  same instance, even of another user. Each user can import a repository once. An `IMPORT` maintenance task fills its catalog in one transaction, falls back to
   the previous copy if the newest is damaged, and gives up after 20 attempts, also if these crashed the worker. Nothing in a copy is trusted. All other tasks
   except checks and deletion are skipped, and deletion removes only the rows.
 

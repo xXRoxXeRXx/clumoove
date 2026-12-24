@@ -881,7 +881,7 @@
     "BACKUP_KEY_INVALID": "The stored keys of this backup are unusable. Contact the operator of this Clumoove instance.",
     "BACKUP_PASSPHRASE_TOO_SIMPLE": "This passphrase is too easy to guess. Generate one, or use several random words.",
     "BACKUP_IMPORT_NO_COPY": "This folder holds no recovery copy that can be imported.",
-    "BACKUP_IMPORT_EXISTS": "This Clumoove instance already has this backup.",
+    "BACKUP_IMPORT_EXISTS": "You have already imported this backup. Remove the import to import it again.",
     "BACKUP_IMPORT_READ_FAILED": "The target folder could not be read. Check the connection and the folder.",
     "BACKUP_IMPORT_RESTORE_ONLY": "You can only restore from an imported backup.",
     "BACKUP_IMPORT_DAMAGED": "The recovery copies at the target are damaged. The backup could not be imported.",

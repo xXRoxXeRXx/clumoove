@@ -881,7 +881,7 @@
     "BACKUP_KEY_INVALID": "Die gespeicherten Schlüssel dieser Sicherung sind unbrauchbar. Wende dich an den Betreiber dieser Clumoove-Instanz.",
     "BACKUP_PASSPHRASE_TOO_SIMPLE": "Diese Passphrase ist zu leicht zu erraten. Lass eine erzeugen oder verwende mehrere zufällige Wörter.",
     "BACKUP_IMPORT_NO_COPY": "In diesem Ordner liegt keine Wiederherstellungskopie, die importiert werden kann.",
-    "BACKUP_IMPORT_EXISTS": "Diese Sicherung ist auf dieser Clumoove-Instanz bereits vorhanden.",
+    "BACKUP_IMPORT_EXISTS": "Du hast diese Sicherung bereits importiert. Entferne den Import, um sie erneut zu importieren.",
     "BACKUP_IMPORT_READ_FAILED": "Der Zielordner konnte nicht gelesen werden. Prüfe Verbindung und Ordner.",
     "BACKUP_IMPORT_RESTORE_ONLY": "Aus einer importierten Sicherung kannst du nur wiederherstellen.",
     "BACKUP_IMPORT_DAMAGED": "Die Wiederherstellungskopien am Ziel sind beschädigt. Die Sicherung konnte nicht importiert werden.",
