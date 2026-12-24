@@ -28,6 +28,8 @@ type BackupStore interface {
 	GetBackupJobForOwnerContext(ctx context.Context, jobID, userID string) (*BackupJob, error)
 	BackupJobTokenSink(backupJobID, role string) OAuthTokenSink
 	BackupProfilesSameOAuthAccountContext(ctx context.Context, sourceProfileID, targetProfileID sql.NullString) (bool, error)
+	// RecordBackupAccountContext stores the account ID of an OAuth connection if none is recorded.
+	RecordBackupAccountContext(ctx context.Context, jobID, role, accountID string) error
 	DeleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, jobID string) (bool, error)
 
 	// Snapshot catalog and pack/block locators written during a run.
@@ -144,6 +146,10 @@ func (s postgresBackupStore) BackupJobTokenSink(backupJobID, role string) OAuthT
 
 func (s postgresBackupStore) BackupProfilesSameOAuthAccountContext(ctx context.Context, sourceProfileID, targetProfileID sql.NullString) (bool, error) {
 	return backupProfilesSameOAuthAccountContext(ctx, s.db, sourceProfileID, targetProfileID)
+}
+
+func (s postgresBackupStore) RecordBackupAccountContext(ctx context.Context, jobID, role, accountID string) error {
+	return recordBackupAccountContext(ctx, s.db, jobID, role, accountID)
 }
 
 func (s postgresBackupStore) DeleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, jobID string) (bool, error) {

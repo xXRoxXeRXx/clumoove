@@ -64,8 +64,8 @@ The following rules define v2. [Pack Format](../02-backend.md#pack-format) and
 - Restores still need the PostgreSQL catalog, so operators must back up the database. An encrypted catalog copy at the
   target is separate follow-up work, since decided in [ADR 0002](./0002-encrypted-catalog-copy.md).
 - `ENCRYPTION_SECRET_KEY` is not needed to decrypt v2 contents. It does protect the provider credentials stored in the
-  backup job, though, and there is no way yet to enter them again. Restores from targets that need credentials
-  therefore fail after it is lost or replaced.
+  backup job, though. After it is lost or replaced, restores from targets that need credentials fail until the user
+  assigns a saved connection with the credentials to the job again.
 
 ### Deduplication
 

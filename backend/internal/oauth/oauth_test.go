@@ -173,13 +173,13 @@ func TestGetUserInfoProviders(t *testing.T) {
 			if r.Method != http.MethodPost || string(body) != "null" {
 				recordIssue("Dropbox request = %s %q", r.Method, body)
 			}
-			_, _ = io.WriteString(w, `{"name":{"display_name":"Ada Dropbox"},"email":"ada@example.test"}`)
+			_, _ = io.WriteString(w, `{"account_id":"dbid:1","name":{"display_name":"Ada Dropbox"},"email":"ada@example.test"}`)
 		case "/google":
-			_, _ = io.WriteString(w, `{"name":"Ada Google","email":"ada@example.test"}`)
+			_, _ = io.WriteString(w, `{"id":"2","name":"Ada Google","email":"ada@example.test"}`)
 		case "/hidrive":
 			_, _ = io.WriteString(w, `{"account":"ada","alias":"Ada HiDrive"}`)
 		case "/onedrive":
-			_, _ = io.WriteString(w, `{"displayName":"Ada OneDrive"}`)
+			_, _ = io.WriteString(w, `{"id":"4","displayName":"Ada OneDrive"}`)
 		case "/box":
 			if r.Method != http.MethodGet {
 				recordIssue("Box request method = %s, want GET", r.Method)
@@ -197,13 +197,17 @@ func TestGetUserInfoProviders(t *testing.T) {
 		"onedrive": {UserInfoURL: server.URL + "/onedrive"},
 		"box":      {UserInfoURL: server.URL + "/box"},
 	})
-	for provider, want := range map[string]string{
-		"dropbox":  "Ada Dropbox",
-		"google":   "Ada Google",
-		"hidrive":  "Ada HiDrive",
-		"onedrive": "Ada OneDrive",
-		"box":      "Ada Box",
+	for provider, account := range map[string]Account{
+		"dropbox":  {ID: "dbid:1", Name: "Ada Dropbox"},
+		"google":   {ID: "2", Name: "Ada Google"},
+		"hidrive":  {ID: "ada/Ada HiDrive", Name: "Ada HiDrive"},
+		"onedrive": {ID: "4", Name: "Ada OneDrive"},
+		"box":      {ID: "11446498", Name: "Ada Box"},
 	} {
+		if got, err := client.GetAccount(context.Background(), provider, "access-token"); err != nil || got != account {
+			t.Errorf("GetAccount(%q) = %+v, %v; want %+v", provider, got, err, account)
+		}
+		want := account.Name
 		got, err := client.GetUserInfo(context.Background(), provider, "access-token")
 		if err != nil || got != want {
 			t.Errorf("GetUserInfo(%q) = %q, %v; want %q", provider, got, err, want)

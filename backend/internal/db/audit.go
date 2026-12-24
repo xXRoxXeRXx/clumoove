@@ -59,6 +59,7 @@ const (
 	AuditBackupPassphraseTested   AuditAction = "BACKUP_PASSPHRASE_TESTED"
 	AuditBackupPassphraseChanged  AuditAction = "BACKUP_PASSPHRASE_CHANGED"
 	AuditBackupPassphraseRejected AuditAction = "BACKUP_PASSPHRASE_REJECTED"
+	AuditBackupCredentialsChanged AuditAction = "BACKUP_CREDENTIALS_CHANGED"
 	AuditBackupImportStarted      AuditAction = "BACKUP_IMPORT_STARTED"
 	AuditBackupImported           AuditAction = "BACKUP_IMPORTED"
 	AuditRestorePreviewCreated    AuditAction = "RESTORE_PREVIEW_CREATED"

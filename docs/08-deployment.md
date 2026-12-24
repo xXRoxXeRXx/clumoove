@@ -317,17 +317,35 @@ copy cannot be imported; the overview of a job shows when its last copy was stor
 
 ### If `ENCRYPTION_SECRET_KEY` is lost or replaced
 
-The secret does not protect the contents of encrypted backups, so these stay readable with their passphrase in
-principle. In practice, a restore reads the packs with the target credentials stored in the backup job, and those can
-no longer be decrypted. **There is currently no way to enter the credentials of an existing backup job again**, neither in
-the interface nor through the API: saving a connection profile again does not update the job. Runs, checks, restores,
-and the deletion of these jobs then fail. Connections to local storage have no stored credentials and are not affected.
-Restores that were running also lose their temporary data keys.
+The secret does not protect the contents of encrypted backups; their passphrase does. But every backup job keeps its own
+encrypted copy of its source and target credentials, and those can no longer be decrypted. Runs, checks, restores, and
+the deletion of these jobs fail until the credentials are entered again. Jobs do not have to be created anew.
 
-Encrypted backups with a catalog copy can still be imported and restored on an instance with an empty database. The
-affected instance itself refuses the import, because it still has the job.
+Users with two-factor authentication cannot sign in after the secret was replaced, not even with a recovery code, because
+their TOTP secret can no longer be decrypted either. There is no reset in the interface.
 
-Treat the secret as part of the backup and do not replace it while backup jobs are still needed.
+1. An administrator enters the OAuth client secrets of the instance again, if OAuth providers are used.
+2. Each user updates their connections under **Settings → Connections**: enter the password again, or sign in to the OAuth
+   provider again. This alone does not change existing backup jobs.
+3. For each backup job, the user chooses **Replace credentials** in its overview and assigns the updated connection, once for the
+   source and once for the target. Imported backups only have a target.
+
+Clumoove tests the connection first and only accepts the same provider, address, and account. For the target, it also
+looks for the repository of this job. If anything does not fit, the job keeps its previous credentials. While a run, check,
+restore, or deletion is using the credentials, they cannot be replaced. A deletion that failed because it could not read
+its credentials continues by itself afterwards.
+
+- **OAuth accounts** are recognized by the account ID of the provider, which is recorded during a run. Jobs that have not run
+  since this was introduced are compared by the display name of the account. If that is missing or was changed, the
+  source of such a job cannot be replaced, and a new job is needed. For the target, finding the repository is enough.
+- **Connections to local storage** have no stored credentials and are not affected.
+- **Running restores** lose their temporary data keys. Start them again after replacing the target credentials.
+
+The same steps apply after a password was changed or access to an OAuth account was revoked, without the first one.
+
+If the database is lost as well, encrypted backups with a catalog copy can still be [imported on another
+instance](#restoring-an-encrypted-backup-on-another-instance). Still treat the secret as part of the backup: every user has to
+act after it was replaced.
 
 ---
 

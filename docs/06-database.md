@@ -188,6 +188,7 @@ migration whose current notification generation has no event, protecting histori
 | `lock_id` | BIGSERIAL UNIQUE NOT NULL | PostgreSQL advisory-lock key |
 | `source_profile_id` / `target_profile_id` | UUID FK → `connection_profiles` | nullable `ON DELETE SET NULL` references; creation requires two saved, owned profiles |
 | source/target endpoint, provider, username, password, OAuth expiry/refresh, and MEGA session/master-key snapshots | TEXT / TIMESTAMPTZ | encrypted execution snapshots retained independently from profile edits/deletion |
+| `source_account_id` / `target_account_id` | TEXT | stable ID that the OAuth provider reported for the account, recorded during a run and when credentials are replaced; `NULL` until then and for other providers |
 | `selected_paths` | JSONB NOT NULL | array of source paths to back up |
 | `target_dir` / `repository_id` / `repository_root` | TEXT / UUID / TEXT | target folder and immutable repository identity/root |
 | `format_version` | INT NOT NULL DEFAULT 1 | repository format, fixed at creation: `1` unencrypted, `2` encrypted; the only input for choosing the pack and marker format, so an unknown version stops with `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` |
@@ -386,7 +387,7 @@ API/worker instances) safely share the same PostgreSQL queue without a broker.
 `BACKUP_DELETED`, `BACKUP_STARTED`, `BACKUP_COMPLETED`, `BACKUP_PARTIAL`, `BACKUP_FAILED`, `BACKUP_SNAPSHOT_DAMAGED`,
 `BACKUP_PASSPHRASE_TESTED`, `BACKUP_PASSPHRASE_CHANGED`, `BACKUP_PASSPHRASE_REJECTED` (a wrong passphrase when testing or
 changing it, starting a restore, or importing; `details.operation` is `test`, `change`, `restore` or `import`),
-`BACKUP_IMPORT_STARTED`, `BACKUP_IMPORTED`,
+`BACKUP_CREDENTIALS_CHANGED` (`details.role` is `source` or `target`), `BACKUP_IMPORT_STARTED`, `BACKUP_IMPORTED`,
 `RESTORE_PREVIEW_CREATED`, `RESTORE_STARTED`, `RESTORE_COMPLETED`, `RESTORE_CANCELLED`,
 `REPOSITORY_CHECK_CREATED`, `REPOSITORY_CHECK_COMPLETED`, `SETTING_UPDATED`, `USER_SUSPENDED`,
 `USER_REACTIVATED`, `USER_DELETED`, `USER_ROLE_CHANGED`, `2FA_ENABLED`, `2FA_DISABLED`,

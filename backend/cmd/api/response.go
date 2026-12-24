@@ -241,6 +241,12 @@ const (
 	// A new backup was asked to be both encrypted and unencrypted.
 	ErrBackupEncryptionChoiceInvalid APIErrorCode = "BACKUP_ENCRYPTION_CHOICE_INVALID"
 
+	// New credentials for an existing backup.
+	ErrBackupAccountMismatch    APIErrorCode = "BACKUP_ACCOUNT_MISMATCH"
+	ErrBackupRepositoryMismatch APIErrorCode = "BACKUP_REPOSITORY_MISMATCH"
+	ErrBackupCredentialsInUse   APIErrorCode = "BACKUP_CREDENTIALS_IN_USE"
+	ErrBackupProfileUnreadable  APIErrorCode = "BACKUP_PROFILE_UNREADABLE"
+
 	// Import of a backup from its target. Workers and the suspension of a user record the last three.
 	ErrBackupImportNoCopy      APIErrorCode = "BACKUP_IMPORT_NO_COPY"
 	ErrBackupImportExists      APIErrorCode = "BACKUP_IMPORT_EXISTS"

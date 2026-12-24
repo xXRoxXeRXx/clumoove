@@ -51,6 +51,9 @@ func (stubStore) BackupJobTokenSink(string, string) db.OAuthTokenSink {
 func (stubStore) BackupProfilesSameOAuthAccountContext(context.Context, sql.NullString, sql.NullString) (bool, error) {
 	panic("unexpected call to Store.BackupProfilesSameOAuthAccountContext")
 }
+func (stubStore) RecordBackupAccountContext(context.Context, string, string, string) error {
+	panic("unexpected call to Store.RecordBackupAccountContext")
+}
 func (stubStore) DeleteBackupJobAfterRepositoryCleanupContext(context.Context, string) (bool, error) {
 	panic("unexpected call to Store.DeleteBackupJobAfterRepositoryCleanupContext")
 }

@@ -274,7 +274,7 @@ Every repository maintenance task (retention, compaction, deletion, and checks) 
 lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,
 another one takes the task over and resumes from the catalog. The claim generation fences off the previous owner,
 which stops as soon as it cannot renew, and the repository lock keeps two workers from changing one repository at
-once. A check is completed only when every pack has a result, so the new owner checks the packs again that
+once. These tasks open only the target, so they do not depend on the source credentials. A check is completed only when every pack has a result, so the new owner checks the packs again that
 the dead worker had not finished. A check that was being cancelled when its worker died ends as `CANCELLED`. Deactivating a user cancels these
 tasks; after reactivation, workers queue an unfinished repository deletion again.
 

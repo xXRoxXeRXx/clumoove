@@ -1101,6 +1101,10 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs catalog copies): %v\n", err)
 			}
+			_, err = db.Exec(`ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS source_account_id TEXT, ADD COLUMN IF NOT EXISTS target_account_id TEXT`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs account IDs): %v\n", err)
+			}
 			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_jobs_user_created ON backup_jobs(user_id, created_at DESC); CREATE INDEX IF NOT EXISTS idx_backup_jobs_status ON backup_jobs(status)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs indexes): %v\n", err)

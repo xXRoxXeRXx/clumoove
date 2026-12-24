@@ -109,6 +109,7 @@ type Store interface {
 	GetBackupJobForOwnerContext(ctx context.Context, jobID, userID string) (*db.BackupJob, error)
 	BackupJobTokenSink(backupJobID, role string) db.OAuthTokenSink
 	BackupProfilesSameOAuthAccountContext(ctx context.Context, sourceProfileID, targetProfileID sql.NullString) (bool, error)
+	RecordBackupAccountContext(ctx context.Context, jobID, role, accountID string) error
 	DeleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, jobID string) (bool, error)
 
 	CreateBackupSnapshotDraftContext(ctx context.Context, jobID, runID string, selectedRoots db.StringArray) (string, error)
@@ -211,6 +212,8 @@ type Coordinator struct {
 	oauthLocker       oauth.TokenLocker
 	oauthCredentials  *oauth.CredentialSource
 	oauthRefresher    *oauth.Refresher
+	// fetchAccount asks an OAuth provider whose account an access token belongs to.
+	fetchAccount func(ctx context.Context, provider, token string) (oauth.Account, error)
 	// maintenanceRenewal is how often a maintenance claim is renewed.
 	maintenanceRenewal time.Duration
 }
@@ -286,6 +289,10 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 	if strings.TrimSpace(workerID) == "" {
 		workerID = "backup-worker"
 	}
+	fetchAccount := cfg.OAuthCredentials.GetAccount
+	if cfg.OAuthCredentials == nil {
+		fetchAccount = nil
+	}
 	return &Coordinator{
 		store:           cfg.Store,
 		auditLog:        cfg.AuditLog,
@@ -298,6 +305,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		providerFactory:  cfg.ProviderFactory,
 		oauthLocker:      cfg.OAuthLocker,
 		oauthCredentials: cfg.OAuthCredentials,
+		fetchAccount:     fetchAccount,
 		maintenanceRenewal: maintenanceClaimRenewal,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
@@ -497,14 +505,22 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 	}
 }
 
-// connectTarget opens the repository of a job for maintenance.
+// connectTarget opens the repository of a job for maintenance. It leaves the
+// source alone, so that unusable source credentials do not prevent a check or
+// the deletion.
 func (c *Coordinator) connectTarget(ctx context.Context, job *db.BackupJob) (TargetProvider, error) {
-	source, target, err := c.providers(ctx, job)
+	var target TargetProvider
+	var err error
+	if c.providerFactory != nil {
+		var source SourceProvider
+		if source, target, err = c.providerFactory(ctx, job); source != nil {
+			defer source.Close()
+		}
+	} else {
+		target, err = c.openTarget(ctx, job)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if source != nil {
-		defer source.Close()
 	}
 	if ok, err := target.Connect(ctx); err != nil || !ok {
 		_ = target.Close()
@@ -1041,6 +1057,7 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 		return
 	}
 	logger.Info("backup_target_connected")
+	c.recordAccounts(ctx, job)
 	if err := ensureDedicatedTarget(ctx, target, job.TargetDir, job.RepositoryID); err != nil {
 		c.fail(ctx, job, run, "BACKUP_TARGET_NOT_EMPTY", err)
 		return
@@ -1364,32 +1381,33 @@ func (c *Coordinator) providers(ctx context.Context, job *db.BackupJob) (SourceP
 }
 
 func (c *Coordinator) defaultProviders(ctx context.Context, job *db.BackupJob) (SourceProvider, TargetProvider, error) {
-	// An imported backup has no source.
-	if !job.Imported {
-		if err := c.ensureFreshOAuthToken(ctx, job, "source"); err != nil {
-			return nil, nil, err
-		}
-	}
-	if err := c.ensureFreshOAuthToken(ctx, job, "target"); err != nil {
+	if err := c.ensureFreshOAuthToken(ctx, job, "source"); err != nil {
 		return nil, nil, err
 	}
-	conn := providerconn.New(c.encryptionKey, nil)
-	var source SourceProvider
-	if !job.Imported {
-		opened, err := conn.Open(ctx, providerconn.Spec{
-			Provider:               job.SourceProvider,
-			URL:                    job.SourceURL,
-			Username:               job.SourceUsername,
-			PasswordEncrypted:      job.SourcePasswordEncrypted,
-			MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted.String,
-			MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted.String,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		source = opened
+	source, err := providerconn.New(c.encryptionKey, nil).Open(ctx, providerconn.Spec{
+		Provider:               job.SourceProvider,
+		URL:                    job.SourceURL,
+		Username:               job.SourceUsername,
+		PasswordEncrypted:      job.SourcePasswordEncrypted,
+		MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted.String,
+		MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted.String,
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	target, err := conn.Open(ctx, providerconn.Spec{
+	target, err := c.openTarget(ctx, job)
+	if err != nil {
+		_ = source.Close()
+		return nil, nil, err
+	}
+	return source, target, nil
+}
+
+func (c *Coordinator) openTarget(ctx context.Context, job *db.BackupJob) (TargetProvider, error) {
+	if err := c.ensureFreshOAuthToken(ctx, job, "target"); err != nil {
+		return nil, err
+	}
+	target, err := providerconn.New(c.encryptionKey, nil).Open(ctx, providerconn.Spec{
 		Provider:               job.TargetProvider,
 		URL:                    job.TargetURL,
 		Username:               job.TargetUsername,
@@ -1398,12 +1416,51 @@ func (c *Coordinator) defaultProviders(ctx context.Context, job *db.BackupJob) (
 		MegaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted.String,
 	})
 	if err != nil {
-		if source != nil {
-			source.Close()
-		}
-		return nil, nil, err
+		return nil, err
 	}
-	return source, target, nil
+	return target, nil
+}
+
+// recordAccounts remembers which OAuth accounts a job uses, so that credentials
+// entered later can be compared with them. A run does not depend on it; the next
+// one tries again.
+func (c *Coordinator) recordAccounts(ctx context.Context, job *db.BackupJob) {
+	if c.fetchAccount == nil {
+		return
+	}
+	for _, side := range []struct {
+		role, provider, accessEncrypted string
+		recorded                        bool
+	}{
+		{"source", job.SourceProvider, job.SourcePasswordEncrypted, job.SourceAccountID.Valid},
+		{"target", job.TargetProvider, job.TargetPasswordEncrypted, job.TargetAccountID.Valid},
+	} {
+		if side.recorded || !oauth.IsProvider(side.provider) {
+			continue
+		}
+		if err := c.recordAccount(ctx, job.ID, side.role, side.provider, side.accessEncrypted); err != nil {
+			observability.Logger(ctx).Warn("backup_account_not_recorded", slog.String("component", "backup"), slog.String("backup_job_id", job.ID),
+				slog.String("role", side.role), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		}
+	}
+}
+
+func (c *Coordinator) recordAccount(ctx context.Context, jobID, role, provider, accessEncrypted string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	token, err := crypto.DecryptWithDomain(accessEncrypted, c.encryptionKey, crypto.DomainOAuthAccessToken)
+	if err != nil {
+		return err
+	}
+	defer crypto.ZeroString(&token)
+	account, err := c.fetchAccount(ctx, provider, token)
+	if err != nil {
+		return err
+	}
+	if account.ID == "" {
+		return errors.New("provider did not report an account ID")
+	}
+	return c.store.RecordBackupAccountContext(ctx, jobID, role, account.ID)
 }
 
 func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJob, role string) error {
@@ -1735,34 +1792,63 @@ func (b *packBuilder) flush(ctx context.Context) error {
 }
 
 func ensureFormat(ctx context.Context, format backuprepo.Format, target packWriterTarget, root, repositoryID string) error {
+	exists, err := findMarker(ctx, format, target, root, repositoryID)
+	if err != nil || exists {
+		return err
+	}
 	marker := format.Marker(repositoryID)
 	formatPath, err := repositoryPath(root, backuprepo.MarkerName)
 	if err != nil {
 		return err
 	}
-	exists, size, err := target.FileExists(ctx, "files", formatPath)
-	if err != nil {
+	if err := target.CreateParentDirectories(ctx, "files", formatPath); err != nil {
 		return err
 	}
-	if !exists {
-		if err := target.CreateParentDirectories(ctx, "files", formatPath); err != nil {
-			return err
-		}
-		return target.StreamUpload(ctx, "files", formatPath, bytes.NewReader(marker), int64(len(marker)))
+	return target.StreamUpload(ctx, "files", formatPath, bytes.NewReader(marker), int64(len(marker)))
+}
+
+// ErrOtherRepository reports a marker that does not belong to the repository.
+var ErrOtherRepository = errors.New("backup repository marker does not match")
+
+// RepositoryReader is what FindRepository needs from a target.
+type RepositoryReader = packVerifierTarget
+
+// FindRepository reports whether the target holds the repository of a job. It
+// only reads, and returns ErrOtherRepository for a marker of something else.
+func FindRepository(ctx context.Context, target RepositoryReader, job *db.BackupJob) (bool, error) {
+	format, err := backuprepo.FormatForVersion(job.FormatVersion)
+	if err != nil {
+		return false, err
+	}
+	return findMarker(ctx, format, target, job.RepositoryRoot, job.RepositoryID)
+}
+
+func findMarker(ctx context.Context, format backuprepo.Format, target packVerifierTarget, root, repositoryID string) (bool, error) {
+	marker := format.Marker(repositoryID)
+	formatPath, err := repositoryPath(root, backuprepo.MarkerName)
+	if err != nil {
+		return false, err
+	}
+	exists, size, err := target.FileExists(ctx, "files", formatPath)
+	if err != nil || !exists {
+		return false, err
 	}
 	if size != int64(len(marker)) {
-		return errors.New("unexpected backup repository format size")
+		return false, ErrOtherRepository
 	}
 	reader, err := target.StreamDownload(ctx, "files", formatPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer reader.Close()
 	content, err := io.ReadAll(io.LimitReader(reader, int64(len(marker))+1))
-	if err != nil || !bytes.Equal(content, marker) {
-		return errors.New("unsupported backup repository format")
+	if err != nil {
+		return false, fmt.Errorf("read backup repository marker: %w", err)
 	}
-	return nil
+	if !bytes.Equal(content, marker) {
+		return false, ErrOtherRepository
+	}
+	return true, nil
 }
 
 func scanFiles(ctx context.Context, source sourceScanner, selected []string, excludedRoot string) ([]scannedFile, []scannedDirectory, runStats, error) {
@@ -1906,6 +1992,10 @@ func (c *Coordinator) sameBackupConnection(ctx context.Context, job *db.BackupJo
 		if err != nil || same {
 			return same, err
 		}
+	}
+	// Two access keys can lead to the same bucket.
+	if job.SourceProvider == "s3" && storage.SameLocation(job.SourceProvider, job.SourceURL, "", job.TargetProvider, job.TargetURL, "") {
+		return true, nil
 	}
 	return strings.EqualFold(job.SourceProvider, job.TargetProvider) &&
 		strings.EqualFold(strings.TrimRight(job.SourceURL, "/"), strings.TrimRight(job.TargetURL, "/")) &&

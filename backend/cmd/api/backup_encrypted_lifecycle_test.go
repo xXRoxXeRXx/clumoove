@@ -21,6 +21,7 @@ import (
 	"backend/internal/backup"
 	"backend/internal/crypto"
 	"backend/internal/db"
+	"backend/internal/oauth"
 	"backend/internal/queue"
 	"backend/internal/restore"
 	"backend/internal/scheduler"
@@ -218,6 +219,10 @@ type lifecycle struct {
 	mux                        *http.ServeMux
 	userID, sourceID, targetID string
 	source, target             *memoryStorage
+	// account answers who an OAuth access token belongs to.
+	account func(token string) (oauth.Account, error)
+	// connected counts the connections that requests opened.
+	connected int
 }
 
 func newLifecycle(t *testing.T) *lifecycle {
@@ -231,7 +236,7 @@ func newLifecycleWith(t *testing.T, secret string, target *memoryStorage) *lifec
 	t.Helper()
 	database := setupChangePassword2FATestDB(t)
 	t.Cleanup(func() { _ = database.Close() })
-	l := &lifecycle{t: t, db: database, secret: secret, mux: http.NewServeMux(), source: newMemoryStorage(), target: target}
+	l := &lifecycle{t: t, db: database, secret: secret, source: newMemoryStorage(), target: target}
 	l.scan(`INSERT INTO users (email, password_hash, display_name) VALUES ('lifecycle@example.test', 'hash', 'Lifecycle') RETURNING id`, &l.userID)
 	password, err := crypto.EncryptWithDomain("password", secret, crypto.ConnectionCredentialDomain(false))
 	if err != nil {
@@ -243,15 +248,27 @@ func newLifecycleWith(t *testing.T, secret string, target *memoryStorage) *lifec
 			t.Fatal(err)
 		}
 	}
-	server := &APIServer{db: database, encryptionKey: secret, rateLimiter: allowAllFileRateLimiter{}}
-	server.providerFactory = func(_ context.Context, _, url, _, _ string, _ ...storage.ProviderOption) (profileProvider, error) {
+	l.serve(secret)
+	return l
+}
+
+// serve starts the API with a secret, which may differ from the one before.
+func (l *lifecycle) serve(secret string) {
+	l.secret, l.mux = secret, http.NewServeMux()
+	server := &APIServer{db: l.db, encryptionKey: secret, rateLimiter: allowAllFileRateLimiter{}}
+	server.providerFactory = func(_ context.Context, _, url, _, password string, _ ...storage.ProviderOption) (profileProvider, error) {
+		l.connected++
+		if password == "outdated" {
+			return nil, errors.New("401 unauthorized")
+		}
 		if strings.Contains(url, "target") {
 			return l.target, nil
 		}
 		return l.source, nil
 	}
-	server.backups().registerRoutes(l.mux, headerAuthMiddleware)
-	return l
+	api := server.backups()
+	api.profiles.fetchAccount = func(_ context.Context, _, token string) (oauth.Account, error) { return l.account(token) }
+	api.registerRoutes(l.mux, headerAuthMiddleware)
 }
 
 func (l *lifecycle) scan(query string, destination any, args ...any) {
@@ -302,7 +319,10 @@ func (l *lifecycle) createBackup(encryption map[string]any) (jobID string) {
 // run, and a worker executes it.
 func (l *lifecycle) runOnSchedule(jobID string) {
 	l.t.Helper()
-	if _, err := l.db.Exec(`UPDATE schedules SET next_run_at = now() - interval '1 minute' WHERE task_type = 'backup' AND task_id = $1`, jobID); err != nil {
+	var before int
+	l.scan(`SELECT COUNT(*) FROM backup_runs WHERE backup_job_id = $1`, &before, jobID)
+	// The scheduler skips a minute it already ran, so every run needs its own.
+	if _, err := l.db.Exec(`UPDATE schedules SET next_run_at = now() - make_interval(mins => $2) WHERE task_type = 'backup' AND task_id = $1`, jobID, 1+10*before); err != nil {
 		l.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -322,7 +342,7 @@ func (l *lifecycle) runOnSchedule(jobID string) {
 			ErrorCode string `json:"error_code"`
 		}
 		l.request(http.MethodGet, "/api/backup/"+jobID+"/runs", nil, http.StatusOK, &runs)
-		if len(runs) == 0 {
+		if len(runs) <= before {
 			return false
 		}
 		if runs[0].State == "FAILED" {
@@ -331,7 +351,7 @@ func (l *lifecycle) runOnSchedule(jobID string) {
 		return runs[0].State == "COMPLETED"
 	})
 	var trigger string
-	l.scan(`SELECT trigger FROM backup_runs WHERE backup_job_id = $1`, &trigger, jobID)
+	l.scan(`SELECT trigger FROM backup_runs WHERE backup_job_id = $1 ORDER BY created_at DESC LIMIT 1`, &trigger, jobID)
 	if trigger != "schedule" {
 		l.t.Errorf("run was triggered by %q, want the schedule", trigger)
 	}
@@ -345,7 +365,15 @@ func (l *lifecycle) backupWorker() *backup.Coordinator {
 	}
 	coordinator, err := backup.NewCoordinator(backup.Config{
 		EncryptionKey: l.secret, OAuthLocker: noOAuthLocker{}, Store: db.NewBackupStore(l.db), AuditLog: db.NewAuditStore(l.db), Locker: backup.NewSQLAdvisoryLocker(l.db), MaxPackWriters: 1, PackReaders: readers,
-		ProviderFactory: func(context.Context, *db.BackupJob) (backup.SourceProvider, backup.TargetProvider, error) {
+		ProviderFactory: func(_ context.Context, job *db.BackupJob) (backup.SourceProvider, backup.TargetProvider, error) {
+			for provider, encrypted := range map[string]string{job.SourceProvider: job.SourcePasswordEncrypted, job.TargetProvider: job.TargetPasswordEncrypted} {
+				if provider == "" {
+					continue // an import has no source
+				}
+				if _, err := crypto.DecryptWithDomain(encrypted, l.secret, crypto.ConnectionCredentialDomain(oauth.IsProvider(provider))); err != nil {
+					return nil, nil, err
+				}
+			}
 			return l.source, l.target, nil
 		},
 	})

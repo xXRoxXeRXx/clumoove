@@ -154,6 +154,7 @@ restore of one, importing one, and testing or changing its passphrase take the p
 | `POST` | `/backup/{id}/resume` | JWT (own) | Resume a paused backup job. |
 | `POST` | `/backup/{id}/passphrase/test` | JWT (own) | Check that a passphrase opens every data key of an encrypted backup, without downloading packs. Body: `{ "passphrase" }`. |
 | `PUT` | `/backup/{id}/passphrase` | JWT (own) | Change the passphrase of an encrypted backup. Body: `{ "current_passphrase", "new_passphrase" }`. The new one needs at least 12 characters and must not be too simple. |
+| `PUT` | `/backup/{id}/credentials` | JWT (own) | Replace the source or target credentials of an existing job with those of a saved connection to the same account. Body: `{ "role": "source" \| "target", "profile_id" }`. |
 | `DELETE` | `/backup/{id}` | JWT (own) | Queue the deletion of a backup job, its snapshots, and its recorded packs at the target (`202`). Needs no passphrase. For an imported job, only the import is removed and the target stays unchanged. |
 | `GET` | `/backup/{id}/snapshots` | JWT (own) | List completed point-in-time snapshots for the backup job. |
 | `GET` | `/backup/{id}/snapshots/{snapshotID}/items` | JWT (own) | Browse files and directories within a specific point-in-time snapshot. |
@@ -199,6 +200,27 @@ listed here has not changed the passphrase itself:
 | `503` | `BACKUP_PASSPHRASE_BUSY` | Too many passphrases are being checked at once; nothing was tried. |
 
 If a change gets no answer or `INTERNAL_ERROR`, test which passphrase works.
+
+### Replacing the credentials of a backup job
+
+A job keeps its own encrypted copy of the credentials, so updating a saved connection does not change it.
+`PUT /backup/{id}/credentials` tests the saved connection, checks that it leads to the same account and, for the target, to
+the repository of the job, and then takes its credentials over. It does not need the stored credentials to be readable. It
+answers `200` with `{ "success": true }`. After any error, the stored credentials are unchanged:
+
+| Status | `error_code` | Meaning |
+| :----- | :----------- | :------ |
+| `400` | `MISSING_REQUIRED_FIELDS` | `role` is not `source` or `target`, or `profile_id` is missing. |
+| `400` | `PROFILE_URL_REQUIRED` | The URL of the connection is not allowed. |
+| `404` | `BACKUP_NOT_FOUND` / `PROFILE_NOT_FOUND` | The job or the connection does not exist or belongs to someone else. |
+| `409` | `BACKUP_ACCOUNT_MISMATCH` | The provider, address, or account differs, or the OAuth account could not be confirmed. |
+| `409` | `BACKUP_REPOSITORY_MISMATCH` | The repository of the job is not in its target folder. |
+| `409` | `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` | This version does not know the repository format. |
+| `409` | `BACKUP_CREDENTIALS_IN_USE` | A run, check, restore, or deletion is using the credentials. |
+| `409` | `BACKUP_PROFILE_UNREADABLE` | The credentials of the saved connection cannot be decrypted. Enter them again there first. |
+| `409` | `BACKUP_IMPORT_RESTORE_ONLY` | An imported job has no source. |
+| `429` | `RATE_LIMITED` | Too many attempts. |
+| `502` | `BACKUP_CONNECTION_FAILED` | The connection test failed. |
 
 ### Importing a backup
 

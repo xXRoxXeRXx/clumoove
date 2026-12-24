@@ -36,6 +36,8 @@ type BackupJob struct {
 	TargetTokenExpiresAt         sql.NullTime   `json:"target_token_expires_at,omitempty"`
 	TargetMegaSessionIDEncrypted sql.NullString `json:"-"`
 	TargetMegaMasterKeyEncrypted sql.NullString `json:"-"`
+	SourceAccountID              sql.NullString `json:"-"` // stable ID of an OAuth account, once a run or a new connection reported it
+	TargetAccountID              sql.NullString `json:"-"`
 	SourceProvider               string         `json:"source_provider"`
 	TargetProvider               string         `json:"target_provider"`
 	SelectedPaths                StringArray    `json:"selected_paths"`
@@ -1890,7 +1892,8 @@ const backupJobColumns = `j.id, j.user_id, j.lock_id, j.source_profile_id, j.tar
 			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
 			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
-			j.catalog_copy_sequence, j.catalog_copied_at, j.catalog_copy_omitted, j.imported`
+			j.catalog_copy_sequence, j.catalog_copied_at, j.catalog_copy_omitted, j.imported,
+			j.source_account_id, j.target_account_id`
 
 // backupJobFields are the scan destinations for backupJobColumns.
 func backupJobFields(job *BackupJob) []any {
@@ -1903,6 +1906,7 @@ func backupJobFields(job *BackupJob) []any {
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
 		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 		&job.CatalogCopySequence, &job.CatalogCopiedAt, &job.CatalogOmittedSnapshots, &job.Imported,
+		&job.SourceAccountID, &job.TargetAccountID,
 	}
 }
 

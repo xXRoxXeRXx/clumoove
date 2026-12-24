@@ -34,6 +34,8 @@ bytes. This prevents key reuse and weak signing keys.
   the domain-bound crypto API, which clears its temporary GCM plaintext buffer before returning a
   string required by an integration. APIs that can retain bytes use `DecryptBytesWithDomain` and clear
   the returned buffer themselves; Go strings cannot be reliably scrubbed without unsafe memory writes.
+- A backup job only takes over new credentials (`PUT /api/backup/{id}/credentials`) from an owned saved connection that
+  passed a connection test and leads to the same account and repository. The audit entry names the role and provider only.
 - The frontend holds secrets **in memory only** and clears them (`setCredentials(null)`) once the
   job is created or when navigating away from selection/dashboard screens.
 - Transfers, backups, and restores are streamed through RAM buffers (zero on-disk retention of file contents).

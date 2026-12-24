@@ -429,6 +429,10 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     target_token_expires_at TIMESTAMP WITH TIME ZONE,
     target_mega_session_id_encrypted TEXT,
     target_mega_master_key_encrypted TEXT,
+    -- Stable account IDs of OAuth connections, as reported by the provider. NULL
+    -- until the first run that could ask for them.
+    source_account_id TEXT,
+    target_account_id TEXT,
     source_provider TEXT NOT NULL,
     target_provider TEXT NOT NULL,
     selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb,

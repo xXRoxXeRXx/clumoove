@@ -135,6 +135,16 @@ export function changeBackupPassphrase(request: BackupRequest & { currentPassphr
   });
 }
 
+export type BackupConnectionRole = 'source' | 'target';
+
+export function replaceBackupCredentials(request: BackupRequest & { role: BackupConnectionRole; profileId: string }): Promise<ApiJsonResult<void>> {
+  return apiJson(url(request, '/credentials'), {
+    method: 'PUT',
+    headers: jsonHeaders,
+    body: JSON.stringify({ role: request.role, profile_id: request.profileId }),
+  });
+}
+
 export function createRestorePreview(request: BackupRequest & { snapshotId: string; payload: CreateRestorePreviewPayload }): Promise<ApiJsonResult<{ id: string }>> {
   return apiJson<{ id: string }>(url(request, `/snapshots/${encodeURIComponent(request.snapshotId)}/restore/previews`), {
     method: 'POST',

@@ -44,6 +44,7 @@ type ownedProfileAccess struct {
 	encryptionKey   string
 	providerFactory profileProviderFactory
 	refreshOAuth    func(context.Context, string, string) (*oauth.TokenResponse, error)
+	fetchAccount    func(context.Context, string, string) (oauth.Account, error)
 	now             func() time.Time
 	oauthRotations   *oauth.RotationCache
 	oauthLocker      oauth.TokenLocker
@@ -210,6 +211,28 @@ func (c *ownedProfileConnection) Context() context.Context     { return c.ctx }
 
 func (c *ownedProfileConnection) PersistSession(ctx context.Context) error {
 	return c.access.persistMegaSession(ctx, c.profile, c.provider)
+}
+
+// TokenExpiresAt is when the OAuth access token of this connection expires.
+func (c *ownedProfileConnection) TokenExpiresAt() sql.NullTime { return c.creds.TokenExpiresAt }
+
+// EncryptedCredentials returns the credentials this connection works with, and
+// for MEGA the session it has opened, encrypted for storage.
+func (c *ownedProfileConnection) EncryptedCredentials() (persistedProfileCreds, error) {
+	creds := c.creds
+	creds.MegaSession = storage.MegaSession{}
+	if megaProvider, ok := c.provider.(*storage.MegaProvider); ok {
+		creds.MegaSession = megaProvider.Session()
+	}
+	return c.access.encryptCreds(creds)
+}
+
+// OAuthAccount asks the provider whose account this connection uses.
+func (c *ownedProfileConnection) OAuthAccount(ctx context.Context) (oauth.Account, error) {
+	if c.access.fetchAccount != nil {
+		return c.access.fetchAccount(ctx, c.creds.Provider, c.creds.Password)
+	}
+	return c.access.oauthCredentials.GetAccount(ctx, c.creds.Provider, c.creds.Password)
 }
 
 func (c *ownedProfileConnection) SyncJobOAuthTokens(syncJobID, role, expectedRefreshEncrypted string) error {
