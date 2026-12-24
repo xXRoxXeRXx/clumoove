@@ -74,4 +74,39 @@ describe('AuthForm TOTP completion', () => {
       expect.objectContaining({ body: JSON.stringify({ temp_session: 'twofa-session', code: '123456' }) }),
     );
   });
+
+  it('asks for a backup code when the server can no longer check the authenticator app', async () => {
+    vi.mocked(apiJson).mockImplementation((url) => Promise.resolve(
+      String(url).endsWith('/api/auth/login')
+        ? { ok: true, status: 200, data: { totp_required: true, temp_session: 'twofa-session' } }
+        : String(url).endsWith('/api/auth/totp')
+          ? { ok: false, status: 401, networkError: false, errorCode: 'TOTP_SECRET_UNREADABLE' }
+          : { ok: true, status: 200, data: {} },
+    ));
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(<AuthForm onAuthSuccess={vi.fn()} />);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('#auth-email')!, 'user@example.test');
+      setInputValue(container.querySelector<HTMLInputElement>('#auth-password')!, 'correct-password');
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('#totp-code')!, '123456');
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(i18n.t('errors.TOTP_SECRET_UNREADABLE'));
+    expect(container.querySelector('label[for="totp-code"]')?.textContent).toBe(i18n.t('auth.backupCode'));
+    const input = container.querySelector<HTMLInputElement>('#totp-code')!;
+    // Backup codes contain letters, which a numeric keyboard cannot type.
+    expect(input.inputMode || input.getAttribute('inputmode')).toBe('text');
+    expect(input.value).toBe('');
+  });
 });

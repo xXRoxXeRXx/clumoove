@@ -109,6 +109,10 @@ func validatePasswordLength(w http.ResponseWriter, password string) bool {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		os.Exit(runCommand(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+	}
+
 	if _, err := observability.Configure("api"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

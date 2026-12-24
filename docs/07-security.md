@@ -305,8 +305,8 @@ attempts → 15-minute lockout. Both are enforced in `db` with single-statement 
 Each TOTP code is accepted once: the last used time step is stored per user and earlier or equal steps are
 rejected.
 
-**Token revocation:** JWTs carry the account's `token_version`. Password changes, password resets and
-email changes increment it, which immediately invalidates all issued tokens. Logout and revoking a single
+**Token revocation:** JWTs carry the account's `token_version`. Password changes, password resets,
+email changes, and turning off 2FA increment it, which immediately invalidates all issued tokens. Logout and revoking a single
 session delete the refresh token only; an access token already issued stays valid for up to 15 minutes.
 
 **Key warnings:** the API and worker log `insecure_key_configuration` at error level when a key is a
@@ -314,6 +314,17 @@ publicly known manifest default or `ENCRYPTION_SECRET_KEY` is shorter than 32 by
 because replacing the encryption key makes stored credentials unreadable.
 
 TOTP setup returns recovery backup codes only once and stores bcrypt hashes. They are single-use: a code presented to disable TOTP is removed before the disable flow continues.
+
+**Unreadable TOTP secret:** if `ENCRYPTION_SECRET_KEY` was replaced, the TOTP secret of a user can no longer be decrypted.
+Signing in and disabling 2FA then accept backup codes only, which are stored as hashes and do not need the key. Every
+other code, including one from the authenticator app, is rejected with `TOTP_SECRET_UNREADABLE`, counts toward the lockout, and is
+audited as `2FA_FAILED` with the reason `secret_unreadable`. 2FA stays enabled after signing in with a backup code, and
+the interface asks the user to set it up again.
+
+Administrators cannot reset the 2FA of another user, neither in the interface nor through the API. The operator can, with
+`/app/api reset-2fa <email>` on the server; see
+[If `ENCRYPTION_SECRET_KEY` is lost or replaced](./08-deployment.md#if-encryption_secret_key-is-lost-or-replaced). The command only needs
+access to the database, which already allows the same change. It also ends all sessions of the account.
 
 ---
 

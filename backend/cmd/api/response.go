@@ -112,6 +112,7 @@ const (
 	ErrTotpSessionInvalid           APIErrorCode = "TOTP_SESSION_INVALID"
 	ErrTotpNotEnabled               APIErrorCode = "TOTP_NOT_ENABLED"
 	ErrTotpInvalidCode              APIErrorCode = "TOTP_INVALID_CODE"
+	ErrTotpSecretUnreadable         APIErrorCode = "TOTP_SECRET_UNREADABLE"
 	ErrTotpAlreadyEnabled           APIErrorCode = "TOTP_ALREADY_ENABLED"
 	ErrTotpNoPendingSetup           APIErrorCode = "TOTP_NO_PENDING_SETUP"
 	ErrPasswordRequired             APIErrorCode = "PASSWORD_REQUIRED"
@@ -243,8 +244,8 @@ const (
 
 	// New credentials for an existing backup.
 	ErrBackupAccountMismatch    APIErrorCode = "BACKUP_ACCOUNT_MISMATCH"
-	ErrBackupRepositoryMismatch APIErrorCode = "BACKUP_REPOSITORY_MISMATCH"
 	ErrBackupAccountUnconfirmed APIErrorCode = "BACKUP_ACCOUNT_UNCONFIRMED"
+	ErrBackupRepositoryMismatch APIErrorCode = "BACKUP_REPOSITORY_MISMATCH"
 	ErrBackupCredentialsInUse   APIErrorCode = "BACKUP_CREDENTIALS_IN_USE"
 	ErrBackupProfileUnreadable  APIErrorCode = "BACKUP_PROFILE_UNREADABLE"
 

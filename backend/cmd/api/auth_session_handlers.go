@@ -339,7 +339,7 @@ func (api *accountAPI) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := userResponse(u)
+	resp := api.signedInUserResponse(u)
 	writeJSON(w, http.StatusOK, resp)
 }
 

@@ -452,3 +452,38 @@ describe('App one-time token links', () => {
     calls.forEach(([, init]) => expect(String(init?.body)).toContain('email-secret'));
   }, 15000);
 });
+
+describe('App two-factor notice', () => {
+  it('asks a user whose authenticator app no longer works to set up 2FA again', async () => {
+    await i18n.changeLanguage('en');
+    localStorage.setItem('has_session', 'true');
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ access_token: 'fake-jwt' })))));
+    vi.stubGlobal('requestIdleCallback', vi.fn(() => 1));
+    vi.stubGlobal('cancelIdleCallback', vi.fn());
+    const respond = vi.mocked(apiJson).getMockImplementation()!;
+    vi.mocked(apiJson).mockImplementation((url, init) => (
+      String(url).endsWith('/api/auth/me')
+        ? Promise.resolve({ ok: true, status: 200, data: { id: 'user-1', role: 'USER', totp_enabled: true, totp_setup_required: true } })
+        : respond(url, init)
+    ));
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => { root.render(<App />); });
+      await waitUntil(() => container.textContent!.includes(i18n.t('auth.totpSetupRequired')));
+      expect(container.textContent).toContain(i18n.t('auth.totpSetupRequired'));
+
+      const open = Array.from(container.querySelectorAll('button')).find((b) => b.textContent === i18n.t('auth.totpOpenSettings'))!;
+      await act(async () => { open.click(); });
+      await waitUntil(() => container.querySelector('#settings-tab-account') !== null);
+      expect(container.querySelector('#settings-tab-account')).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      localStorage.clear();
+      vi.mocked(apiJson).mockImplementation(respond);
+      vi.unstubAllGlobals();
+    }
+  });
+});

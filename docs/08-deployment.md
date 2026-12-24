@@ -322,8 +322,33 @@ The secret does not protect the contents of encrypted backups; their passphrase 
 encrypted copy of its source and target credentials, and those can no longer be decrypted. Runs, checks, restores, and
 the deletion of these jobs fail until the credentials are entered again. Jobs do not have to be created anew.
 
-Users with two-factor authentication cannot sign in after the secret was replaced, not even with a recovery code, because
-their TOTP secret can no longer be decrypted either. There is no reset in the interface.
+Two-factor authentication is affected too, because the TOTP secrets can no longer be decrypted. Authenticator apps stop
+working for every user who had set them up before. Users get back in as follows:
+
+- **With a backup code:** sign in with it as the second factor. Clumoove then asks the user to set up two-factor
+  authentication again: disable it under **Settings → Account** with another backup code and set it up anew. Until then,
+  it stays active and only accepts backup codes, each of them once.
+- **Without a backup code, or with only one left:** the operator turns off two-factor authentication for the account on
+  the server. This also works for the last administrator:
+
+  ```bash
+  docker compose exec api-backend /app/api reset-2fa user@example.com
+  ```
+
+  Add `-f docker-compose.prod.yml` when running the release images. The CasaOS and Umbrel packages keep the database
+  address in a file, which has to be loaded first. Run this in the API container:
+
+  ```bash
+  sh -ec '. /run/clumoove/env; exec /app/api reset-2fa user@example.com'
+  ```
+
+  All sessions of the account end. It is then protected by its password only, until the user sets up two-factor authentication again. Verify that the
+  request really comes from the owner of the account. The reset is recorded in the audit log as `2FA_DISABLED` without an
+  actor.
+
+If only the old secret was misplaced, put it back instead. Everything encrypted with it becomes readable again.
+
+Then restore access to the storage providers:
 
 1. An administrator enters the OAuth client secrets of the instance again, if OAuth providers are used.
 2. Each user updates their connections under **Settings → Connections**: enter the password again, or sign in to the OAuth

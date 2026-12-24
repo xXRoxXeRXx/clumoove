@@ -104,6 +104,8 @@ export interface User {
   role?: UserRole | string;
   avatar?: string;
   totp_enabled?: boolean;
+  /** The authenticator app no longer works; only backup codes are accepted. */
+  totp_setup_required?: boolean;
   last_login_at?: string | null;
 }
 

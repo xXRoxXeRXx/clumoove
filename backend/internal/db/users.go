@@ -737,6 +737,8 @@ func enableUserTOTPContext(ctx context.Context, database *sql.DB, userID, expect
 	return rows == 1, nil
 }
 
+// disableUserTOTP turns off 2FA and, like every credential change, invalidates
+// all issued access tokens.
 func disableUserTOTP(database *sql.DB, userID string) error {
 	query := `
 		UPDATE users
@@ -745,11 +747,48 @@ func disableUserTOTP(database *sql.DB, userID string) error {
 		    totp_backup_codes = NULL,
 		    totp_failed_attempts = 0,
 		    totp_locked_until = NULL,
+		    token_version = token_version + 1,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 	`
 	_, err := database.Exec(query, userID)
 	return err
+}
+
+// ResetUserTOTP turns off 2FA for the account with this email address without a
+// second factor, ends all its sessions, and records that in the audit log in the
+// same statement. A session that survived could enrol its own authenticator. It is
+// meant for the operator, who has access to the database anyway, and must not be
+// reachable through the API. It reports false when no such account uses 2FA.
+func ResetUserTOTP(ctx context.Context, database *sql.DB, email string) (bool, error) {
+	query := `
+		WITH reset AS (
+			UPDATE users
+			SET totp_enabled = FALSE,
+			    totp_secret_enc = NULL,
+			    totp_backup_codes = NULL,
+			    totp_failed_attempts = 0,
+			    totp_locked_until = NULL,
+			    token_version = token_version + 1,
+			    updated_at = CURRENT_TIMESTAMP
+			WHERE email = $1
+			  AND totp_enabled = TRUE
+			RETURNING id
+		), revoked AS (
+			DELETE FROM refresh_tokens WHERE user_id IN (SELECT id FROM reset)
+		)
+		INSERT INTO audit_log (user_id, action, target, details)
+		SELECT NULL, $2, id::text, '{"method":"server_command"}'::jsonb FROM reset
+	`
+	result, err := database.ExecContext(ctx, query, email, string(Audit2FADisabled))
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return rows == 1, nil
 }
 
 // consumeTOTPBackupCode removes a verified backup-code hash only if it is still

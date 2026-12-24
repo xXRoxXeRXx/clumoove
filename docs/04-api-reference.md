@@ -57,17 +57,17 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 | `GET` | `/auth/setup-status` | public, rate-limited | Returns `{ needs_setup }` for initial administrator bootstrap. |
 | `POST` | `/auth/setup-admin` | public, rate-limited | Creates the sole initial `ADMIN` user and issues a session. Body: `email`, `password`, `display_name`, optional `language`. Returns `403 SETUP_ALREADY_COMPLETED` after bootstrap. |
 | `POST` | `/auth/login` | public | Login → JWT access + refresh cookie. Returns `2fa_pending` token if 2FA enabled. |
-| `POST` | `/auth/totp` | public | Verify TOTP code (2FA) using the 5-min temp token; returns full JWT. |
+| `POST` | `/auth/totp` | public | Verify TOTP code (2FA) or a backup code using the 5-min temp token; returns full JWT. `401 TOTP_SECRET_UNREADABLE` if the TOTP secret cannot be decrypted, in which case only backup codes are accepted. |
 | `POST` | `/auth/refresh` | refresh | Rotate access token from refresh cookie. |
 | `POST` | `/auth/logout` | refresh | Invalidate refresh token. |
-| `GET` | `/auth/me` | JWT | Current user profile. |
+| `GET` | `/auth/me` | JWT | Current user profile. `totp_setup_required: true` if 2FA is enabled but its TOTP secret cannot be decrypted; also part of `user` when signing in. |
 | `GET` | `/auth/sessions` | JWT | List the caller's active renewable sessions (ID, device user-agent, created and expiry timestamps). |
 | `DELETE` | `/auth/sessions/{id}` | JWT | Revoke one of the caller's renewable sessions; a session owned by another user is not disclosed. |
 | `PUT` | `/auth/me` | JWT | Update display name. |
 | `POST` | `/auth/change-password` | JWT (allow must-change) | Change password. |
 | `GET` | `/auth/2fa/setup` | JWT | Begin TOTP setup (returns secret/QR). |
 | `POST` | `/auth/2fa/enable` | JWT | Enable 2FA (verify first code + backup codes). |
-| `POST` | `/auth/2fa/disable` | JWT | Disable 2FA. |
+| `POST` | `/auth/2fa/disable` | JWT | Disable 2FA with a TOTP or backup code. Invalidates all issued access tokens and returns a new `access_token` for the caller. `400 TOTP_SECRET_UNREADABLE` as for `/auth/totp`. |
 | `GET` | `/auth/2fa/status` | JWT | 2FA enabled? |
 | `GET` | `/auth/password-reset-available` | public | Whether the database-backed instance mailer is configured. |
 | `POST` | `/auth/forgot-password` | public | Send reset email (rate-limited). |

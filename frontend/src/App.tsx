@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { Avatar } from '@astryxdesign/core/Avatar';
+import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
 import { AuthForm } from './components/AuthForm';
 import { Button } from './components/Button';
@@ -415,6 +416,19 @@ function App() {
 
       <main ref={mainRef} id="main-content" tabIndex={-1} className={`focus:outline-none mx-auto flex w-full max-w-6xl flex-grow flex-col px-4 py-6 sm:px-6 sm:py-8 ${step === 'login' || step === 'reset-password' || step === 'confirm-email' ? 'justify-center' : 'justify-start'}`}>
         <div key={`${step}:${migrationId}:${syncId}:${backupId}:${profileId}`} className="ui-view-enter w-full">
+          {signedIn && user?.totp_setup_required && (
+            <div role="status" className="mb-6">
+              <Banner
+                status="warning"
+                title={t('auth.totpSetupRequired')}
+                endContent={step === 'settings' ? undefined : (
+                  <Button variant="secondary" onClick={() => navigate('settings', 'account')}>
+                    {t('auth.totpOpenSettings')}
+                  </Button>
+                )}
+              />
+            </div>
+          )}
           <Suspense
             fallback={(
               <div className="flex min-h-[50vh] items-center justify-center p-8">
