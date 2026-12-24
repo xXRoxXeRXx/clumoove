@@ -28,9 +28,7 @@ func (i *restoreTestInstallation) worker(target TargetProvider) *Coordinator {
 	if err != nil {
 		i.t.Fatal(err)
 	}
-	c := mustNewTestCoordinator(i.t, Config{Store: db.NewBackupStore(i.DB), Locker: NewSQLAdvisoryLocker(i.DB), PackReaders: readers, ProviderFactory: targetOnly(target)})
-	c.maintenanceRenewal = 20 * time.Millisecond
-	return c
+	return mustNewTestCoordinator(i.t, Config{Store: db.NewBackupStore(i.DB), Locker: NewSQLAdvisoryLocker(i.DB), PackReaders: readers, ProviderFactory: targetOnly(target)})
 }
 
 // startPoll starts one poll of a worker, which ends with the test at the latest.
@@ -97,7 +95,11 @@ func TestWorkerStopsWhenItsMaintenanceClaimIsTakenOver(t *testing.T) {
 	i.requestDeletion()
 
 	target := &stalledTarget{i.repository, make(chan struct{})}
-	first := i.startPoll(i.worker(target))
+	worker := i.worker(target)
+	// Well below the lease of one second set below, but long enough that a slow
+	// computer does not miss two renewals in a row and lose the claim.
+	worker.maintenanceRenewal = 200 * time.Millisecond
+	first := i.startPoll(worker)
 	select {
 	case <-target.reached:
 	case <-time.After(20 * time.Second):
@@ -143,7 +145,8 @@ func TestWorkerSkipsMaintenanceItLostWhileWaitingForTheRepository(t *testing.T) 
 	waiting := i.startPoll(worker)
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var blocked bool
-		i.scan(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)`, nil, &blocked)
+		// pg_locks covers the whole server, on which other tests run as well.
+		i.scan(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`, nil, &blocked)
 		if blocked {
 			break
 		}
