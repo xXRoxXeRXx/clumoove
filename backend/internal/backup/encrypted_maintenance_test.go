@@ -216,6 +216,9 @@ func (s *maintainedStore) CompleteBackupVerifyContext(context.Context, db.Lease)
 func (s *maintainedStore) ListBackupPacksForDeletionContext(context.Context, string, int) ([]db.BackupPack, error) {
 	return slices.Collect(maps.Values(s.packs)), nil
 }
+func (s *maintainedStore) HasBackupPacksContext(context.Context, string) (bool, error) {
+	return len(s.packs) > 0, nil
+}
 func (s *maintainedStore) DeleteBackupJobAfterRepositoryCleanupContext(context.Context, string) (bool, error) {
 	s.jobDeleted = len(s.packs) == 0
 	return s.jobDeleted, nil

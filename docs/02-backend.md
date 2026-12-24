@@ -274,7 +274,7 @@ Every repository maintenance task (retention, compaction, deletion, and checks) 
 lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,
 another one takes the task over and resumes from the catalog. The claim generation fences off the previous owner,
 which stops as soon as it cannot renew, and the repository lock keeps two workers from changing one repository at
-once. A check is completed only when every pack has a result, so the new owner checks the packs again that
+once. These tasks open only the target, so they do not depend on the source credentials. A check is completed only when every pack has a result, so the new owner checks the packs again that
 the dead worker had not finished. A check that was being cancelled when its worker died ends as `CANCELLED`. Deactivating a user cancels these
 tasks; after reactivation, workers queue an unfinished repository deletion again.
 
@@ -284,6 +284,10 @@ rechecks that nothing needs the pack and that the worker still holds its claim. 
 conditionally. If a worker stalls between this step and its delete request until its claim lapses, and a v1
 backup stores the same pack at the same path in the meantime, the late request removes the new object. The next
 check reports the pack as missing. v2 packs never return to an earlier path.
+
+Packs that a restore or check of an import on the same instance reads are kept as well, although the import has pack rows
+of its own. They are matched by repository ID and checksum. Deleting the whole repository waits for them, too. An import
+on another instance is not visible and gets no such protection.
 
 ---
 
@@ -430,7 +434,8 @@ applies to all imports of a user together. If a catalog is larger, the copy leav
   `catalog_copy_outdated_at` stays set until no copy accepts the old passphrase, and queues a `RETENTION` task daily.
 - The previous copy is kept, unless it accepts an old passphrase. Workers need free space for one copy in their temporary directory.
 - Jobs without a copy, as after an upgrade, get a `RETENTION` task automatically.
-- An import is a job with `imported = TRUE`. An `IMPORT` maintenance task fills its catalog in one transaction, falls back to
+- An import is a job with `imported = TRUE`. It does not depend on the job that writes to the repository, which can be on the
+  same instance, even of another user. Each user can import a repository once. An `IMPORT` maintenance task fills its catalog in one transaction, falls back to
   the previous copy if the newest is damaged, and gives up after 20 attempts, also if these crashed the worker. Nothing in a copy is trusted. All other tasks
   except checks and deletion are skipped, and deletion removes only the rows.
 

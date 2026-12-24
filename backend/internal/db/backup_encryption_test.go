@@ -278,3 +278,46 @@ func TestBackupEncryptionUpgradesExistingInstallation(t *testing.T) {
 		}
 	}
 }
+
+// Older versions allowed a repository and its data keys only once per
+// installation, which prevented imports next to the job that writes to it.
+func TestImportNextToItsJobIsPossibleAfterUpgrade(t *testing.T) {
+	database := newBackupTestDatabase(t)
+	if _, err := database.Exec(`
+		DROP INDEX idx_backup_jobs_repository, idx_backup_jobs_imported_repository;
+		ALTER TABLE backup_jobs ADD CONSTRAINT backup_jobs_repository_id_key UNIQUE (repository_id);
+		ALTER TABLE backup_data_keys ADD CONSTRAINT backup_data_keys_pkey PRIMARY KEY (id)`); err != nil {
+		t.Fatal(err)
+	}
+	jobID := database.createJob(t)
+	database.migrate(t)
+	database.migrate(t)
+
+	copyJob := func(imported bool) (id string, err error) {
+		err = database.QueryRow(`
+			INSERT INTO backup_jobs (user_id, repository_id, imported, source_url, source_username, source_password_encrypted, target_url, target_username,
+				target_password_encrypted, source_provider, target_provider, target_dir, repository_root, cron_expression, timezone)
+			SELECT user_id, repository_id, $2, '', '', '', '', '', '', '', '', '/', '/', '', 'UTC' FROM backup_jobs WHERE id = $1 RETURNING id`, jobID, imported).Scan(&id)
+		return id, err
+	}
+	importID, err := copyJob(true)
+	if err != nil {
+		t.Fatalf("import next to the job: %v", err)
+	}
+	if _, err := copyJob(true); err == nil {
+		t.Error("a user imported a repository twice")
+	}
+	if _, err := copyJob(false); err == nil {
+		t.Error("two jobs can write to one repository")
+	}
+	const keyID = "aaaaaaaa-0000-4000-8000-000000000001"
+	insertKey := `INSERT INTO backup_data_keys (id, backup_job_id, wrapped_key) VALUES ($1, $2, 'wrapped')`
+	for _, id := range []string{jobID, importID} {
+		if _, err := database.Exec(insertKey, keyID, id); err != nil {
+			t.Errorf("store the key for a job: %v", err)
+		}
+	}
+	if _, err := database.Exec(insertKey, keyID, jobID); err == nil {
+		t.Error("a job stored a key twice")
+	}
+}

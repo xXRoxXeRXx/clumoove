@@ -28,6 +28,8 @@ type BackupStore interface {
 	GetBackupJobForOwnerContext(ctx context.Context, jobID, userID string) (*BackupJob, error)
 	BackupJobTokenSink(backupJobID, role string) OAuthTokenSink
 	BackupProfilesSameOAuthAccountContext(ctx context.Context, sourceProfileID, targetProfileID sql.NullString) (bool, error)
+	// RecordBackupAccountContext stores the account ID of an OAuth connection if none is recorded.
+	RecordBackupAccountContext(ctx context.Context, jobID, role, accountID string) error
 	DeleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, jobID string) (bool, error)
 
 	// Snapshot catalog and pack/block locators written during a run.
@@ -64,6 +66,7 @@ type BackupStore interface {
 	RetryBackupMaintenanceContext(ctx context.Context, lease Lease, errorCode string) error
 	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]BackupPack, error)
 	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
+	HasBackupPacksContext(ctx context.Context, jobID string) (bool, error)
 	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error)
 	ListBackupLiveBlocksContext(ctx context.Context, jobID, packID string) ([]BackupLiveBlock, error)
 	FindBackupCompactionCandidateContext(ctx context.Context, jobID string) (*BackupPack, error)
@@ -144,6 +147,10 @@ func (s postgresBackupStore) BackupJobTokenSink(backupJobID, role string) OAuthT
 
 func (s postgresBackupStore) BackupProfilesSameOAuthAccountContext(ctx context.Context, sourceProfileID, targetProfileID sql.NullString) (bool, error) {
 	return backupProfilesSameOAuthAccountContext(ctx, s.db, sourceProfileID, targetProfileID)
+}
+
+func (s postgresBackupStore) RecordBackupAccountContext(ctx context.Context, jobID, role, accountID string) error {
+	return recordBackupAccountContext(ctx, s.db, jobID, role, accountID)
 }
 
 func (s postgresBackupStore) DeleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, jobID string) (bool, error) {
@@ -252,6 +259,10 @@ func (s postgresBackupStore) ListBackupSnapshotPacksContext(ctx context.Context,
 
 func (s postgresBackupStore) ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error) {
 	return listBackupPacksForDeletionContext(ctx, s.db, jobID, limit)
+}
+
+func (s postgresBackupStore) HasBackupPacksContext(ctx context.Context, jobID string) (bool, error) {
+	return hasBackupPacksContext(ctx, s.db, jobID)
 }
 
 func (s postgresBackupStore) ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]BackupPack, error) {

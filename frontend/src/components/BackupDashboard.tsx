@@ -27,6 +27,7 @@ import { Tabs, type TabItem } from './Tabs';
 import { BackupEncryptionBadge } from './BackupEncryptionBadge';
 import { EditBackupModal } from './EditBackupModal';
 import { BackupSnapshotBrowser } from './BackupSnapshotBrowser';
+import { ReplaceCredentialsDialog } from './ReplaceCredentialsDialog';
 import { ChangePassphraseDialog, TestPassphraseDialog } from './BackupPassphraseDialogs';
 import { formatCronHuman } from '../utils/cronFormatter';
 import { backupBadgeStatus, isActiveBackupStatus } from '../utils/backupPresentation';
@@ -35,6 +36,7 @@ import {
   ArrowPathIcon,
   CalendarDaysIcon,
   CircleStackIcon,
+  KeyIcon,
   LockClosedIcon,
   PauseIcon,
   PencilIcon,
@@ -68,6 +70,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
   const [runsLoading, setRunsLoading] = useState<boolean>(false);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [isReplacingCredentials, setIsReplacingCredentials] = useState<boolean>(false);
   const [passphraseDialog, setPassphraseDialog] = useState<'test' | 'change' | null>(null);
   const [activeTab, setActiveTab] = useState<BackupDashboardTab>('overview');
 
@@ -249,6 +252,12 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                 </Button>
               </>
             )}
+
+            {/* Stays available for a deletion that waits because it cannot read its credentials. */}
+            <Button variant="secondary" size="sm" disabled={isRunning || job.status === 'IMPORTING'} onClick={() => setIsReplacingCredentials(true)}>
+              <KeyIcon className="size-4" aria-hidden="true" />
+              <span>{t('backup.credentialsReplace')}</span>
+            </Button>
 
             <Button
               variant="danger"
@@ -591,6 +600,8 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
 
       {passphraseDialog === 'test' && <TestPassphraseDialog backupId={backupId} onClose={() => setPassphraseDialog(null)} />}
       {passphraseDialog === 'change' && <ChangePassphraseDialog backupId={backupId} onClose={() => setPassphraseDialog(null)} />}
+
+      {isReplacingCredentials && <ReplaceCredentialsDialog job={job} onClose={() => setIsReplacingCredentials(false)} />}
 
       {/* Edit Modal */}
       {isEditing && (

@@ -306,7 +306,8 @@ Use the value of `DB_USER` if it is not `postgres`.
 
 ### Restoring an encrypted backup on another instance
 
-The user needs access to the target and the passphrase:
+Any instance can restore an encrypted backup with a catalog copy, including the one that made it. Its database, secret, and
+user accounts are not needed, only access to the target and the passphrase:
 
 1. Save a connection to the target storage.
 2. Choose **Import existing backup** in the backup tab, and enter the target folder of the backup and the passphrase.
@@ -317,17 +318,61 @@ copy cannot be imported; the overview of a job shows when its last copy was stor
 
 ### If `ENCRYPTION_SECRET_KEY` is lost or replaced
 
-The secret does not protect the contents of encrypted backups, so these stay readable with their passphrase in
-principle. In practice, a restore reads the packs with the target credentials stored in the backup job, and those can
-no longer be decrypted. **There is currently no way to enter the credentials of an existing backup job again**, neither in
-the interface nor through the API: saving a connection profile again does not update the job. Runs, checks, restores,
-and the deletion of these jobs then fail. Connections to local storage have no stored credentials and are not affected.
-Restores that were running also lose their temporary data keys.
+The secret does not protect the contents of encrypted backups; their passphrase does. But every backup job keeps its own
+encrypted copy of its source and target credentials, and those can no longer be decrypted. Runs, checks, restores, and
+the deletion of these jobs fail until the credentials are entered again. Jobs do not have to be created anew.
 
-Encrypted backups with a catalog copy can still be imported and restored on an instance with an empty database. The
-affected instance itself refuses the import, because it still has the job.
+Two-factor authentication is affected too, because the TOTP secrets can no longer be decrypted. Authenticator apps stop
+working for every user who had set them up before. Users get back in as follows:
 
-Treat the secret as part of the backup and do not replace it while backup jobs are still needed.
+- **With a backup code:** sign in with it as the second factor. Clumoove then asks the user to set up two-factor
+  authentication again: disable it under **Settings → Account** with another backup code and set it up anew. Until then,
+  it stays active and only accepts backup codes, each of them once.
+- **Without a backup code, or with only one left:** the operator turns off two-factor authentication for the account on
+  the server. This also works for the last administrator:
+
+  ```bash
+  docker compose exec api-backend /app/api reset-2fa user@example.com
+  ```
+
+  Add `-f docker-compose.prod.yml` when running the release images. The CasaOS and Umbrel packages keep the database
+  address in a file, which has to be loaded first. Run this in the API container:
+
+  ```bash
+  sh -ec '. /run/clumoove/env; exec /app/api reset-2fa user@example.com'
+  ```
+
+  All sessions of the account end. It is then protected by its password only, until the user sets up two-factor authentication again. Verify that the
+  request really comes from the owner of the account. The reset is recorded in the audit log as `2FA_DISABLED` without an
+  actor.
+
+If only the old secret was misplaced, put it back instead. Everything encrypted with it becomes readable again.
+
+Then restore access to the storage providers:
+
+1. An administrator enters the OAuth client secrets of the instance again, if OAuth providers are used.
+2. Each user updates their connections under **Settings → Connections**: enter the password again, or sign in to the OAuth
+   provider again. This alone does not change existing backup jobs.
+3. For each backup job, the user chooses **Replace credentials** in its overview and assigns the updated connection, once for the
+   source and once for the target. Imported backups only have a target.
+
+Clumoove tests the connection first and only accepts the same provider, address, and account. For the target, it also
+looks for the repository of this job. If anything does not fit, the job keeps its previous credentials. While a run, check,
+restore, or deletion is using the credentials, they cannot be replaced. A deletion that failed because it could not read
+its credentials continues by itself afterwards.
+
+- **OAuth accounts** are recognized by the account ID of the provider, which is recorded during a run. Jobs that have not run
+  since this was introduced are compared by the display name of the account. Because several accounts can have the same
+  name, the user has to confirm the account then. If the name is missing or was changed, the
+  source of such a job cannot be replaced, and a new job is needed. For the target, finding the repository is enough.
+- **Connections to local storage** have no stored credentials and are not affected.
+- **Running restores** lose their temporary data keys. Start them again after replacing the target credentials.
+
+The same steps apply after a password was changed or access to an OAuth account was revoked, without the first one.
+
+Encrypted backups with a catalog copy can be restored without any of these steps: [import
+them](#restoring-an-encrypted-backup-on-another-instance) on this or any other instance. Still treat the secret as part of the backup: every user has to
+act after it was replaced.
 
 ---
 

@@ -390,6 +390,19 @@ describe('BackupDashboard', () => {
       expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ message: i18n.t('backup.removeImportConfirm') }));
     });
 
+    it.each([
+      ['IDLE', false], ['PAUSED', false], ['DELETING', false], ['RUNNING', true], ['QUEUED', true],
+    ] as const)('offers new credentials unless they are in use (%s)', async (status, disabled) => {
+      await open({ status });
+      expect(button('Replace credentials')!.getAttribute('aria-disabled') === 'true').toBe(disabled);
+    });
+
+    it('opens the dialog for new credentials of an imported backup', async () => {
+      await open({ imported: true, status: 'IMPORTED', cron_expression: '' });
+      await click('Replace credentials');
+      expect(document.querySelector('dialog')!.textContent).toContain(i18n.t('backup.credentialsHint'));
+    });
+
     it.each([true, false])('says when editing that encryption is fixed (encrypted: %s)', async (encrypted) => {
       await open({ encrypted });
       await click('Edit settings');

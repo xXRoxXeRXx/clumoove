@@ -36,6 +36,8 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
   const [totpSession, setTotpSession] = useState<string>('');
   const [otpCode, setOtpCode] = useState<string>('');
   const [otpError, setOtpError] = useState<string>('');
+  // The server can no longer check authenticator codes, only backup codes.
+  const [backupCodeOnly, setBackupCodeOnly] = useState<boolean>(false);
   const [lockSeconds, setLockSeconds] = useState<number>(0);
 
   const [mustChangeSession, setMustChangeSession] = useState<string>('');
@@ -136,6 +138,10 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
           setLockSeconds(retryAfter);
           setOtpError(t('auth.totpLocked'));
           return;
+        }
+        if (result.errorCode === 'TOTP_SECRET_UNREADABLE') {
+          setBackupCodeOnly(true);
+          setOtpCode('');
         }
         throw new Error(apiErrorMessage(result, translateApiError, t('reset.networkError')));
       }
@@ -288,16 +294,17 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
           <form onSubmit={handleOTPSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="totp-code" className="ui-field-label">
-                {t('auth.authenticatorCode')}
+                {backupCodeOnly ? t('auth.backupCode') : t('auth.authenticatorCode')}
               </label>
               <input
                 id="totp-code"
                 type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
+                inputMode={backupCodeOnly ? 'text' : 'numeric'}
+                autoCapitalize="characters"
+                autoComplete={backupCodeOnly ? 'off' : 'one-time-code'}
                 autoFocus
                 required
-                placeholder="123456"
+                placeholder={backupCodeOnly ? undefined : '123456'}
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value)}
                 className={`${authInputClass} tracking-[0.5em] text-center`}
@@ -322,6 +329,7 @@ export function AuthForm({ onAuthSuccess }: AuthFormProps) {
                 setTotpSession('');
                 setOtpCode('');
                 setOtpError('');
+                setBackupCodeOnly(false);
                 setLockSeconds(0);
               }}
               className={authLinkClass}

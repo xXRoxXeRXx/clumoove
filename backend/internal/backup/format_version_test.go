@@ -221,6 +221,9 @@ func (s *maintenanceStore) MarkBackupPackDeletedContext(_ context.Context, _, id
 	s.packs = nil
 	return nil
 }
+func (s *maintenanceStore) HasBackupPacksContext(context.Context, string) (bool, error) {
+	return len(s.packs) > 0, nil
+}
 func (s *maintenanceStore) DeleteBackupJobAfterRepositoryCleanupContext(context.Context, string) (bool, error) {
 	s.jobDeleted = true
 	return true, nil
@@ -332,5 +335,29 @@ func TestV1RepositoryDeletionRemovesPacksAndMarker(t *testing.T) {
 
 	if !store.completed || !store.jobDeleted || len(target.files) != 0 {
 		t.Errorf("completed=%v (%q) job deleted=%v files left=%d, want everything removed", store.completed, store.retryCode, store.jobDeleted, len(target.files))
+	}
+}
+
+// packInUseStore has a pack that a restore from an import reads.
+type packInUseStore struct{ *maintenanceStore }
+
+func (packInUseStore) ListBackupPacksForDeletionContext(context.Context, string, int) ([]db.BackupPack, error) {
+	return nil, nil
+}
+
+func TestRepositoryDeletionWaitsForPacksInUse(t *testing.T) {
+	target := &minimalBackupTarget{files: map[string][]byte{formatTestMarkerPath: []byte(formatTestMarker)}}
+	pack := storePack(target, "pack-1", v1PackBytes("note"))
+	store := &maintenanceStore{
+		job:         formatTestJob(1),
+		maintenance: &db.BackupMaintenance{ID: "maintenance-1", Kind: "DELETE_REPOSITORY"},
+		packs:       []db.BackupPack{pack},
+	}
+	coord := mustNewTestCoordinator(t, Config{Store: packInUseStore{store}, ProviderFactory: targetOnly(target)})
+	if worked, err := coord.PollOnce(context.Background()); err != nil || !worked {
+		t.Fatalf("PollOnce() = (%v, %v), want (true, nil)", worked, err)
+	}
+	if store.jobDeleted || len(target.files) != 2 {
+		t.Errorf("job deleted=%v files left=%d, want the marker and the pack untouched", store.jobDeleted, len(target.files))
 	}
 }

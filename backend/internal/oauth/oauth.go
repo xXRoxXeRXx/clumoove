@@ -334,175 +334,117 @@ func (s *CredentialSource) postTokenRequest(ctx context.Context, tokenURL string
 	return &tr, resp.StatusCode, body, nil
 }
 
+// Account identifies who an access token belongs to.
+type Account struct {
+	// ID is the provider's stable identifier. Only it tells accounts apart.
+	ID string
+	// Name is for display. Several accounts can have the same one.
+	Name string
+}
+
 // GetUserInfo fetches the display name or account identifier for an access token.
 func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token string) (string, error) {
+	account, err := s.GetAccount(ctx, provider, token)
+	return account.Name, err
+}
+
+// GetAccount fetches the account that an access token belongs to. The ID is
+// empty if the provider does not report one.
+func (s *CredentialSource) GetAccount(ctx context.Context, provider, token string) (Account, error) {
 	config, ok := s.providerConfig(provider)
 	if !ok {
-		return "OAuth User", nil
+		return Account{Name: "OAuth User"}, nil
 	}
-	httpClient := s.client()
-
 	switch provider {
 	case "dropbox":
-		req, err := http.NewRequestWithContext(ctx, "POST", config.UserInfoURL, strings.NewReader("null"))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("failed to fetch user info: status %d", resp.StatusCode)
-		}
-
 		var info struct {
-			Name struct {
+			AccountID string `json:"account_id"`
+			Name      struct {
 				DisplayName string `json:"display_name"`
 			} `json:"name"`
 			Email string `json:"email"`
 		}
-		if err := decodeOAuthResponse(resp.Body, &info); err != nil {
-			return "", err
-		}
-
-		if info.Name.DisplayName != "" {
-			return info.Name.DisplayName, nil
-		}
-		return info.Email, nil
+		err := s.fetchUserInfo(ctx, provider, http.MethodPost, config.UserInfoURL, token, &info)
+		return newAccount(err, info.AccountID, info.Name.DisplayName, info.Email)
 	case "google":
-		req, err := http.NewRequestWithContext(ctx, "GET", config.UserInfoURL, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("failed to fetch google user info: status %d", resp.StatusCode)
-		}
-
 		var info struct {
+			ID    string `json:"id"`
 			Name  string `json:"name"`
 			Email string `json:"email"`
 		}
-		if err := decodeOAuthResponse(resp.Body, &info); err != nil {
-			return "", err
-		}
-
-		if info.Name != "" {
-			return info.Name, nil
-		}
-		return info.Email, nil
+		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
+		return newAccount(err, info.ID, info.Name, info.Email)
 	case "hidrive":
-		req, err := http.NewRequestWithContext(ctx, "GET", config.UserInfoURL, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("failed to fetch hidrive user info: status %d", resp.StatusCode)
-		}
-
 		var info struct {
 			Account string `json:"account"`
 			Alias   string `json:"alias"`
 		}
-		if err := decodeOAuthResponse(resp.Body, &info); err != nil {
-			return "", err
-		}
-
-		if info.Alias != "" {
-			return info.Alias, nil
-		}
-		if info.Account != "" {
-			return info.Account, nil
-		}
-		return "HiDrive User", nil
+		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
+		// The account ID, such as 54321.1, names one user. The alias can be changed.
+		return newAccount(err, info.Account, info.Alias, info.Account, "HiDrive User")
 	case "onedrive", "sharepoint":
-		req, err := http.NewRequestWithContext(ctx, "GET", config.UserInfoURL, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("failed to fetch %s user info: status %d", provider, resp.StatusCode)
-		}
 		var info struct {
 			DisplayName       string `json:"displayName"`
 			Mail              string `json:"mail"`
 			UserPrincipalName string `json:"userPrincipalName"`
 			ID                string `json:"id"`
 		}
-		if err := decodeOAuthResponse(resp.Body, &info); err != nil {
-			return "", err
-		}
-		for _, value := range []string{info.DisplayName, info.Mail, info.UserPrincipalName, info.ID} {
-			if value != "" {
-				return value, nil
-			}
-		}
+		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
+		fallback := "OneDrive User"
 		if provider == "sharepoint" {
-			return "SharePoint User", nil
+			fallback = "SharePoint User"
 		}
-		return "OneDrive User", nil
+		return newAccount(err, info.ID, info.DisplayName, info.Mail, info.UserPrincipalName, info.ID, fallback)
 	case "box":
-		req, err := http.NewRequestWithContext(ctx, "GET", config.UserInfoURL, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("failed to fetch box user info: status %d", resp.StatusCode)
-		}
-
 		var info struct {
+			ID    string `json:"id"`
 			Name  string `json:"name"`
 			Login string `json:"login"`
 		}
-		if err := decodeOAuthResponse(resp.Body, &info); err != nil {
-			return "", err
-		}
-
-		if info.Name != "" {
-			return info.Name, nil
-		}
-		if info.Login != "" {
-			return info.Login, nil
-		}
-		return "Box User", nil
+		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
+		return newAccount(err, info.ID, info.Name, info.Login, "Box User")
 	default:
-		return "OAuth User", nil
+		return Account{Name: "OAuth User"}, nil
 	}
+}
+
+// newAccount uses the first name that is not empty.
+func newAccount(err error, id string, names ...string) (Account, error) {
+	if err != nil {
+		return Account{}, err
+	}
+	account := Account{ID: id}
+	for _, name := range names {
+		if name != "" {
+			account.Name = name
+			break
+		}
+	}
+	return account, nil
+}
+
+func (s *CredentialSource) fetchUserInfo(ctx context.Context, provider, method, url, token string, info any) error {
+	var body io.Reader
+	if method == http.MethodPost {
+		body = strings.NewReader("null")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.client().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to fetch %s user info: status %d", provider, resp.StatusCode)
+	}
+	return decodeOAuthResponse(resp.Body, info)
 }
 
 // ErrRefreshTokenInvalid indicates that the OAuth provider rejected credentials

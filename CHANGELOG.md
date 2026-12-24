@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added ranged pack downloads (`RangeDownloader`), SSRF-checked download redirects with `Authorization` header stripping, filename sanitization (case-insensitive, `/`, `\`, spaces, `.`/`..`, max 255 chars), `.boxnote`/`.boxcanvas`/`web_link` index-time skips, permanent failure on download-blocked (HTTP 403) files, native server-side copy/move/rename/delete, and thumbnail retrieval with `202 Accepted` / `Retry-After` (`429`) handling.
 
 ### Fixed
+- **Two-Factor Authentication After Replacing `ENCRYPTION_SECRET_KEY`**: Users can sign in and disable 2FA with a backup code although their authenticator app no longer works, and are asked to set it up again. For users without backup codes, the operator can run `/app/api reset-2fa <email>` in the API container.
 - **Sessions and OAuth on CasaOS, TrueNAS and Umbrel**:
   - Session refresh, logout and OAuth sign-in now accept the API's own origin without `CORS_ALLOWED_ORIGIN`. Other origins are still rejected unless configured.
   - The bundled nginx preserves the port in `Host` and the scheme reported by an upstream proxy. Derived OAuth redirect URIs can therefore change, for example by gaining a port: compare the URI under **Administration → System** with the one registered at the provider.

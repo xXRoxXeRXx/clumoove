@@ -36,6 +36,8 @@ type BackupJob struct {
 	TargetTokenExpiresAt         sql.NullTime   `json:"target_token_expires_at,omitempty"`
 	TargetMegaSessionIDEncrypted sql.NullString `json:"-"`
 	TargetMegaMasterKeyEncrypted sql.NullString `json:"-"`
+	SourceAccountID              sql.NullString `json:"-"` // stable ID of an OAuth account, once a run or a new connection reported it
+	TargetAccountID              sql.NullString `json:"-"`
 	SourceProvider               string         `json:"source_provider"`
 	TargetProvider               string         `json:"target_provider"`
 	SelectedPaths                StringArray    `json:"selected_paths"`
@@ -1424,7 +1426,7 @@ func retryBackupMaintenanceContext(ctx context.Context, database *sql.DB, lease 
 }
 
 func listBackupPacksForDeletionContext(ctx context.Context, database *sql.DB, jobID string, limit int) ([]BackupPack, error) {
-	rows, err := database.QueryContext(ctx, `SELECT id, remote_rel_path, sha256, size_bytes, state, last_checked_at FROM backup_packs p WHERE backup_job_id = $1 AND state <> 'DELETED' AND NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id) AND NOT EXISTS (SELECT 1 FROM backup_verify_targets t JOIN backup_maintenance m ON m.id = t.backup_maintenance_id WHERE t.backup_pack_id = p.id AND m.kind = 'VERIFY' AND m.state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING')) ORDER BY created_at LIMIT $2`, jobID, limit)
+	rows, err := database.QueryContext(ctx, `SELECT id, remote_rel_path, sha256, size_bytes, state, last_checked_at FROM backup_packs p WHERE backup_job_id = $1 AND state <> 'DELETED' AND NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id) AND NOT EXISTS (SELECT 1 FROM backup_verify_targets t JOIN backup_maintenance m ON m.id = t.backup_maintenance_id WHERE t.backup_pack_id = p.id AND m.kind = 'VERIFY' AND m.state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING')) AND `+backupPackNotUsedByImport+` ORDER BY created_at LIMIT $2`, jobID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1454,6 +1456,13 @@ func markBackupPackDeletePendingContext(ctx context.Context, database *sql.DB, l
 	}
 	defer tx.Rollback()
 	if err := lockBackupCatalogTx(ctx, tx, jobID); err != nil {
+		return false, err
+	}
+	// Wait for restores that are being planned from an import of this repository.
+	// NO KEY, because a running import holds a key share lock on its job.
+	if _, err := tx.ExecContext(ctx, `
+		SELECT 1 FROM backup_jobs WHERE imported AND repository_id = (SELECT repository_id FROM backup_jobs WHERE id = $1)
+		ORDER BY id FOR NO KEY UPDATE`, jobID); err != nil {
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx, `
@@ -1513,7 +1522,7 @@ func deleteUnusedBackupDataKeysContext(ctx context.Context, database *sql.DB, jo
 	_, err := database.ExecContext(ctx, `
 		DELETE FROM backup_data_keys k
 		WHERE k.backup_job_id = $1
-			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.data_key_id = k.id)
+			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_job_id = k.backup_job_id AND b.data_key_id = k.id)
 			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING'))
 			AND NOT EXISTS (
 				SELECT 1 FROM restore_item_blocks rb
@@ -1544,10 +1553,30 @@ func expireBackupSnapshotsContext(ctx context.Context, database *sql.DB, jobID s
 	return err
 }
 
+// backupPackNotUsedByImport holds for a pack p unless an active restore or
+// active check of an import on this instance reads the same object. An import has
+// rows of its own for the packs of a repository. Removing an import leaves the
+// objects alone, so its own packs are never held back by another import.
+const backupPackNotUsedByImport = `
+			NOT EXISTS (
+				SELECT 1 FROM backup_jobs own
+				JOIN backup_jobs other ON other.repository_id = own.repository_id AND other.imported
+				JOIN backup_packs used ON used.backup_job_id = other.id AND used.sha256 = p.sha256
+				WHERE own.id = p.backup_job_id AND NOT own.imported AND (
+					EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = used.id)
+					OR EXISTS (
+						SELECT 1 FROM backup_verify_targets t
+						JOIN backup_maintenance m ON m.id = t.backup_maintenance_id
+						WHERE t.backup_pack_id = used.id AND m.kind = 'VERIFY'
+						AND m.state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING')
+					)
+				)
+			)`
+
 // backupPackUnneeded holds for a pack p that no active restore, active check or
 // visible snapshot needs.
-const backupPackUnneeded = `
-			NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
+const backupPackUnneeded = backupPackNotUsedByImport + `
+			AND NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
 			AND NOT EXISTS (
 				SELECT 1 FROM backup_verify_targets t
 				JOIN backup_maintenance m ON m.id = t.backup_maintenance_id
@@ -1709,6 +1738,12 @@ func replaceBackupPackLocatorsContext(ctx context.Context, database *sql.DB, job
 		return "", err
 	}
 	return replacementID, nil
+}
+
+// hasBackupPacksContext reports whether packs of a job are not deleted yet.
+func hasBackupPacksContext(ctx context.Context, database *sql.DB, jobID string) (left bool, err error) {
+	err = database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM backup_packs WHERE backup_job_id = $1 AND state <> 'DELETED')`, jobID).Scan(&left)
+	return left, err
 }
 
 func deleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, database *sql.DB, jobID string) (bool, error) {
@@ -1890,7 +1925,8 @@ const backupJobColumns = `j.id, j.user_id, j.lock_id, j.source_profile_id, j.tar
 			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
 			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
-			j.catalog_copy_sequence, j.catalog_copied_at, j.catalog_copy_omitted, j.imported`
+			j.catalog_copy_sequence, j.catalog_copied_at, j.catalog_copy_omitted, j.imported,
+			j.source_account_id, j.target_account_id`
 
 // backupJobFields are the scan destinations for backupJobColumns.
 func backupJobFields(job *BackupJob) []any {
@@ -1903,6 +1939,7 @@ func backupJobFields(job *BackupJob) []any {
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
 		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 		&job.CatalogCopySequence, &job.CatalogCopiedAt, &job.CatalogOmittedSnapshots, &job.Imported,
+		&job.SourceAccountID, &job.TargetAccountID,
 	}
 }
 

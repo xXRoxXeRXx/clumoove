@@ -112,6 +112,7 @@ const (
 	ErrTotpSessionInvalid           APIErrorCode = "TOTP_SESSION_INVALID"
 	ErrTotpNotEnabled               APIErrorCode = "TOTP_NOT_ENABLED"
 	ErrTotpInvalidCode              APIErrorCode = "TOTP_INVALID_CODE"
+	ErrTotpSecretUnreadable         APIErrorCode = "TOTP_SECRET_UNREADABLE"
 	ErrTotpAlreadyEnabled           APIErrorCode = "TOTP_ALREADY_ENABLED"
 	ErrTotpNoPendingSetup           APIErrorCode = "TOTP_NO_PENDING_SETUP"
 	ErrPasswordRequired             APIErrorCode = "PASSWORD_REQUIRED"
@@ -240,6 +241,13 @@ const (
 	ErrBackupPassphraseLossNotAcknowledged APIErrorCode = "BACKUP_PASSPHRASE_LOSS_NOT_ACKNOWLEDGED"
 	// A new backup was asked to be both encrypted and unencrypted.
 	ErrBackupEncryptionChoiceInvalid APIErrorCode = "BACKUP_ENCRYPTION_CHOICE_INVALID"
+
+	// New credentials for an existing backup.
+	ErrBackupAccountMismatch    APIErrorCode = "BACKUP_ACCOUNT_MISMATCH"
+	ErrBackupAccountUnconfirmed APIErrorCode = "BACKUP_ACCOUNT_UNCONFIRMED"
+	ErrBackupRepositoryMismatch APIErrorCode = "BACKUP_REPOSITORY_MISMATCH"
+	ErrBackupCredentialsInUse   APIErrorCode = "BACKUP_CREDENTIALS_IN_USE"
+	ErrBackupProfileUnreadable  APIErrorCode = "BACKUP_PROFILE_UNREADABLE"
 
 	// Import of a backup from its target. Workers and the suspension of a user record the last three.
 	ErrBackupImportNoCopy      APIErrorCode = "BACKUP_IMPORT_NO_COPY"

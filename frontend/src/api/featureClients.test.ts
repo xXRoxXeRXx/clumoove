@@ -8,6 +8,7 @@ import {
   cancelRestorePreview,
   cancelRestoreRun,
   consumeRestorePreview,
+  replaceBackupCredentials,
   createRestorePreview,
   downloadRestoreReport,
   getBackup,
@@ -226,6 +227,13 @@ describe('feature API clients', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{"passphrase":"correct horse battery staple"}',
+    });
+
+    await replaceBackupCredentials({ backupId: 'job 1', role: 'target', profileId: 'p-1' });
+    expect(apiJson).toHaveBeenLastCalledWith('/api/backup/job%201/credentials', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"role":"target","profile_id":"p-1"}',
     });
   });
 

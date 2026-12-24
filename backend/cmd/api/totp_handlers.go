@@ -303,7 +303,17 @@ func (api *accountAPI) handle2FADisable(w http.ResponseWriter, r *http.Request) 
 
 	api.writeAudit(r, db.Audit2FADisabled, userID, userID, nil)
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+	// The change invalidated every issued access token, including the caller's own.
+	// 2FA is already off, so without a new one the client has to refresh its session.
+	resp := map[string]interface{}{"success": true}
+	if updated, err := api.users.GetUserByIDContext(r.Context(), userID); err != nil {
+		api.logf(r, "handle2FADisable: failed to reload user %s: %v\n", userID, err)
+	} else if accessToken, err := auth.GenerateAccessToken(updated, api.jwtSecret); err != nil {
+		api.logf(r, "handle2FADisable: failed to generate access token for user %s: %v\n", userID, err)
+	} else {
+		resp["access_token"] = accessToken
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handle2FAStatus reports whether 2FA is currently enabled.
@@ -337,9 +347,15 @@ func (api *accountAPI) auditSecondFactorFailure(r *http.Request, userID, operati
 // code so a locked account leaks no attempt state via timing or responses. A
 // wrong code counts toward the lockout and is rejected with invalidStatus; a
 // valid TOTP code clears the counter. On failure the response has already been
-// written and false is returned. For auditing, outcome names the method that
-// matched ("totp" or "backup_code") or the reason for the rejection; it is empty
-// when an internal error prevented the check.
+// written and false is returned.
+//
+// If the TOTP secret cannot be decrypted, because ENCRYPTION_SECRET_KEY was
+// replaced, only backup codes are accepted. Any other code still counts toward
+// the lockout, but is answered with ErrTotpSecretUnreadable.
+//
+// For auditing, outcome names the method that matched ("totp" or "backup_code")
+// or the reason for the rejection; it is empty when an internal error prevented
+// the check.
 func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request, u *db.User, code, operation string, invalidStatus int) (verified bool, outcome string) {
 	lockedUntil := u.TotpLockedUntil
 	if lockedUntil.Valid && time.Now().Before(lockedUntil.Time) {
@@ -352,16 +368,19 @@ func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request
 		return false, "locked"
 	}
 
-	secret, err := crypto.DecryptWithDomain(u.TotpSecretEnc, api.encryptionKey, crypto.DomainTOTPSecret)
+	rejection, rejectionReason := ErrTotpInvalidCode, "invalid_code"
+	var step int64
+	valid := false
+	secret, err := api.totpSecret(u)
 	if err != nil {
-		api.logf(r, "%s: failed to decrypt secret for user %s: %v\n", operation, u.ID, err)
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return false, ""
+		api.logf(r, "%s: TOTP secret of user %s is unreadable, accepting backup codes only: %v\n", operation, u.ID, err)
+		rejection, rejectionReason = ErrTotpSecretUnreadable, "secret_unreadable"
+	} else {
+		step, valid = totp2fa.MatchStep(secret, code, time.Now())
 	}
 
 	// Consuming the step rejects a replayed code and clears the failure counter.
 	method := "totp"
-	step, valid := totp2fa.MatchStep(secret, code, time.Now())
 	if valid {
 		valid, err = api.users.ConsumeTOTPStep(r.Context(), u.ID, step)
 		if err != nil {
@@ -387,18 +406,44 @@ func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request
 		if lerr != nil {
 			api.logf(r, "%s: failed to increment attempts for user %s: %v\n", operation, u.ID, lerr)
 			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return false, "invalid_code"
+			return false, rejectionReason
 		}
 		if locked {
 			w.Header().Set("Retry-After", strconv.Itoa(int(totpLockDuration.Seconds())))
 			writeError(w, http.StatusTooManyRequests, ErrRateLimited)
-			return false, "invalid_code"
+			return false, rejectionReason
 		}
-		writeError(w, invalidStatus, ErrTotpInvalidCode)
-		return false, "invalid_code"
+		writeError(w, invalidStatus, rejection)
+		return false, rejectionReason
 	}
 
 	return true, method
+}
+
+// totpSecret returns the decrypted TOTP secret of u. A missing secret is an
+// error, because codes for an empty secret can be computed by anyone.
+func (api *accountAPI) totpSecret(u *db.User) (string, error) {
+	secret, err := crypto.DecryptWithDomain(u.TotpSecretEnc, api.encryptionKey, crypto.DomainTOTPSecret)
+	if err != nil {
+		return "", err
+	}
+	if secret == "" {
+		return "", errors.New("no TOTP secret stored")
+	}
+	return secret, nil
+}
+
+// signedInUserResponse is userResponse for the signed-in user. It also tells
+// them when their authenticator app no longer works, so that they set up 2FA
+// again before they run out of backup codes.
+func (api *accountAPI) signedInUserResponse(u *db.User) map[string]interface{} {
+	resp := userResponse(u)
+	if u.TotpEnabled {
+		if _, err := api.totpSecret(u); err != nil {
+			resp["totp_setup_required"] = true
+		}
+	}
+	return resp
 }
 
 // consumeTOTPBackupCode verifies a backup code against the user's loaded hashes
@@ -424,7 +469,7 @@ func (api *accountAPI) issueTokens(w http.ResponseWriter, r *http.Request, u *db
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"user":         userResponse(u),
+		"user":         api.signedInUserResponse(u),
 		"access_token": accessToken,
 	})
 }

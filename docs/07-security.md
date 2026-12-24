@@ -34,6 +34,8 @@ bytes. This prevents key reuse and weak signing keys.
   the domain-bound crypto API, which clears its temporary GCM plaintext buffer before returning a
   string required by an integration. APIs that can retain bytes use `DecryptBytesWithDomain` and clear
   the returned buffer themselves; Go strings cannot be reliably scrubbed without unsafe memory writes.
+- A backup job only takes over new credentials (`PUT /api/backup/{id}/credentials`) from an owned saved connection that
+  passed a connection test and leads to the same account and repository. The audit entry names the role and provider only.
 - The frontend holds secrets **in memory only** and clears them (`setCredentials(null)`) once the
   job is created or when navigating away from selection/dashboard screens.
 - Transfers, backups, and restores are streamed through RAM buffers (zero on-disk retention of file contents).
@@ -122,7 +124,8 @@ catalog in the repository. It contains the snapshots, file names, and locators a
 - The target can read the private key in its encrypted form, the Argon2id parameters, the repository ID, and the size and
   time of each copy. Everything else is encrypted with the repository's public key.
 - The public key is not in the copy, because it would let the target forge a catalog and matching blocks.
-- An import can only be used to restore. It never changes the target, so the original instance can keep using it.
+- An import can only be used to restore. It never changes the target, so the original job can keep using it, on this or
+  another instance.
 - The keys of the copies are kept, encrypted with `ENCRYPTION_SECRET_KEY`, only while an import runs. Deactivating the user
   ends the import and deletes them.
 - An imported copy is not trusted: it can only describe files and blocks of its own repository. The memory for a record is
@@ -302,8 +305,8 @@ attempts → 15-minute lockout. Both are enforced in `db` with single-statement 
 Each TOTP code is accepted once: the last used time step is stored per user and earlier or equal steps are
 rejected.
 
-**Token revocation:** JWTs carry the account's `token_version`. Password changes, password resets and
-email changes increment it, which immediately invalidates all issued tokens. Logout and revoking a single
+**Token revocation:** JWTs carry the account's `token_version`. Password changes, password resets,
+email changes, and turning off 2FA increment it, which immediately invalidates all issued tokens. Logout and revoking a single
 session delete the refresh token only; an access token already issued stays valid for up to 15 minutes.
 
 **Key warnings:** the API and worker log `insecure_key_configuration` at error level when a key is a
@@ -311,6 +314,17 @@ publicly known manifest default or `ENCRYPTION_SECRET_KEY` is shorter than 32 by
 because replacing the encryption key makes stored credentials unreadable.
 
 TOTP setup returns recovery backup codes only once and stores bcrypt hashes. They are single-use: a code presented to disable TOTP is removed before the disable flow continues.
+
+**Unreadable TOTP secret:** if `ENCRYPTION_SECRET_KEY` was replaced, the TOTP secret of a user can no longer be decrypted.
+Signing in and disabling 2FA then accept backup codes only, which are stored as hashes and do not need the key. Every
+other code, including one from the authenticator app, is rejected with `TOTP_SECRET_UNREADABLE`, counts toward the lockout, and is
+audited as `2FA_FAILED` with the reason `secret_unreadable`. 2FA stays enabled after signing in with a backup code, and
+the interface asks the user to set it up again.
+
+Administrators cannot reset the 2FA of another user, neither in the interface nor through the API. The operator can, with
+`/app/api reset-2fa <email>` on the server; see
+[If `ENCRYPTION_SECRET_KEY` is lost or replaced](./08-deployment.md#if-encryption_secret_key-is-lost-or-replaced). The command only needs
+access to the database, which already allows the same change. It also ends all sessions of the account.
 
 ---
 

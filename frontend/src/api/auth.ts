@@ -129,7 +129,8 @@ export function enableTwoFactor(request: { code: string }): Promise<ApiJsonResul
   });
 }
 
-export function disableTwoFactor(request: { code: string }): Promise<ApiJsonResult<void>> {
+/** Invalidates every issued access token and answers with a new one. */
+export function disableTwoFactor(request: { code: string }): Promise<ApiJsonResult<{ access_token?: string } | undefined>> {
   return apiJson('/api/auth/2fa/disable', {
     method: 'POST',
     headers: json,

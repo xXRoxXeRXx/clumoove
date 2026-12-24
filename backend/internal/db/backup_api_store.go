@@ -28,11 +28,16 @@ type BackupAPIStore interface {
 	// CreateBackupJobContext inserts the job and its schedule in one transaction.
 	CreateBackupJobContext(ctx context.Context, p CreateBackupJobParams) (string, error)
 	// CreateBackupImportContext inserts a restore-only job and queues the import of
-	// its catalog. It returns ErrBackupRepositoryExists if a job of this
-	// installation already uses the repository.
+	// its catalog. It returns ErrBackupRepositoryExists if the user
+	// has already imported the repository.
 	CreateBackupImportContext(ctx context.Context, p CreateBackupImportParams) (string, error)
 	// UpdateBackupJobContext returns sql.ErrNoRows for an absent, foreign, imported or deleting job.
 	UpdateBackupJobContext(ctx context.Context, jobID, userID, cronExpression, timezone string, retentionCount, threads int, nextRun *time.Time) error
+	// ReplaceBackupCredentialsContext returns sql.ErrNoRows for an absent or foreign
+	// job, and otherwise one of ErrBackupCredentialsInUse, ErrBackupRepositoryMissing
+	// and ErrBackupHasNoSource if it refuses. Any other error wraps
+	// ErrBackupCredentialsNotStored. It changes nothing unless it returns nil.
+	ReplaceBackupCredentialsContext(ctx context.Context, p ReplaceBackupCredentialsParams) error
 	// PauseBackupJobContext and ResumeBackupJobContext report false, changing
 	// nothing, when the job is not in a state that allows the transition.
 	PauseBackupJobContext(ctx context.Context, jobID, userID string) (bool, error)
@@ -97,6 +102,10 @@ func (s postgresBackupAPIStore) CreateBackupImportContext(ctx context.Context, p
 
 func (s postgresBackupAPIStore) UpdateBackupJobContext(ctx context.Context, jobID, userID, cronExpression, timezone string, retentionCount, threads int, nextRun *time.Time) error {
 	return updateBackupJobContext(ctx, s.db, jobID, userID, cronExpression, timezone, retentionCount, threads, nextRun)
+}
+
+func (s postgresBackupAPIStore) ReplaceBackupCredentialsContext(ctx context.Context, p ReplaceBackupCredentialsParams) error {
+	return replaceBackupCredentialsContext(ctx, s.db, p)
 }
 
 func (s postgresBackupAPIStore) PauseBackupJobContext(ctx context.Context, jobID, userID string) (bool, error) {

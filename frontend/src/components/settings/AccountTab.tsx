@@ -161,9 +161,12 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
       return;
     }
     setDisableLoading(true);
+    const adoptAccessToken = prepareTokenAdoption();
     try {
-      requireResult(await disableTwoFactor({ code: disableCode.trim() }));
+      const session = requireResult(await disableTwoFactor({ code: disableCode.trim() }));
+      if (session?.access_token) adoptAccessToken(session.access_token);
       setTotpEnabled(false);
+      onUpdateUser({ ...user, totp_enabled: false, totp_setup_required: false });
       setDisableCode('');
       setSetupData(null);
       setBackupCodes([]);
@@ -675,17 +678,18 @@ export function AccountTab({ user, onUpdateUser }: AccountTabProps) {
                 </p>
                 <div className="space-y-1.5">
                   <label className="block text-[10px] font-bold text-[var(--color-text-muted)] uppercase tracking-widest">
-                    {t('settings.confirmCode')}
+                    {user?.totp_setup_required ? t('auth.backupCode') : t('settings.confirmCode')}
                   </label>
                   <input
                     type="text"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
+                    inputMode={user?.totp_setup_required ? 'text' : 'numeric'}
+                    autoCapitalize="characters"
+                    autoComplete={user?.totp_setup_required ? 'off' : 'one-time-code'}
                     name="disable_code"
                     required
                     value={disableCode}
                     onChange={(e) => setDisableCode(e.target.value)}
-                    placeholder="123456"
+                    placeholder={user?.totp_setup_required ? undefined : '123456'}
                     className={inputCls}
                   />
                 </div>

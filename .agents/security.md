@@ -59,7 +59,7 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
 - **Audit Log**: Best-effort asynchronous audit logging for authentication, lifecycle, 2FA, and settings changes. Client IPs are sanitized against CR-LF injection (CWE-117).
 
 ## 2FA / TOTP & Admin Bootstrap
-- **TOTP**: Verification required to enable; backup codes are single-use and consumed upon use. TOTP codes are single-use too (`users.totp_last_used_step`).
+- **TOTP**: Verification required to enable; backup codes are single-use and consumed upon use. TOTP codes are single-use too (`users.totp_last_used_step`). If the TOTP secret cannot be decrypted, only backup codes are accepted (`TOTP_SECRET_UNREADABLE`); operators can run `/app/api reset-2fa <email>`, which must never be reachable through the API.
 - **Token version**: Every credential change must increment `users.token_version`, which invalidates all issued JWTs.
 - **Admin Setup**: Initial setup is allowed only when `COUNT(*) == 0` users exist (`POST /api/auth/setup-admin`). Permanently locked thereafter with `403 SETUP_ALREADY_COMPLETED`.
 - **User Suspension**: Pauses active migrations and syncs, terminates running transfers, and deactivates schedules.

@@ -339,6 +339,22 @@ describe('SettingsPage', () => {
     expect(container.textContent).toContain(i18n.t('settings.messages.totpDisabled'));
   });
 
+  it('accepts a backup code and clears the notice when the authenticator app no longer works', async () => {
+    vi.mocked(getTwoFactorStatus).mockResolvedValue({ ok: true, status: 200, data: { totp_enabled: true } });
+    vi.mocked(disableTwoFactor).mockResolvedValueOnce({ ok: true, status: 200, data: undefined });
+    const user = { ...defaultUser, totp_enabled: true, totp_setup_required: true };
+    await renderSettings({ user });
+
+    const input = container.querySelector<HTMLInputElement>('input[name="disable_code"]')!;
+    expect(input.getAttribute('inputmode')).toBe('text');
+    await act(async () => { setInputValue(input, 'ABCDE23456'); });
+    await act(async () => { input.form?.requestSubmit(); });
+    await flush();
+
+    expect(disableTwoFactor).toHaveBeenCalledWith({ code: 'ABCDE23456' });
+    expect(onUpdateUser).toHaveBeenCalledWith({ ...user, totp_enabled: false, totp_setup_required: false });
+  });
+
   it('switches appearance theme preference', async () => {
     await renderSettings({ initialTab: 'appearance' });
 

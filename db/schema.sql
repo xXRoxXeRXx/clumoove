@@ -429,11 +429,15 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     target_token_expires_at TIMESTAMP WITH TIME ZONE,
     target_mega_session_id_encrypted TEXT,
     target_mega_master_key_encrypted TEXT,
+    -- Stable account IDs of OAuth connections, as reported by the provider. NULL
+    -- until the first run that could ask for them.
+    source_account_id TEXT,
+    target_account_id TEXT,
     source_provider TEXT NOT NULL,
     target_provider TEXT NOT NULL,
     selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb,
     target_dir TEXT NOT NULL,
-    repository_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE,
+    repository_id UUID NOT NULL DEFAULT gen_random_uuid(),
     repository_root TEXT NOT NULL,
     format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1),
     -- Repository key pair of an encrypted backup. The private key is stored only
@@ -483,6 +487,10 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_backup_jobs_user_created ON backup_jobs(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_backup_jobs_status ON backup_jobs(status);
+-- One job writes to a repository. Every user can import it once besides, no matter
+-- whether that job is on this installation.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_repository ON backup_jobs(repository_id) WHERE NOT imported;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_imported_repository ON backup_jobs(user_id, repository_id) WHERE imported;
 
 CREATE TABLE IF NOT EXISTS backup_runs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -569,9 +577,11 @@ CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job
 CREATE INDEX IF NOT EXISTS idx_backup_packs_delete_pending ON backup_packs(backup_job_id) WHERE state = 'DELETE_PENDING';
 
 -- Data key of one backup run, wrapped with the repository's public key. Blocks
--- keep a key alive for as long as they reference it, even without its run.
+-- keep a key alive for as long as they reference it, even without its run. The ID
+-- is bound into the wrapped key, so an import has the same IDs as the job that
+-- made them. They are therefore only unique within a job.
 CREATE TABLE IF NOT EXISTS backup_data_keys (
-    id UUID PRIMARY KEY,
+    id UUID NOT NULL,
     backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE,
     backup_run_id UUID REFERENCES backup_runs(id) ON DELETE SET NULL,
     wrapped_key BYTEA NOT NULL,

@@ -1083,7 +1083,7 @@ $$ language 'plpgsql'`)
 				source_url TEXT NOT NULL, source_username TEXT NOT NULL, source_password_encrypted TEXT NOT NULL, source_refresh_token_encrypted TEXT, source_token_expires_at TIMESTAMP WITH TIME ZONE, source_mega_session_id_encrypted TEXT, source_mega_master_key_encrypted TEXT,
 				target_url TEXT NOT NULL, target_username TEXT NOT NULL, target_password_encrypted TEXT NOT NULL, target_refresh_token_encrypted TEXT, target_token_expires_at TIMESTAMP WITH TIME ZONE, target_mega_session_id_encrypted TEXT, target_mega_master_key_encrypted TEXT,
 				source_provider TEXT NOT NULL, target_provider TEXT NOT NULL, selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_dir TEXT NOT NULL,
-				repository_id UUID NOT NULL DEFAULT gen_random_uuid() UNIQUE, repository_root TEXT NOT NULL, format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1), cron_expression TEXT NOT NULL, timezone TEXT NOT NULL,
+				repository_id UUID NOT NULL DEFAULT gen_random_uuid(), repository_root TEXT NOT NULL, format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1), cron_expression TEXT NOT NULL, timezone TEXT NOT NULL,
 				retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
 				status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')), run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
 				last_run_at TIMESTAMP WITH TIME ZONE, last_run_status TEXT, total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT,
@@ -1101,9 +1101,19 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs catalog copies): %v\n", err)
 			}
+			_, err = db.Exec(`ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS source_account_id TEXT, ADD COLUMN IF NOT EXISTS target_account_id TEXT`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs account IDs): %v\n", err)
+			}
 			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_jobs_user_created ON backup_jobs(user_id, created_at DESC); CREATE INDEX IF NOT EXISTS idx_backup_jobs_status ON backup_jobs(status)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs indexes): %v\n", err)
+			}
+			// One job writes to a repository. Every user can import it once besides, no
+			// matter whether that job is on this installation.
+			_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_repository ON backup_jobs(repository_id) WHERE NOT imported; CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_imported_repository ON backup_jobs(user_id, repository_id) WHERE imported; ALTER TABLE backup_jobs DROP CONSTRAINT IF EXISTS backup_jobs_repository_id_key`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs repository uniqueness): %v\n", err)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_runs (
@@ -1172,9 +1182,11 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`
 				ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS encryption_public_key BYTEA, ADD COLUMN IF NOT EXISTS encrypted_private_key BYTEA, ADD COLUMN IF NOT EXISTS private_key_salt BYTEA, ADD COLUMN IF NOT EXISTS private_key_kdf_time INT CHECK (private_key_kdf_time > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_memory_kib INT CHECK (private_key_kdf_memory_kib > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_threads INT CHECK (private_key_kdf_threads BETWEEN 1 AND 255);
 				CREATE TABLE IF NOT EXISTS backup_data_keys (
-					id UUID PRIMARY KEY, backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, backup_run_id UUID REFERENCES backup_runs(id) ON DELETE SET NULL, wrapped_key BYTEA NOT NULL, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+					id UUID NOT NULL, backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, backup_run_id UUID REFERENCES backup_runs(id) ON DELETE SET NULL, wrapped_key BYTEA NOT NULL, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
 					UNIQUE (backup_job_id, id)
 				);
+				-- An import has the same key IDs as the job that made them.
+				ALTER TABLE backup_data_keys DROP CONSTRAINT IF EXISTS backup_data_keys_pkey, ALTER COLUMN id SET NOT NULL;
 				CREATE INDEX IF NOT EXISTS idx_backup_data_keys_run ON backup_data_keys(backup_run_id);
 				ALTER TABLE backup_runs ADD COLUMN IF NOT EXISTS format_checked BOOLEAN NOT NULL DEFAULT FALSE;
 				CREATE OR REPLACE FUNCTION require_backup_format_check() RETURNS TRIGGER AS $$

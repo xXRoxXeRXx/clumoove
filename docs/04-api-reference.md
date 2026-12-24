@@ -57,17 +57,17 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 | `GET` | `/auth/setup-status` | public, rate-limited | Returns `{ needs_setup }` for initial administrator bootstrap. |
 | `POST` | `/auth/setup-admin` | public, rate-limited | Creates the sole initial `ADMIN` user and issues a session. Body: `email`, `password`, `display_name`, optional `language`. Returns `403 SETUP_ALREADY_COMPLETED` after bootstrap. |
 | `POST` | `/auth/login` | public | Login → JWT access + refresh cookie. Returns `2fa_pending` token if 2FA enabled. |
-| `POST` | `/auth/totp` | public | Verify TOTP code (2FA) using the 5-min temp token; returns full JWT. |
+| `POST` | `/auth/totp` | public | Verify TOTP code (2FA) or a backup code using the 5-min temp token; returns full JWT. `401 TOTP_SECRET_UNREADABLE` if the TOTP secret cannot be decrypted, in which case only backup codes are accepted. |
 | `POST` | `/auth/refresh` | refresh | Rotate access token from refresh cookie. |
 | `POST` | `/auth/logout` | refresh | Invalidate refresh token. |
-| `GET` | `/auth/me` | JWT | Current user profile. |
+| `GET` | `/auth/me` | JWT | Current user profile. `totp_setup_required: true` if 2FA is enabled but its TOTP secret cannot be decrypted; also part of `user` when signing in. |
 | `GET` | `/auth/sessions` | JWT | List the caller's active renewable sessions (ID, device user-agent, created and expiry timestamps). |
 | `DELETE` | `/auth/sessions/{id}` | JWT | Revoke one of the caller's renewable sessions; a session owned by another user is not disclosed. |
 | `PUT` | `/auth/me` | JWT | Update display name. |
 | `POST` | `/auth/change-password` | JWT (allow must-change) | Change password. |
 | `GET` | `/auth/2fa/setup` | JWT | Begin TOTP setup (returns secret/QR). |
 | `POST` | `/auth/2fa/enable` | JWT | Enable 2FA (verify first code + backup codes). |
-| `POST` | `/auth/2fa/disable` | JWT | Disable 2FA. |
+| `POST` | `/auth/2fa/disable` | JWT | Disable 2FA with a TOTP or backup code. Invalidates all issued access tokens and returns a new `access_token` for the caller. `400 TOTP_SECRET_UNREADABLE` as for `/auth/totp`. |
 | `GET` | `/auth/2fa/status` | JWT | 2FA enabled? |
 | `GET` | `/auth/password-reset-available` | public | Whether the database-backed instance mailer is configured. |
 | `POST` | `/auth/forgot-password` | public | Send reset email (rate-limited). |
@@ -154,6 +154,7 @@ restore of one, importing one, and testing or changing its passphrase take the p
 | `POST` | `/backup/{id}/resume` | JWT (own) | Resume a paused backup job. |
 | `POST` | `/backup/{id}/passphrase/test` | JWT (own) | Check that a passphrase opens every data key of an encrypted backup, without downloading packs. Body: `{ "passphrase" }`. |
 | `PUT` | `/backup/{id}/passphrase` | JWT (own) | Change the passphrase of an encrypted backup. Body: `{ "current_passphrase", "new_passphrase" }`. The new one needs at least 12 characters and must not be too simple. |
+| `PUT` | `/backup/{id}/credentials` | JWT (own) | Replace the source or target credentials of an existing job with those of a saved connection to the same account. Body: `{ "role": "source" \| "target", "profile_id", "account_confirmed"? }`. |
 | `DELETE` | `/backup/{id}` | JWT (own) | Queue the deletion of a backup job, its snapshots, and its recorded packs at the target (`202`). Needs no passphrase. For an imported job, only the import is removed and the target stays unchanged. |
 | `GET` | `/backup/{id}/snapshots` | JWT (own) | List completed point-in-time snapshots for the backup job. |
 | `GET` | `/backup/{id}/snapshots/{snapshotID}/items` | JWT (own) | Browse files and directories within a specific point-in-time snapshot. |
@@ -200,6 +201,28 @@ listed here has not changed the passphrase itself:
 
 If a change gets no answer or `INTERNAL_ERROR`, test which passphrase works.
 
+### Replacing the credentials of a backup job
+
+A job keeps its own encrypted copy of the credentials, so updating a saved connection does not change it.
+`PUT /backup/{id}/credentials` tests the saved connection, checks that it leads to the same account and, for the target, to
+the repository of the job, and then takes its credentials over. It does not need the stored credentials to be readable. It
+answers `200` with `{ "success": true }`. After any error, the stored credentials are unchanged:
+
+| Status | `error_code` | Meaning |
+| :----- | :----------- | :------ |
+| `400` | `MISSING_REQUIRED_FIELDS` | `role` is not `source` or `target`, or `profile_id` is missing. |
+| `400` | `PROFILE_URL_REQUIRED` | The URL of the connection is not allowed. |
+| `404` | `BACKUP_NOT_FOUND` / `PROFILE_NOT_FOUND` | The job or the connection does not exist or belongs to someone else. |
+| `409` | `BACKUP_ACCOUNT_MISMATCH` | The provider, address, or account differs, or the OAuth account could not be confirmed. |
+| `409` | `BACKUP_ACCOUNT_UNCONFIRMED` | Only the display name of the OAuth account could be compared, and it matches. Ask the user and repeat the request with `"account_confirmed": true`, which has no effect on any other check. |
+| `409` | `BACKUP_REPOSITORY_MISMATCH` | The repository of the job is not in its target folder. |
+| `409` | `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` | This version does not know the repository format. |
+| `409` | `BACKUP_CREDENTIALS_IN_USE` | A run, check, restore, or deletion is using the credentials. |
+| `409` | `BACKUP_PROFILE_UNREADABLE` | The credentials of the saved connection cannot be decrypted. Enter them again there first. |
+| `409` | `BACKUP_IMPORT_RESTORE_ONLY` | An imported job has no source. |
+| `429` | `RATE_LIMITED` | Too many attempts. |
+| `502` | `BACKUP_CONNECTION_FAILED` | The connection test failed. |
+
 ### Importing a backup
 
 An encrypted backup of another or a lost instance can be imported from its target. The import can only be used to
@@ -219,7 +242,7 @@ restore, and it never changes the target.
 | `400` | `BACKUP_PASSPHRASE_REQUIRED`, `BACKUP_PASSPHRASE_WRONG` | As for testing the passphrase. |
 | `400` | `BACKUP_IMPORT_NO_COPY` | `repository_id` is not a repository ID. |
 | `409` | `BACKUP_IMPORT_NO_COPY` | The repository has no usable catalog copy. |
-| `409` | `BACKUP_IMPORT_EXISTS` | A job of this instance already uses the repository. |
+| `409` | `BACKUP_IMPORT_EXISTS` | You have already imported the repository. The job that writes to it does not prevent an import. |
 | `409` | `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` | The copy was written by a newer version. |
 | `429` | `RATE_LIMITED` | Too many attempts; the limit is shared with the other passphrase operations. |
 | `502` | `BACKUP_CONNECTION_FAILED`, `BACKUP_IMPORT_READ_FAILED` | The target could not be reached or read. |

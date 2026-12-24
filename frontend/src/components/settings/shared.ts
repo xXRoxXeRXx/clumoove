@@ -7,6 +7,8 @@ export interface SettingsUser {
   display_name?: string;
   role?: string;
   avatar?: string;
+  totp_enabled?: boolean;
+  totp_setup_required?: boolean;
 }
 
 export type SettingsTab = 'account' | 'connections' | 'appearance' | 'notifications' | 'about';
