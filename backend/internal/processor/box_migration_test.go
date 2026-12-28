@@ -1696,7 +1696,7 @@ func TestMigrationIntoBoxConflictSkipAndRename(t *testing.T) {
 	docsID := srv.addFolder("0", "Docs")
 	existingContent := []byte("existing-box-content")
 	srv.addFile(docsID, "report.txt", existingContent, "2024-01-01T00:00:00Z")
-	srv.addFile(docsID, "report_copy1.txt", []byte("copy1-content"), "2024-01-02T00:00:00Z")
+	srv.addFile(docsID, "report (1).txt", []byte("copy1-content"), "2024-01-02T00:00:00Z")
 
 	boxTarget := srv.newProvider(t)
 	defer boxTarget.Close()
@@ -1745,7 +1745,7 @@ func TestMigrationIntoBoxConflictSkipAndRename(t *testing.T) {
 		t.Fatalf("existing file after SKIP = (%+v, %v), want untouched size %d", inspectedExisting, err, len(existingContent))
 	}
 
-	// 2. RENAME must produce report_copy2.txt (skipping existing report.txt and report_copy1.txt).
+	// 2. RENAME must produce report (2).txt (skipping existing report.txt and report (1).txt).
 	renameMig := &db.Migration{ID: "mig-rename", SourceProvider: "nextcloud", TargetProvider: "box", TargetDir: "/", ConflictStrategy: "RENAME"}
 	renameTask := &db.Task{
 		ID:           "task-rename-1",
@@ -1762,12 +1762,12 @@ func TestMigrationIntoBoxConflictSkipAndRename(t *testing.T) {
 	if renameTask.Status != "COMPLETED" || !renameTask.ChecksumVerified {
 		t.Fatalf("renameTask = (status=%q, verified=%v), want (COMPLETED, true)", renameTask.Status, renameTask.ChecksumVerified)
 	}
-	if renameTask.ResolvedTargetPath != "/Docs/report_copy2.txt" {
-		t.Fatalf("renameTask.ResolvedTargetPath = %q, want /Docs/report_copy2.txt", renameTask.ResolvedTargetPath)
+	if renameTask.ResolvedTargetPath != "/Docs/report (2).txt" {
+		t.Fatalf("renameTask.ResolvedTargetPath = %q, want /Docs/report (2).txt", renameTask.ResolvedTargetPath)
 	}
-	renamedRes, err := boxTarget.InspectResource(ctx, "files", "/Docs/report_copy2.txt")
+	renamedRes, err := boxTarget.InspectResource(ctx, "files", "/Docs/report (2).txt")
 	if err != nil {
-		t.Fatalf("InspectResource(report_copy2.txt): %v", err)
+		t.Fatalf("InspectResource(report (2).txt): %v", err)
 	}
 	if renamedRes.Hash != wantNewSHA1 || !renamedRes.LastModified.Equal(newMtime) {
 		t.Fatalf("renamedRes = %+v, want hash=%s mtime=%v", renamedRes, wantNewSHA1, newMtime)

@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	"backend/internal/db"
-	"backend/internal/sanitize"
 	"backend/internal/storage"
+	"backend/internal/targetpath"
 	"backend/internal/throttle"
 )
 
@@ -76,21 +76,24 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 	if action == "mkdir" || strings.HasSuffix(task.FilePath, "/") {
 		targetPath := task.FilePath
 		if task.ResourceType == "files" {
-			targetPath = ResolveTargetPath(task.ResourceType, task.FilePath, task.Metadata, mig.TargetDir, mig.SourceProvider, mig.TargetProvider)
-
-			if reason, reserved := storage.ReservedTargetPath(mig.TargetProvider, targetPath, true); reserved {
-				return p.skipMigrationDirectoryTask(ctx, task, "Reserved on the target: "+reason)
+			res, err := targetpath.Resolve(ctx, targetpath.Request{
+				SourcePath:     migrationSourceRelativePath(task.FilePath, task.Metadata, mig.SourceProvider),
+				TargetDir:      mig.TargetDir,
+				TargetProvider: mig.TargetProvider,
+				ResourceType:   task.ResourceType,
+				IsDir:          true,
+				Lister:         targetClient,
+			})
+			if err != nil {
+				return fmt.Errorf("failed to resolve directory target path: %w", err)
 			}
-
-			// Check for case collisions on case-insensitive providers
-			if sanitize.IsCaseInsensitive(mig.TargetProvider) {
-				dirPath := path.Dir(targetPath)
-				dirName := path.Base(targetPath)
-				if collision, _ := sanitize.CheckCaseCollision(ctx, targetClient, task.ResourceType, dirPath, dirName); collision != "" {
-					processorLogf("[Worker] Directory case collision detected: %s conflicts with %s", targetPath, collision)
-					return p.skipMigrationDirectoryTask(ctx, task, fmt.Sprintf("Directory skipped due to case collision with %s", collision))
+			if res.Skipped() {
+				if res.SkipKind == targetpath.SkipCaseCollision {
+					processorLogf("[Worker] Directory case collision detected: %s (%s)", res.TargetPath, res.SkipReason)
 				}
+				return p.skipMigrationDirectoryTask(ctx, task, res.SkipReason)
 			}
+			targetPath = res.TargetPath
 		}
 		if err := targetClient.CreateDirectory(ctx, task.ResourceType, targetPath); err != nil {
 			return fmt.Errorf("failed to create directory %s on target: %w", targetPath, err)
@@ -98,134 +101,81 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 		return p.completeMigrationDirectoryTask(ctx, mig, task)
 	}
 
-	// 3. Conflict Resolution
+	// 3. Target Path & Conflict Resolution
 	var deleteAfterUpload bool // set true by OVERWRITE: delete original only after upload succeeds
 	targetPath := task.FilePath
 	targetPathPersisted := task.ResolvedTargetPath != ""
-	if task.ResourceType == "files" && targetPathPersisted {
-		targetPath = task.ResolvedTargetPath
-	} else if task.ResourceType == "files" {
-		targetPath = EffectiveTargetPath(task, mig.TargetDir, mig.SourceProvider, mig.TargetProvider)
+	lockPath := task.FilePath
+	if task.ResourceType == "files" {
+		lockPath = EffectiveTargetPath(task, mig.TargetDir, mig.SourceProvider, mig.TargetProvider)
 	}
 
 	// Synchronize parallel worker threads operating on the exact same target path
-	unlockTarget := p.lockTargetFile(targetPath)
+	unlockTarget := p.lockTargetFile(targetLockKey(lockPath, mig.TargetProvider))
 	defer unlockTarget()
 
-	// 3a. Filename Sanitization (before conflict resolution)
-	if task.ResourceType == "files" && !targetPathPersisted && mig.TargetProvider != "immich" {
-		result := sanitize.SanitizeFilename(path.Base(targetPath), mig.TargetProvider)
-		if result.Changed {
-			dir := path.Dir(targetPath)
-			targetPath = path.Join(dir, result.SanitizedName)
-			processorLogf("[SANITIZE] %s: \"%s\" → \"%s\" (%s)",
-				task.ID, result.OriginalName, result.SanitizedName, strings.Join(result.Reasons, ", "))
-		}
-
-		if sanitize.IsCaseInsensitive(mig.TargetProvider) {
-			collision, err := sanitize.CheckCaseCollision(ctx, targetClient, task.ResourceType,
-				path.Dir(targetPath), path.Base(targetPath))
-			if err != nil {
-				processorLogf("Warning: case collision check failed: %v", err)
-			} else if collision != "" {
-				resolved, err := sanitize.ResolveCollision(ctx, targetClient, task.ResourceType,
-					path.Dir(targetPath), path.Base(targetPath), mig.TargetProvider)
-				if err != nil {
-					return fmt.Errorf("failed to resolve case collision: %w", err)
-				}
-				targetPath = path.Join(path.Dir(targetPath), resolved)
-				processorLogf("[COLLISION] %s: case collision with \"%s\" → \"%s\"",
-					task.ID, collision, path.Base(targetPath))
-			}
-		}
-	}
-
 	if task.ResourceType == "files" {
-		if reason, reserved := storage.ReservedTargetPath(mig.TargetProvider, targetPath, false); reserved {
-			return p.skipMigrationTask(ctx, task, "Reserved on the target: "+reason)
-		}
-	}
-
-	// Directory tasks are queued independently and can run after a file task.
-	// Ensure the destination hierarchy here as well, so parallel scheduling
-	// cannot make an upload fail merely because its parent has not been created.
-	if task.ResourceType == "files" {
-		if err := targetClient.CreateParentDirectories(ctx, task.ResourceType, targetPath); err != nil {
-			return fmt.Errorf("failed to create target directories: %w", err)
-		}
-	}
-
-	// The database and API allow only SKIP, OVERWRITE, and RENAME, but retain
-	// this guard for legacy rows and direct database writes. Falling through to
-	// an upload would overwrite an existing WebDAV target via PUT.
-	if !db.ValidConflictStrategy(mig.ConflictStrategy) {
-		return fmt.Errorf("invalid migration conflict strategy %q", mig.ConflictStrategy)
-	}
-
-	nativeDuplicates := storage.UsesNativeDuplicateDetection(targetClient)
-	if targetPathPersisted {
-		// A prior attempt selected this exact destination. Re-running conflict
-		// resolution would turn a retry into another rename once the first
-		// attempt has created the target.
-	} else if nativeDuplicates {
-		// Immich determines duplicates from its native asset identity/checksum;
-		// filename preflight would be both inaccurate and unsafe.
-	} else if task.ResourceType == "files" && mig.ConflictStrategy == "OVERWRITE" {
-		// Optimization: for OVERWRITE on files, bypass the pre-flight FileExists
-		// network query (PROPFIND/HEAD) since the file will be overwritten regardless.
-		deleteAfterUpload = true
-	} else {
-		exists, _, err := targetClient.FileExists(ctx, task.ResourceType, targetPath)
+		claims := &targetClaims{proc: p, target: targetClient, provider: mig.TargetProvider, resourceType: task.ResourceType, planned: lockPath}
+		defer claims.release() // held until the upload has finished
+		res, err := targetpath.Resolve(ctx, targetpath.Request{
+			SourcePath:               migrationSourceRelativePath(task.FilePath, task.Metadata, mig.SourceProvider),
+			TargetDir:                mig.TargetDir,
+			TargetProvider:           mig.TargetProvider,
+			ConflictStrategy:         mig.ConflictStrategy,
+			ResourceType:             task.ResourceType,
+			PersistedPath:            task.ResolvedTargetPath,
+			Target:                   targetClient,
+			Lister:                   targetClient,
+			Reservations:             claims,
+			NativeDuplicateDetection: storage.UsesNativeDuplicateDetection(targetClient),
+		})
 		if err != nil {
 			if isWebDAVSystemConflict(err) {
 				return p.skipMigrationTask(ctx, task, fmt.Sprintf("Target file existence check skipped (WebDAV system conflict): %v", err))
 			}
-			return fmt.Errorf("failed to check if target file exists: %w", err)
+			return err
 		}
+		if res.CaseCollisionErr != nil {
+			processorLogf("Warning: case collision check failed: %v", res.CaseCollisionErr)
+		}
+		if res.CaseCollisionWith != "" {
+			processorLogf("[COLLISION] %s: case collision with \"%s\" → \"%s\"",
+				task.ID, res.CaseCollisionWith, path.Base(res.TargetPath))
+		}
+		if res.Skipped() {
+			return p.skipMigrationTask(ctx, task, res.SkipReason)
+		}
+		targetPath = res.TargetPath
+		deleteAfterUpload = res.OverwriteExisting
 
-		if exists {
-			// Calendars and contacts are always overwritten: they are dynamic data and
-			// a SKIP would silently leave stale entries from a previous failed run.
-			if task.ResourceType != "files" {
-				err = targetClient.DeleteFile(ctx, task.ResourceType, targetPath)
-				if err != nil {
+		// Directory tasks are queued independently and can run after a file task.
+		// Ensure the destination hierarchy here as well, so parallel scheduling
+		// cannot make an upload fail merely because its parent has not been created.
+		if err := targetClient.CreateParentDirectories(ctx, task.ResourceType, targetPath); err != nil {
+			return fmt.Errorf("failed to create target directories: %w", err)
+		}
+	} else {
+		// The database and API allow only SKIP, OVERWRITE, and RENAME, but retain
+		// this guard for legacy rows and direct database writes.
+		if !db.ValidConflictStrategy(mig.ConflictStrategy) {
+			return fmt.Errorf("invalid migration conflict strategy %q", mig.ConflictStrategy)
+		}
+		if !targetPathPersisted && !storage.UsesNativeDuplicateDetection(targetClient) {
+			exists, _, err := targetClient.FileExists(ctx, task.ResourceType, targetPath)
+			if err != nil {
+				if isWebDAVSystemConflict(err) {
+					return p.skipMigrationTask(ctx, task, fmt.Sprintf("Target file existence check skipped (WebDAV system conflict): %v", err))
+				}
+				return fmt.Errorf("failed to check if target file exists: %w", err)
+			}
+			if exists {
+				// Calendars and contacts are always overwritten: they are dynamic data and
+				// a SKIP would silently leave stale entries from a previous failed run.
+				if err := targetClient.DeleteFile(ctx, task.ResourceType, targetPath); err != nil {
 					if isWebDAVSystemConflict(err) {
 						return p.skipMigrationTask(ctx, task, fmt.Sprintf("Skipped calendar/contact entry: %v", err))
 					}
 					return fmt.Errorf("failed to delete existing calendar/contact entry for overwrite: %w", err)
-				}
-			} else {
-				switch mig.ConflictStrategy {
-				case "SKIP":
-					// An existing target must never be overwritten under SKIP,
-					// including after a create-only HiDrive POST reports a race.
-					return p.skipMigrationTask(ctx, task, "File already exists in target (SKIP)")
-
-				case "RENAME":
-					// Generate new target name
-					dir := path.Dir(targetPath)
-					ext := path.Ext(targetPath)
-					base := strings.TrimSuffix(path.Base(targetPath), ext)
-
-					counter := 1
-					for {
-						candidatePath := path.Join(dir, fmt.Sprintf("%s_copy%d%s", base, counter, ext))
-						candidateExists, _, err := targetClient.FileExists(ctx, task.ResourceType, candidatePath)
-						if err != nil {
-							if isWebDAVSystemConflict(err) {
-								return p.skipMigrationTask(ctx, task, fmt.Sprintf("Target rename candidate check skipped (WebDAV system conflict): %v", err))
-							}
-							return fmt.Errorf("failed to check existence of rename candidate: %w", err)
-						}
-						if !candidateExists {
-							targetPath = candidatePath
-							break
-						}
-						counter++
-						if counter > 100 {
-							return fmt.Errorf("failed to rename target file after 100 attempts")
-						}
-					}
 				}
 			}
 		}

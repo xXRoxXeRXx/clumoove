@@ -8,7 +8,7 @@ import (
 
 	"backend/internal/db"
 	"backend/internal/sanitize"
-	"backend/internal/storage"
+	"backend/internal/targetpath"
 )
 
 // syncNames translates between the two sides of a sync. Everything in a pass
@@ -147,18 +147,7 @@ func (c claimedNames) claim(name string, changed bool) {
 
 // allowedName returns the name an entry gets on provider.
 func allowedName(name, provider string) string {
-	if storage.IsVirtualProvider(provider) {
-		return name
-	}
-	// One change can produce another forbidden name ("nul " becomes "nul").
-	for i := 0; i < 4; i++ {
-		result := sanitize.SanitizeFilename(name, provider)
-		if !result.Changed {
-			break
-		}
-		name = result.SanitizedName
-	}
-	return name
+	return targetpath.SanitizeSegment(name, provider)
 }
 
 func hasForbiddenName(files map[string]fileState, dirs map[string]bool, provider string) bool {

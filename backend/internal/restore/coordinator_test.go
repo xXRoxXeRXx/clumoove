@@ -16,6 +16,7 @@ import (
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/storage"
+	"backend/internal/targetpath"
 )
 
 func TestPreviewTargetPath(t *testing.T) {
@@ -55,24 +56,28 @@ func TestPreviewTargetPath(t *testing.T) {
 	}
 }
 
-func TestTrimExtension(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{"file.txt", "file"},
-		{"archive.tar.gz", "archive.tar"},
-		{"noext", "noext"},
-		{".hidden", ""},
-		{"file.with.many.dots.pdf", "file.with.many.dots"},
+func TestSkipResolvedRestoreItemMapsReservedPath(t *testing.T) {
+	var gotCode string
+	store := &reservedSkipTestStore{onSkip: func(code string) { gotCode = code }}
+	c := mustNewTestCoordinator(t, Config{Store: store})
+	item := &db.RestoreItem{ID: "item-1", RestoreRunID: "run-1", ClaimEpoch: 1}
+
+	if err := c.skipResolvedRestoreItem(context.Background(), item, targetpath.SkipReserved); err != nil {
+		t.Fatalf("skipResolvedRestoreItem(SkipReserved) error = %v", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			if got := trimExtension(tt.input); got != tt.want {
-				t.Fatalf("trimExtension(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
+	if gotCode != "RESTORE_TARGET_RESERVED" {
+		t.Fatalf("skip code = %q, want RESTORE_TARGET_RESERVED", gotCode)
 	}
+}
+
+type reservedSkipTestStore struct {
+	stubStore
+	onSkip func(code string)
+}
+
+func (s *reservedSkipTestStore) SkipRestoreItemContext(_ context.Context, _ db.Lease, _ string, code string) error {
+	s.onSkip(code)
+	return nil
 }
 
 func TestShortRestoreID(t *testing.T) {
@@ -625,5 +630,55 @@ func TestNewRestoreTargetOrdersPasswordBeforeMegaSessionDecode(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "load restore target mega session") {
 		t.Fatalf("expected wrapped MEGA session error, got err=%v", err)
+	}
+}
+
+func TestRestoreKeepsTheSelectedFolderName(t *testing.T) {
+	for _, tt := range []struct{ root, target, want string }{
+		{"/Library/📁 Restore", "/Library/📁 Restore/📷 Fotos/a.jpg", "/Library/📁 Restore/_ Fotos/a.jpg"},
+		{"/", "/📷 Fotos/a.jpg", "/_ Fotos/a.jpg"},
+	} {
+		root, relativePath := splitRestoreTarget(tt.root, tt.target)
+		if got := targetpath.Plan(relativePath, root, "seafile"); got != tt.want {
+			t.Errorf("restore path of %q below %q = %q, want %q", tt.target, tt.root, got, tt.want)
+		}
+	}
+}
+
+type reservationTestStore struct {
+	stubStore
+	taken     map[string]bool
+	persisted string
+}
+
+func (s *reservationTestStore) ReserveRestoreTargetPathContext(_ context.Context, _, _, targetPath string) (bool, error) {
+	return !s.taken[targetPath], nil
+}
+
+func (s *reservationTestStore) SetRestoreItemTargetPathContext(_ context.Context, _ db.Lease, _, targetPath string) error {
+	s.persisted = targetPath
+	return nil
+}
+
+type failingExistenceCheck struct{}
+
+func (failingExistenceCheck) FileExists(context.Context, string, string) (bool, int64, error) {
+	return false, 0, errors.New("timeout")
+}
+
+func TestRestoreReservationIsStoredBeforeTheTargetIsQueried(t *testing.T) {
+	store := &reservationTestStore{taken: map[string]bool{"/restore/a.txt": true}}
+	c := mustNewTestCoordinator(t, Config{Store: store})
+	item := &db.RestoreItem{ID: "item-b", RestoreRunID: "run-1", ClaimEpoch: 1, TargetPath: "/restore/a.txt"}
+
+	_, err := targetpath.Resolve(context.Background(), targetpath.Request{
+		SourcePath: "a.txt", TargetDir: "/restore", TargetProvider: "nextcloud", ConflictStrategy: "RENAME",
+		Target: failingExistenceCheck{}, Reservations: itemReservations{coordinator: c, item: item},
+	})
+	if err == nil {
+		t.Fatal("Resolve() succeeded, want the provider error")
+	}
+	if want := "/restore/a (1).txt"; store.persisted != want || item.TargetPath != want {
+		t.Fatalf("stored path = %q, item path = %q, want %q", store.persisted, item.TargetPath, want)
 	}
 }

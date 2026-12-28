@@ -19,8 +19,8 @@ import (
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/queue"
-	"backend/internal/sanitize"
 	"backend/internal/storage"
+	"backend/internal/targetpath"
 	"backend/internal/throttle"
 )
 
@@ -171,15 +171,34 @@ func (k *keyedMutexes) lock(key string) func() {
 	k.mu.Unlock()
 
 	m.Lock()
-	return func() {
-		m.Unlock()
+	return func() { k.release(key, m) }
+}
 
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		m.count--
-		if m.count == 0 {
-			delete(k.m, key)
-		}
+// tryLock is lock without waiting: it reports false when another goroutine
+// holds or waits for the key.
+func (k *keyedMutexes) tryLock(key string) (func(), bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, busy := k.m[key]; busy {
+		return nil, false
+	}
+	if k.m == nil {
+		k.m = make(map[string]*refMutex)
+	}
+	m := &refMutex{count: 1}
+	m.Lock()
+	k.m[key] = m
+	return func() { k.release(key, m) }, true
+}
+
+func (k *keyedMutexes) release(key string, m *refMutex) {
+	m.Unlock()
+
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	m.count--
+	if m.count == 0 {
+		delete(k.m, key)
 	}
 }
 
@@ -197,6 +216,28 @@ func (p *Processor) lockMegaTarget(providerType, urlStr, username string) func()
 	return p.megaTargetLocks.lock(providerType + "\x00" + urlStr + "\x00" + strings.ToLower(username))
 }
 
+func migrationSourceRelativePath(filePath string, metadata []byte, sourceProvider string) string {
+	if sourceProvider != "immich" {
+		return filePath
+	}
+
+	filename := immichFilenameFromMetadata(metadata)
+	if filename == "" {
+		filename = path.Base(filePath)
+	}
+
+	albumName := immichAlbumNameFromMetadata(metadata)
+	year, month := immichYearMonthFromMetadata(metadata)
+
+	if albumName != "" {
+		return path.Join(albumName, filename)
+	}
+	if year != "" && month != "" {
+		return path.Join(year, month, filename)
+	}
+	return filename
+}
+
 // ResolveTargetPath computes the destination path for a migrated file,
 // considering target directory and target filename/directory sanitization.
 // For Immich sources, assets from an album are organized into Target/<AlbumName>/<filename>,
@@ -205,42 +246,8 @@ func ResolveTargetPath(resourceType, filePath string, metadata []byte, targetDir
 	if resourceType != "files" {
 		return filePath
 	}
-
-	relativePath := filePath
-
-	if sourceProvider == "immich" {
-		filename := immichFilenameFromMetadata(metadata)
-		if filename == "" {
-			filename = path.Base(filePath)
-		}
-
-		albumName := immichAlbumNameFromMetadata(metadata)
-		year, month := immichYearMonthFromMetadata(metadata)
-
-		if albumName != "" {
-			relativePath = path.Join(albumName, filename)
-		} else if year != "" && month != "" {
-			relativePath = path.Join(year, month, filename)
-		} else {
-			relativePath = filename
-		}
-	}
-
-	if !storage.IsVirtualProvider(targetProvider) {
-		parts := strings.Split(relativePath, "/")
-		for i, part := range parts {
-			if part != "" && part != "." && part != ".." {
-				sanitized := sanitize.SanitizeFilename(part, targetProvider)
-				parts[i] = sanitized.SanitizedName
-			}
-		}
-		relativePath = strings.Join(parts, "/")
-	}
-
-	if targetDir != "" && targetDir != "/" {
-		return path.Clean(path.Join(targetDir, relativePath))
-	}
-	return path.Clean(relativePath)
+	relativePath := migrationSourceRelativePath(filePath, metadata, sourceProvider)
+	return targetpath.Plan(relativePath, targetDir, targetProvider)
 }
 
 // EffectiveTargetPath returns the destination selected for this task. Once a
