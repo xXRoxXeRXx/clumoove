@@ -218,15 +218,14 @@ func TestNextcloudManagerCreateDirectory(t *testing.T) {
 func TestNextcloudManagerUploadConflictStrategies(t *testing.T) {
 	t.Run("skip", func(t *testing.T) {
 		provider := newNextcloudManagerTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "HEAD" {
-				w.Header().Set("Content-Length", "5")
-				w.WriteHeader(http.StatusOK)
+			if r.Method == "PROPFIND" {
+				writeDAVFileProps(w, r.URL.Path)
 				return
 			}
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "existing.txt", strings.NewReader("hello"), 5, ManagerUploadOptions{ConflictStrategy: "SKIP"})
+		res, err := newTestFileManager(t, "nextcloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "existing.txt", strings.NewReader("hello"), 5, ManagerUploadOptions{ConflictStrategy: "SKIP"})
 		if err != nil {
 			t.Fatalf("UploadManager() error = %v", err)
 		}
@@ -237,11 +236,6 @@ func TestNextcloudManagerUploadConflictStrategies(t *testing.T) {
 
 	t.Run("overwrite", func(t *testing.T) {
 		provider := newNextcloudManagerTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "HEAD" {
-				w.Header().Set("Content-Length", "5")
-				w.WriteHeader(http.StatusOK)
-				return
-			}
 			if r.Method == "PROPFIND" {
 				w.WriteHeader(http.StatusMultiStatus)
 				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8" ?>
@@ -271,7 +265,7 @@ func TestNextcloudManagerUploadConflictStrategies(t *testing.T) {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "target.txt", strings.NewReader("new-content"), 11, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
+		res, err := newTestFileManager(t, "nextcloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "target.txt", strings.NewReader("new-content"), 11, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
 		if err != nil {
 			t.Fatalf("UploadManager() error = %v", err)
 		}
@@ -282,10 +276,9 @@ func TestNextcloudManagerUploadConflictStrategies(t *testing.T) {
 
 	t.Run("rename", func(t *testing.T) {
 		provider := newNextcloudManagerTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "HEAD" {
+			if r.Method == "PROPFIND" {
 				if strings.HasSuffix(r.URL.Path, "/report.pdf") {
-					w.Header().Set("Content-Length", "5")
-					w.WriteHeader(http.StatusOK)
+					writeDAVFileProps(w, r.URL.Path)
 					return
 				}
 				// report (1).pdf does not exist
@@ -307,7 +300,7 @@ func TestNextcloudManagerUploadConflictStrategies(t *testing.T) {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "report.pdf", strings.NewReader("report"), 6, ManagerUploadOptions{ConflictStrategy: "RENAME"})
+		res, err := newTestFileManager(t, "nextcloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "report.pdf", strings.NewReader("report"), 6, ManagerUploadOptions{ConflictStrategy: "RENAME"})
 		if err != nil {
 			t.Fatalf("UploadManager() error = %v", err)
 		}

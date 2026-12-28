@@ -141,7 +141,6 @@ var (
 	_ ManagerConnector        = (*SharePointProvider)(nil)
 	_ ManagerLister           = (*SharePointProvider)(nil)
 	_ ManagerDownloader       = (*SharePointProvider)(nil)
-	_ ManagerUploader         = (*SharePointProvider)(nil)
 	_ ManagerCopier           = (*SharePointProvider)(nil)
 	_ ManagerDirectoryCreator = (*SharePointProvider)(nil)
 	_ ManagerPathResolver     = (*SharePointProvider)(nil)

@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,7 +16,6 @@ var (
 	_ ManagerConnector        = (*HiDriveProvider)(nil)
 	_ ManagerLister           = (*HiDriveProvider)(nil)
 	_ ManagerDownloader       = (*HiDriveProvider)(nil)
-	_ ManagerUploader         = (*HiDriveProvider)(nil)
 	_ ManagerCopier           = (*HiDriveProvider)(nil)
 	_ ManagerDirectoryCreator = (*HiDriveProvider)(nil)
 	_ ManagerPathResolver     = (*HiDriveProvider)(nil)
@@ -220,82 +218,6 @@ func (p *HiDriveProvider) CreateManagerDirectory(ctx context.Context, parent Man
 		return fmt.Errorf("hidrive mkdir failed: %d", resp.StatusCode)
 	}
 	return nil
-}
-
-// UploadManager streams content to HiDrive respecting conflict strategies.
-func (p *HiDriveProvider) UploadManager(ctx context.Context, parent ManagerLocator, name string, stream io.Reader, size int64, options ManagerUploadOptions) (ManagerUploadResult, error) {
-	parentPath := p.cleanPath(parent.Path)
-	targetPath := path.Join(parentPath, name)
-	if !strings.HasPrefix(targetPath, "/") {
-		targetPath = "/" + targetPath
-	}
-
-	exists, _, err := p.FileExists(ctx, "files", targetPath)
-	if err != nil {
-		return ManagerUploadResult{}, err
-	}
-
-	finalName := name
-	switch options.ConflictStrategy {
-	case "SKIP":
-		if exists {
-			return ManagerUploadResult{Status: "skipped", FinalName: name}, nil
-		}
-	case "OVERWRITE":
-		if exists {
-			meta, mErr := p.InspectResource(ctx, "files", targetPath)
-			if mErr != nil {
-				return ManagerUploadResult{}, mErr
-			}
-			if meta.IsDir {
-				return ManagerUploadResult{}, ErrManagerConflict
-			}
-			tmpPath := fmt.Sprintf("%s.tmp.%d", targetPath, time.Now().UnixNano())
-			if err := p.StreamUploadChunked(ctx, "files", tmpPath, stream, size, nil); err != nil {
-				_ = p.DeleteFile(ctx, "files", tmpPath)
-				return ManagerUploadResult{}, err
-			}
-			if err := p.RenameFile(ctx, "files", tmpPath, targetPath); err != nil {
-				_ = p.DeleteFile(ctx, "files", tmpPath)
-				return ManagerUploadResult{}, err
-			}
-			return ManagerUploadResult{Status: "uploaded", FinalName: name}, nil
-		}
-	case "RENAME":
-		if exists {
-			for suffix := 1; suffix <= 100; suffix++ {
-				candidate := managerRenamedName(name, suffix)
-				candidatePath := path.Join(parentPath, candidate)
-				if !strings.HasPrefix(candidatePath, "/") {
-					candidatePath = "/" + candidatePath
-				}
-				cExists, _, cErr := p.FileExists(ctx, "files", candidatePath)
-				if cErr != nil {
-					return ManagerUploadResult{}, cErr
-				}
-				if !cExists {
-					finalName = candidate
-					targetPath = candidatePath
-					break
-				}
-				if suffix == 100 {
-					return ManagerUploadResult{}, ErrManagerConflict
-				}
-			}
-		}
-	default:
-		return ManagerUploadResult{}, errors.New("invalid manager upload conflict strategy")
-	}
-
-	if err := p.StreamUploadChunked(ctx, "files", targetPath, stream, size, nil); err != nil {
-		return ManagerUploadResult{}, err
-	}
-
-	status := "uploaded"
-	if finalName != name && options.ConflictStrategy == "RENAME" && exists {
-		status = "renamed"
-	}
-	return ManagerUploadResult{Status: status, FinalName: finalName}, nil
 }
 
 // ResolveManagerPath turns a path string into ManagerBreadcrumbs for navigation.

@@ -284,7 +284,7 @@ func TestOpenCloudManager(t *testing.T) {
 
 	t.Run("UploadManager New File", func(t *testing.T) {
 		content := []byte("upload content")
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "new.txt", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
+		res, err := newTestFileManager(t, "opencloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "new.txt", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
 		if err != nil {
 			t.Fatalf("UploadManager() error = %v", err)
 		}
@@ -297,7 +297,7 @@ func TestOpenCloudManager(t *testing.T) {
 		content := []byte("conflict content")
 
 		// 1. SKIP on existing
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "SKIP"})
+		res, err := newTestFileManager(t, "opencloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "SKIP"})
 		if err != nil {
 			t.Fatalf("UploadManager(SKIP) error = %v", err)
 		}
@@ -306,7 +306,7 @@ func TestOpenCloudManager(t *testing.T) {
 		}
 
 		// 2. OVERWRITE on existing file
-		res, err = provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
+		res, err = newTestFileManager(t, "opencloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
 		if err != nil {
 			t.Fatalf("UploadManager(OVERWRITE) error = %v", err)
 		}
@@ -315,13 +315,13 @@ func TestOpenCloudManager(t *testing.T) {
 		}
 
 		// 3. OVERWRITE on existing directory -> ErrManagerConflict
-		_, err = provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "Docs", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
+		_, err = newTestFileManager(t, "opencloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "Docs", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
 		if !errors.Is(err, ErrManagerConflict) {
 			t.Errorf("UploadManager(OVERWRITE on dir) error = %v, want ErrManagerConflict", err)
 		}
 
 		// 4. RENAME on existing file
-		res, err = provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "RENAME"})
+		res, err = newTestFileManager(t, "opencloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "RENAME"})
 		if err != nil {
 			t.Fatalf("UploadManager(RENAME) error = %v", err)
 		}
@@ -330,7 +330,7 @@ func TestOpenCloudManager(t *testing.T) {
 		}
 
 		// 5. Invalid strategy -> error
-		_, err = provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "invalid"})
+		_, err = newTestFileManager(t, "opencloud", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "holiday.jpg", bytes.NewReader(content), int64(len(content)), ManagerUploadOptions{ConflictStrategy: "invalid"})
 		if err == nil {
 			t.Errorf("UploadManager(invalid) expected error, got nil")
 		}

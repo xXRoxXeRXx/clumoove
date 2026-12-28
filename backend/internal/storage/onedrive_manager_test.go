@@ -191,7 +191,7 @@ func TestOneDriveManagerUploadConflictStrategies(t *testing.T) {
 			http.NotFound(w, r)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "existing.txt", strings.NewReader("hello"), 5, ManagerUploadOptions{ConflictStrategy: "SKIP"})
+		res, err := newTestFileManager(t, "onedrive", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "existing.txt", strings.NewReader("hello"), 5, ManagerUploadOptions{ConflictStrategy: "SKIP"})
 		if err != nil {
 			t.Fatalf("UploadManager() error = %v", err)
 		}
@@ -236,7 +236,7 @@ func TestOneDriveManagerUploadConflictStrategies(t *testing.T) {
 			http.NotFound(w, r)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "target.txt", strings.NewReader("new-content"), 11, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
+		res, err := newTestFileManager(t, "onedrive", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "target.txt", strings.NewReader("new-content"), 11, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
 		if err != nil {
 			t.Fatalf("UploadManager() error = %v", err)
 		}
@@ -267,7 +267,7 @@ func TestOneDriveManagerUploadConflictStrategies(t *testing.T) {
 			http.NotFound(w, r)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/"}, "report.pdf", strings.NewReader("report"), 6, ManagerUploadOptions{ConflictStrategy: "RENAME"})
+		res, err := newTestFileManager(t, "onedrive", provider).UploadManager(context.Background(), ManagerLocator{Path: "/"}, "report.pdf", strings.NewReader("report"), 6, ManagerUploadOptions{ConflictStrategy: "RENAME"})
 		if err != nil {
 			t.Fatalf("UploadManager() error = %v", err)
 		}

@@ -89,6 +89,14 @@ type providerRegistration struct {
 	ManagerCapabilities       ManagerCapabilities
 	WindowsManagerBlocked     bool
 	ManagerPathMutation       bool
+	// ManagerUploadInspectsTarget makes shared uploads look up the target path
+	// itself instead of matching names in a parent listing. This lets the server
+	// apply its own name rules (e.g. case-insensitivity) and avoids listing large
+	// directories. InspectResource must return ErrNotFound for missing paths.
+	ManagerUploadInspectsTarget bool
+	// ManagerReplacesInOneStep reports that RenameFile replaces an existing file,
+	// so shared overwrites promote the staged upload without moving the original.
+	ManagerReplacesInOneStep bool
 	ManagerRootNativeID       string
 	ManagerDownloadByNativeID bool
 	ManagerSingleOp           func(locator, destination ManagerLocator, name string) bool
@@ -371,6 +379,8 @@ func (c *providerCatalogue) newFileManager(providerType string, provider Manager
 		capabilities:         c.managerCapabilitiesFor(providerType),
 		pathSafe:             entry.ManagerPathMutation,
 		supportsAtomicRename: entry.SupportsAtomicRename,
+		inspectsUploadTarget: entry.ManagerUploadInspectsTarget,
+		replacesInOneStep:    entry.ManagerReplacesInOneStep,
 		rootNativeID:         entry.ManagerRootNativeID,
 		downloadByNativeID:   entry.ManagerDownloadByNativeID,
 		cleanupTimeout:       managerCleanupTimeout,
@@ -393,6 +403,8 @@ var providerCatalogueEntries = []providerRegistration{
 		VerificationMode:         VerificationSizeOnly,
 		ManagerCapabilities:      ManagerCapabilities{Browse: true, NativePagination: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
 		ManagerPathMutation:      true,
+		ManagerUploadInspectsTarget: true,
+		ManagerReplacesInOneStep: true,
 		ConstructWithOptions: func(_ context.Context, urlStr, username, password string, opts ProviderOptions) (StorageProvider, error) {
 			p, err := NewNextcloudProvider(urlStr, username, password)
 			if err != nil {
@@ -414,6 +426,8 @@ var providerCatalogueEntries = []providerRegistration{
 		VerificationMode:         VerificationSizeOnly,
 		ManagerCapabilities:      ManagerCapabilities{Browse: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: false},
 		ManagerPathMutation:      true,
+		ManagerUploadInspectsTarget: true,
+		ManagerReplacesInOneStep: true,
 		ConstructWithOptions: func(_ context.Context, urlStr, username, password string, opts ProviderOptions) (StorageProvider, error) {
 			p, err := NewOpenCloudProvider(urlStr, username, password)
 			if err != nil {
@@ -475,6 +489,7 @@ var providerCatalogueEntries = []providerRegistration{
 		VerificationMode:       VerificationCryptographicHash,
 		ManagerCapabilities:    ManagerCapabilities{Browse: true, NativePagination: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
 		ManagerPathMutation:    true,
+		ManagerUploadInspectsTarget: true,
 		Construct: func(_ context.Context, _, _, password string) (StorageProvider, error) {
 			return NewOneDriveProvider(password)
 		},
@@ -490,6 +505,7 @@ var providerCatalogueEntries = []providerRegistration{
 		VerificationMode:       VerificationCryptographicHash,
 		ManagerCapabilities:    ManagerCapabilities{Browse: true, NativePagination: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
 		ManagerPathMutation:    true,
+		ManagerUploadInspectsTarget: true,
 		Construct: func(_ context.Context, urlStr, _, password string) (StorageProvider, error) {
 			return NewSharePointProvider(urlStr, password)
 		},
@@ -502,6 +518,8 @@ var providerCatalogueEntries = []providerRegistration{
 		VerificationMode:       VerificationCryptographicHash,
 		ManagerCapabilities:    ManagerCapabilities{Browse: true, NativePagination: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
 		ManagerPathMutation:    true,
+		ManagerUploadInspectsTarget: true,
+		ManagerReplacesInOneStep: true,
 		Construct: func(_ context.Context, _, _, password string) (StorageProvider, error) {
 			return NewHiDriveProvider(password)
 		},
@@ -567,6 +585,8 @@ var providerCatalogueEntries = []providerRegistration{
 		VerificationMode:       VerificationSizeOnly,
 		ManagerCapabilities:    ManagerCapabilities{Browse: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, DeleteEmptyDirectory: true, DeleteRecursiveDirectory: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: true, ConflictRename: true, Thumbnails: true},
 		ManagerPathMutation:    true,
+		ManagerUploadInspectsTarget: true,
+		ManagerReplacesInOneStep: true,
 		Construct: func(_ context.Context, _, username, password string) (StorageProvider, error) {
 			// MagentaCLOUD has a fixed public WebDAV endpoint, so urlStr is ignored.
 			return NewMagentacloudProvider(username, password)

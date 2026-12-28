@@ -18,7 +18,6 @@ var (
 	_ ManagerConnector        = (*OneDriveProvider)(nil)
 	_ ManagerLister           = (*OneDriveProvider)(nil)
 	_ ManagerDownloader       = (*OneDriveProvider)(nil)
-	_ ManagerUploader         = (*OneDriveProvider)(nil)
 	_ ManagerCopier           = (*OneDriveProvider)(nil)
 	_ ManagerDirectoryCreator = (*OneDriveProvider)(nil)
 	_ ManagerPathResolver     = (*OneDriveProvider)(nil)
@@ -160,119 +159,6 @@ func (p *OneDriveProvider) DownloadManager(ctx context.Context, locator ManagerL
 		},
 		Stream: stream,
 	}, nil
-}
-
-// UploadManager uploads a file directly to OneDrive, supporting skip, overwrite, and rename.
-func (p *OneDriveProvider) UploadManager(ctx context.Context, parent ManagerLocator, name string, stream io.Reader, size int64, options ManagerUploadOptions) (ManagerUploadResult, error) {
-	parentPath, err := oneDrivePath(parent.Path)
-	if err != nil {
-		return ManagerUploadResult{}, err
-	}
-	targetPath := path.Join(parentPath, name)
-	if !strings.HasPrefix(targetPath, "/") {
-		targetPath = "/" + targetPath
-	}
-
-	exists, _, err := p.FileExists(ctx, "files", targetPath)
-	if err != nil {
-		return ManagerUploadResult{}, err
-	}
-
-	finalName := name
-	finalPath := targetPath
-
-	switch options.ConflictStrategy {
-	case "SKIP":
-		if exists {
-			return ManagerUploadResult{Status: "skipped", FinalName: name}, nil
-		}
-	case "OVERWRITE":
-		if exists {
-			meta, mErr := p.InspectResource(ctx, "files", targetPath)
-			if mErr != nil {
-				return ManagerUploadResult{}, mErr
-			}
-			if meta.IsDir {
-				return ManagerUploadResult{}, ErrManagerConflict
-			}
-
-			// Stage to .tmp, backup target, promote, and remove backup
-			nowNano := time.Now().UnixNano()
-			tmpPath := fmt.Sprintf("%s.tmp.%d", targetPath, nowNano)
-			bakPath := fmt.Sprintf("%s.bak.%d", targetPath, nowNano)
-
-			var uploadErr error
-			if size > oneDriveSimpleUploadLimit {
-				uploadErr = p.StreamUploadChunked(ctx, "files", tmpPath, stream, size, nil)
-			} else {
-				uploadErr = p.StreamUpload(ctx, "files", tmpPath, stream, size)
-			}
-			if uploadErr != nil {
-				_ = p.DeleteFile(ctx, "files", tmpPath)
-				return ManagerUploadResult{}, uploadErr
-			}
-
-			// Preserve existing target to backup
-			if err := p.RenameFile(ctx, "files", targetPath, bakPath); err != nil {
-				_ = p.DeleteFile(ctx, "files", tmpPath)
-				return ManagerUploadResult{}, fmt.Errorf("failed to backup existing file before overwrite: %w", err)
-			}
-
-			// Promote temporary upload to target
-			if err := p.RenameFile(ctx, "files", tmpPath, targetPath); err != nil {
-				_ = p.DeleteFile(ctx, "files", tmpPath)
-				_ = p.RenameFile(ctx, "files", bakPath, targetPath)
-				return ManagerUploadResult{}, fmt.Errorf("failed to promote temporary upload: %w", err)
-			}
-
-			// Remove backup
-			if err := p.DeleteFile(ctx, "files", bakPath); err != nil {
-				return ManagerUploadResult{}, fmt.Errorf("failed to delete overwrite backup: %w", err)
-			}
-
-			return ManagerUploadResult{Status: "uploaded", FinalName: name}, nil
-		}
-	case "RENAME":
-		if exists {
-			for suffix := 1; suffix <= 100; suffix++ {
-				candidate := managerRenamedName(name, suffix)
-				candidatePath := path.Join(parentPath, candidate)
-				if !strings.HasPrefix(candidatePath, "/") {
-					candidatePath = "/" + candidatePath
-				}
-				cExists, _, cErr := p.FileExists(ctx, "files", candidatePath)
-				if cErr != nil {
-					return ManagerUploadResult{}, cErr
-				}
-				if !cExists {
-					finalName = candidate
-					finalPath = candidatePath
-					break
-				}
-				if suffix == 100 {
-					return ManagerUploadResult{}, ErrManagerConflict
-				}
-			}
-		}
-	default:
-		return ManagerUploadResult{}, errors.New("invalid manager upload conflict strategy")
-	}
-
-	var uploadErr error
-	if size > oneDriveSimpleUploadLimit {
-		uploadErr = p.StreamUploadChunked(ctx, "files", finalPath, stream, size, nil)
-	} else {
-		uploadErr = p.StreamUpload(ctx, "files", finalPath, stream, size)
-	}
-	if uploadErr != nil {
-		return ManagerUploadResult{}, uploadErr
-	}
-
-	status := "uploaded"
-	if finalName != name && options.ConflictStrategy == "RENAME" && exists {
-		status = "renamed"
-	}
-	return ManagerUploadResult{Status: status, FinalName: finalName}, nil
 }
 
 // CreateManagerDirectory creates a new folder in OneDrive under the parent locator.
@@ -587,4 +473,3 @@ func (p *OneDriveProvider) pollOneDriveMonitor(ctx context.Context, monitorURL s
 		}
 	}
 }
-

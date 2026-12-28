@@ -419,8 +419,10 @@ func TestManagerCapabilityInterfaceSatisfaction(t *testing.T) {
 			}
 		}
 		if caps.Upload {
-			if _, ok := p.(ManagerUploader); !ok {
-				t.Errorf("Dedicated provider %q has Upload: true but does not implement ManagerUploader", tc.name)
+			// Path-based providers may rely on the shared upload flow instead.
+			entry, _ := defaultProviderCatalogue.lookup(tc.name)
+			if _, ok := p.(ManagerUploader); !ok && !entry.ManagerPathMutation {
+				t.Errorf("Dedicated provider %q has Upload: true but neither implements ManagerUploader nor is path-based", tc.name)
 			}
 		}
 		if caps.Mkdir {

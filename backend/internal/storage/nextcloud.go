@@ -1277,7 +1277,7 @@ func (p *davProvider) RenameFile(ctx context.Context, resourceType, oldPath, new
 		return fmt.Errorf("nextcloud move: %w", ErrAuth)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("move failed with status: %d", resp.StatusCode)
+		return renameStatusError("move failed with status", resp.StatusCode)
 	}
 	return nil
 }

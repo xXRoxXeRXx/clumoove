@@ -821,7 +821,7 @@ func (p *HiDriveProvider) RenameFile(ctx context.Context, resourceType, oldPath,
 		return ErrNotFound
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("hidrive rename failed, status: %d", resp.StatusCode)
+		return renameStatusError("hidrive rename failed, status", resp.StatusCode)
 	}
 
 	return nil

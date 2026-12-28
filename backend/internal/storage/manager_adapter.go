@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -22,6 +24,7 @@ const (
 	managerMaxDirectoryItems = 10000
 	managerChunkedThreshold  = DefaultChunkedUploadThreshold
 	managerCleanupTimeout    = 15 * time.Second
+	managerSwapTimeout       = 2 * time.Minute
 )
 
 type emulatedManagerCursor struct {
@@ -36,6 +39,8 @@ type fileManagerAdapter struct {
 	capabilities         ManagerCapabilities
 	pathSafe             bool
 	supportsAtomicRename bool
+	inspectsUploadTarget bool
+	replacesInOneStep    bool
 	rootNativeID         string
 	downloadByNativeID   bool
 	cleanupTimeout       time.Duration
@@ -596,18 +601,18 @@ func (m *fileManagerAdapter) uploadPathFallback(ctx context.Context, parent Mana
 	if err != nil {
 		return ManagerUploadResult{}, err
 	}
-	resources, err := m.provider.GetDirectoryListing(ctx, "files", parentPath)
+	if m.inspectsUploadTarget {
+		// These providers list names verbatim, so a backslash is part of a folder
+		// name here. Turning it into "/" would upload into a different folder.
+		parentPath = path.Clean("/" + parent.Path)
+	}
+	lookup, err := m.uploadTargetLookup(ctx, parentPath)
 	if err != nil {
 		return ManagerUploadResult{}, err
 	}
-
-	existingNames := make(map[string]struct{}, len(resources))
-	var existing *CloudResource
-	for i := range resources {
-		existingNames[resources[i].Name] = struct{}{}
-		if resources[i].Name == name {
-			existing = &resources[i]
-		}
+	existing, err := lookup(name)
+	if err != nil {
+		return ManagerUploadResult{}, err
 	}
 
 	finalName := name
@@ -621,9 +626,9 @@ func (m *fileManagerAdapter) uploadPathFallback(ctx context.Context, parent Mana
 				return ManagerUploadResult{}, ErrManagerConflict
 			}
 		case ManagerConflictRename:
-			finalName = findRenamedUploadTarget(name, existingNames)
-			if finalName == "" {
-				return ManagerUploadResult{}, ErrManagerConflict
+			finalName, err = findRenamedUploadTarget(name, lookup)
+			if err != nil {
+				return ManagerUploadResult{}, err
 			}
 			status = "renamed"
 		}
@@ -642,28 +647,140 @@ func (m *fileManagerAdapter) uploadPathFallback(ctx context.Context, parent Mana
 	return ManagerUploadResult{Status: status, FinalName: finalName}, nil
 }
 
+// uploadTargetLookup returns a function reporting the item stored under a name
+// in parentPath, or nil when the name is free.
+func (m *fileManagerAdapter) uploadTargetLookup(ctx context.Context, parentPath string) (func(name string) (*CloudResource, error), error) {
+	if m.inspectsUploadTarget {
+		return func(name string) (*CloudResource, error) {
+			resource, err := m.provider.InspectResource(ctx, "files", path.Join(parentPath, name))
+			if errors.Is(err, ErrNotFound) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return &resource, nil
+		}, nil
+	}
+	resources, err := m.provider.GetDirectoryListing(ctx, "files", parentPath)
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]*CloudResource, len(resources))
+	for i := range resources {
+		byName[resources[i].Name] = &resources[i]
+	}
+	return func(name string) (*CloudResource, error) { return byName[name], nil }, nil
+}
+
+// uploadAtomicOverwrite stages the upload next to finalPath and promotes it only
+// once it is complete. Cleanup and rollback never depend on the request context.
+// The staged file is kept only if it may be the last copy; see replaceInOneStep.
 func (m *fileManagerAdapter) uploadAtomicOverwrite(ctx context.Context, finalPath string, stream io.Reader, size int64) error {
 	tmpPath, backupPath := boundedSiblingPaths(finalPath, time.Now().UnixNano())
 
-	if err := m.streamUploadBySize(ctx, tmpPath, stream, size); err != nil {
-		_ = m.runCleanup(ctx, func(c context.Context) error {
-			return m.provider.DeleteFile(c, "files", tmpPath)
-		})
-		return err
+	err := m.streamUploadBySize(ctx, tmpPath, stream, size)
+	if err == nil {
+		// Do not touch the original for a request that is already cancelled.
+		err = ctx.Err()
 	}
-	if err := m.provider.RenameFile(ctx, "files", finalPath, backupPath); err != nil {
-		_ = m.runCleanup(ctx, func(c context.Context) error {
-			return m.provider.DeleteFile(c, "files", tmpPath)
-		})
-		return err
+	if err == nil {
+		if m.replacesInOneStep {
+			var unresolved bool
+			unresolved, err = m.replaceInOneStep(ctx, tmpPath, finalPath)
+			if unresolved {
+				return err
+			}
+		} else {
+			err = m.swapThroughBackup(ctx, tmpPath, finalPath, backupPath)
+		}
 	}
-	if err := m.provider.RenameFile(ctx, "files", tmpPath, finalPath); err != nil {
+	if err != nil {
 		_ = m.runCleanup(ctx, func(c context.Context) error {
 			return m.provider.DeleteFile(c, "files", tmpPath)
 		})
-		if rollbackErr := m.runCleanup(ctx, func(c context.Context) error {
+	}
+	return err
+}
+
+// replaceInOneStep promotes tmpPath with a rename that replaces finalPath. The
+// rename is detached from the request, so a cancelled request cannot abort it.
+//
+// unresolved reports that the staged file may be the only copy left, so the
+// caller must not delete it: either the server may still be working, or the
+// original is not confirmed to be in place.
+func (m *fileManagerAdapter) replaceInOneStep(ctx context.Context, tmpPath, finalPath string) (unresolved bool, err error) {
+	err = runDetached(ctx, managerSwapTimeout, func(c context.Context) error {
+		return m.provider.RenameFile(c, "files", tmpPath, finalPath)
+	})
+	if err == nil {
+		return false, nil
+	}
+	inspect := func(itemPath string) error {
+		return m.runCleanup(ctx, func(c context.Context) error {
+			_, inspectErr := m.provider.InspectResource(c, "files", itemPath)
+			return inspectErr
+		})
+	}
+	if inspect(finalPath) == nil {
+		if !isAmbiguousRequestError(err) {
+			return false, err
+		}
+		if errors.Is(inspect(tmpPath), ErrNotFound) {
+			return false, nil // Only the response was lost; the rename is complete.
+		}
+	}
+	slog.WarnContext(context.WithoutCancel(ctx), "kept staged upload after overwrite with unknown outcome",
+		"provider", m.providerType,
+		"error_kind", observability.ErrorKind(err),
+	)
+	return true, err
+}
+
+// errOutcomeUnknown marks a gateway response sent while the server behind it may
+// still be processing the request.
+var errOutcomeUnknown = errors.New("request outcome unknown")
+
+// renameStatusError formats a failed rename response, marking gateway failures.
+func renameStatusError(prefix string, status int) error {
+	// 520 and above are non-standard gateway errors, e.g. Cloudflare's 524.
+	if status == http.StatusBadGateway || status == http.StatusGatewayTimeout || status >= 520 {
+		return fmt.Errorf("%s: %d: %w", prefix, status, errOutcomeUnknown)
+	}
+	return fmt.Errorf("%s: %d", prefix, status)
+}
+
+// isAmbiguousRequestError reports whether a request failed without an answer
+// from the server itself, so it may or may not have been applied.
+func isAmbiguousRequestError(err error) bool {
+	var urlErr *url.Error
+	return errors.As(err, &urlErr) || errors.Is(err, errOutcomeUnknown) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+// swapThroughBackup replaces finalPath with tmpPath for providers whose rename
+// cannot replace an existing file. The renames are detached from the request:
+// aborting one in flight would leave it unknown whether the server applied it,
+// and the original could stay behind under its backup name.
+func (m *fileManagerAdapter) swapThroughBackup(ctx context.Context, tmpPath, finalPath, backupPath string) error {
+	rename := func(oldPath, newPath string) error {
+		return runDetached(ctx, managerSwapTimeout, func(c context.Context) error {
+			return m.provider.RenameFile(c, "files", oldPath, newPath)
+		})
+	}
+	restore := func() error {
+		return m.runCleanup(ctx, func(c context.Context) error {
 			return m.provider.RenameFile(c, "files", backupPath, finalPath)
-		}); rollbackErr != nil {
+		})
+	}
+
+	if err := rename(finalPath, backupPath); err != nil {
+		// The server may have applied the rename although the response was lost.
+		// Usually there is no backup to restore, so a failure here is expected.
+		_ = restore()
+		return err
+	}
+	if err := rename(tmpPath, finalPath); err != nil {
+		if rollbackErr := restore(); rollbackErr != nil {
 			return fmt.Errorf("promote upload failed: %w; rollback failed: %v", err, rollbackErr)
 		}
 		return err
@@ -697,9 +814,14 @@ func (m *fileManagerAdapter) runCleanup(ctx context.Context, op func(context.Con
 	if timeout <= 0 {
 		timeout = managerCleanupTimeout
 	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	return runDetached(ctx, timeout, op)
+}
+
+// runDetached runs op with its own deadline, independent of ctx's cancellation.
+func runDetached(ctx context.Context, timeout time.Duration, op func(context.Context) error) error {
+	detachedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	return op(cleanupCtx)
+	return op(detachedCtx)
 }
 
 func boundedSiblingPaths(finalPath string, suffix int64) (tmpPath, backupPath string) {
@@ -763,12 +885,16 @@ func (m *fileManagerAdapter) createDirectoryPathFallback(ctx context.Context, pa
 	return m.provider.CreateDirectory(ctx, "files", path.Join(parentPath, name))
 }
 
-func findRenamedUploadTarget(name string, existingNames map[string]struct{}) string {
+func findRenamedUploadTarget(name string, lookup func(string) (*CloudResource, error)) (string, error) {
 	for i := 1; i <= 100; i++ {
 		candidate := managerRenamedName(name, i)
-		if _, exists := existingNames[candidate]; !exists {
-			return candidate
+		existing, err := lookup(candidate)
+		if err != nil {
+			return "", err
+		}
+		if existing == nil {
+			return candidate, nil
 		}
 	}
-	return ""
+	return "", ErrManagerConflict
 }

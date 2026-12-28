@@ -40,6 +40,7 @@ Never pass unvalidated provider strings to `storage.NewProvider`.
   - `SKIP`: Skips transfer (with size-match short-circuit).
   - `OVERWRITE`: Staged to `<file>.tmp` and promoted atomically if `SupportsAtomicRename() == true`; uploaded directly to final path if `false`.
   - `RENAME`: Appends incremental suffix (up to 100 attempts).
+- **File Manager Uploads**: Path-based providers use the shared flow in `manager_adapter.go`; do not copy its conflict handling into a provider `UploadManager`. Set `ManagerReplacesInOneStep` in the catalogue only if `RenameFile` replaces an existing file (otherwise the original is moved to `.bak` and restored on failure), and `ManagerUploadInspectsTarget` to look up the target path instead of listing its directory. After a failed one-step replace, the staged `.tmp` is kept on purpose if the server may still be working or the original is not confirmed in place, because it may be the only copy.
 - **Sanitization & Collisions**: Filename sanitization (`internal/sanitize`) and case-collision resolution run first for case-insensitive targets.
 
 ## Streaming Transfers & Integrity (3-Way Hash Check)

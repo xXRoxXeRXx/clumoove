@@ -151,7 +151,7 @@ func TestHiDriveManagerUploadConflictStrategies(t *testing.T) {
 			t.Fatalf("unexpected call: %s", r.URL.Path)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "SKIP"})
+		res, err := newTestFileManager(t, "hidrive", provider).UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "SKIP"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ func TestHiDriveManagerUploadConflictStrategies(t *testing.T) {
 			t.Fatalf("unexpected call: %s %s", r.Method, r.URL.Path)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
+		res, err := newTestFileManager(t, "hidrive", provider).UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +228,7 @@ func TestHiDriveManagerUploadConflictStrategies(t *testing.T) {
 			t.Fatalf("unexpected call: %s %s", r.Method, r.URL.Path)
 		}))
 
-		_, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
+		_, err := newTestFileManager(t, "hidrive", provider).UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "OVERWRITE"})
 		if err == nil {
 			t.Fatal("expected error on failed upload, got nil")
 		}
@@ -259,7 +259,7 @@ func TestHiDriveManagerUploadConflictStrategies(t *testing.T) {
 			t.Fatalf("unexpected call: %s %s", r.Method, r.URL.Path)
 		}))
 
-		res, err := provider.UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "RENAME"})
+		res, err := newTestFileManager(t, "hidrive", provider).UploadManager(context.Background(), ManagerLocator{Path: "/public"}, "file.txt", strings.NewReader("content"), 7, ManagerUploadOptions{ConflictStrategy: "RENAME"})
 		if err != nil {
 			t.Fatal(err)
 		}

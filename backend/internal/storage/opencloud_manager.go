@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +18,6 @@ var (
 	_ ManagerConnector        = (*OpenCloudProvider)(nil)
 	_ ManagerLister           = (*OpenCloudProvider)(nil)
 	_ ManagerDownloader       = (*OpenCloudProvider)(nil)
-	_ ManagerUploader         = (*OpenCloudProvider)(nil)
 	_ ManagerDirectoryCreator = (*OpenCloudProvider)(nil)
 	_ ManagerPathResolver     = (*OpenCloudProvider)(nil)
 	_ ManagerThumbnailer      = (*OpenCloudProvider)(nil)
@@ -249,96 +247,6 @@ func (p *OpenCloudProvider) DownloadManager(ctx context.Context, locator Manager
 		},
 		Stream: stream,
 	}, nil
-}
-
-// UploadManager uploads a file stream into OpenCloud with conflict resolution.
-func (p *OpenCloudProvider) UploadManager(ctx context.Context, parent ManagerLocator, name string, stream io.Reader, size int64, options ManagerUploadOptions) (ManagerUploadResult, error) {
-	cleanParent := cleanDAVEndpointPath(parent.Path)
-	targetPath := path.Join(cleanParent, name)
-	if !strings.HasPrefix(targetPath, "/") {
-		targetPath = "/" + targetPath
-	}
-
-	exists, _, err := p.FileExists(ctx, "files", targetPath)
-	if err != nil {
-		return ManagerUploadResult{}, err
-	}
-
-	finalName := name
-	finalPath := targetPath
-
-	switch options.ConflictStrategy {
-	case "SKIP":
-		if exists {
-			return ManagerUploadResult{Status: "skipped", FinalName: name}, nil
-		}
-	case "OVERWRITE":
-		if exists {
-			meta, mErr := p.InspectResource(ctx, "files", targetPath)
-			if mErr != nil {
-				return ManagerUploadResult{}, mErr
-			}
-			if meta.IsDir {
-				return ManagerUploadResult{}, ErrManagerConflict
-			}
-			// Stage to .tmp and promote atomically
-			tmpPath := fmt.Sprintf("%s.tmp.%d", targetPath, time.Now().UnixNano())
-			var uploadErr error
-			if size > 50*1024*1024 {
-				uploadErr = p.StreamUploadChunked(ctx, "files", tmpPath, stream, size, nil)
-			} else {
-				uploadErr = p.StreamUpload(ctx, "files", tmpPath, stream, size)
-			}
-			if uploadErr != nil {
-				return ManagerUploadResult{}, uploadErr
-			}
-			if err := p.RenameFile(ctx, "files", tmpPath, targetPath); err != nil {
-				_ = p.DeleteFile(ctx, "files", tmpPath)
-				return ManagerUploadResult{}, err
-			}
-			return ManagerUploadResult{Status: "uploaded", FinalName: name}, nil
-		}
-	case "RENAME":
-		if exists {
-			for suffix := 1; suffix <= 100; suffix++ {
-				candidate := managerRenamedName(name, suffix)
-				candidatePath := path.Join(cleanParent, candidate)
-				if !strings.HasPrefix(candidatePath, "/") {
-					candidatePath = "/" + candidatePath
-				}
-				cExists, _, cErr := p.FileExists(ctx, "files", candidatePath)
-				if cErr != nil {
-					return ManagerUploadResult{}, cErr
-				}
-				if !cExists {
-					finalName = candidate
-					finalPath = candidatePath
-					break
-				}
-				if suffix == 100 {
-					return ManagerUploadResult{}, ErrManagerConflict
-				}
-			}
-		}
-	default:
-		return ManagerUploadResult{}, errors.New("invalid manager upload conflict strategy")
-	}
-
-	var uploadErr error
-	if size > 50*1024*1024 {
-		uploadErr = p.StreamUploadChunked(ctx, "files", finalPath, stream, size, nil)
-	} else {
-		uploadErr = p.StreamUpload(ctx, "files", finalPath, stream, size)
-	}
-	if uploadErr != nil {
-		return ManagerUploadResult{}, uploadErr
-	}
-
-	status := "uploaded"
-	if finalName != name && options.ConflictStrategy == "RENAME" && exists {
-		status = "renamed"
-	}
-	return ManagerUploadResult{Status: status, FinalName: finalName}, nil
 }
 
 // CreateManagerDirectory creates a new directory in OpenCloud.
