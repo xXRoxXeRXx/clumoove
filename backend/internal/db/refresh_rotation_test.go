@@ -137,8 +137,16 @@ func rotationUserRow(active bool) scriptedRule {
 func consumedTokenRow() scriptedRule {
 	return scriptedRule{
 		match:   "DELETE FROM refresh_tokens WHERE token_hash = $1",
-		columns: []string{"user_id", "user_agent"},
-		rows:    [][]driver.Value{{"user-1", "Firefox"}},
+		columns: []string{"user_agent"},
+		rows:    [][]driver.Value{{"Firefox"}},
+	}
+}
+
+func knownTokenRow() scriptedRule {
+	return scriptedRule{
+		match:   "SELECT user_id FROM refresh_tokens WHERE token_hash = $1",
+		columns: []string{"user_id"},
+		rows:    [][]driver.Value{{"user-1"}},
 	}
 }
 
@@ -150,14 +158,14 @@ func TestRotateRefreshTokenConsumesLocksAndReplaces(t *testing.T) {
 	expires := time.Now().Add(7 * 24 * time.Hour)
 
 	t.Run("an active account gets the replacement in the same transaction", func(t *testing.T) {
-		database, d := openScriptedDB(t, consumedTokenRow(), rotationUserRow(true), lockedActiveRow(true))
+		database, d := openScriptedDB(t, knownTokenRow(), consumedTokenRow(), rotationUserRow(true), lockedActiveRow(true))
 
 		outcome, user, err := NewAuthTokenStore(database).RotateRefreshToken(context.Background(), "old-hash", "new-hash", expires)
 
 		if err != nil || outcome != RefreshRotated || user == nil || user.ID != "user-1" {
 			t.Fatalf("RotateRefreshToken() = (%v, %+v, %v), want a rotation for user-1", outcome, user, err)
 		}
-		want := []string{"BEGIN", "consume", "load user", "lock", "insert", "COMMIT"}
+		want := []string{"BEGIN", "find", "lock", "consume", "load user", "insert", "COMMIT"}
 		if got := summarizeRotationLog(d.log); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Fatalf("statement order = %v, want %v\nfull log: %v", got, want, d.log)
 		}
@@ -177,21 +185,21 @@ func TestRotateRefreshTokenConsumesLocksAndReplaces(t *testing.T) {
 	})
 
 	t.Run("a suspended account loses all its tokens and gets no replacement", func(t *testing.T) {
-		database, d := openScriptedDB(t, consumedTokenRow(), rotationUserRow(false), lockedActiveRow(false))
+		database, d := openScriptedDB(t, knownTokenRow(), consumedTokenRow(), rotationUserRow(false), lockedActiveRow(false))
 
 		outcome, user, err := NewAuthTokenStore(database).RotateRefreshToken(context.Background(), "old-hash", "new-hash", expires)
 
 		if err != nil || outcome != RefreshUserDisabled || user != nil {
 			t.Fatalf("RotateRefreshToken() = (%v, %+v, %v), want RefreshUserDisabled", outcome, user, err)
 		}
-		want := []string{"BEGIN", "consume", "load user", "lock", "purge user tokens", "COMMIT"}
+		want := []string{"BEGIN", "find", "lock", "consume", "purge user tokens", "COMMIT"}
 		if got := summarizeRotationLog(d.log); strings.Join(got, ",") != strings.Join(want, ",") {
 			t.Fatalf("statement order = %v, want %v", got, want)
 		}
 	})
 
 	t.Run("an unknown or expired token changes nothing", func(t *testing.T) {
-		database, d := openScriptedDB(t, scriptedRule{match: "DELETE FROM refresh_tokens WHERE token_hash = $1", columns: []string{"user_id", "user_agent"}})
+		database, d := openScriptedDB(t, scriptedRule{match: "SELECT user_id FROM refresh_tokens WHERE token_hash = $1", columns: []string{"user_id"}})
 
 		outcome, user, err := NewAuthTokenStore(database).RotateRefreshToken(context.Background(), "unknown", "new-hash", expires)
 
@@ -203,10 +211,25 @@ func TestRotateRefreshTokenConsumesLocksAndReplaces(t *testing.T) {
 		}
 	})
 
+	t.Run("a token revoked while waiting for the account lock is invalid", func(t *testing.T) {
+		revoked := consumedTokenRow()
+		revoked.rows = nil
+		database, d := openScriptedDB(t, knownTokenRow(), revoked, rotationUserRow(true), lockedActiveRow(true))
+
+		outcome, user, err := NewAuthTokenStore(database).RotateRefreshToken(context.Background(), "old-hash", "new-hash", expires)
+
+		if err != nil || outcome != RefreshTokenInvalid || user != nil {
+			t.Fatalf("RotateRefreshToken() = (%v, %+v, %v), want RefreshTokenInvalid", outcome, user, err)
+		}
+		if got := strings.Join(summarizeRotationLog(d.log), ","); got != "BEGIN,find,lock,consume,ROLLBACK" {
+			t.Fatalf("steps = %s, want no replacement", got)
+		}
+	})
+
 	t.Run("a token whose user is gone is invalid", func(t *testing.T) {
 		missingUser := rotationUserRow(true)
 		missingUser.rows = nil
-		database, _ := openScriptedDB(t, consumedTokenRow(), missingUser)
+		database, _ := openScriptedDB(t, knownTokenRow(), consumedTokenRow(), missingUser)
 
 		outcome, _, err := NewAuthTokenStore(database).RotateRefreshToken(context.Background(), "old-hash", "new-hash", expires)
 
@@ -218,7 +241,7 @@ func TestRotateRefreshTokenConsumesLocksAndReplaces(t *testing.T) {
 	t.Run("a failed token purge for a suspended account is reported with the disabled outcome", func(t *testing.T) {
 		purgeErr := errors.New("deadlock")
 		database, _ := openScriptedDB(t,
-			consumedTokenRow(), rotationUserRow(false), lockedActiveRow(false),
+			knownTokenRow(), consumedTokenRow(), rotationUserRow(false), lockedActiveRow(false),
 			scriptedRule{match: "DELETE FROM refresh_tokens WHERE user_id = $1", err: purgeErr},
 		)
 
@@ -232,7 +255,7 @@ func TestRotateRefreshTokenConsumesLocksAndReplaces(t *testing.T) {
 	t.Run("a failed insert rolls back and consumes nothing", func(t *testing.T) {
 		insertErr := errors.New("disk full")
 		database, d := openScriptedDB(t,
-			consumedTokenRow(), rotationUserRow(true), lockedActiveRow(true),
+			knownTokenRow(), consumedTokenRow(), rotationUserRow(true), lockedActiveRow(true),
 			scriptedRule{match: "INSERT INTO refresh_tokens", err: insertErr},
 		)
 
@@ -256,6 +279,8 @@ func summarizeRotationLog(log []string) []string {
 			out = append(out, entry)
 		case strings.HasPrefix(entry, "DELETE FROM refresh_tokens WHERE token_hash"):
 			out = append(out, "consume")
+		case strings.HasPrefix(entry, "SELECT user_id FROM refresh_tokens"):
+			out = append(out, "find")
 		case strings.Contains(entry, "FROM users WHERE id = $1 FOR UPDATE"):
 			out = append(out, "lock")
 		case strings.Contains(entry, "FROM users WHERE id = $1"):

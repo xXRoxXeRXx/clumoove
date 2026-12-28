@@ -98,6 +98,92 @@ type LoginRequest struct {
 	Password string `json:"password"`
 }
 
+func (api *accountAPI) loginService(r *http.Request) *auth.LoginService {
+	var logf func(string, ...any)
+	if r != nil {
+		logf = func(format string, args ...any) {
+			api.logf(r, format, args...)
+		}
+	}
+	return auth.NewLoginService(auth.LoginConfig{
+		Users:             api.users,
+		Tokens:            api.tokens,
+		JWTSecret:         api.jwtSecret,
+		EncryptionKey:     api.encryptionKey,
+		DummyPasswordHash: api.dummyPasswordHash,
+		Logf:              logf,
+	})
+}
+
+func (api *accountAPI) writeLoginResult(w http.ResponseWriter, r *http.Request, res auth.LoginResult, err error, operation string) {
+	if res.Audit != nil {
+		api.writeAudit(r, res.Audit.Action, res.Audit.Target, res.Audit.Actor, res.Audit.Details)
+	}
+	if err != nil {
+		api.logf(r, "%s: %v\n", operation, err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+
+	switch res.Outcome {
+	case auth.LoginOutcomeSession:
+		auth.SetRefreshTokenCookie(w, res.Session.RefreshToken, res.Session.ExpiresAt, api.secureCookies(r))
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"user":         api.signedInUserResponse(res.Session.User),
+			"access_token": res.Session.AccessToken,
+		})
+	case auth.LoginOutcomeMustChangePassword:
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"must_change_password": true,
+			"temp_session":         res.TempSession,
+		})
+	case auth.LoginOutcomeTOTPRequired:
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"totp_required": true,
+			"temp_session":  res.TempSession,
+		})
+	case auth.LoginOutcomeRejected:
+		api.writeLoginRejection(w, r, res)
+	default:
+		api.logf(r, "%s: unexpected login outcome %q\n", operation, res.Outcome)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+	}
+}
+
+func (api *accountAPI) writeLoginRejection(w http.ResponseWriter, r *http.Request, res auth.LoginResult) {
+	switch res.Rejection {
+	case auth.RejectionInvalidCredentials:
+		writeError(w, http.StatusUnauthorized, ErrCredentialsInvalid)
+	case auth.RejectionAccountLocked:
+		if res.AccountJustLocked {
+			api.warnf(r, "Security: account %s locked for %v after reaching %d failed login attempts (source IP %s)",
+				res.UserID, auth.LoginLockDuration, auth.LoginMaxAttempts, api.clientIP(r))
+		}
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+	case auth.RejectionUserDisabled:
+		writeError(w, http.StatusForbidden, ErrUserDisabled)
+	case auth.RejectionTOTPSessionInvalid:
+		writeError(w, http.StatusUnauthorized, ErrTotpSessionInvalid)
+	case auth.RejectionTOTPNotEnabled:
+		writeError(w, http.StatusUnauthorized, ErrTotpNotEnabled)
+	case auth.RejectionTOTPLocked:
+		if res.RetryAfter > 0 {
+			retryAfter := int(res.RetryAfter.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		}
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+	case auth.RejectionTOTPInvalidCode:
+		writeError(w, http.StatusUnauthorized, ErrTotpInvalidCode)
+	case auth.RejectionTOTPSecretUnreadable:
+		writeError(w, http.StatusUnauthorized, ErrTotpSecretUnreadable)
+	default:
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+	}
+}
+
 func (api *accountAPI) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !api.rateLimiter.Allow(r.Context(), "login", api.clientIP(r), loginRateLimit, loginRateWindow) {
 		// Retry-After describes the IP-wide limiter only. Do not emit it for an
@@ -119,82 +205,8 @@ func (api *accountAPI) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := api.users.GetUserByEmail(r.Context(), req.Email)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			_ = auth.CheckPasswordHash(req.Password, api.dummyPasswordHash)
-			api.writeAudit(r, db.AuditLoginFailed, req.Email, "", map[string]interface{}{"reason": "no_such_user"})
-			writeError(w, http.StatusUnauthorized, ErrCredentialsInvalid)
-		} else {
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-		}
-		return
-	}
-	passwordValid := auth.CheckPasswordHash(req.Password, u.PasswordHash)
-
-	if u.LoginLockedUntil.Valid && time.Now().Before(u.LoginLockedUntil.Time) {
-		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
-		return
-	}
-
-	if !passwordValid {
-		api.writeAudit(r, db.AuditLoginFailed, req.Email, u.ID, map[string]interface{}{"reason": "bad_password"})
-		locked, lerr := api.users.IncrementLoginFailed(u.ID, loginMaxAttempts, loginLockDuration)
-		if lerr != nil {
-			api.logf(r, "Login error: failed to record failed attempt for user %s: %v\n", u.ID, lerr)
-		}
-		if locked {
-			api.warnf(r, "Security: account %s locked for %v after reaching %d failed login attempts (source IP %s)",
-				u.ID, loginLockDuration, loginMaxAttempts, api.clientIP(r))
-			writeError(w, http.StatusTooManyRequests, ErrRateLimited)
-			return
-		}
-		writeError(w, http.StatusUnauthorized, ErrCredentialsInvalid)
-		return
-	}
-
-	// Only a caller who knows the password may learn that the account is disabled.
-	if !u.Active {
-		api.writeAudit(r, db.AuditLoginFailed, req.Email, u.ID, map[string]interface{}{"reason": "disabled"})
-		writeError(w, http.StatusForbidden, ErrUserDisabled)
-		return
-	}
-
-	if err := api.users.ResetLoginFailed(u.ID); err != nil {
-		api.logf(r, "Login error: failed to reset failed attempts for user %s: %v\n", u.ID, err)
-	}
-
-	api.writeAudit(r, db.AuditLoginSuccess, req.Email, u.ID, nil)
-
-	if u.MustChangePassword {
-		mustToken, err := auth.GenerateMustChangePasswordToken(u, api.jwtSecret)
-		if err != nil {
-			api.logf(r, "Login error: failed to generate must-change token for user %s: %v\n", u.ID, err)
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, map[string]interface{}{
-			"must_change_password": true,
-			"temp_session":         mustToken,
-		})
-		return
-	}
-
-	if u.TotpEnabled {
-		tempToken, err := auth.Generate2FATempToken(u, api.jwtSecret)
-		if err != nil {
-			api.logf(r, "Login error: failed to generate 2FA temp token for user %s: %v\n", u.ID, err)
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, map[string]interface{}{
-			"totp_required": true,
-			"temp_session":  tempToken,
-		})
-		return
-	}
-
-	api.issueTokens(w, r, u)
+	res, err := api.loginService(r).LoginWithPassword(r.Context(), req.Email, req.Password, sessionUserAgent(r))
+	api.writeLoginResult(w, r, res, err, "Login error")
 }
 
 func (api *accountAPI) handleRefresh(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +225,7 @@ func (api *accountAPI) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
-	newExpiresAt := time.Now().Add(7 * 24 * time.Hour)
+	newExpiresAt := time.Now().Add(auth.SessionLifetime)
 
 	// The store consumes the presented token and stores its replacement in one
 	// transaction that re-checks the account state under a row lock, so

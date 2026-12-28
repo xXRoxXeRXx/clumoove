@@ -37,7 +37,13 @@ const (
 // request continue.
 type AuthTokenStore interface {
 	// Sessions (refresh tokens).
-	StoreRefreshToken(ctx context.Context, tokenHash, userID string, expiresAt time.Time, userAgent string) error
+	//
+	// StoreRefreshToken starts a session for a user whose credentials were checked
+	// against the row that carried tokenVersion. It locks the account row and
+	// stores nothing if the account changed since: ErrSessionUserDisabled for a
+	// suspended account, ErrSessionCredentialsChanged for another token version or
+	// a deleted account.
+	StoreRefreshToken(ctx context.Context, tokenHash, userID string, tokenVersion int64, expiresAt time.Time, userAgent string) error
 	ListRefreshSessions(ctx context.Context, userID string) ([]RefreshSession, error)
 	// DeleteRefreshSessionForUser revokes one session only if it belongs to
 	// userID and reports whether a session was removed.
@@ -76,8 +82,8 @@ func NewAuthTokenStore(database *sql.DB) AuthTokenStore {
 	return postgresAuthTokenStore{db: database}
 }
 
-func (s postgresAuthTokenStore) StoreRefreshToken(ctx context.Context, tokenHash, userID string, expiresAt time.Time, userAgent string) error {
-	return storeRefreshToken(ctx, s.db, tokenHash, userID, expiresAt, userAgent)
+func (s postgresAuthTokenStore) StoreRefreshToken(ctx context.Context, tokenHash, userID string, tokenVersion int64, expiresAt time.Time, userAgent string) error {
+	return storeRefreshToken(ctx, s.db, tokenHash, userID, tokenVersion, expiresAt, userAgent)
 }
 
 func (s postgresAuthTokenStore) ListRefreshSessions(ctx context.Context, userID string) ([]RefreshSession, error) {
@@ -124,11 +130,11 @@ func (s postgresAuthTokenStore) DeleteExpiredEmailChangeTokens() error {
 	return deleteExpiredEmailChangeTokens(s.db)
 }
 
-// rotateRefreshToken is the refresh-token rotation that handleRefresh used to
-// run inline. The statements and their order are unchanged: DELETE ... RETURNING
-// consumes the presented token (locking its row), the user is loaded in the same
-// transaction, the account row is locked with FOR UPDATE and its active flag
-// re-checked, and only then is the replacement inserted.
+// rotateRefreshToken replaces a refresh token in one transaction. It locks the
+// account row before it touches the token, in the same order as every operation
+// that revokes sessions. Whichever comes second therefore sees the finished
+// result of the first: either the token is already gone, or the replacement is
+// revoked with the others. Taking the token first would risk a deadlock.
 func rotateRefreshToken(ctx context.Context, database *sql.DB, oldTokenHash, newTokenHash string, newExpiresAt time.Time) (RefreshRotationOutcome, *User, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
@@ -136,43 +142,52 @@ func rotateRefreshToken(ctx context.Context, database *sql.DB, oldTokenHash, new
 	}
 	defer tx.Rollback()
 
-	var userID, userAgent string
+	var userID string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT user_id FROM refresh_tokens WHERE token_hash = $1 AND expires_at > NOW()
+	`, oldTokenHash).Scan(&userID); err != nil {
+		if err == sql.ErrNoRows {
+			return RefreshTokenInvalid, nil, nil
+		}
+		return RefreshRotationFailed, nil, fmt.Errorf("find refresh token: %w", err)
+	}
+
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT active FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&active); err != nil {
+		if err == sql.ErrNoRows {
+			return RefreshTokenInvalid, nil, nil
+		}
+		return RefreshRotationFailed, nil, fmt.Errorf("lock refresh token user: %w", err)
+	}
+
+	// The token may have been used or revoked while this waited for the lock.
+	var userAgent string
 	if err := tx.QueryRowContext(ctx, `
 		DELETE FROM refresh_tokens
 		WHERE token_hash = $1 AND expires_at > NOW()
-		RETURNING user_id, user_agent
-	`, oldTokenHash).Scan(&userID, &userAgent); err != nil {
+		RETURNING user_agent
+	`, oldTokenHash).Scan(&userAgent); err != nil {
 		if err == sql.ErrNoRows {
 			return RefreshTokenInvalid, nil, nil
 		}
 		return RefreshRotationFailed, nil, fmt.Errorf("consume refresh token: %w", err)
 	}
 
-	u, err := getUserByIDTx(tx, userID)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return RefreshTokenInvalid, nil, nil
-		}
-		return RefreshRotationFailed, nil, fmt.Errorf("load refresh token user: %w", err)
-	}
-
-	var active bool
-	if err := tx.QueryRowContext(ctx, `SELECT active FROM users WHERE id = $1 FOR UPDATE`, u.ID).Scan(&active); err != nil {
-		if err == sql.ErrNoRows {
-			return RefreshTokenInvalid, nil, nil
-		}
-		return RefreshRotationFailed, nil, fmt.Errorf("lock refresh token user: %w", err)
-	}
 	if !active {
 		// Normally suspension has already deleted these rows. Removing them here
 		// also cleans up a residual token if an earlier operation was interrupted.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1`, u.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1`, userID); err != nil {
 			return RefreshUserDisabled, nil, fmt.Errorf("purge tokens of suspended user: %w", err)
 		}
 		if err := tx.Commit(); err != nil {
 			return RefreshUserDisabled, nil, fmt.Errorf("commit purge of suspended user: %w", err)
 		}
 		return RefreshUserDisabled, nil, nil
+	}
+
+	u, err := getUserByIDTx(tx, userID)
+	if err != nil {
+		return RefreshRotationFailed, nil, fmt.Errorf("load refresh token user: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `

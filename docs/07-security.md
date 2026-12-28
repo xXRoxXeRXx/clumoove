@@ -211,6 +211,15 @@ Connection failures can embed URLs with credentials (`https://user:pass@host/…
   only the caller's active session metadata, never token hashes or token values.
 - `DELETE /api/auth/sessions/{id}` scopes deletion to the caller's user ID and returns no cross-account
   existence information, allowing a user to revoke a lost-device session.
+- A login stores its refresh token only if the account is still active and its `token_version` is unchanged since
+  the credentials were checked. Both are verified under a row lock, so a login racing a password reset or a
+  suspension gets no session.
+- Rotation and every operation that revokes all sessions lock the user row before they touch `refresh_tokens`, and
+  revoke in the same transaction as the credential change. A refresh racing a password change therefore cannot
+  leave a session behind.
+- `POST /api/auth/change-password` saves the new password only if the caller's `token_version` is still current, so it
+  cannot overwrite a password reset that completed in the meantime. The caller then gets `401`. Turning off 2FA makes
+  the same check.
 - The HTTP-only refresh cookie is `Secure; SameSite=None` so a separately hosted SPA can include it.
   Consequently, `POST /api/auth/refresh` and `POST /api/auth/logout` require a non-empty `Origin` that is
   either the API's own public origin (same scheme, host and port) or in the `allowedOrigins` whitelist before

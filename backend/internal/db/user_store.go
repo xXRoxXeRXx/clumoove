@@ -40,7 +40,10 @@ type UserStore interface {
 	// report false when the stored state no longer matches.
 	SetUserTOTPSecretContext(ctx context.Context, userID, encryptedSecret string) (bool, error)
 	EnableUserTOTPContext(ctx context.Context, userID, expectedEncryptedSecret string, backupCodeHashes StringArray) (bool, error)
-	DisableUserTOTP(userID string) error
+	// DisableUserTOTP returns the new token version. tokenVersion is the one the
+	// caller was authenticated with; if it is outdated, nothing changes and the
+	// error is ErrCredentialsChanged.
+	DisableUserTOTP(userID string, tokenVersion int64) (int64, error)
 	// ConsumeTOTPStep reports false when the time step was already used.
 	ConsumeTOTPStep(ctx context.Context, userID string, step int64) (bool, error)
 	ConsumeTOTPBackupCode(ctx context.Context, userID, codeHash string) (bool, error)
@@ -48,7 +51,11 @@ type UserStore interface {
 	// Profile and credentials.
 	UpdateUserDisplayName(id, name string) error
 	UpdateUserLanguage(id, language string) error
-	UpdateUserPassword(id, newHash string) error
+	// UpdateUserPassword also ends all sessions of the user in the same transaction
+	// and returns the new token version. tokenVersion is the one the caller was
+	// authenticated with; if it is outdated, nothing changes and the error is
+	// ErrCredentialsChanged.
+	UpdateUserPassword(id, newHash string, tokenVersion int64) (int64, error)
 	UpdateUserAvatar(id string, data []byte, mime string) error
 	DeleteUserAvatar(id string) error
 
@@ -128,8 +135,8 @@ func (s postgresUserStore) ConsumeTOTPStep(ctx context.Context, userID string, s
 	return consumeTOTPStep(ctx, s.db, userID, step)
 }
 
-func (s postgresUserStore) DisableUserTOTP(userID string) error {
-	return disableUserTOTP(s.db, userID)
+func (s postgresUserStore) DisableUserTOTP(userID string, tokenVersion int64) (int64, error) {
+	return disableUserTOTP(s.db, userID, tokenVersion)
 }
 
 func (s postgresUserStore) ConsumeTOTPBackupCode(ctx context.Context, userID, codeHash string) (bool, error) {
@@ -144,8 +151,8 @@ func (s postgresUserStore) UpdateUserLanguage(id, language string) error {
 	return updateUserLanguage(s.db, id, language)
 }
 
-func (s postgresUserStore) UpdateUserPassword(id, newHash string) error {
-	return updateUserPassword(s.db, id, newHash)
+func (s postgresUserStore) UpdateUserPassword(id, newHash string, tokenVersion int64) (int64, error) {
+	return updateUserPassword(s.db, id, newHash, tokenVersion)
 }
 
 func (s postgresUserStore) UpdateUserAvatar(id string, data []byte, mime string) error {

@@ -18,6 +18,8 @@
 - **Refresh Tokens & Sessions**:
   - Stored as hashes only, mapped to public session IDs and capped User-Agent strings.
   - Revocation by ID does not disclose whether a cross-account session exists.
+  - Start sessions only through `LoginService.StartSession`, with the user row the credentials were checked against: `StoreRefreshToken` re-checks `active` and `token_version` under a row lock.
+  - Code that revokes all sessions must lock or update the user row first and delete the tokens in a later statement of the same transaction; otherwise a concurrent rotation can survive or deadlock.
   - Stored in HTTP-only `Secure; SameSite=None` cookies. Only `ALLOW_INSECURE_HTTP_COOKIES` (default off) permits non-`Secure` `SameSite=Lax` cookies, and only on plain-HTTP requests; use `api.secureCookies(r)`.
   - Refresh, logout and OAuth endpoints require the API's own public origin or an `allowedOrigins` match (`api.isTrustedOrigin`) to prevent CSRF.
 

@@ -89,9 +89,6 @@ const (
 	changePasswordRateLimit  = 5
 	changePasswordRateWindow = 5 * time.Minute
 
-	loginMaxAttempts  = 5
-	loginLockDuration = 15 * time.Minute
-
 	maxActiveMigrations = 10
 	minPasswordLength   = 12
 )

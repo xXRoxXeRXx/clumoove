@@ -66,15 +66,52 @@ func setSetting(db *sql.DB, key, value string) error {
 	return err
 }
 
+var (
+	// ErrSessionCredentialsChanged is returned when the account's credentials
+	// changed, or the account was deleted, after they were checked for a login.
+	ErrSessionCredentialsChanged = errors.New("account credentials changed during login")
+	// ErrSessionUserDisabled is returned when the account was suspended during a login.
+	ErrSessionUserDisabled = errors.New("account suspended during login")
+)
+
 // storeRefreshToken persists a renewable login session. The token itself is
 // represented only by its hash; userAgent is display metadata.
-func storeRefreshToken(ctx context.Context, db *sql.DB, tokenHash string, userID string, expiresAt time.Time, userAgent string) error {
-	query := `
+//
+// The row lock orders the insert against credential changes and suspensions:
+// either they commit first and the check fails, or they wait and then delete the
+// new session together with the others.
+func storeRefreshToken(ctx context.Context, db *sql.DB, tokenHash string, userID string, tokenVersion int64, expiresAt time.Time, userAgent string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var active bool
+	var currentVersion int64
+	err = tx.QueryRowContext(ctx, `SELECT active, token_version FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&active, &currentVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSessionCredentialsChanged
+	}
+	if err != nil {
+		return err
+	}
+	// Checked first, so that a caller with outdated credentials does not learn
+	// that the account is suspended.
+	if currentVersion != tokenVersion {
+		return ErrSessionCredentialsChanged
+	}
+	if !active {
+		return ErrSessionUserDisabled
+	}
+
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO refresh_tokens (token_hash, user_id, user_agent, expires_at)
 		VALUES ($1, $2, $3, $4)
-	`
-	_, err := db.ExecContext(ctx, query, tokenHash, userID, userAgent, expiresAt)
-	return err
+	`, tokenHash, userID, userAgent, expiresAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RefreshSession is safe to return to its owning user and never includes a token hash.

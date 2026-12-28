@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -15,8 +13,8 @@ import (
 )
 
 const (
-	totpMaxAttempts  = 5
-	totpLockDuration = 15 * time.Minute
+	totpMaxAttempts  = auth.TOTPMaxAttempts
+	totpLockDuration = auth.TOTPLockDuration
 )
 
 // TOTPVerifyRequest is the body for POST /api/auth/totp (login second factor).
@@ -45,61 +43,8 @@ func (api *accountAPI) handleTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims, err := auth.Validate2FATempToken(req.TempSession, api.jwtSecret)
-	if err != nil {
-		writeError(w, http.StatusUnauthorized, ErrTotpSessionInvalid)
-		return
-	}
-
-	u, err := api.users.GetUserByIDContext(r.Context(), claims.UserID)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusUnauthorized, ErrTotpSessionInvalid)
-		return
-	}
-	if err != nil {
-		api.logf(r, "handleTOTP: failed to load user %s: %v\n", claims.UserID, err)
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
-	}
-	// The account may have been suspended or its credentials changed while the
-	// second factor was pending.
-	if !u.Active {
-		writeError(w, http.StatusForbidden, ErrUserDisabled)
-		return
-	}
-	if claims.TokenVersion != u.TokenVersion {
-		writeError(w, http.StatusUnauthorized, ErrTotpSessionInvalid)
-		return
-	}
-	if !u.TotpEnabled {
-		writeError(w, http.StatusUnauthorized, ErrTotpNotEnabled)
-		return
-	}
-
-	verified, outcome := api.verifySecondFactor(w, r, u, req.Code, "handleTOTP", http.StatusUnauthorized)
-	if !verified {
-		api.auditSecondFactorFailure(r, u.ID, "login", outcome)
-		return
-	}
-	api.writeAudit(r, db.Audit2FAVerified, u.ID, u.ID, map[string]interface{}{"method": outcome})
-
-	// Account state can change while a 2FA session is pending, so never mint an
-	// access token for an account that now requires a password rotation.
-	if u.MustChangePassword {
-		mustToken, err := auth.GenerateMustChangePasswordToken(u, api.jwtSecret)
-		if err != nil {
-			api.logf(r, "handleTOTP: failed to generate must-change token for user %s: %v", u.ID, err)
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, map[string]interface{}{
-			"must_change_password": true,
-			"temp_session":         mustToken,
-		})
-		return
-	}
-
-	api.issueTokens(w, r, u)
+	res, err := api.loginService(r).LoginWithTOTP(r.Context(), req.TempSession, req.Code, sessionUserAgent(r))
+	api.writeLoginResult(w, r, res, err, "handleTOTP")
 }
 
 // TOTPSetupResponse is returned by GET /api/auth/2fa/setup.
@@ -264,10 +209,12 @@ type TOTPDisableRequest struct {
 
 // handle2FADisable disables 2FA, requiring a valid 2FA TOTP code or backup code.
 func (api *accountAPI) handle2FADisable(w http.ResponseWriter, r *http.Request) {
-	userID, authenticated := api.requireUserID(w, r)
-	if !authenticated {
+	claims, ok := r.Context().Value(auth.ClaimsKey).(*auth.Claims)
+	if !ok || claims == nil || claims.UserID == "" {
+		writeError(w, http.StatusUnauthorized, ErrUnauthorized)
 		return
 	}
+	userID := claims.UserID
 
 	var req TOTPDisableRequest
 	if !decodeJSONBody(w, r, &req, authJSONBodyLimit) {
@@ -295,7 +242,13 @@ func (api *accountAPI) handle2FADisable(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := api.users.DisableUserTOTP(userID); err != nil {
+	// A credential change since the caller was authenticated has revoked them.
+	newVersion, err := api.users.DisableUserTOTP(userID, claims.TokenVersion)
+	if errors.Is(err, db.ErrCredentialsChanged) {
+		writeError(w, http.StatusUnauthorized, ErrUnauthorized)
+		return
+	}
+	if err != nil {
 		api.logf(r, "handle2FADisable: failed to disable 2FA for user %s: %v\n", userID, err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
@@ -308,6 +261,10 @@ func (api *accountAPI) handle2FADisable(w http.ResponseWriter, r *http.Request) 
 	resp := map[string]interface{}{"success": true}
 	if updated, err := api.users.GetUserByIDContext(r.Context(), userID); err != nil {
 		api.logf(r, "handle2FADisable: failed to reload user %s: %v\n", userID, err)
+	} else if updated.TokenVersion != newVersion {
+		// A later credential change has revoked the caller, who must not get a token
+		// for the newer version.
+		api.logf(r, "handle2FADisable: credentials of user %s changed concurrently, no access token issued\n", userID)
 	} else if accessToken, err := auth.GenerateAccessToken(updated, api.jwtSecret); err != nil {
 		api.logf(r, "handle2FADisable: failed to generate access token for user %s: %v\n", userID, err)
 	} else {
@@ -342,95 +299,38 @@ func (api *accountAPI) auditSecondFactorFailure(r *http.Request, userID, operati
 	api.writeAudit(r, db.Audit2FAFailed, userID, userID, map[string]interface{}{"operation": operation, "reason": reason})
 }
 
-// verifySecondFactor checks a TOTP code or single-use backup code for u and
-// enforces the shared failed-attempt lockout. The lockout is checked before the
-// code so a locked account leaks no attempt state via timing or responses. A
-// wrong code counts toward the lockout and is rejected with invalidStatus; a
-// valid TOTP code clears the counter. On failure the response has already been
-// written and false is returned.
-//
-// If the TOTP secret cannot be decrypted, because ENCRYPTION_SECRET_KEY was
-// replaced, only backup codes are accepted. Any other code still counts toward
-// the lockout, but is answered with ErrTotpSecretUnreadable.
-//
-// For auditing, outcome names the method that matched ("totp" or "backup_code")
-// or the reason for the rejection; it is empty when an internal error prevented
-// the check.
+// verifySecondFactor delegates second-factor verification to auth.LoginService
+// and translates any failure into an HTTP response. On failure the response has
+// already been written and false is returned.
 func (api *accountAPI) verifySecondFactor(w http.ResponseWriter, r *http.Request, u *db.User, code, operation string, invalidStatus int) (verified bool, outcome string) {
-	lockedUntil := u.TotpLockedUntil
-	if lockedUntil.Valid && time.Now().Before(lockedUntil.Time) {
-		retryAfter := int(time.Until(lockedUntil.Time).Seconds())
+	sf, err := api.loginService(r).VerifySecondFactor(r.Context(), u, code)
+	if sf.Verified {
+		return true, sf.Method
+	}
+	if err != nil {
+		api.logf(r, "%s: %v\n", operation, err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return false, sf.AuditReason
+	}
+	switch sf.Rejection {
+	case auth.RejectionTOTPLocked:
+		retryAfter := int(sf.RetryAfter.Seconds())
 		if retryAfter < 1 {
 			retryAfter = 1
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
-		return false, "locked"
+	case auth.RejectionTOTPSecretUnreadable:
+		writeError(w, invalidStatus, ErrTotpSecretUnreadable)
+	default:
+		writeError(w, invalidStatus, ErrTotpInvalidCode)
 	}
-
-	rejection, rejectionReason := ErrTotpInvalidCode, "invalid_code"
-	var step int64
-	valid := false
-	secret, err := api.totpSecret(u)
-	if err != nil {
-		api.logf(r, "%s: TOTP secret of user %s is unreadable, accepting backup codes only: %v\n", operation, u.ID, err)
-		rejection, rejectionReason = ErrTotpSecretUnreadable, "secret_unreadable"
-	} else {
-		step, valid = totp2fa.MatchStep(secret, code, time.Now())
-	}
-
-	// Consuming the step rejects a replayed code and clears the failure counter.
-	method := "totp"
-	if valid {
-		valid, err = api.users.ConsumeTOTPStep(r.Context(), u.ID, step)
-		if err != nil {
-			api.logf(r, "%s: failed to consume TOTP step for user %s: %v\n", operation, u.ID, err)
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return false, ""
-		}
-	} else {
-		usedBackupCode, err := consumeTOTPBackupCode(r.Context(), api.users, u, code)
-		if err != nil {
-			api.logf(r, "%s: failed to consume backup code for user %s: %v\n", operation, u.ID, err)
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return false, ""
-		}
-		// A false result is either an invalid backup code or one another request
-		// already consumed; intentionally account for both as authentication failures.
-		valid = usedBackupCode
-		method = "backup_code"
-	}
-
-	if !valid {
-		locked, lerr := api.users.IncrementTOTPFailed(u.ID, totpMaxAttempts, totpLockDuration)
-		if lerr != nil {
-			api.logf(r, "%s: failed to increment attempts for user %s: %v\n", operation, u.ID, lerr)
-			writeError(w, http.StatusInternalServerError, ErrInternalError)
-			return false, rejectionReason
-		}
-		if locked {
-			w.Header().Set("Retry-After", strconv.Itoa(int(totpLockDuration.Seconds())))
-			writeError(w, http.StatusTooManyRequests, ErrRateLimited)
-			return false, rejectionReason
-		}
-		writeError(w, invalidStatus, rejection)
-		return false, rejectionReason
-	}
-
-	return true, method
+	return false, sf.AuditReason
 }
 
-// totpSecret returns the decrypted TOTP secret of u. A missing secret is an
-// error, because codes for an empty secret can be computed by anyone.
+// totpSecret returns the decrypted TOTP secret of u.
 func (api *accountAPI) totpSecret(u *db.User) (string, error) {
-	secret, err := crypto.DecryptWithDomain(u.TotpSecretEnc, api.encryptionKey, crypto.DomainTOTPSecret)
-	if err != nil {
-		return "", err
-	}
-	if secret == "" {
-		return "", errors.New("no TOTP secret stored")
-	}
-	return secret, nil
+	return api.loginService(nil).TOTPSecret(u)
 }
 
 // signedInUserResponse is userResponse for the signed-in user. It also tells
@@ -444,21 +344,6 @@ func (api *accountAPI) signedInUserResponse(u *db.User) map[string]interface{} {
 		}
 	}
 	return resp
-}
-
-// consumeTOTPBackupCode verifies a backup code against the user's loaded hashes
-// and atomically removes its matching hash when it is still available.
-func consumeTOTPBackupCode(ctx context.Context, users db.UserStore, user *db.User, code string) (bool, error) {
-	if len(user.TotpBackupCodes) == 0 {
-		return false, nil
-	}
-
-	index := totp2fa.VerifyBackupCode([]string(user.TotpBackupCodes), code)
-	if index < 0 {
-		return false, nil
-	}
-
-	return users.ConsumeTOTPBackupCode(ctx, user.ID, user.TotpBackupCodes[index])
 }
 
 // issueTokens mints a fresh access + refresh token pair for the given user,
@@ -477,37 +362,22 @@ func (api *accountAPI) issueTokens(w http.ResponseWriter, r *http.Request, u *db
 // startSession stores a new refresh session, sets its cookie and returns the
 // matching access token. On failure the response has already been written.
 func (api *accountAPI) startSession(w http.ResponseWriter, r *http.Request, u *db.User) (string, bool) {
-	if ts, err := api.users.UpdateLastLoginAt(u.ID); err != nil {
-		api.logf(r, "issueTokens: failed to update last_login_at for user %s: %v\n", u.ID, err)
-	} else {
-		u.LastLoginAt = &ts
-	}
-
-	accessToken, err := auth.GenerateAccessToken(u, api.jwtSecret)
-	if err != nil {
-		api.logf(r, "issueTokens: failed to generate access token for user %s: %v\n", u.ID, err)
+	session, err := api.loginService(r).StartSession(r.Context(), u, sessionUserAgent(r))
+	switch {
+	case errors.Is(err, db.ErrSessionUserDisabled):
+		writeError(w, http.StatusForbidden, ErrUserDisabled)
+		return "", false
+	case errors.Is(err, db.ErrSessionCredentialsChanged):
+		writeError(w, http.StatusUnauthorized, ErrUnauthorized)
+		return "", false
+	case err != nil:
+		api.logf(r, "issueTokens: %v\n", err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return "", false
 	}
 
-	refreshToken, err := auth.GenerateRefreshToken()
-	if err != nil {
-		api.logf(r, "issueTokens: failed to generate refresh token for user %s: %v\n", u.ID, err)
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return "", false
-	}
-
-	expiresAt := time.Now().Add(7 * 24 * time.Hour)
-	tokenHash := hashToken(refreshToken)
-
-	if err := api.tokens.StoreRefreshToken(r.Context(), tokenHash, u.ID, expiresAt, sessionUserAgent(r)); err != nil {
-		api.logf(r, "issueTokens: failed to store refresh token for user %s: %v\n", u.ID, err)
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return "", false
-	}
-
-	auth.SetRefreshTokenCookie(w, refreshToken, expiresAt, api.secureCookies(r))
-	return accessToken, true
+	auth.SetRefreshTokenCookie(w, session.RefreshToken, session.ExpiresAt, api.secureCookies(r))
+	return session.AccessToken, true
 }
 
 // sanitizeCode strips spaces/dashes users often include when typing OTP/backup codes.

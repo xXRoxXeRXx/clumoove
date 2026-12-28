@@ -180,7 +180,7 @@ func TestSuspensionRevokesRefreshTokensAndBlocksRefresh(t *testing.T) {
 	s := &APIServer{db: database, jwtSecret: "test-jwt-secret-at-least-32-bytes-long!!", rateLimiter: allowRateLimiter{}}
 	user := createChangePasswordTestUser(t, database, false)
 	refreshToken := "refresh-token-that-must-be-revoked"
-	if err := db.NewAuthTokenStore(database).StoreRefreshToken(context.Background(), hashToken(refreshToken), user.ID, time.Now().Add(time.Hour), "test-agent"); err != nil {
+	if err := db.NewAuthTokenStore(database).StoreRefreshToken(context.Background(), hashToken(refreshToken), user.ID, user.TokenVersion, time.Now().Add(time.Hour), "test-agent"); err != nil {
 		t.Fatalf("store refresh token: %v", err)
 	}
 
@@ -198,7 +198,8 @@ func TestSuspensionRevokesRefreshTokensAndBlocksRefresh(t *testing.T) {
 
 	// Simulate a stale token that was read before the suspension transaction
 	// committed. Refresh must still refuse it after checking users.active.
-	if err := db.NewAuthTokenStore(database).StoreRefreshToken(context.Background(), hashToken(refreshToken), user.ID, time.Now().Add(time.Hour), "test-agent"); err != nil {
+	// The store itself refuses to create one, so insert it directly.
+	if _, err := database.Exec(`INSERT INTO refresh_tokens (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`, hashToken(refreshToken), user.ID, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("store stale refresh token: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/refresh", nil)
@@ -267,5 +268,44 @@ func TestHandleChangePassword_MustChange_No2FA_ReturnsAccessToken(t *testing.T) 
 	}
 	if _, ok := resp["totp_required"]; ok {
 		t.Errorf("did not expect totp_required for a non-2FA account")
+	}
+}
+
+// A password reset that commits while the old password is being checked must not
+// leave the login with a session.
+func TestLoginRacingPasswordResetGetsNoSession(t *testing.T) {
+	database := setupChangePassword2FATestDB(t)
+	user := createChangePasswordTestUser(t, database, false)
+	// The fixture forces a password change, which would end the login before a session.
+	if _, err := database.Exec(`UPDATE users SET must_change_password = FALSE WHERE id = $1`, user.ID); err != nil {
+		t.Fatalf("clear forced password change: %v", err)
+	}
+	tokens := db.NewAuthTokenStore(database)
+	if err := tokens.CreatePasswordResetToken("reset-hash", user.ID, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("create reset token: %v", err)
+	}
+
+	svc := auth.NewLoginService(auth.LoginConfig{
+		Users:     db.NewUserStore(database),
+		Tokens:    tokens,
+		JWTSecret: "test-jwt-secret-at-least-32-bytes-long!!",
+		CheckPassword: func(password, hash string) bool {
+			if _, err := tokens.ClaimPasswordResetToken(context.Background(), "reset-hash", "new-hash"); err != nil {
+				t.Fatalf("reset password: %v", err)
+			}
+			return auth.CheckPasswordHash(password, hash)
+		},
+	})
+	res, err := svc.LoginWithPassword(context.Background(), user.Email, "initial-password-123", "test-agent")
+	if err != nil || res.Outcome != auth.LoginOutcomeRejected || res.Rejection != auth.RejectionInvalidCredentials {
+		t.Fatalf("login = %+v, err = %v, want invalid_credentials", res, err)
+	}
+
+	var sessions int
+	if err := database.QueryRow(`SELECT COUNT(*) FROM refresh_tokens WHERE user_id = $1`, user.ID).Scan(&sessions); err != nil {
+		t.Fatalf("count refresh tokens: %v", err)
+	}
+	if sessions != 0 {
+		t.Fatalf("login left %d sessions after the reset", sessions)
 	}
 }

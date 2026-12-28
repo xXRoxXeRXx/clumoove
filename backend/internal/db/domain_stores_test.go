@@ -1017,12 +1017,29 @@ func TestUserStoreKeepsItsCredentialGuards(t *testing.T) {
 		requireSingleStatement(t, rec, "AND totp_enabled = TRUE\n\t\t  AND totp_backup_codes ? $2", "user-1", "hash-1")
 	})
 
-	t.Run("changing a password also clears the forced-change flag", func(t *testing.T) {
-		database, rec := openRecordingDB(t)
-		if err := NewUserStore(database).UpdateUserPassword("user-1", "new-hash"); err != nil {
-			t.Fatalf("UpdateUserPassword() error: %v", err)
+	t.Run("changing a password clears the forced-change flag and ends all sessions", func(t *testing.T) {
+		database, d := openScriptedDB(t, scriptedRule{match: "UPDATE users", columns: []string{"token_version"}, rows: [][]driver.Value{{int64(4)}}})
+		version, err := NewUserStore(database).UpdateUserPassword("user-1", "new-hash", 3)
+		if err != nil || version != 4 {
+			t.Fatalf("UpdateUserPassword() = (%d, %v), want version 4", version, err)
 		}
-		requireSingleStatement(t, rec, "must_change_password = FALSE", "new-hash", "user-1")
+		if len(d.log) != 4 || d.log[0] != "BEGIN" || !strings.Contains(d.log[1], "must_change_password = FALSE") ||
+			d.log[2] != "DELETE FROM refresh_tokens WHERE user_id = $1" || d.log[3] != "COMMIT" {
+			t.Fatalf("log = %v, want the update and the revocation in one transaction", d.log)
+		}
+		if args := d.args[d.log[1]]; len(args) != 3 || args[2] != driver.Value(int64(3)) {
+			t.Fatalf("update args = %v, want the caller's token version last", args)
+		}
+	})
+
+	t.Run("a password change with an outdated token version changes nothing", func(t *testing.T) {
+		database, d := openScriptedDB(t, scriptedRule{match: "UPDATE users", columns: []string{"token_version"}})
+		if _, err := NewUserStore(database).UpdateUserPassword("user-1", "new-hash", 3); !errors.Is(err, ErrCredentialsChanged) {
+			t.Fatalf("UpdateUserPassword() error = %v, want ErrCredentialsChanged", err)
+		}
+		if got := d.log[len(d.log)-1]; len(d.log) != 3 || got != "ROLLBACK" {
+			t.Fatalf("log = %v, want a rollback after the update", d.log)
+		}
 	})
 }
 

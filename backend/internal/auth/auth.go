@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -32,6 +33,10 @@ const (
 	accessTokenTTL = 15 * time.Minute
 	tempTokenTTL   = 5 * time.Minute
 	bcryptCost     = 12
+
+	// SessionLifetime is the lifetime of a refresh session, used both when
+	// starting a new session and when rotating an existing refresh token.
+	SessionLifetime = 7 * 24 * time.Hour
 
 	// MaxPasswordBytes is bcrypt's maximum accepted password size. Password
 	// validation rejects larger values before they reach bcrypt, so distinct
@@ -167,6 +172,12 @@ func GenerateRefreshToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// HashToken returns the lowercase hex SHA-256 digest of a raw token.
+func HashToken(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
 }
 
 // CookieSameSite returns the SameSite mode matching a cookie's Secure attribute.

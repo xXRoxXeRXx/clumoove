@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -119,14 +120,17 @@ func (api *accountAPI) handleChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := api.users.UpdateUserPassword(userID, newHash); err != nil {
+	// The caller's token version covers everything checked above: if a password
+	// reset or another change completed meanwhile, this one must not overwrite it.
+	newVersion, err := api.users.UpdateUserPassword(userID, newHash, claims.TokenVersion)
+	if errors.Is(err, db.ErrCredentialsChanged) {
+		writeError(w, http.StatusUnauthorized, ErrUnauthorized)
+		return
+	}
+	if err != nil {
 		api.logf(r, "handleChangePassword: update error: %v\n", err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
-	}
-
-	if err := api.tokens.DeleteAllRefreshTokensForUser(userID); err != nil {
-		api.logf(r, "handleChangePassword: failed to revoke refresh tokens for user %s: %v\n", userID, err)
 	}
 
 	api.writeAudit(r, db.AuditSettingUpdated, "password", userID, map[string]interface{}{"type": "password_change", "forced": mustChange})
@@ -137,6 +141,13 @@ func (api *accountAPI) handleChangePassword(w http.ResponseWriter, r *http.Reque
 	if lerr != nil {
 		api.logf(r, "handleChangePassword: failed to load user for token rotation: %v\n", lerr)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+
+	// A later credential change has already revoked this caller, who must not get
+	// tokens for the newer version.
+	if rotated.TokenVersion != newVersion {
+		writeError(w, http.StatusUnauthorized, ErrUnauthorized)
 		return
 	}
 

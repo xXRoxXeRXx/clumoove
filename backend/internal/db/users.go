@@ -345,9 +345,40 @@ func updateUserLanguage(database *sql.DB, id, language string) error {
 	return err
 }
 
-func updateUserPassword(db *sql.DB, id, newHash string) error {
-	_, err := db.Exec(`UPDATE users SET password_hash = $1, must_change_password = FALSE, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, newHash, id)
-	return err
+// ErrCredentialsChanged is returned when the account's credentials changed, or the
+// account was deleted, after the caller was authenticated.
+var ErrCredentialsChanged = errors.New("account credentials changed concurrently")
+
+// updateUserPassword also ends all sessions. The UPDATE locks the account row, so
+// a concurrent login or token rotation has either stored its token before the
+// DELETE runs, or waits and then finds the account changed.
+func updateUserPassword(db *sql.DB, id, newHash string, tokenVersion int64) (int64, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var newVersion int64
+	err = tx.QueryRow(`
+		UPDATE users
+		SET password_hash = $1, must_change_password = FALSE, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $2 AND token_version = $3
+		RETURNING token_version
+	`, newHash, id, tokenVersion).Scan(&newVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrCredentialsChanged
+	}
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM refresh_tokens WHERE user_id = $1`, id); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return newVersion, nil
 }
 
 func updateUserRole(database *sql.DB, id, role string) error {
@@ -739,7 +770,7 @@ func enableUserTOTPContext(ctx context.Context, database *sql.DB, userID, expect
 
 // disableUserTOTP turns off 2FA and, like every credential change, invalidates
 // all issued access tokens.
-func disableUserTOTP(database *sql.DB, userID string) error {
+func disableUserTOTP(database *sql.DB, userID string, tokenVersion int64) (int64, error) {
 	query := `
 		UPDATE users
 		SET totp_enabled = FALSE,
@@ -749,46 +780,65 @@ func disableUserTOTP(database *sql.DB, userID string) error {
 		    totp_locked_until = NULL,
 		    token_version = token_version + 1,
 		    updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1
+		WHERE id = $1 AND token_version = $2
+		RETURNING token_version
 	`
-	_, err := database.Exec(query, userID)
-	return err
+	var newVersion int64
+	err := database.QueryRow(query, userID, tokenVersion).Scan(&newVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrCredentialsChanged
+	}
+	return newVersion, err
 }
 
 // ResetUserTOTP turns off 2FA for the account with this email address without a
 // second factor, ends all its sessions, and records that in the audit log in the
-// same statement. A session that survived could enrol its own authenticator. It is
-// meant for the operator, who has access to the database anyway, and must not be
+// same transaction. A session that survived could enrol its own authenticator. It
+// is meant for the operator, who has access to the database anyway, and must not be
 // reachable through the API. It reports false when no such account uses 2FA.
 func ResetUserTOTP(ctx context.Context, database *sql.DB, email string) (bool, error) {
-	query := `
-		WITH reset AS (
-			UPDATE users
-			SET totp_enabled = FALSE,
-			    totp_secret_enc = NULL,
-			    totp_backup_codes = NULL,
-			    totp_failed_attempts = 0,
-			    totp_locked_until = NULL,
-			    token_version = token_version + 1,
-			    updated_at = CURRENT_TIMESTAMP
-			WHERE email = $1
-			  AND totp_enabled = TRUE
-			RETURNING id
-		), revoked AS (
-			DELETE FROM refresh_tokens WHERE user_id IN (SELECT id FROM reset)
-		)
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var userID string
+	err = tx.QueryRowContext(ctx, `
+		UPDATE users
+		SET totp_enabled = FALSE,
+		    totp_secret_enc = NULL,
+		    totp_backup_codes = NULL,
+		    totp_failed_attempts = 0,
+		    totp_locked_until = NULL,
+		    token_version = token_version + 1,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE email = $1
+		  AND totp_enabled = TRUE
+		RETURNING id
+	`, email).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	// A separate statement, so that it also sees a token that was stored while the
+	// UPDATE waited for the account row.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_tokens WHERE user_id = $1`, userID); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO audit_log (user_id, action, target, details)
-		SELECT NULL, $2, id::text, '{"method":"server_command"}'::jsonb FROM reset
-	`
-	result, err := database.ExecContext(ctx, query, email, string(Audit2FADisabled))
-	if err != nil {
+		VALUES (NULL, $1, $2, '{"method":"server_command"}'::jsonb)
+	`, string(Audit2FADisabled), userID); err != nil {
 		return false, err
 	}
-	rows, err := result.RowsAffected()
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	return rows == 1, nil
+	return true, nil
 }
 
 // consumeTOTPBackupCode removes a verified backup-code hash only if it is still
