@@ -63,8 +63,13 @@ func hasCaseInsensitiveCollision(listing []storage.CloudResource, candidate stri
 }
 
 func collisionCandidate(base, ext string, counter int, targetProvider string) string {
+	return AppendSuffix(base, fmt.Sprintf("_%d%s", counter, ext), targetProvider)
+}
+
+// AppendSuffix joins base and suffix and shortens base when the result would
+// exceed the provider's name length limit, so that the suffix is kept.
+func AppendSuffix(base, suffix, targetProvider string) string {
 	maxLen := getMaxFilenameLength(targetProvider)
-	suffix := fmt.Sprintf("_%d%s", counter, ext)
 	if filenameLength(suffix, targetProvider) >= maxLen {
 		return truncateFilename(suffix, maxLen, targetProvider)
 	}

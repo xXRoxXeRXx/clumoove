@@ -529,6 +529,7 @@ type RestoreRunTargetConnection struct {
 	TargetProvider               string
 	TargetURL                    string
 	TargetUsername               string
+	TargetRoot                   string
 	ConflictStrategy             string
 	BandwidthMbps                int
 	TargetPasswordEncrypted      string
@@ -543,11 +544,11 @@ type RestoreRunTargetConnection struct {
 func getRestoreRunTargetConnectionContext(ctx context.Context, database *sql.DB, runID string) (*RestoreRunTargetConnection, error) {
 	c := &RestoreRunTargetConnection{}
 	err := database.QueryRowContext(ctx, `
-		SELECT j.backup_job_id, j.target_provider, j.target_url, j.target_username, j.conflict_strategy,
+		SELECT j.backup_job_id, j.target_provider, j.target_url, j.target_username, j.target_root, j.conflict_strategy,
 			r.bandwidth_mbps, COALESCE(r.target_password_encrypted, ''), r.target_refresh_token_encrypted,
 			r.target_token_expires_at, r.target_mega_session_id_encrypted, r.target_mega_master_key_encrypted
 		FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1`, runID).Scan(
-		&c.BackupJobID, &c.TargetProvider, &c.TargetURL, &c.TargetUsername, &c.ConflictStrategy, &c.BandwidthMbps,
+		&c.BackupJobID, &c.TargetProvider, &c.TargetURL, &c.TargetUsername, &c.TargetRoot, &c.ConflictStrategy, &c.BandwidthMbps,
 		&c.TargetPasswordEncrypted, &c.TargetRefreshEncrypted, &c.TargetTokenExpiresAt, &c.TargetMegaSessionEncrypted, &c.TargetMegaMasterKeyEncrypted)
 	if err != nil {
 		return nil, err

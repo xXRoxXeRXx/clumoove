@@ -24,8 +24,8 @@ import (
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/providerconn"
-	"backend/internal/sanitize"
 	"backend/internal/storage"
+	"backend/internal/targetpath"
 	"backend/internal/throttle"
 )
 
@@ -690,66 +690,30 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 		}
 	}
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
-	if sanitized := sanitize.SanitizeFilename(path.Base(item.TargetPath), runTarget.TargetProvider); sanitized.Changed {
-		resolvedPath := path.Join(path.Dir(item.TargetPath), sanitized.SanitizedName)
-		if err := c.setItemTargetPath(ctx, item, resolvedPath); err != nil {
-			return err
+	targetRoot, relativePath := splitRestoreTarget(runTarget.TargetRoot, item.TargetPath)
+	res, err := targetpath.Resolve(ctx, targetpath.Request{
+		SourcePath:       relativePath,
+		TargetDir:        targetRoot,
+		TargetProvider:   runTarget.TargetProvider,
+		ConflictStrategy: runTarget.ConflictStrategy,
+		IsDir:            item.IsDir,
+		Target:           targetProvider,
+		Inspector:        targetProvider,
+		Reservations:     itemReservations{coordinator: c, item: item},
+	})
+	if err != nil {
+		if errors.Is(err, targetpath.ErrTypeConflict) {
+			return ErrRestoreTypeConflict
 		}
-	}
-	if err := c.reserveRestoreTargetPath(ctx, item, item.IsDir); err != nil {
 		return err
+	}
+	if res.Skipped() {
+		return c.skipResolvedRestoreItem(ctx, item, res.SkipKind)
 	}
 	if item.IsDir {
-		return c.restoreDirectory(ctx, targetProvider, item, runTarget.ConflictStrategy)
+		return c.applyRestoreDirectory(ctx, targetProvider, item, res)
 	}
-	exists, _, err := targetProvider.FileExists(ctx, "files", item.TargetPath)
-	if err != nil {
-		return err
-	}
-	overwriteExisting := false
-	if exists {
-		resource, err := targetProvider.InspectResource(ctx, "files", item.TargetPath)
-		if err != nil {
-			return err
-		}
-		if resource.IsDir {
-			// A restore must never recursively delete target-only directory
-			// content. RENAME/SKIP are handled below; OVERWRITE is a hard error.
-			if runTarget.ConflictStrategy == "OVERWRITE" {
-				return ErrRestoreTypeConflict
-			}
-		}
-		switch runTarget.ConflictStrategy {
-		case "SKIP":
-			return c.store.SkipRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, "RESTORE_TARGET_EXISTS")
-		case "OVERWRITE":
-			overwriteExisting = true
-		case "RENAME":
-			original := item.TargetPath
-			for suffix := 1; suffix <= 100; suffix++ {
-				candidate := path.Join(path.Dir(original), fmt.Sprintf("%s (%d)%s", trimExtension(path.Base(original)), suffix, path.Ext(original)))
-				exists, _, err = targetProvider.FileExists(ctx, "files", candidate)
-				if err != nil {
-					return err
-				}
-				if !exists {
-					reserved, reserveErr := c.moveRestoreTargetReservation(ctx, item, candidate)
-					if reserveErr != nil {
-						return reserveErr
-					}
-					if !reserved {
-						continue
-					}
-					break
-				}
-			}
-			if item.TargetPath == original {
-				return errors.New("restore rename candidates exhausted")
-			}
-		default:
-			return errors.New("invalid restore conflict strategy")
-		}
-	}
+	overwriteExisting := res.OverwriteExisting
 	if err := targetProvider.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
 		return err
 	}
@@ -928,39 +892,53 @@ func shortRestoreID(value string) string {
 	return value
 }
 
-func (c *Coordinator) reserveRestoreTargetPath(ctx context.Context, item *db.RestoreItem, isDir bool) error {
-	candidate := item.TargetPath
-	for suffix := 0; suffix <= 100; suffix++ {
-		reserved, err := c.store.ReserveRestoreTargetPathContext(ctx, item.RestoreRunID, item.ID, candidate)
-		if err != nil {
-			return err
-		}
-		if reserved {
-			if candidate != item.TargetPath {
-				if err := c.setItemTargetPath(ctx, item, candidate); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		if isDir {
-			candidate = path.Join(path.Dir(item.TargetPath), fmt.Sprintf("%s (%d)", path.Base(item.TargetPath), suffix+1))
-		} else {
-			candidate = path.Join(path.Dir(item.TargetPath), fmt.Sprintf("%s (%d)%s", trimExtension(path.Base(item.TargetPath)), suffix+1, path.Ext(item.TargetPath)))
-		}
+// splitRestoreTarget separates the folder the user selected from the path below
+// it. The folder must be used exactly as selected; only names that come from the
+// backup are cleaned up for the target.
+func splitRestoreTarget(root, targetPath string) (string, string) {
+	root = path.Clean("/" + root)
+	if relativePath, ok := strings.CutPrefix(targetPath, root+"/"); ok {
+		return root, relativePath
 	}
-	return errors.New("restore target path reservations exhausted")
+	return "", targetPath
 }
 
-func (c *Coordinator) moveRestoreTargetReservation(ctx context.Context, item *db.RestoreItem, candidate string) (bool, error) {
-	reserved, err := c.store.MoveRestoreTargetReservationContext(ctx, item.RestoreRunID, item.ID, candidate)
-	if err != nil || !reserved {
+// itemReservations stores every reserved path in the item right away. An item
+// owns only one reservation, so a retry has to start from that same path.
+type itemReservations struct {
+	coordinator *Coordinator
+	item        *db.RestoreItem
+}
+
+func (r itemReservations) Reserve(ctx context.Context, targetPath string) (bool, error) {
+	reserved, err := r.coordinator.store.ReserveRestoreTargetPathContext(ctx, r.item.RestoreRunID, r.item.ID, targetPath)
+	return r.persist(ctx, targetPath, reserved, err)
+}
+
+func (r itemReservations) Move(ctx context.Context, targetPath string) (bool, error) {
+	reserved, err := r.coordinator.store.MoveRestoreTargetReservationContext(ctx, r.item.RestoreRunID, r.item.ID, targetPath)
+	return r.persist(ctx, targetPath, reserved, err)
+}
+
+func (r itemReservations) persist(ctx context.Context, targetPath string, reserved bool, err error) (bool, error) {
+	if err != nil || !reserved || targetPath == r.item.TargetPath {
 		return reserved, err
 	}
-	if err := c.setItemTargetPath(ctx, item, candidate); err != nil {
+	if err := r.coordinator.setItemTargetPath(ctx, r.item, targetPath); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func (c *Coordinator) skipResolvedRestoreItem(ctx context.Context, item *db.RestoreItem, kind targetpath.SkipKind) error {
+	code := "RESTORE_TARGET_EXISTS"
+	switch kind {
+	case targetpath.SkipReserved:
+		code = "RESTORE_TARGET_RESERVED"
+	case targetpath.SkipTargetFileConflict:
+		code = "RESTORE_TARGET_FILE_CONFLICT"
+	}
+	return c.store.SkipRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, code)
 }
 
 func (c *Coordinator) setItemTargetPath(ctx context.Context, item *db.RestoreItem, targetPath string) error {
@@ -1010,50 +988,13 @@ func promoteRestoreUpload(ctx context.Context, target uploadPromoter, uploadPath
 	return nil
 }
 
-func (c *Coordinator) restoreDirectory(ctx context.Context, target directoryRestorer, item *db.RestoreItem, conflictStrategy string) error {
-	exists, _, err := target.FileExists(ctx, "files", item.TargetPath)
-	if err != nil {
-		return err
+func (c *Coordinator) applyRestoreDirectory(ctx context.Context, target directoryRestorer, item *db.RestoreItem, res targetpath.Result) error {
+	if res.ExistingDirectory {
+		return c.store.CompleteRestoreDirectoryContext(ctx, item.Lease(), item.RestoreRunID)
 	}
-	if exists {
-		resource, err := target.InspectResource(ctx, "files", item.TargetPath)
-		if err != nil {
+	if res.OverwriteExisting {
+		if err := target.DeleteFile(ctx, "files", item.TargetPath); err != nil {
 			return err
-		}
-		if resource.IsDir {
-			return c.store.CompleteRestoreDirectoryContext(ctx, item.Lease(), item.RestoreRunID)
-		}
-		switch conflictStrategy {
-		case "SKIP":
-			return c.store.SkipRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, "RESTORE_TARGET_FILE_CONFLICT")
-		case "OVERWRITE":
-			if err := target.DeleteFile(ctx, "files", item.TargetPath); err != nil {
-				return err
-			}
-		case "RENAME":
-			original := item.TargetPath
-			for suffix := 1; suffix <= 100; suffix++ {
-				candidate := path.Join(path.Dir(original), fmt.Sprintf("%s (%d)", path.Base(original), suffix))
-				candidateExists, _, err := target.FileExists(ctx, "files", candidate)
-				if err != nil {
-					return err
-				}
-				if !candidateExists {
-					reserved, reserveErr := c.moveRestoreTargetReservation(ctx, item, candidate)
-					if reserveErr != nil {
-						return reserveErr
-					}
-					if !reserved {
-						continue
-					}
-					break
-				}
-			}
-			if item.TargetPath == original {
-				return errors.New("restore directory rename candidates exhausted")
-			}
-		default:
-			return errors.New("invalid restore conflict strategy")
 		}
 	}
 	if err := target.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
@@ -1063,6 +1004,28 @@ func (c *Coordinator) restoreDirectory(ctx context.Context, target directoryRest
 		return err
 	}
 	return c.store.CompleteRestoreDirectoryContext(ctx, item.Lease(), item.RestoreRunID)
+}
+
+func (c *Coordinator) restoreDirectory(ctx context.Context, target directoryRestorer, item *db.RestoreItem, conflictStrategy string) error {
+	res, err := targetpath.Resolve(ctx, targetpath.Request{
+		SourcePath:       item.TargetPath,
+		ConflictStrategy: conflictStrategy,
+		IsDir:            true,
+		Target:           target,
+		Inspector:        target,
+	})
+	if err != nil {
+		return err
+	}
+	if res.Skipped() {
+		return c.skipResolvedRestoreItem(ctx, item, res.SkipKind)
+	}
+	if res.TargetPath != item.TargetPath {
+		if err := c.setItemTargetPath(ctx, item, res.TargetPath); err != nil {
+			return err
+		}
+	}
+	return c.applyRestoreDirectory(ctx, target, item, res)
 }
 
 type limitedReadCloser struct {
@@ -1081,11 +1044,6 @@ func (r *limitedReadCloser) Close() error {
 	err := r.ReadCloser.Close()
 	r.release()
 	return err
-}
-
-func trimExtension(name string) string {
-	extension := path.Ext(name)
-	return name[:len(name)-len(extension)]
 }
 
 type encryptedMegaSession struct {

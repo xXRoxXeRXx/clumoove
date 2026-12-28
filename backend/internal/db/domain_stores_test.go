@@ -223,9 +223,9 @@ func TestDomainStoreConstructorsRejectNilDatabase(t *testing.T) {
 
 func TestRestoreStoreLoadsRestoreRunTargetConnection(t *testing.T) {
 	database, rec := openRecordingDB(t)
-	rec.queryColumns = []string{"backup_job_id", "target_provider", "target_url", "target_username", "conflict_strategy", "bandwidth_mbps", "target_password", "refresh", "expires", "mega_session", "mega_master"}
+	rec.queryColumns = []string{"backup_job_id", "target_provider", "target_url", "target_username", "target_root", "conflict_strategy", "bandwidth_mbps", "target_password", "refresh", "expires", "mega_session", "mega_master"}
 	expires := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	rec.queryRow = []driver.Value{"backup-1", "nextcloud", "https://cloud.example", "alice", "RENAME", int64(25), "enc-pass", "enc-refresh", expires, nil, "enc-master"}
+	rec.queryRow = []driver.Value{"backup-1", "nextcloud", "https://cloud.example", "alice", "/restore", "RENAME", int64(25), "enc-pass", "enc-refresh", expires, nil, "enc-master"}
 	var store RestoreStore = NewRestoreStore(database)
 
 	got, err := store.GetRestoreRunTargetConnectionContext(context.Background(), "run-1")
@@ -236,7 +236,7 @@ func TestRestoreStoreLoadsRestoreRunTargetConnection(t *testing.T) {
 	requireSingleStatement(t, rec, "FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1", "run-1")
 	want := &RestoreRunTargetConnection{
 		BackupJobID: "backup-1", TargetProvider: "nextcloud", TargetURL: "https://cloud.example", TargetUsername: "alice",
-		ConflictStrategy: "RENAME", BandwidthMbps: 25, TargetPasswordEncrypted: "enc-pass",
+		TargetRoot: "/restore", ConflictStrategy: "RENAME", BandwidthMbps: 25, TargetPasswordEncrypted: "enc-pass",
 		TargetRefreshEncrypted:       sql.NullString{String: "enc-refresh", Valid: true},
 		TargetTokenExpiresAt:         sql.NullTime{Time: expires, Valid: true},
 		TargetMegaSessionEncrypted:   sql.NullString{},

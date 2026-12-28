@@ -16,6 +16,7 @@ import (
 	"backend/internal/queue"
 	"backend/internal/sanitize"
 	"backend/internal/storage"
+	"backend/internal/targetpath"
 	"backend/internal/throttle"
 )
 
@@ -40,6 +41,27 @@ func syncTargetPath(task *db.Task, targetDir string) string {
 		return task.ResolvedTargetPath
 	}
 	return path.Clean(path.Join(targetDir, task.FilePath))
+}
+
+// syncTargetRequest describes where a sync task writes. onSource is true when a
+// two-way sync writes back to the source. The sync engine has already chosen the
+// name on that side, so the path must be used exactly as it is.
+func syncTargetRequest(task *db.Task, job *db.SyncJob, onSource bool) targetpath.Request {
+	if onSource {
+		return targetpath.Request{
+			SourcePath:     task.FilePath,
+			TargetProvider: job.SourceProvider,
+			ResourceType:   task.ResourceType,
+			PersistedPath:  task.FilePath,
+		}
+	}
+	return targetpath.Request{
+		SourcePath:     task.FilePath,
+		TargetDir:      job.TargetDir,
+		TargetProvider: job.TargetProvider,
+		ResourceType:   task.ResourceType,
+		PersistedPath:  task.ResolvedTargetPath,
+	}
 }
 
 // processSyncTask handles execution of a single task belonging to a sync job.
@@ -130,8 +152,6 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		// side == "source" means create on source (two-way: target has the dir, source doesn't).
 		// side == "" or "target" means create on target (one-way or two-way source->target).
 		var mkClient syncDirCreator
-		var mkPath string
-		var mkProvider string
 		if side == "source" {
 			unlockMegaTarget := p.lockMegaTarget(job.SourceProvider, job.SourceURL, job.SourceUsername)
 			defer unlockMegaTarget()
@@ -139,8 +159,6 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			if err != nil {
 				return fmt.Errorf("failed to connect to source provider for mkdir: %w", err)
 			}
-			mkPath = task.FilePath
-			mkProvider = job.SourceProvider
 		} else {
 			unlockMegaTarget := p.lockMegaTarget(job.TargetProvider, job.TargetURL, job.TargetUsername)
 			defer unlockMegaTarget()
@@ -148,21 +166,24 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			if err != nil {
 				return fmt.Errorf("failed to connect to target provider for mkdir: %w", err)
 			}
-			mkPath = syncTargetPath(task, job.TargetDir)
-			mkProvider = job.TargetProvider
 		}
 
-		// Check for case collisions on case-insensitive providers
-		if sanitize.IsCaseInsensitive(mkProvider) {
-			dirPath := path.Dir(mkPath)
-			dirName := path.Base(mkPath)
-			if collision, _ := sanitize.CheckCaseCollision(ctx, mkClient, task.ResourceType, dirPath, dirName); collision != "" {
-				processorLogf("[Worker] Directory case collision detected: %s conflicts with %s", mkPath, collision)
-				task.Status = "SKIPPED"
-				task.ErrorMessage = sql.NullString{String: fmt.Sprintf("Directory skipped due to case collision with %s", collision), Valid: true}
-				return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 1, 0, 0, 0)
-			}
+		mkReq := syncTargetRequest(task, job, side == "source")
+		mkReq.IsDir = true
+		mkReq.Lister = mkClient
+		res, err := targetpath.Resolve(ctx, mkReq)
+		if err != nil {
+			return fmt.Errorf("failed to resolve directory target path: %w", err)
 		}
+		if res.Skipped() {
+			if res.SkipKind == targetpath.SkipCaseCollision {
+				processorLogf("[Worker] Directory case collision detected: %s (%s)", res.TargetPath, res.SkipReason)
+			}
+			task.Status = "SKIPPED"
+			task.ErrorMessage = sql.NullString{String: res.SkipReason, Valid: true}
+			return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 1, 0, 0, 0)
+		}
+		mkPath := res.TargetPath
 
 		if err := mkClient.CreateDirectory(ctx, task.ResourceType, mkPath); err != nil {
 			return fmt.Errorf("failed to create directory %s: %w", mkPath, err)
@@ -243,7 +264,6 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		}
 
 		srcPath = syncTargetPath(task, job.TargetDir)
-		tgtPath = task.FilePath
 		srcProvider = job.TargetProvider
 		tgtProvider = job.SourceProvider
 	} else {
@@ -254,7 +274,6 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		}
 
 		srcPath = task.FilePath
-		tgtPath = syncTargetPath(task, job.TargetDir)
 		srcProvider = job.SourceProvider
 		tgtProvider = job.TargetProvider
 	}
@@ -275,6 +294,20 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			return fmt.Errorf("failed to connect to target provider: %w", err)
 		}
 	}
+	req := syncTargetRequest(task, job, action == "download")
+	req.ConflictStrategy = "OVERWRITE"
+	req.Target = tgtClient
+	res, err := targetpath.Resolve(ctx, req)
+	if err != nil {
+		return fmt.Errorf("failed to resolve sync target path: %w", err)
+	}
+	if res.Skipped() {
+		task.Status = "SKIPPED"
+		task.ErrorMessage = sql.NullString{String: res.SkipReason, Valid: true}
+		return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 0, 0, 0, 0)
+	}
+	tgtPath = res.TargetPath
+
 	// Create directories if needed
 	if err := tgtClient.CreateParentDirectories(ctx, task.ResourceType, tgtPath); err != nil {
 		return fmt.Errorf("failed to create target directories: %w", err)
