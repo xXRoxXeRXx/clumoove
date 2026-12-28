@@ -349,6 +349,9 @@ func TestTaskRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 		if err := taskStore.UpdateClaimedTaskResolvedTargetPath(ctx, stale.Lease(), "/stale"); err != sql.ErrNoRows {
 			t.Fatalf("stale UpdateClaimedTaskResolvedTargetPath = %v, want sql.ErrNoRows", err)
 		}
+		if ok, err := taskStore.ReserveClaimedTaskTargetPath(ctx, stale.Lease(), "/stale"); ok || err != sql.ErrNoRows {
+			t.Fatalf("stale ReserveClaimedTaskTargetPath = (%v, %v), want (false, sql.ErrNoRows)", ok, err)
+		}
 		if err := taskStore.UpdateClaimedTaskMetadata(ctx, stale.Lease(), []byte(`{"stale":true}`)); err != sql.ErrNoRows {
 			t.Fatalf("stale UpdateClaimedTaskMetadata = %v, want sql.ErrNoRows", err)
 		}

@@ -273,6 +273,18 @@ Administrator-managed OAuth2 client credentials (no environment variables). `cli
 | `used` | BOOLEAN NOT NULL DEFAULT FALSE | |
 | `created_at` | TIMESTAMPTZ | |
 
+### `migration_path_reservations`
+| Column | Type | Notes |
+| :----- | :--- | :---- |
+| `migration_id` | UUID → `migrations` ON DELETE CASCADE | PK with `path_hash` |
+| `path_hash` | BYTEA (32) | SHA-256 of the target path, lowercased where the target ignores case |
+| `task_id` | UUID → `tasks` ON DELETE CASCADE | owner; a task may own several paths |
+
+With `RENAME`, a task reserves its target path before uploading, so no other task of the migration can
+choose it, also in another worker process. Reservations are deleted only with their task: failed and
+mismatched tasks are retried with their stored `resolved_target_path`. `SKIP` and `OVERWRITE` reserve only
+a name chosen after a case collision.
+
 ### `indexing_errors`
 | Column | Type | Notes |
 | :----- | :--- | :---- |
@@ -332,6 +344,7 @@ Administrator-managed OAuth2 client credentials (no environment variables). `cli
 | `idx_schedules_next_run` | `schedules(next_run_at) WHERE is_active=TRUE` | scheduler due scan |
 | `idx_schedules_user_id` | `schedules(user_id)` | |
 | `idx_schedules_task` | `schedules(task_type, task_id)` | |
+| `idx_migration_path_reservations_task` | `migration_path_reservations(task_id)` | cascade from `tasks` |
 | `idx_indexing_errors_migration_id` | `indexing_errors(migration_id)` | report query |
 | `idx_audit_log_created`, `idx_audit_log_action`, `idx_audit_log_user_id` | `audit_log(created_at DESC)`, action, and user | admin log filtering |
 | `idx_notification_channels_user`, `idx_notification_events_migration_uniq`, `idx_notification_events_sync_uniq`, `idx_notification_events_restore_uniq`, `idx_notification_events_backup_uniq`, `idx_notification_deliveries_pending` | notification ownership, event idempotency, and due deliveries | durable multi-channel notification outbox |
@@ -374,7 +387,7 @@ API/worker instances) safely share the same PostgreSQL queue without a broker.
 
 - Deleting a `user` cascades to `refresh_tokens`, `migrations` → `tasks`, `schedules`,
   `password_reset_tokens`, `email_change_tokens`, `backup_jobs`, `restore_jobs`.
-- Deleting a `migration` cascades to its `tasks` and `indexing_errors`.
+- Deleting a `migration` cascades to its `tasks`, `migration_path_reservations`, and `indexing_errors`.
 - Deleting a `backup_job` cascades to its runs, snapshots, packs, blocks, and wrapped data keys. Before that, a worker deletes the recorded packs at the target.
 - Expired `password_reset_tokens` / `email_change_tokens` are cleaned hourly by the completion notifier.
 

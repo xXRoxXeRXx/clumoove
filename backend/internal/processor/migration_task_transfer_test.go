@@ -27,6 +27,7 @@ type transferTestTaskStore struct {
 	resolvedLease      db.Lease
 	updatedMetadata    json.RawMessage
 	metadataLease      db.Lease
+	reservations       map[string]string // path key -> task ID
 }
 
 func (s *transferTestTaskStore) UpdateClaimedTaskStatus(_ context.Context, t *db.Task) error {
@@ -42,6 +43,19 @@ func (s *transferTestTaskStore) UpdateClaimedTaskResolvedTargetPath(_ context.Co
 	s.resolvedLease = lease
 	s.resolvedTargetPath = targetPath
 	return nil
+}
+
+func (s *transferTestTaskStore) ReserveClaimedTaskTargetPath(_ context.Context, lease db.Lease, pathKey string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if owner, taken := s.reservations[pathKey]; taken {
+		return owner == lease.ID, nil
+	}
+	if s.reservations == nil {
+		s.reservations = make(map[string]string)
+	}
+	s.reservations[pathKey] = lease.ID
+	return true, nil
 }
 
 func (s *transferTestTaskStore) UpdateClaimedTaskMetadata(_ context.Context, lease db.Lease, metadata json.RawMessage) error {
@@ -131,6 +145,7 @@ type transferTestTarget struct {
 	metadataCalls    int
 	appliedMeta      storage.FileMetadata
 	metaHasDeadline  bool
+	beforeUpload     func(filePath string) error
 }
 
 func (t *transferTestTarget) CreateDirectory(context.Context, string, string) error { return nil }
@@ -167,6 +182,11 @@ func (t *transferTestTarget) StreamUpload(ctx context.Context, resourceType, fil
 	return err
 }
 func (t *transferTestTarget) StreamUploadWithOptions(_ context.Context, _, filePath string, stream io.Reader, _ int64, _ storage.UploadOptions) (storage.UploadResult, error) {
+	if t.beforeUpload != nil {
+		if err := t.beforeUpload(filePath); err != nil {
+			return storage.UploadResult{}, err
+		}
+	}
 	data, err := io.ReadAll(stream)
 	if err != nil {
 		return storage.UploadResult{}, err

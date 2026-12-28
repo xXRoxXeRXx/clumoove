@@ -57,6 +57,7 @@ type TaskStore interface {
 	UpdateClaimedTaskStatus(ctx context.Context, t *db.Task) error
 	TransitionClaimedTask(ctx context.Context, lease db.Lease, status string) error
 	UpdateClaimedTaskResolvedTargetPath(ctx context.Context, lease db.Lease, targetPath string) error
+	ReserveClaimedTaskTargetPath(ctx context.Context, lease db.Lease, pathKey string) (bool, error)
 	UpdateClaimedTaskMetadata(ctx context.Context, lease db.Lease, metadata json.RawMessage) error
 	HeartbeatTaskClaim(ctx context.Context, lease db.Lease) (bool, error)
 	HeartbeatSyncTaskClaim(ctx context.Context, lease db.Lease, generation int) (bool, error)

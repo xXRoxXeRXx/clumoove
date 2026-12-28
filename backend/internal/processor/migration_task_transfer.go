@@ -115,7 +115,10 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 	defer unlockTarget()
 
 	if task.ResourceType == "files" {
-		claims := &targetClaims{proc: p, target: targetClient, provider: mig.TargetProvider, resourceType: task.ResourceType, planned: lockPath}
+		claims := &targetClaims{
+			proc: p, target: targetClient, lease: task.Lease(), provider: mig.TargetProvider, resourceType: task.ResourceType, planned: lockPath,
+			reservePlanned: mig.ConflictStrategy == "RENAME" && !storage.UsesNativeDuplicateDetection(targetClient),
+		}
 		defer claims.release() // held until the upload has finished
 		res, err := targetpath.Resolve(ctx, targetpath.Request{
 			SourcePath:               migrationSourceRelativePath(task.FilePath, task.Metadata, mig.SourceProvider),
@@ -181,7 +184,9 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 		}
 	}
 
-	if task.ResourceType == "files" && !targetPathPersisted {
+	// A stored path differs only if another task owns it, which can happen to
+	// tasks that stored theirs before reservations existed.
+	if task.ResourceType == "files" && targetPath != task.ResolvedTargetPath {
 		// Persist the fully resolved destination before any upload. file_path is
 		// deliberately immutable: retries must continue to download it from the
 		// source while reusing this chosen target, and deferred verification must

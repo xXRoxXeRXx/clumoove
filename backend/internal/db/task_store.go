@@ -26,6 +26,9 @@ type TaskStore interface {
 	UpdateClaimedTaskStatus(ctx context.Context, t *Task) error
 	TransitionClaimedTask(ctx context.Context, lease Lease, status string) error
 	UpdateClaimedTaskResolvedTargetPath(ctx context.Context, lease Lease, targetPath string) error
+	// ReserveClaimedTaskTargetPath reports false when another task of the same
+	// migration owns the path. A task keeps its reservations until it is deleted.
+	ReserveClaimedTaskTargetPath(ctx context.Context, lease Lease, pathKey string) (bool, error)
 	UpdateClaimedTaskMetadata(ctx context.Context, lease Lease, metadata json.RawMessage) error
 
 	// Claim heartbeats report false once the claim (and, for sync, the pass
@@ -143,6 +146,10 @@ func (s postgresTaskStore) TransitionClaimedTask(ctx context.Context, lease Leas
 
 func (s postgresTaskStore) UpdateClaimedTaskResolvedTargetPath(ctx context.Context, lease Lease, targetPath string) error {
 	return updateClaimedTaskResolvedTargetPath(s.db, ctx, lease, targetPath)
+}
+
+func (s postgresTaskStore) ReserveClaimedTaskTargetPath(ctx context.Context, lease Lease, pathKey string) (bool, error) {
+	return reserveClaimedTaskTargetPath(s.db, ctx, lease, pathKey)
 }
 
 func (s postgresTaskStore) UpdateClaimedTaskMetadata(ctx context.Context, lease Lease, metadata json.RawMessage) error {

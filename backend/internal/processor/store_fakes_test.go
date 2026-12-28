@@ -69,6 +69,10 @@ func (stubTaskStore) UpdateClaimedTaskResolvedTargetPath(context.Context, db.Lea
 	panic("unexpected call to TaskStore.UpdateClaimedTaskResolvedTargetPath")
 }
 
+func (stubTaskStore) ReserveClaimedTaskTargetPath(context.Context, db.Lease, string) (bool, error) {
+	panic("unexpected call to TaskStore.ReserveClaimedTaskTargetPath")
+}
+
 func (stubTaskStore) UpdateClaimedTaskMetadata(context.Context, db.Lease, json.RawMessage) error {
 	panic("unexpected call to TaskStore.UpdateClaimedTaskMetadata")
 }

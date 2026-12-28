@@ -92,7 +92,7 @@ migrations** so the schema self-heals on first boot:
 
 - `CREATE TABLE IF NOT EXISTS` for `users`, `migrations`, `tasks`, `refresh_tokens`, `settings`, `schedules`, `audit_log`,
   `instance_smtp_settings`, `instance_oauth_providers`, `notification_channels`, `notification_events`,
-  `notification_deliveries`, `password_reset_tokens`, `email_change_tokens`, `indexing_errors`,
+  `notification_deliveries`, `password_reset_tokens`, `email_change_tokens`, `indexing_errors`, `migration_path_reservations`,
   `connection_profiles`, `sync_jobs`, `sync_state`, `backup_jobs`, `backup_runs`, `backup_snapshots`,
   `backup_packs`, `backup_data_keys`, `backup_blocks`, `backup_snapshot_items`, `backup_snapshot_item_blocks`,
   `backup_maintenance`, `backup_verify_targets`, `restore_previews`, `restore_jobs`, `restore_runs`,

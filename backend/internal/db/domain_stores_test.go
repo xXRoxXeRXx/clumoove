@@ -554,6 +554,10 @@ func taskFencedWrites(lease Lease) map[string]func(*sql.DB) error {
 		"task/update resolved target path": func(d *sql.DB) error {
 			return NewTaskStore(d).UpdateClaimedTaskResolvedTargetPath(ctx, lease, "/target")
 		},
+		"task/reserve target path": func(d *sql.DB) error {
+			_, err := NewTaskStore(d).ReserveClaimedTaskTargetPath(ctx, lease, "/target")
+			return err
+		},
 		"task/update metadata": func(d *sql.DB) error {
 			return NewTaskStore(d).UpdateClaimedTaskMetadata(ctx, lease, []byte(`{}`))
 		},

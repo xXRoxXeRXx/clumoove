@@ -917,6 +917,21 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (idx_tasks_sync_verifying): %v\n", err)
 			}
 
+			_, err = db.Exec(`
+				CREATE TABLE IF NOT EXISTS migration_path_reservations (
+					migration_id UUID NOT NULL REFERENCES migrations(id) ON DELETE CASCADE,
+					path_hash BYTEA NOT NULL CHECK (octet_length(path_hash) = 32),
+					task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+					PRIMARY KEY (migration_id, path_hash)
+				);
+				CREATE INDEX IF NOT EXISTS idx_migration_path_reservations_task ON migration_path_reservations(task_id);
+			`)
+			if err != nil {
+				releaseLock()
+				db.Close()
+				return nil, fmt.Errorf("schema migration migration_path_reservations: %w", err)
+			}
+
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS indexing_errors (
 				id BIGSERIAL PRIMARY KEY,
 				migration_id UUID NOT NULL REFERENCES migrations(id) ON DELETE CASCADE,

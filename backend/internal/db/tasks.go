@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -349,6 +350,34 @@ func updateClaimedTaskResolvedTargetPath(db *sql.DB, ctx context.Context, lease 
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// reserveClaimedTaskTargetPath claims a target path for a migration task and
+// reports false when another task of the migration owns it. A task finds its own
+// reservations again on a retry, and may own several. They are deleted with the
+// task, because every task that is not deleted can still be retried.
+//
+// pathKey identifies the path: the caller folds its case where the target does.
+func reserveClaimedTaskTargetPath(db *sql.DB, ctx context.Context, lease Lease, pathKey string) (bool, error) {
+	if err := lease.validate(); err != nil {
+		return false, err
+	}
+	hash := sha256.Sum256([]byte(pathKey))
+	res, err := db.ExecContext(ctx, `
+		INSERT INTO migration_path_reservations (migration_id, path_hash, task_id)
+		SELECT migration_id, $3, id FROM tasks WHERE id = $1 AND status = 'RUNNING' AND claim_epoch = $2
+		ON CONFLICT (migration_id, path_hash) DO UPDATE SET task_id = EXCLUDED.task_id
+		WHERE migration_path_reservations.task_id = EXCLUDED.task_id`, lease.ID, lease.Epoch, hash[:])
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 1 {
+		return err == nil, err
+	}
+	// No row was written: the path is taken, or the claim is no longer valid.
+	var owned int
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM tasks WHERE id = $1 AND status = 'RUNNING' AND claim_epoch = $2`, lease.ID, lease.Epoch).Scan(&owned)
+	return false, err
 }
 
 // updateClaimedTaskMetadata persists task metadata only while this exact

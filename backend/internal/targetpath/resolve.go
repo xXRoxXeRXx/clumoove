@@ -56,8 +56,7 @@ type DirectoryLister = sanitize.DirectoryLister
 
 // ReservationStore coordinates target path reservations across concurrent
 // workers. Reserve claims the initial path and Move switches to a rename
-// candidate; both return false when the path is taken. Restore keeps durable
-// reservations, migration holds in-process locks.
+// candidate; both return false when the path is taken.
 type ReservationStore interface {
 	Reserve(ctx context.Context, targetPath string) (bool, error)
 	Move(ctx context.Context, targetPath string) (bool, error)

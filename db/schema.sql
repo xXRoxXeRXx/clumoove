@@ -136,6 +136,17 @@ CREATE INDEX IF NOT EXISTS idx_tasks_prerequisite_pending ON tasks(prerequisite_
 CREATE INDEX IF NOT EXISTS idx_tasks_migration_verifying ON tasks(migration_id, updated_at) WHERE status = 'COMPLETED' AND checksum_verified = FALSE;
 CREATE INDEX IF NOT EXISTS idx_migrations_indexing_lease ON migrations(indexing_lease_until) WHERE status = 'INDEXING';
 
+-- Target paths claimed by the tasks of a migration. A row lives as long as its
+-- task, because failed and mismatched tasks are retried with their stored path.
+-- path_hash is the SHA-256 of the path, which may be too long for an index.
+CREATE TABLE IF NOT EXISTS migration_path_reservations (
+    migration_id UUID NOT NULL REFERENCES migrations(id) ON DELETE CASCADE,
+    path_hash BYTEA NOT NULL CHECK (octet_length(path_hash) = 32),
+    task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    PRIMARY KEY (migration_id, path_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_migration_path_reservations_task ON migration_path_reservations(task_id);
+
 -- Auto-update updated_at triggers
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
