@@ -18,8 +18,10 @@ import (
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/restore"
+	"backend/internal/sanitize"
 	"backend/internal/scheduler"
 	"backend/internal/storage"
+	"backend/internal/targetpath"
 
 	"github.com/google/uuid"
 )
@@ -241,11 +243,21 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
-	sameRepositoryAccount := backupJob.TargetProfileID.Valid && targetProfileID.Valid && backupJob.TargetProfileID.String == targetProfileID.String
-	if !sameRepositoryAccount {
-		sameRepositoryAccount = strings.EqualFold(backupJob.TargetProvider, targetSnap.Provider) && strings.EqualFold(strings.TrimSpace(backupJob.TargetURL), strings.TrimSpace(targetSnap.URL)) && strings.EqualFold(strings.TrimSpace(backupJob.TargetUsername), strings.TrimSpace(targetSnap.Username))
+	// The paths are compared first, because comparing OAuth accounts can need a
+	// request to the provider.
+	overlapKind, overlapRelTarget := classifyRestoreTargetOverlap(resolveBackupTargetDir(backupJob), targetRoot, paths, targetSnap.Provider)
+	if overlapKind != restoreTargetNoOverlap {
+		same, err := api.restoresToBackupAccount(r.Context(), backupJob, targetSnap)
+		if err != nil {
+			api.logf(r, "compare restore target account failed: %v", err)
+			writeError(w, http.StatusBadGateway, ErrBackupConnectionFailed)
+			return
+		}
+		if !same {
+			overlapKind = restoreTargetNoOverlap
+		}
 	}
-	if sameRepositoryAccount && (targetRoot == backupJob.RepositoryRoot || strings.HasPrefix(targetRoot, backupJob.RepositoryRoot+"/") || strings.HasPrefix(backupJob.RepositoryRoot, targetRoot+"/")) {
+	if overlapKind == restoreTargetOverlaps {
 		writeValidationError(w, ErrRestoreRepositoryOverlap)
 		return
 	}
@@ -276,6 +288,20 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 	if !exists {
 		writeError(w, http.StatusNotFound, ErrRestoreSnapshotUnavailable)
 		return
+	}
+	if overlapKind == restoreTargetNeedsSnapshotCheck {
+		hitsTarget, err := api.backups.AnyBackupSnapshotPathPrefixContext(r.Context(), backupID, snapshotID, strings.Count(overlapRelTarget, "/")+1, func(prefix string) bool {
+			return snapshotPathSelected(prefix, paths) && restoredSnapshotPath(prefix, targetSnap.Provider) == overlapRelTarget
+		})
+		if err != nil {
+			api.logf(r, "check restore target overlap failed: %v", err)
+			writeError(w, http.StatusInternalServerError, ErrInternalError)
+			return
+		}
+		if hitsTarget {
+			writeValidationError(w, ErrRestoreRepositoryOverlap)
+			return
+		}
 	}
 	passwordEncrypted := targetSnap.Creds.PasswordEncrypted
 	refreshEncrypted := targetSnap.Creds.RefreshTokenEncrypted
@@ -833,6 +859,133 @@ func anyBackupPathOverlaps(selected []string, targetDir string) bool {
 
 func backupPathContains(parent, candidate string) bool {
 	return parent == "/" || candidate == parent || strings.HasPrefix(candidate, parent+"/")
+}
+
+type restoreTargetOverlap int
+
+const (
+	restoreTargetNoOverlap restoreTargetOverlap = iota
+	restoreTargetOverlaps
+	restoreTargetNeedsSnapshotCheck
+)
+
+// resolveBackupTargetDir returns the normalized dedicated target directory of a
+// backup job, falling back to the prefix before /.clumoove-backup/ in
+// RepositoryRoot when TargetDir is unset.
+func resolveBackupTargetDir(job *db.BackupJob) string {
+	if dir, ok := normalizeBackupPath(job.TargetDir); ok {
+		return dir
+	}
+	if idx := strings.Index(job.RepositoryRoot, "/.clumoove-backup/"); idx >= 0 {
+		prefix := job.RepositoryRoot[:idx]
+		if prefix == "" {
+			return "/"
+		}
+		if dir, ok := normalizeBackupPath(prefix); ok {
+			return dir
+		}
+	}
+	return ""
+}
+
+// foldTargetPath returns the form in which two paths on provider are compared.
+// Paths that differ only in case are the same on providers that ignore case.
+func foldTargetPath(targetPath, provider string) string {
+	if sanitize.IsCaseInsensitive(provider) {
+		return strings.ToLower(targetPath)
+	}
+	return targetPath
+}
+
+// restoredSnapshotPath returns the folded path, relative to the target root,
+// that the restore worker writes a snapshot path to.
+func restoredSnapshotPath(snapshotPath, provider string) string {
+	if snapshotPath == "" {
+		return ""
+	}
+	return foldTargetPath(targetpath.Plan(snapshotPath, "", provider), provider)
+}
+
+// snapshotPathSelected reports whether snapshotPath is one of selectedPaths or
+// lies below one. The empty path selects the whole snapshot.
+func snapshotPathSelected(snapshotPath string, selectedPaths []string) bool {
+	for _, selected := range selectedPaths {
+		if selected == "" || snapshotPath == selected || strings.HasPrefix(snapshotPath, selected+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyRestoreTargetOverlap checks whether restoring selectedPaths into
+// targetRoot can write into backupTargetDir on the same connection of provider.
+// When targetRoot is a strict ancestor of backupTargetDir and a selected path
+// is restored to an ancestor of it, only the snapshot can tell. It then returns
+// restoreTargetNeedsSnapshotCheck and the folded path of backupTargetDir
+// relative to targetRoot, to compare with restoredSnapshotPath.
+func classifyRestoreTargetOverlap(backupTargetDir, targetRoot string, selectedPaths []string, provider string) (restoreTargetOverlap, string) {
+	if backupTargetDir == "" {
+		return restoreTargetNoOverlap, ""
+	}
+	backupTargetDir, targetRoot = foldTargetPath(backupTargetDir, provider), foldTargetPath(targetRoot, provider)
+	if backupPathContains(backupTargetDir, targetRoot) {
+		return restoreTargetOverlaps, ""
+	}
+	if !backupPathContains(targetRoot, backupTargetDir) {
+		return restoreTargetNoOverlap, ""
+	}
+	relTarget := strings.TrimPrefix(strings.TrimPrefix(backupTargetDir, targetRoot), "/")
+	needsSnapshotCheck := false
+	for _, selected := range selectedPaths {
+		restored := restoredSnapshotPath(selected, provider)
+		if restored == relTarget || strings.HasPrefix(restored, relTarget+"/") {
+			return restoreTargetOverlaps, ""
+		}
+		if restored == "" || strings.HasPrefix(relTarget, restored+"/") {
+			needsSnapshotCheck = true
+		}
+	}
+	if needsSnapshotCheck {
+		return restoreTargetNeedsSnapshotCheck, relTarget
+	}
+	return restoreTargetNoOverlap, ""
+}
+
+// restoresToBackupAccount reports whether a restore target leads to the account
+// that the backup job has recorded for its repository. A saved connection can be
+// edited after the job copied it, so an equal profile ID alone proves nothing.
+func (api *backupAPI) restoresToBackupAccount(ctx context.Context, job *db.BackupJob, target requestConnectionSnapshot) (bool, error) {
+	if !strings.EqualFold(job.TargetProvider, target.Provider) {
+		return false, nil
+	}
+	if !oauth.IsProvider(target.Provider) || target.Provider == "sharepoint" {
+		jobUser, targetUser := job.TargetUsername, target.Username
+		if target.Provider == "sharepoint" {
+			// The URL names the library, which several accounts can share.
+			jobUser, targetUser = "", ""
+		}
+		// Unlike a change of credentials, a doubtful match must count as the same
+		// account here, so case is ignored.
+		return storage.SameLocation(target.Provider, strings.ToLower(job.TargetURL), strings.ToLower(jobUser),
+			target.Provider, strings.ToLower(target.URL), strings.ToLower(targetUser)), nil
+	}
+	if job.TargetAccountID.Valid {
+		account, err := api.profiles.snapshotOAuthAccount(ctx, target)
+		if err != nil {
+			return false, err
+		}
+		if account.ID == "" {
+			return false, errors.New("provider did not report an account ID")
+		}
+		return account.ID == job.TargetAccountID.String, nil
+	}
+	// Without a recorded account ID, only the profile and the display name are
+	// left to compare.
+	if job.TargetProfileID.Valid && target.ProfileID.Valid && job.TargetProfileID.String == target.ProfileID.String {
+		return true, nil
+	}
+	name := strings.TrimSpace(job.TargetUsername)
+	return !unknownOAuthName(name, job.TargetProvider) && strings.EqualFold(name, strings.TrimSpace(target.Username)), nil
 }
 
 func (api *backupAPI) handleCreateBackupVerify(w http.ResponseWriter, r *http.Request) {

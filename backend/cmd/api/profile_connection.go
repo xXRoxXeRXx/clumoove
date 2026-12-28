@@ -228,10 +228,24 @@ func (c *ownedProfileConnection) EncryptedCredentials() (persistedProfileCreds, 
 
 // OAuthAccount asks the provider whose account this connection uses.
 func (c *ownedProfileConnection) OAuthAccount(ctx context.Context) (oauth.Account, error) {
-	if c.access.fetchAccount != nil {
-		return c.access.fetchAccount(ctx, c.creds.Provider, c.creds.Password)
+	return c.access.oauthAccount(ctx, c.creds.Provider, c.creds.Password)
+}
+
+func (a *ownedProfileAccess) oauthAccount(ctx context.Context, provider, token string) (oauth.Account, error) {
+	if a.fetchAccount != nil {
+		return a.fetchAccount(ctx, provider, token)
 	}
-	return c.access.oauthCredentials.GetAccount(ctx, c.creds.Provider, c.creds.Password)
+	return a.oauthCredentials.GetAccount(ctx, provider, token)
+}
+
+// snapshotOAuthAccount asks the provider whose account a snapshot leads to.
+func (a *ownedProfileAccess) snapshotOAuthAccount(ctx context.Context, snapshot requestConnectionSnapshot) (oauth.Account, error) {
+	token, err := crypto.DecryptWithDomain(snapshot.Creds.PasswordEncrypted, a.encryptionKey, crypto.DomainOAuthAccessToken)
+	if err != nil {
+		return oauth.Account{}, fmt.Errorf("%w: %w", errProfileSecret, err)
+	}
+	defer crypto.ZeroString(&token)
+	return a.oauthAccount(ctx, snapshot.Provider, token)
 }
 
 func (c *ownedProfileConnection) SyncJobOAuthTokens(syncJobID, role, expectedRefreshEncrypted string) error {

@@ -61,6 +61,9 @@ type BackupAPIStore interface {
 	// BackupSnapshotRestorableContext reports whether the snapshot belongs to the
 	// job and is published and undamaged.
 	BackupSnapshotRestorableContext(ctx context.Context, jobID, snapshotID string) (bool, error)
+	// AnyBackupSnapshotPathPrefixContext reports whether match accepts the first
+	// depth segments of any path in the snapshot.
+	AnyBackupSnapshotPathPrefixContext(ctx context.Context, jobID, snapshotID string, depth int, match func(prefix string) bool) (bool, error)
 
 	// Repository checks (verification).
 	CreateBackupVerifyContext(ctx context.Context, jobID, userID, mode string, byteBudget *int64) (string, error)
@@ -146,6 +149,10 @@ func (s postgresBackupAPIStore) ListBackupSnapshotChildrenContext(ctx context.Co
 
 func (s postgresBackupAPIStore) BackupSnapshotRestorableContext(ctx context.Context, jobID, snapshotID string) (bool, error) {
 	return backupSnapshotRestorableContext(ctx, s.db, jobID, snapshotID)
+}
+
+func (s postgresBackupAPIStore) AnyBackupSnapshotPathPrefixContext(ctx context.Context, jobID, snapshotID string, depth int, match func(prefix string) bool) (bool, error) {
+	return anyBackupSnapshotPathPrefixContext(ctx, s.db, jobID, snapshotID, depth, match)
 }
 
 func (s postgresBackupAPIStore) CreateBackupVerifyContext(ctx context.Context, jobID, userID, mode string, byteBudget *int64) (string, error) {

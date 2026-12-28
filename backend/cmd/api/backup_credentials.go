@@ -64,14 +64,18 @@ func (s backupSide) sameAccount(account oauth.Account, repositoryFound, confirme
 		return nil
 	}
 	name := strings.TrimSpace(s.username)
-	// These stand for an unknown name.
-	if name == "" || name == s.provider || name == "OAuth User" || name != strings.TrimSpace(account.Name) {
+	if unknownOAuthName(name, s.provider) || name != strings.TrimSpace(account.Name) {
 		return errBackupAccountMismatch
 	}
 	if !confirmed {
 		return errBackupAccountUnconfirmed
 	}
 	return nil
+}
+
+// unknownOAuthName reports whether a stored name only stands for an unknown one.
+func unknownOAuthName(name, provider string) bool {
+	return name == "" || strings.EqualFold(name, provider) || name == "OAuth User" || name == "HiDrive User"
 }
 
 // handleReplaceBackupCredentials takes over the credentials of a saved

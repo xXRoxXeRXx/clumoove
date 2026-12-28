@@ -21,6 +21,7 @@ import (
 	"backend/internal/auth"
 	"backend/internal/crypto"
 	"backend/internal/db"
+	"backend/internal/oauth"
 )
 
 func TestBackupModuleRegistersAllRoutesWithExpectedAccessControls(t *testing.T) {
@@ -586,6 +587,7 @@ func TestBackupModuleRestorePreviewsRunsReportsAndStreams(t *testing.T) {
 		targetProvider:  "webdav",
 		targetURL:       "https://repo.example.test",
 		targetUsername:  "repo-user",
+		targetDir:       "/Backups",
 		repositoryID:    "repo-1",
 		repositoryRoot:  "/Backups/.clumoove-backup/repo-1",
 		status:          "IDLE",
@@ -894,6 +896,385 @@ func TestBackupModuleThroughGatewayHandler(t *testing.T) {
 	assertAPIResponseError(t, recStream, http.StatusTooManyRequests, ErrRateLimited, "gateway backup stream cap")
 	for i := 0; i < maxStreamsPerUser; i++ {
 		server.streamPool().Release("user-1")
+	}
+}
+
+func TestBackupRestoreTargetOverlap(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	encSecret, err := crypto.EncryptWithDomain("saved-secret", key, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt secret: %v", err)
+	}
+
+	database, state := newBackupModuleTestDB(t, map[string][]driver.Value{
+		"p-repo":  profileTestRow("p-repo", "user-1", "webdav", "https://repo.example.test", "repo-user", encSecret),
+		"p-other": profileTestRow("p-other", "user-1", "webdav", "https://other.example.test", "other-user", encSecret),
+	})
+
+	now := time.Now().UTC()
+	state.setJob(&backupModuleJobRecord{
+		id:              "b-backups",
+		userID:          "user-1",
+		targetProfileID: sql.NullString{String: "p-repo", Valid: true},
+		targetProvider:  "webdav",
+		targetURL:       "https://repo.example.test",
+		targetUsername:  "repo-user",
+		targetDir:       "/Backups",
+		repositoryID:    "repo-1",
+		repositoryRoot:  "/Backups/.clumoove-backup/repo-1",
+		status:          "IDLE",
+		deletionState:   "ACTIVE",
+		createdAt:       now,
+		updatedAt:       now,
+	})
+	state.setJob(&backupModuleJobRecord{
+		id:              "b-root",
+		userID:          "user-1",
+		targetProfileID: sql.NullString{String: "p-repo", Valid: true},
+		targetProvider:  "webdav",
+		targetURL:       "https://repo.example.test",
+		targetUsername:  "repo-user",
+		targetDir:       "/",
+		repositoryID:    "repo-2",
+		repositoryRoot:  "/.clumoove-backup/repo-2",
+		status:          "IDLE",
+		deletionState:   "ACTIVE",
+		createdAt:       now,
+		updatedAt:       now,
+	})
+	state.setJob(&backupModuleJobRecord{
+		id:              "b-nested",
+		userID:          "user-1",
+		targetProfileID: sql.NullString{String: "p-repo", Valid: true},
+		targetProvider:  "webdav",
+		targetURL:       "https://repo.example.test",
+		targetUsername:  "repo-user",
+		targetDir:       "/Data/Backups",
+		repositoryID:    "repo-3",
+		repositoryRoot:  "/Data/Backups/.clumoove-backup/repo-3",
+		status:          "IDLE",
+		deletionState:   "ACTIVE",
+		createdAt:       now,
+		updatedAt:       now,
+	})
+
+	// Snapshot with no Backups folder (safe for whole-snapshot restore to /).
+	state.setSnapshot(&backupModuleSnapshotRecord{
+		id:             "snap-clean",
+		backupJobID:    "b-backups",
+		state:          "READY",
+		integrityState: "OK",
+		createdAt:      now,
+	})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-clean", relativePath: "Docs", isDir: true, state: "AVAILABLE"})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-clean", relativePath: "Docs/a.txt", isDir: false, sizeBytes: 10, state: "AVAILABLE"})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-clean", relativePath: "Backups2/b.txt", isDir: false, sizeBytes: 10, state: "AVAILABLE"})
+
+	// Snapshot that contains a Backups folder (collides on whole-snapshot restore to /).
+	state.setSnapshot(&backupModuleSnapshotRecord{
+		id:             "snap-with-backups",
+		backupJobID:    "b-backups",
+		state:          "READY",
+		integrityState: "OK",
+		createdAt:      now,
+	})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-with-backups", relativePath: "Docs/a.txt", isDir: false, sizeBytes: 10, state: "AVAILABLE"})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-with-backups", relativePath: "Backups/foo.txt", isDir: false, sizeBytes: 10, state: "AVAILABLE"})
+
+	// Snapshot for root-targeted backup.
+	state.setSnapshot(&backupModuleSnapshotRecord{
+		id:             "snap-root",
+		backupJobID:    "b-root",
+		state:          "READY",
+		integrityState: "OK",
+		createdAt:      now,
+	})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-root", relativePath: "Docs/a.txt", isDir: false, sizeBytes: 10, state: "AVAILABLE"})
+
+	// Snapshots for nested /Data/Backups target.
+	state.setSnapshot(&backupModuleSnapshotRecord{
+		id:             "snap-nested-clean",
+		backupJobID:    "b-nested",
+		state:          "READY",
+		integrityState: "OK",
+		createdAt:      now,
+	})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-nested-clean", relativePath: "Data/Other/a.txt", isDir: false, sizeBytes: 10, state: "AVAILABLE"})
+
+	state.setSnapshot(&backupModuleSnapshotRecord{
+		id:             "snap-nested-hit",
+		backupJobID:    "b-nested",
+		state:          "READY",
+		integrityState: "OK",
+		createdAt:      now,
+	})
+	state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: "snap-nested-hit", relativePath: "Data/Backups/a.txt", isDir: false, sizeBytes: 10, state: "AVAILABLE"})
+
+	api := newBackupAPI(backupDependencies{
+		db:            database,
+		encryptionKey: key,
+		rateLimiter:   &scopedRateLimiter{blocked: map[string]bool{}},
+		streamPool:    newUserStreamPool(maxStreamsPerUser),
+		requestEnv: requestEnv{
+			writeAudit: func(_ *http.Request, _ db.AuditAction, _, _ string, _ map[string]interface{}) {},
+		},
+	})
+	mux := http.NewServeMux()
+	api.registerRoutes(mux, headerAuthMiddleware)
+
+	tests := []struct {
+		name       string
+		jobID      string
+		snapshotID string
+		body       string
+		wantReject bool
+	}{
+		{
+			name:       "backup to /Backups rejects /Backups on same profile",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Docs"],"target_root":"/Backups"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Backups rejects /Backups/restored on same profile",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Docs"],"target_root":"/Backups/restored"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Backups rejects /Backups/restored via matching direct credentials",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_provider":"webdav","target_url":"https://repo.example.test/","target_username":"repo-user","target_password":"pw","selected_paths":["/Docs"],"target_root":"/Backups/restored"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Backups accepts /Backups2 on same profile",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Docs"],"target_root":"/Backups2"}`,
+			wantReject: false,
+		},
+		{
+			name:       "backup to /Backups accepts / with non-overlapping selected path",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Docs"],"target_root":"/"}`,
+			wantReject: false,
+		},
+		{
+			name:       "backup to /Backups accepts / with /Backups2 selected path",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Backups2"],"target_root":"/"}`,
+			wantReject: false,
+		},
+		{
+			name:       "backup to /Backups rejects / when /Backups is selected",
+			jobID:      "b-backups",
+			snapshotID: "snap-with-backups",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Backups"],"target_root":"/"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Backups rejects / when /Backups/sub is selected",
+			jobID:      "b-backups",
+			snapshotID: "snap-with-backups",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Backups/sub"],"target_root":"/"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Backups accepts whole snapshot to / when snapshot has no Backups entry",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/"],"target_root":"/"}`,
+			wantReject: false,
+		},
+		{
+			name:       "backup to /Backups rejects whole snapshot to / when snapshot contains Backups",
+			jobID:      "b-backups",
+			snapshotID: "snap-with-backups",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/"],"target_root":"/"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Data/Backups accepts / with /Data when snapshot has no Data/Backups",
+			jobID:      "b-nested",
+			snapshotID: "snap-nested-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Data"],"target_root":"/"}`,
+			wantReject: false,
+		},
+		{
+			name:       "backup to /Data/Backups rejects / with /Data when snapshot contains Data/Backups",
+			jobID:      "b-nested",
+			snapshotID: "snap-nested-hit",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Data"],"target_root":"/"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Data/Backups rejects /Data when /Backups is selected",
+			jobID:      "b-nested",
+			snapshotID: "snap-nested-clean",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Backups"],"target_root":"/Data"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to / rejects / on same connection",
+			jobID:      "b-root",
+			snapshotID: "snap-root",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Docs"],"target_root":"/"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to / rejects /Restored on same connection",
+			jobID:      "b-root",
+			snapshotID: "snap-root",
+			body:       `{"target_profile_id":"p-repo","selected_paths":["/Docs"],"target_root":"/Restored"}`,
+			wantReject: true,
+		},
+		{
+			name:       "backup to /Backups accepts /Backups on a different connection",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-other","selected_paths":["/Docs"],"target_root":"/Backups"}`,
+			wantReject: false,
+		},
+		{
+			name:       "backup to /Backups accepts /Backups/restored on a different connection",
+			jobID:      "b-backups",
+			snapshotID: "snap-clean",
+			body:       `{"target_profile_id":"p-other","selected_paths":["/Docs"],"target_root":"/Backups/restored"}`,
+			wantReject: false,
+		},
+		{
+			name:       "backup to / accepts /Restored on a different connection",
+			jobID:      "b-root",
+			snapshotID: "snap-root",
+			body:       `{"target_profile_id":"p-other","selected_paths":["/Docs"],"target_root":"/Restored"}`,
+			wantReject: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := performBackupModuleRequest(mux, http.MethodPost, "/api/backup/"+tc.jobID+"/snapshots/"+tc.snapshotID+"/restore/previews", "user-1", tc.body)
+			if tc.wantReject {
+				assertAPIResponseError(t, rec, http.StatusBadRequest, ErrRestoreRepositoryOverlap, tc.name)
+				return
+			}
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("%s: status = %d %s, want %d", tc.name, rec.Code, rec.Body.String(), http.StatusAccepted)
+			}
+		})
+	}
+}
+
+func TestClassifyRestoreTargetOverlapUsesTheNamesOnTheTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, targetDir, root, selected string
+		want                                      restoreTargetOverlap
+	}{
+		{"root in other case", "smb", "/Backups", "/backups/restored", "Docs", restoreTargetOverlaps},
+		{"root in other case, case-sensitive", "webdav", "/Backups", "/backups/restored", "Docs", restoreTargetNoOverlap},
+		{"parent in other case", "onedrive", "/Data/Backups", "/data", "", restoreTargetNeedsSnapshotCheck},
+		{"selected in other case", "dropbox", "/Data/Backups", "/Data", "backups/a", restoreTargetOverlaps},
+		{"selected name is trimmed", "smb", "/Data/Backups", "/Data", "Backups.", restoreTargetOverlaps},
+		{"selected name is kept", "webdav", "/Data/Backups", "/Data", "Backups.", restoreTargetNoOverlap},
+		{"selected parent is trimmed", "smb", "/Data/Backups", "/", "data ", restoreTargetNeedsSnapshotCheck},
+	} {
+		if got, _ := classifyRestoreTargetOverlap(tc.targetDir, tc.root, []string{tc.selected}, tc.provider); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRestorePreviewFindsRenamedSnapshotPathsInTheBackupTarget(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	secret, err := crypto.EncryptWithDomain("saved-secret", key, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, state := newBackupModuleTestDB(t, map[string][]driver.Value{
+		"p-smb": profileTestRow("p-smb", "user-1", "smb", "smb://nas.example.test/share", "alice", secret),
+	})
+	state.setJob(&backupModuleJobRecord{
+		id: "b-smb", userID: "user-1", targetProvider: "smb", targetURL: "smb://nas.example.test/share", targetUsername: "alice",
+		targetDir: "/Data/Backups", status: "IDLE", deletionState: "ACTIVE",
+	})
+	api := newBackupAPI(backupDependencies{
+		db: database, encryptionKey: key, rateLimiter: &scopedRateLimiter{blocked: map[string]bool{}}, streamPool: newUserStreamPool(maxStreamsPerUser),
+		requestEnv: requestEnv{writeAudit: func(*http.Request, db.AuditAction, string, string, map[string]interface{}) {}},
+	})
+	mux := http.NewServeMux()
+	api.registerRoutes(mux, headerAuthMiddleware)
+
+	for i, tc := range []struct {
+		item, selected, root string
+		reject               bool
+	}{
+		{"Backups./a.txt", "/", "/Data", true},
+		{"backups/a.txt", "/", "/Data", true},
+		{"Backups2/a.txt", "/", "/Data", false},
+		{"data/Backups/a.txt", "/data", "/", true},
+		{"Data/Backups/a.txt", "/data", "/", false}, // not below the selected path
+	} {
+		snapshotID := "snap-" + strconv.Itoa(i)
+		state.setSnapshot(&backupModuleSnapshotRecord{id: snapshotID, backupJobID: "b-smb", state: "READY", integrityState: "OK"})
+		state.setSnapshotItem(&backupModuleSnapshotItemRecord{snapshotID: snapshotID, relativePath: tc.item, state: "AVAILABLE"})
+		rec := performBackupModuleRequest(mux, http.MethodPost, "/api/backup/b-smb/snapshots/"+snapshotID+"/restore/previews", "user-1",
+			`{"target_profile_id":"p-smb","selected_paths":["`+tc.selected+`"],"target_root":"`+tc.root+`"}`)
+		if tc.reject {
+			assertAPIResponseError(t, rec, http.StatusBadRequest, ErrRestoreRepositoryOverlap, tc.item)
+		} else if rec.Code != http.StatusAccepted {
+			t.Errorf("%s to %s: %d %s", tc.item, tc.root, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestRestoresToBackupAccount(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	id := func(value string) sql.NullString { return sql.NullString{String: value, Valid: value != ""} }
+	profiles := newOwnedProfileAccess(nil, key, nil, nil, nil)
+	profiles.fetchAccount = func(_ context.Context, _, token string) (oauth.Account, error) {
+		if token == "broken" {
+			return oauth.Account{}, errors.New("unavailable")
+		}
+		return oauth.Account{ID: token}, nil
+	}
+	api := &backupAPI{backupDependencies{profiles: profiles}}
+	for _, tc := range []struct {
+		name                                  string
+		provider, jobURL, jobUser, jobAccount string
+		jobProfile                            string
+		url, user, account, profile           string
+		same, wantErr                         bool
+	}{
+		{name: "edited profile", provider: "webdav", jobURL: "https://a.test", jobUser: "u", jobProfile: "p", url: "https://b.test", user: "u", profile: "p"},
+		{name: "same location", provider: "webdav", jobURL: "https://a.test", jobUser: "u", jobProfile: "p", url: "https://A.test/", user: "U", profile: "q", same: true},
+		{name: "other user", provider: "webdav", jobURL: "https://a.test", jobUser: "u", url: "https://a.test", user: "v"},
+		{name: "same bucket, new key", provider: "s3", jobURL: "https://s3.test/bucket", jobUser: "key1", url: "https://s3.test/bucket", user: "key2", same: true},
+		{name: "other account, same name", provider: "google", jobURL: "oauth://google", jobUser: "Ada", jobAccount: "1", url: "oauth://google", user: "Ada", account: "2"},
+		{name: "same account, other name", provider: "google", jobURL: "oauth://google", jobUser: "Ada", jobAccount: "1", url: "oauth://google", user: "google", account: "1", same: true},
+		{name: "profile signed in to another account", provider: "google", jobAccount: "1", jobProfile: "p", account: "2", profile: "p"},
+		{name: "account unavailable", provider: "google", jobAccount: "1", account: "broken", wantErr: true},
+		{name: "unrecorded, fallback name", provider: "google", jobUser: "google", user: "google", account: "1"},
+		{name: "unrecorded, same name", provider: "google", jobUser: "Ada", user: "Ada", account: "1", same: true},
+		{name: "unrecorded, same profile", provider: "google", jobUser: "google", jobProfile: "p", user: "google", account: "1", profile: "p", same: true},
+		{name: "same library, other account", provider: "sharepoint", jobURL: "oauth://sharepoint/a", jobAccount: "1", url: "oauth://sharepoint/a", account: "2", same: true},
+		{name: "other library, same account", provider: "sharepoint", jobURL: "oauth://sharepoint/a", jobAccount: "1", url: "oauth://sharepoint/b", account: "1"},
+	} {
+		encrypted, err := crypto.EncryptWithDomain(tc.account, key, crypto.DomainOAuthAccessToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		same, err := api.restoresToBackupAccount(context.Background(),
+			&db.BackupJob{TargetProvider: tc.provider, TargetURL: tc.jobURL, TargetUsername: tc.jobUser, TargetAccountID: id(tc.jobAccount), TargetProfileID: id(tc.jobProfile)},
+			requestConnectionSnapshot{Provider: tc.provider, URL: tc.url, Username: tc.user, ProfileID: id(tc.profile), Creds: persistedProfileCreds{PasswordEncrypted: encrypted}})
+		if same != tc.same || (err != nil) != tc.wantErr {
+			t.Errorf("%s: %v, %v; want %v", tc.name, same, err, tc.same)
+		}
 	}
 }
 
@@ -1610,6 +1991,18 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			}
 		}
 		return &backupProfileConnectionRows{rows: rows, columns: 9}, nil
+
+	case strings.Contains(query, "SELECT DISTINCT") && strings.Contains(query, "FROM backup_snapshot_items i"):
+		snapID, jobID, depth := asString(args[0].Value), asString(args[1].Value), int(args[2].Value.(int64))
+		var rows [][]driver.Value
+		if sn, ok := s.snapshots[snapID]; ok && sn.backupJobID == jobID {
+			for _, item := range s.snapshotItems {
+				if parts := strings.Split(item.relativePath, "/"); item.snapshotID == snapID && len(parts) >= depth {
+					rows = append(rows, []driver.Value{strings.Join(parts[:depth], "/")})
+				}
+			}
+		}
+		return &backupProfileConnectionRows{rows: rows, columns: 1}, nil
 
 	case strings.Contains(query, "FROM backup_snapshot_items i"):
 		snapID, jobID, likePattern := asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)

@@ -170,3 +170,28 @@ func backupSnapshotRestorableContext(ctx context.Context, database *sql.DB, jobI
 	err := database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM backup_snapshots WHERE id = $1 AND backup_job_id = $2 AND state IN ('READY','PARTIAL') AND integrity_state <> 'DAMAGED')`, snapshotID, jobID).Scan(&exists)
 	return exists, err
 }
+
+// anyBackupSnapshotPathPrefixContext calls match with the distinct prefixes of
+// depth segments of all paths in snapshotID (owned by jobID), until one matches.
+// Paths with fewer segments are left out.
+func anyBackupSnapshotPathPrefixContext(ctx context.Context, database *sql.DB, jobID, snapshotID string, depth int, match func(prefix string) bool) (bool, error) {
+	rows, err := database.QueryContext(ctx, `
+		SELECT DISTINCT array_to_string((string_to_array(i.relative_path, '/'))[1:$3::int], '/')
+		FROM backup_snapshot_items i
+		JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+		WHERE s.id = $1 AND s.backup_job_id = $2 AND split_part(i.relative_path, '/', $3::int) <> ''`, snapshotID, jobID, depth)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var prefix string
+		if err := rows.Scan(&prefix); err != nil {
+			return false, err
+		}
+		if match(prefix) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}

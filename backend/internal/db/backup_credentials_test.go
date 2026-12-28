@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -106,5 +108,45 @@ func TestRecordBackupAccountKeepsTheFirst(t *testing.T) {
 	job, err := getBackupJobForOwnerContext(context.Background(), database, jobID, testUserUUID)
 	if err != nil || job.SourceAccountID.String != "first" || job.TargetAccountID.Valid {
 		t.Fatalf("accounts = %+v %+v, %v", job.SourceAccountID, job.TargetAccountID, err)
+	}
+}
+
+func TestAnyBackupSnapshotPathPrefix(t *testing.T) {
+	database := newTestDatabaseWithUser(t)
+	jobID, snapshotID := testID("job"), testID("snapshot")
+	for _, query := range []string{
+		`INSERT INTO fixture.backup_jobs (id) VALUES (md5('job')::uuid)`,
+		`INSERT INTO fixture.backup_runs (id, backup_job_id, generation) VALUES (md5('run')::uuid, md5('job')::uuid, 1)`,
+		`INSERT INTO fixture.backup_snapshots (id, backup_job_id, backup_run_id) VALUES (md5('snapshot')::uuid, md5('job')::uuid, md5('run')::uuid)`,
+		`INSERT INTO fixture.backup_snapshot_items (backup_snapshot_id, relative_path, is_dir) SELECT md5('snapshot')::uuid, p, TRUE FROM unnest(ARRAY['Data', 'Data/Backups.', 'Data/Backups./a', 'Data/Backups./b', 'x_%/y']) p`,
+	} {
+		if _, err := database.Exec(query); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	prefixes := func(jobID string, depth int) string {
+		t.Helper()
+		var got []string
+		if found, err := anyBackupSnapshotPathPrefixContext(context.Background(), database, jobID, snapshotID, depth, func(prefix string) bool {
+			got = append(got, prefix)
+			return false
+		}); err != nil || found {
+			t.Fatalf("found = %v, %v", found, err)
+		}
+		slices.Sort(got)
+		return strings.Join(got, "|")
+	}
+	if got := prefixes(jobID, 1); got != "Data|x_%" {
+		t.Errorf("depth 1: %s", got)
+	}
+	if got := prefixes(jobID, 2); got != "Data/Backups.|x_%/y" {
+		t.Errorf("depth 2: %s", got)
+	}
+	if got := prefixes(testID("other"), 1); got != "" {
+		t.Errorf("other job: %s", got)
+	}
+	found, err := anyBackupSnapshotPathPrefixContext(context.Background(), database, jobID, snapshotID, 2, func(prefix string) bool { return prefix == "Data/Backups." })
+	if err != nil || !found {
+		t.Errorf("match: %v, %v", found, err)
 	}
 }
