@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -81,11 +82,47 @@ func TestRunRecordsOAuthAccountsOnce(t *testing.T) {
 func TestS3SourceAndTargetShareABucketDespiteDifferentKeys(t *testing.T) {
 	c := &Coordinator{}
 	job := &db.BackupJob{SourceProvider: "s3", SourceURL: "s3://bucket?region=eu", SourceUsername: "KEY1", TargetProvider: "s3", TargetURL: "s3://bucket?region=eu", TargetUsername: "KEY2"}
-	if same, err := c.sameBackupConnection(context.Background(), job); err != nil || !same {
+	if same, err := c.jobSharesAccount(context.Background(), job); err != nil || !same {
 		t.Errorf("same bucket = %v, %v", same, err)
 	}
 	job.TargetURL = "s3://other?region=eu"
-	if same, err := c.sameBackupConnection(context.Background(), job); err != nil || same {
+	if same, err := c.jobSharesAccount(context.Background(), job); err != nil || same {
 		t.Errorf("different buckets = %v, %v", same, err)
+	}
+}
+
+type unmatchedProfilesStore struct{ stubStore }
+
+func (unmatchedProfilesStore) BackupProfilesSameOAuthAccountContext(context.Context, sql.NullString, sql.NullString) (bool, error) {
+	return false, nil
+}
+
+// Without account IDs or a known name, the run must still leave its own
+// repository out of the scan.
+func TestLegacyOAuthJobWithPlaceholderNamesSharesAccount(t *testing.T) {
+	valid := func(value string) sql.NullString { return sql.NullString{String: value, Valid: true} }
+	for _, tc := range []struct {
+		name string
+		edit func(*db.BackupJob)
+		want bool
+	}{
+		{"no profiles", func(*db.BackupJob) {}, true},
+		{"one deleted profile", func(j *db.BackupJob) { j.SourceProfileID = valid("p-1") }, true},
+		{"profiles without a match", func(j *db.BackupJob) { j.SourceProfileID, j.TargetProfileID = valid("p-1"), valid("p-2") }, true},
+		{"one recorded account ID", func(j *db.BackupJob) { j.SourceAccountID = valid("1") }, true},
+		{"different account IDs", func(j *db.BackupJob) { j.SourceAccountID, j.TargetAccountID = valid("1"), valid("2") }, false},
+		{"different names", func(j *db.BackupJob) { j.TargetUsername = "Ada" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &db.BackupJob{
+				SourceProvider: "google", SourceURL: "oauth://google", SourceUsername: "google",
+				TargetProvider: "google", TargetURL: "oauth://google", TargetUsername: "google",
+			}
+			tc.edit(job)
+			c := &Coordinator{store: unmatchedProfilesStore{}}
+			if same, err := c.jobSharesAccount(context.Background(), job); err != nil || same != tc.want {
+				t.Errorf("same account = %v, %v, want %v", same, err, tc.want)
+			}
+		})
 	}
 }

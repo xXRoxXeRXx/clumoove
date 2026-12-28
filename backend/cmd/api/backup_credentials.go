@@ -39,14 +39,13 @@ func sideOfBackup(job *db.BackupJob, role string) (backupSide, bool) {
 	return backupSide{}, false
 }
 
-// sameLocation compares what is known without connecting. For OAuth, that is
-// only the provider, and the library for SharePoint.
-func (s backupSide) sameLocation(profile *db.ConnectionProfile) bool {
-	if oauth.IsProvider(s.provider) {
-		return s.provider == profile.Provider &&
-			(s.provider != "sharepoint" || storage.SameLocation(s.provider, s.url, "", profile.Provider, profile.URL, ""))
+func (s backupSide) connection() backup.Connection {
+	return backup.Connection{
+		Provider:  s.provider,
+		URL:       s.url,
+		Username:  s.username,
+		AccountID: nullStringValue(s.accountID),
 	}
-	return storage.SameLocation(s.provider, s.url, s.username, profile.Provider, profile.URL, profile.Username)
 }
 
 // sameAccount compares an OAuth account with the recorded one. A job that never
@@ -64,18 +63,13 @@ func (s backupSide) sameAccount(account oauth.Account, repositoryFound, confirme
 		return nil
 	}
 	name := strings.TrimSpace(s.username)
-	if unknownOAuthName(name, s.provider) || name != strings.TrimSpace(account.Name) {
+	if backup.UnknownOAuthName(name, s.provider) || name != strings.TrimSpace(account.Name) {
 		return errBackupAccountMismatch
 	}
 	if !confirmed {
 		return errBackupAccountUnconfirmed
 	}
 	return nil
-}
-
-// unknownOAuthName reports whether a stored name only stands for an unknown one.
-func unknownOAuthName(name, provider string) bool {
-	return name == "" || strings.EqualFold(name, provider) || name == "OAuth User" || name == "HiDrive User"
 }
 
 // handleReplaceBackupCredentials takes over the credentials of a saved
@@ -134,7 +128,7 @@ func (api *backupAPI) handleReplaceBackupCredentials(w http.ResponseWriter, r *h
 		return
 	}
 	// A different account gets no connection attempt.
-	if !side.sameLocation(profile) {
+	if !backup.SameLocationForCredentialReplacement(side.connection(), connectionFromProfile(profile)) {
 		writeConflictError(w, ErrBackupAccountMismatch)
 		return
 	}
@@ -146,7 +140,7 @@ func (api *backupAPI) handleReplaceBackupCredentials(w http.ResponseWriter, r *h
 	defer connection.Close()
 	// The connection reads the profile again, so it can have changed meanwhile.
 	profile = connection.Profile()
-	if !side.sameLocation(profile) {
+	if !backup.SameLocationForCredentialReplacement(side.connection(), connectionFromProfile(profile)) {
 		writeConflictError(w, ErrBackupAccountMismatch)
 		return
 	}

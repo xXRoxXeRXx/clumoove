@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/backup"
 	"backend/internal/backuprepo"
 	"backend/internal/db"
 	"backend/internal/oauth"
@@ -760,7 +761,7 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 		writeValidationError(w, ErrFolderPathInvalid)
 		return
 	}
-	if sameBackupConnection(source, target) && anyBackupPathOverlaps(paths, targetDir) {
+	if backup.SameAccountForOverlap(connectionFromProfile(source), connectionFromProfile(target)) && anyBackupPathOverlaps(paths, targetDir) {
 		writeValidationError(w, ErrBackupSourceTargetOverlap)
 		return
 	}
@@ -838,19 +839,21 @@ func nullableEncrypted(value string) sql.NullString {
 	return sql.NullString{String: value, Valid: value != ""}
 }
 
-// sameBackupConnection conservatively identifies two saved profiles that point
-// at the same account. Credentials are deliberately not used for this check.
-func sameBackupConnection(source, target *db.ConnectionProfile) bool {
-	if source.ID != "" && source.ID == target.ID {
-		return true
+func connectionFromProfile(p *db.ConnectionProfile) backup.Connection {
+	return backup.Connection{
+		Provider:  p.Provider,
+		URL:       p.URL,
+		Username:  p.Username,
+		ProfileID: p.ID,
+		OAuthUser: p.OAuthUser,
 	}
-	if oauth.IsProvider(source.Provider) || oauth.IsProvider(target.Provider) {
-		return strings.EqualFold(source.Provider, target.Provider) && source.OAuthUser != "" &&
-			strings.EqualFold(source.OAuthUser, target.OAuthUser)
+}
+
+func nullStringValue(value sql.NullString) string {
+	if !value.Valid {
+		return ""
 	}
-	return strings.EqualFold(source.Provider, target.Provider) &&
-		strings.EqualFold(strings.TrimRight(source.URL, "/"), strings.TrimRight(target.URL, "/")) &&
-		strings.EqualFold(strings.TrimSpace(source.Username), strings.TrimSpace(target.Username))
+	return value.String
 }
 
 func anyBackupPathOverlaps(selected []string, targetDir string) bool {
@@ -960,21 +963,24 @@ func classifyRestoreTargetOverlap(backupTargetDir, targetRoot string, selectedPa
 // that the backup job has recorded for its repository. A saved connection can be
 // edited after the job copied it, so an equal profile ID alone proves nothing.
 func (api *backupAPI) restoresToBackupAccount(ctx context.Context, job *db.BackupJob, target requestConnectionSnapshot) (bool, error) {
-	if !strings.EqualFold(job.TargetProvider, target.Provider) {
-		return false, nil
+	jobConn := backup.Connection{
+		Provider:  job.TargetProvider,
+		URL:       job.TargetURL,
+		Username:  job.TargetUsername,
+		ProfileID: nullStringValue(job.TargetProfileID),
+		AccountID: nullStringValue(job.TargetAccountID),
 	}
-	if !oauth.IsProvider(target.Provider) || target.Provider == "sharepoint" {
-		jobUser, targetUser := job.TargetUsername, target.Username
-		if target.Provider == "sharepoint" {
-			// The URL names the library, which several accounts can share.
-			jobUser, targetUser = "", ""
-		}
-		// Unlike a change of credentials, a doubtful match must count as the same
-		// account here, so case is ignored.
-		return storage.SameLocation(target.Provider, strings.ToLower(job.TargetURL), strings.ToLower(jobUser),
-			target.Provider, strings.ToLower(target.URL), strings.ToLower(targetUser)), nil
+	targetConn := backup.Connection{
+		Provider:  target.Provider,
+		URL:       target.URL,
+		Username:  target.Username,
+		ProfileID: nullStringValue(target.ProfileID),
 	}
-	if job.TargetAccountID.Valid {
+	provider := strings.ToLower(strings.TrimSpace(target.Provider))
+	if strings.EqualFold(job.TargetProvider, target.Provider) &&
+		oauth.IsProvider(provider) &&
+		provider != "sharepoint" &&
+		job.TargetAccountID.Valid {
 		account, err := api.profiles.snapshotOAuthAccount(ctx, target)
 		if err != nil {
 			return false, err
@@ -982,15 +988,9 @@ func (api *backupAPI) restoresToBackupAccount(ctx context.Context, job *db.Backu
 		if account.ID == "" {
 			return false, errors.New("provider did not report an account ID")
 		}
-		return account.ID == job.TargetAccountID.String, nil
+		targetConn.AccountID = account.ID
 	}
-	// Without a recorded account ID, only the profile and the display name are
-	// left to compare.
-	if job.TargetProfileID.Valid && target.ProfileID.Valid && job.TargetProfileID.String == target.ProfileID.String {
-		return true, nil
-	}
-	name := strings.TrimSpace(job.TargetUsername)
-	return !unknownOAuthName(name, job.TargetProvider) && strings.EqualFold(name, strings.TrimSpace(target.Username)), nil
+	return backup.SameAccountForOverlap(jobConn, targetConn), nil
 }
 
 func (api *backupAPI) handleCreateBackupVerify(w http.ResponseWriter, r *http.Request) {

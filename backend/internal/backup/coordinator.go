@@ -1077,7 +1077,7 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 	}
 	logger.Info("backup_repository_validated")
 	excludedRoot := ""
-	sameConnection, err := c.sameBackupConnection(ctx, job)
+	sameConnection, err := c.jobSharesAccount(ctx, job)
 	if err != nil {
 		c.fail(ctx, job, run, "BACKUP_CONNECTION_FAILED", err)
 		return
@@ -1965,23 +1965,50 @@ func scanFiles(ctx context.Context, source sourceScanner, selected []string, exc
 	return files, directories, stats, nil
 }
 
-func (c *Coordinator) sameBackupConnection(ctx context.Context, job *db.BackupJob) (bool, error) {
-	if job.SourceProfileID.Valid && job.TargetProfileID.Valid && job.SourceProfileID.String == job.TargetProfileID.String {
+func (c *Coordinator) jobSharesAccount(ctx context.Context, job *db.BackupJob) (bool, error) {
+	sourceConn := Connection{
+		Provider:  job.SourceProvider,
+		URL:       job.SourceURL,
+		Username:  job.SourceUsername,
+		ProfileID: nullStringValue(job.SourceProfileID),
+		AccountID: nullStringValue(job.SourceAccountID),
+	}
+	targetConn := Connection{
+		Provider:  job.TargetProvider,
+		URL:       job.TargetURL,
+		Username:  job.TargetUsername,
+		ProfileID: nullStringValue(job.TargetProfileID),
+		AccountID: nullStringValue(job.TargetAccountID),
+	}
+	if SameAccountForOverlap(sourceConn, targetConn) {
 		return true, nil
 	}
-	if oauth.IsProvider(job.SourceProvider) || oauth.IsProvider(job.TargetProvider) {
+	provider := strings.ToLower(strings.TrimSpace(job.SourceProvider))
+	if !strings.EqualFold(job.SourceProvider, job.TargetProvider) ||
+		!oauth.IsProvider(provider) || provider == "sharepoint" ||
+		(sourceConn.AccountID != "" && targetConn.AccountID != "") {
+		return false, nil
+	}
+	// Legacy OAuth jobs without recorded account IDs may still share an account
+	// via oauth_user stored on their saved connection profiles.
+	if job.SourceProfileID.Valid && job.TargetProfileID.Valid {
 		same, err := c.store.BackupProfilesSameOAuthAccountContext(ctx, job.SourceProfileID, job.TargetProfileID)
 		if err != nil || same {
 			return same, err
 		}
 	}
-	// Two access keys can lead to the same bucket.
-	if job.SourceProvider == "s3" && storage.SameLocation(job.SourceProvider, job.SourceURL, "", job.TargetProvider, job.TargetURL, "") {
-		return true, nil
-	}
-	return strings.EqualFold(job.SourceProvider, job.TargetProvider) &&
-		strings.EqualFold(strings.TrimRight(job.SourceURL, "/"), strings.TrimRight(job.TargetURL, "/")) &&
+	// Equal placeholder names prove nothing, but a wrong match only leaves the
+	// repository folder out of the scan, while a missed one makes the backup
+	// include itself.
+	return strings.EqualFold(strings.TrimRight(job.SourceURL, "/"), strings.TrimRight(job.TargetURL, "/")) &&
 		strings.EqualFold(strings.TrimSpace(job.SourceUsername), strings.TrimSpace(job.TargetUsername)), nil
+}
+
+func nullStringValue(value sql.NullString) string {
+	if !value.Valid {
+		return ""
+	}
+	return value.String
 }
 
 func isBackupPathWithin(root, candidate string) bool {
