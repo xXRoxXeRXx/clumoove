@@ -212,6 +212,7 @@ answers `200` with `{ "success": true }`. After any error, the stored credential
 | :----- | :----------- | :------ |
 | `400` | `MISSING_REQUIRED_FIELDS` | `role` is not `source` or `target`, or `profile_id` is missing. |
 | `400` | `PROFILE_URL_REQUIRED` | The URL of the connection is not allowed. |
+| `400` | `URL_CONTAINS_CREDENTIALS` | The URL of the connection contains a username or password. |
 | `404` | `BACKUP_NOT_FOUND` / `PROFILE_NOT_FOUND` | The job or the connection does not exist or belongs to someone else. |
 | `409` | `BACKUP_ACCOUNT_MISMATCH` | The provider, address, or account differs, or the OAuth account could not be confirmed. |
 | `409` | `BACKUP_ACCOUNT_UNCONFIRMED` | Only the display name of the OAuth account could be compared, and it matches. Ask the user and repeat the request with `"account_confirmed": true`, which has no effect on any other check. |

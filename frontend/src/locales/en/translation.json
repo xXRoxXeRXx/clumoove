@@ -957,6 +957,7 @@
     "PROFILE_NAME_EXISTS": "A connection with this name already exists for this role.",
     "PROFILE_INVALID_PROVIDER": "This provider type is not supported.",
     "PROFILE_URL_REQUIRED": "This provider requires a server address (URL).",
+    "URL_CONTAINS_CREDENTIALS": "The address must not contain credentials. Enter the username and password in their own fields.",
     "SYNC_ID_MISSING": "Sync ID is missing.",
     "SYNC_NOT_FOUND": "Sync job not found.",
     "SYNC_NOT_OWNED": "You do not have access to this sync job.",

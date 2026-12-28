@@ -121,8 +121,12 @@ func (api *backupAPI) handleReplaceBackupCredentials(w http.ResponseWriter, r *h
 		api.writeReplaceCredentialsError(w, r, err)
 		return
 	}
+	if !storage.IsValidProvider(profile.Provider) {
+		writeValidationError(w, ErrProviderUnsupported)
+		return
+	}
 	if err := storage.ValidateProviderURL(profile.Provider, profile.URL); err != nil {
-		writeValidationError(w, ErrProfileURLRequired)
+		writeValidationError(w, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
 	// A different account gets no connection attempt.

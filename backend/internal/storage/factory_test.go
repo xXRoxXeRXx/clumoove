@@ -783,6 +783,9 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 		if err := cat.validateProviderURL("beta", ""); err != nil {
 			t.Fatalf("validateProviderURL(beta, empty) error = %v", err)
 		}
+		if err := cat.validateProviderURL("gamma", "https://example.test"); err == nil {
+			t.Fatalf("validateProviderURL(gamma, https) expected error for unknown provider")
+		}
 	})
 
 	t.Run("production ValidProviders are unique and support files", func(t *testing.T) {

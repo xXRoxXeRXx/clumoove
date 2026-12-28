@@ -62,7 +62,7 @@ func (api *backupAPI) openBackupImportSource(ctx context.Context, w http.Respons
 		return nil, false
 	}
 	if err := storage.ValidateProviderURL(profile.Provider, profile.URL); err != nil {
-		writeValidationError(w, ErrProfileURLRequired)
+		writeValidationError(w, providerURLErrorCode(err, ErrProfileURLRequired))
 		return nil, false
 	}
 	connection, err := api.profiles.OpenOwned(ctx, userID, req.TargetProfileID)

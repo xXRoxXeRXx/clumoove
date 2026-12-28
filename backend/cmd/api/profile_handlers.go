@@ -78,7 +78,7 @@ func (api *profileAPI) handleCreateProfile(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, ErrSharePointLibraryInvalid)
 			return
 		}
-		writeError(w, http.StatusBadRequest, ErrProfileURLRequired)
+		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
 
@@ -241,12 +241,16 @@ func (api *profileAPI) handleUpdateConnectionProfile(w http.ResponseWriter, r *h
 	if in.URL != nil {
 		mergedURL = *in.URL
 	}
+	if !storage.IsValidProvider(mergedProvider) {
+		writeError(w, http.StatusBadRequest, ErrProfileInvalidProvider)
+		return
+	}
 	if err := storage.ValidateProviderURL(mergedProvider, mergedURL); err != nil {
 		if mergedProvider == "sharepoint" {
 			writeError(w, http.StatusBadRequest, ErrSharePointLibraryInvalid)
 			return
 		}
-		writeError(w, http.StatusBadRequest, ErrProfileURLRequired)
+		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
 

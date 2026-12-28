@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -184,19 +185,40 @@ func (c *providerCatalogue) isVirtualProvider(providerType string) bool {
 	return ok && entry.IsVirtual
 }
 
+// ErrURLContainsCredentials reports a provider URL with userinfo. URLs are
+// stored unencrypted and returned to clients, so credentials must only ever
+// arrive in the username and password fields.
+var ErrURLContainsCredentials = errors.New("provider URL must not contain credentials")
+
+// urlCarriesCredentials also inspects the nested endpoint URL of S3-compatible
+// providers. An endpoint that cannot be parsed is not vouched for.
+func urlCarriesCredentials(parsed *url.URL) bool {
+	if parsed.User != nil {
+		return true
+	}
+	endpoint, err := url.Parse(parsed.Query().Get("endpoint"))
+	return err != nil || endpoint.User != nil
+}
+
 func (c *providerCatalogue) validateProviderURL(providerType, urlStr string) error {
 	entry, ok := c.entries[providerType]
 	if !ok {
-		return nil
+		return fmt.Errorf("unknown provider %q", providerType)
 	}
 	if entry.ValidateURL != nil {
 		return entry.ValidateURL(urlStr)
 	}
+	parsed, err := url.Parse(urlStr)
+	if err != nil {
+		return fmt.Errorf("provider %q requires a valid URL", providerType)
+	}
+	if urlCarriesCredentials(parsed) {
+		return ErrURLContainsCredentials
+	}
 	if !entry.RequiresHost {
 		return nil
 	}
-	parsed, err := url.Parse(urlStr)
-	if err != nil || parsed.Hostname() == "" {
+	if parsed.Hostname() == "" {
 		return fmt.Errorf("provider %q requires a valid URL with a host", providerType)
 	}
 	if entry.RequiresHTTPS && parsed.Scheme != "https" {
@@ -270,6 +292,8 @@ func (c *providerCatalogue) newProvider(ctx context.Context, providerType, urlSt
 	}
 	defer clear(providerOpts.MegaSession.MasterKey)
 
+	// ValidateProviderURL rejects userinfo before a URL is stored, but rows
+	// saved before that check may still carry it.
 	// URL userinfo is accepted only for host-based providers that use the
 	// explicit username/password fields. Extract and remove it before any
 	// downstream parser can include the URL in an error. FTPS deliberately
@@ -736,7 +760,9 @@ func IsVirtualProvider(providerType string) bool {
 }
 
 // ValidateProviderURL verifies that a provider which needs a host actually has a
-// URL with a non-empty host. It is called at profile create/update and at
+// URL with a non-empty host, and that no URL carries credentials
+// (ErrURLContainsCredentials). Unknown providers are rejected; callers that report
+// them with their own error code check IsValidProvider first. It is called at profile create/update and at
 // migration start so a host-based provider with a blank URL is rejected up front
 // with a clean error code instead of failing cryptically deep inside indexing
 // (where the raw Go error would otherwise leak to the client). The SSRF egress

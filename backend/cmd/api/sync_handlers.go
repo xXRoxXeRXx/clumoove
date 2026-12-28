@@ -188,6 +188,11 @@ func (api *syncAPI) handleCreateSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !storage.IsValidProvider(src.Provider) || !storage.IsValidProvider(tgt.Provider) {
+		writeValidationError(w, ErrProviderUnsupported)
+		return
+	}
+
 	if oauth.IsProvider(src.Provider) && !src.HasRefreshToken {
 		writeValidationError(w, ErrRefreshTokenMissing)
 		return
@@ -232,11 +237,11 @@ func (api *syncAPI) handleCreateSync(w http.ResponseWriter, r *http.Request) {
 
 	// Validate provider URLs for host-based providers upfront
 	if err := storage.ValidateProviderURL(src.Provider, src.URL); err != nil {
-		writeError(w, http.StatusBadRequest, ErrProfileURLRequired)
+		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
 	if err := storage.ValidateProviderURL(tgt.Provider, tgt.URL); err != nil {
-		writeError(w, http.StatusBadRequest, ErrProfileURLRequired)
+		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
 

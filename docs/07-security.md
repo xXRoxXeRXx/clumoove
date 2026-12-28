@@ -190,6 +190,9 @@ The reasons behind the design are recorded in [ADR 0001](./adr/0001-encrypted-ba
 
 ## 3. Error Message Hygiene
 
+Provider URLs are stored unencrypted and returned to clients. New and changed URLs that contain
+credentials, including those in an S3 `endpoint`, are rejected with `URL_CONTAINS_CREDENTIALS`.
+
 Connection failures can embed URLs with credentials (`https://user:pass@host/…`). The backend:
 
 - Logs the error through structured `slog` (server-side only) after applying log-field redaction.

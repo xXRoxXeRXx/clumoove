@@ -957,6 +957,7 @@
     "PROFILE_NAME_EXISTS": "Eine Verbindung mit diesem Namen existiert bereits für diese Rolle.",
     "PROFILE_INVALID_PROVIDER": "Dieser Anbieter wird nicht unterstützt.",
     "PROFILE_URL_REQUIRED": "Dieser Anbieter benötigt eine Server-Adresse (URL).",
+    "URL_CONTAINS_CREDENTIALS": "Die Adresse darf keine Zugangsdaten enthalten. Bitte Benutzername und Passwort in die dafür vorgesehenen Felder eintragen.",
     "SYNC_ID_MISSING": "Synchronisations-ID fehlt.",
     "SYNC_NOT_FOUND": "Synchronisations-Job nicht gefunden.",
     "SYNC_NOT_OWNED": "Sie haben keinen Zugriff auf diesen Sync-Job.",

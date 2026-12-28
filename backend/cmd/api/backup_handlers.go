@@ -205,8 +205,12 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		writeValidationError(w, ErrImmichBackupUnsupported)
 		return
 	}
-	if !storage.IsValidProvider(targetSnap.Provider) || !storage.ProviderSupportsResourceType(targetSnap.Provider, "files") || storage.ValidateProviderURL(targetSnap.Provider, targetSnap.URL) != nil {
+	if !storage.IsValidProvider(targetSnap.Provider) || !storage.ProviderSupportsResourceType(targetSnap.Provider, "files") {
 		writeValidationError(w, ErrProviderUnsupported)
+		return
+	}
+	if err := storage.ValidateProviderURL(targetSnap.Provider, targetSnap.URL); err != nil {
+		writeValidationError(w, providerURLErrorCode(err, ErrProviderUnsupported))
 		return
 	}
 	if oauth.IsProvider(targetSnap.Provider) && !targetSnap.HasRefreshToken {
@@ -712,11 +716,11 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := storage.ValidateProviderURL(source.Provider, source.URL); err != nil {
-		writeValidationError(w, ErrProfileURLRequired)
+		writeValidationError(w, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
 	if err := storage.ValidateProviderURL(target.Provider, target.URL); err != nil {
-		writeValidationError(w, ErrProfileURLRequired)
+		writeValidationError(w, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
 	paths, valid := normalizeBackupPaths(req.SelectedPaths)

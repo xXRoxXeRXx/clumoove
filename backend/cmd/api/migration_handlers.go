@@ -740,6 +740,11 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !storage.IsValidProvider(src.Provider) || !storage.IsValidProvider(tgt.Provider) {
+		writeValidationError(w, ErrProviderUnsupported)
+		return
+	}
+
 	if len(req.Paths) == 0 && len(req.Calendars) == 0 && len(req.Contacts) == 0 {
 		writeError(w, http.StatusBadRequest, ErrNoSourcePaths)
 		return
@@ -784,11 +789,11 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := storage.ValidateProviderURL(src.Provider, src.URL); err != nil {
-		writeError(w, http.StatusBadRequest, ErrSourceUrlInvalid)
+		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrSourceUrlInvalid))
 		return
 	}
 	if err := storage.ValidateProviderURL(tgt.Provider, tgt.URL); err != nil {
-		writeError(w, http.StatusBadRequest, ErrTargetUrlInvalid)
+		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrTargetUrlInvalid))
 		return
 	}
 

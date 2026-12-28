@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"backend/internal/auth"
 	"backend/internal/db"
 	"backend/internal/httpresp"
+	"backend/internal/storage"
 )
 
 const (
@@ -291,6 +293,7 @@ const (
 	ErrProfileNameExists      APIErrorCode = "PROFILE_NAME_EXISTS"
 	ErrProfileInvalidProvider APIErrorCode = "PROFILE_INVALID_PROVIDER"
 	ErrProfileURLRequired     APIErrorCode = "PROFILE_URL_REQUIRED"
+	ErrURLContainsCredentials APIErrorCode = "URL_CONTAINS_CREDENTIALS"
 	ErrImmichSyncUnsupported  APIErrorCode = "IMMICH_SYNC_UNSUPPORTED"
 	ErrImmichConflictStrategy APIErrorCode = "IMMICH_CONFLICT_STRATEGY_INVALID"
 
@@ -320,6 +323,15 @@ const (
 // code. It deliberately omits any localized message (the frontend translates).
 func writeError(w http.ResponseWriter, status int, code APIErrorCode) {
 	httpresp.WriteError(w, status, code)
+}
+
+// providerURLErrorCode maps a storage.ValidateProviderURL error to its own code
+// when the URL carries credentials, and to fallback otherwise.
+func providerURLErrorCode(err error, fallback APIErrorCode) APIErrorCode {
+	if errors.Is(err, storage.ErrURLContainsCredentials) {
+		return ErrURLContainsCredentials
+	}
+	return fallback
 }
 
 func writeValidationError(w http.ResponseWriter, code APIErrorCode) {
