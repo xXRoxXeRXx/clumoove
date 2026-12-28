@@ -30,7 +30,12 @@ type taskToCreate struct {
 	side               string // source or target
 	id                 string
 	prerequisiteTaskID string
+	skipReason         string // recorded as skipped instead of being executed
 }
+
+// actionSkipName marks a task that only reports an entry left out because its
+// name on the other side is taken.
+const actionSkipName = "skip_name"
 
 // contentRewriters names the providers of both sides of a sync, some of which
 // change certain files after an upload (see storage.TargetRewritesContent).
@@ -367,7 +372,7 @@ type treeReader interface {
 // children, returning entries that were deleted or disappeared externally.
 func cleanupEmptyDirectories(
 	ctx context.Context,
-	targetDir string,
+	names syncNames,
 	sourceClient, targetClient emptyDirRemover,
 	candidates []directoryCleanupCandidate,
 ) []directoryCleanupCandidate {
@@ -397,7 +402,7 @@ func cleanupEmptyDirectories(
 	removed := make([]directoryCleanupCandidate, 0, len(ordered))
 	for _, candidate := range ordered {
 		client := targetClient
-		providerPath := getTargetAbsPath(candidate.relPath, targetDir)
+		providerPath := names.targetAbs(candidate.relPath)
 		if candidate.side == "source" {
 			client = sourceClient
 			providerPath = candidate.relPath
@@ -619,7 +624,7 @@ type completedTaskOperation struct {
 // destination parent chain so a later pass cannot reuse a pre-transfer cache.
 func reconcileSuccessfulOperations(
 	ctx context.Context,
-	targetDir string,
+	names syncNames,
 	sourceClient, targetClient resourceInspector,
 	sourceMap, targetMap map[string]fileState,
 	sourceDirMap, targetDirMap map[string]bool,
@@ -636,7 +641,7 @@ func reconcileSuccessfulOperations(
 		switch operation.action {
 		case "upload", "download":
 			destinationClient := targetClient
-			destinationPath := getTargetAbsPath(relPath, targetDir)
+			destinationPath := names.targetAbs(relPath)
 			destinationMap := targetMap
 			destinationDirETags := targetDirETags
 			if operation.action == "download" {
@@ -1012,6 +1017,17 @@ func (e *Engine) readFinalTaskOutcomes(ctx context.Context, jobID string, genera
 	for _, outcome := range outcomes {
 		filePath, status, metadata := outcome.FilePath, outcome.Status, outcome.Metadata
 		stats.total++
+		var meta struct {
+			Action string `json:"action"`
+			Side   string `json:"side"`
+		}
+		metaErr := json.Unmarshal(metadata, &meta)
+		if metaErr == nil && meta.Action == actionSkipName {
+			// Nothing was attempted, and on the target side the path may equal the
+			// key of an unrelated entry whose baseline must still advance.
+			stats.skipped++
+			continue
+		}
 		switch status {
 		case "COMPLETED":
 			stats.completed++
@@ -1033,11 +1049,7 @@ func (e *Engine) readFinalTaskOutcomes(ctx context.Context, jobID string, genera
 		if status != "COMPLETED" && status != "SKIPPED" {
 			continue
 		}
-		var meta struct {
-			Action string `json:"action"`
-			Side   string `json:"side"`
-		}
-		if json.Unmarshal(metadata, &meta) != nil {
+		if metaErr != nil {
 			continue
 		}
 		if status == "COMPLETED" {

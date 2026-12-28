@@ -656,7 +656,7 @@ func TestBoxBidirectionalSyncPassesWithSHA1(t *testing.T) {
 			}
 		}
 
-		reconcileSuccessfulOperations(ctx, "/", peer, boxClient,
+		reconcileSuccessfulOperations(ctx, syncNames{targetDir: "/"}, peer, boxClient,
 			sourceMap, targetMap, sourceDirMap, targetDirMap,
 			sourceDirETags, targetDirETags, completed, map[string]bool{})
 
@@ -1002,7 +1002,7 @@ func TestBoxSyncDeletionConflictCopyAndEmptyDirCleanup(t *testing.T) {
 		t.Fatalf("expected delete=%v conflict_copy=%v upload=%v, got tasks=%+v", sawDelete, sawConflictCopy, sawUpload, fileTasks)
 	}
 
-	removed := cleanupEmptyDirectories(ctx, "/", peer, boxClient, cleanupCandidates)
+	removed := cleanupEmptyDirectories(ctx, syncNames{targetDir: "/"}, peer, boxClient, cleanupCandidates)
 	if len(removed) != 1 || removed[0].relPath != "/Docs/OldEmptyDir" || removed[0].side != "target" {
 		t.Fatalf("cleanupEmptyDirectories = %+v, want [{/Docs/OldEmptyDir target}]", removed)
 	}

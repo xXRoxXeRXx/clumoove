@@ -400,6 +400,7 @@ CREATE TABLE IF NOT EXISTS sync_state (
     source_hash TEXT,
     target_hash TEXT,
     etag TEXT,
+    target_path TEXT,
     UNIQUE (sync_job_id, side, rel_path)
 );
 

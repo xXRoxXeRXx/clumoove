@@ -443,11 +443,15 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 	prevTargetDirETags := make(map[string]string)
 	prevSourceFiles := make(map[string]fileState)
 	prevTargetFiles := make(map[string]fileState)
-	prevSourceDirs := make(map[string]bool) // directories seen in previous source pass (Size == -1)
-	prevTargetDirs := make(map[string]bool) // directories seen in previous target pass (Size == -1)
+	prevSourceDirs := make(map[string]bool)    // directories seen in previous source pass (Size == -1)
+	prevTargetDirs := make(map[string]bool)    // directories seen in previous target pass (Size == -1)
+	prevTargetNames := make(map[string]string) // differing target paths of the previous pass
 
 	for _, state := range prevStates {
 		cPath := cleanRelPath(state.RelPath)
+		if state.Side == "target" && state.TargetPath != "" {
+			prevTargetNames[cPath] = previousTargetRel(state)
+		}
 		if state.Size == -1 {
 			if state.Side == "source" {
 				prevSourceDirETags[cPath] = state.ETag
@@ -526,13 +530,19 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 	// raw target paths (e.g. "/backup/foto.jpg"). Remap them before the call
 	// so that copyPreviousSubtree can prefix-match correctly and ETag skipping
 	// fires as expected.
+	prevTargetPath := func(relPath string) string {
+		if target, ok := prevTargetNames[relPath]; ok {
+			return target
+		}
+		return relPath
+	}
 	prevTargetDirETagsRaw := make(map[string]string, len(prevTargetDirETags))
 	for relDir, etag := range prevTargetDirETags {
-		prevTargetDirETagsRaw[getTargetAbsPath(relDir, job.TargetDir)] = etag
+		prevTargetDirETagsRaw[getTargetAbsPath(prevTargetPath(relDir), job.TargetDir)] = etag
 	}
 	prevTargetFilesRaw := make(map[string]fileState, len(prevTargetFiles))
 	for relPath, fs := range prevTargetFiles {
-		rawPath := getTargetAbsPath(relPath, job.TargetDir)
+		rawPath := getTargetAbsPath(prevTargetPath(relPath), job.TargetDir)
 		fs.Path = rawPath
 		prevTargetFilesRaw[rawPath] = fs
 	}
@@ -586,11 +596,17 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 		srcRelTargetDirETags[relDir] = etag
 	}
 
+	// Pair entries whose names differ because one side does not allow the
+	// other's. From here on, target entries are keyed by their source path.
+	matched := matchNames(job.SourceProvider, job.TargetProvider, job.TargetDir, job.Direction == "two_way",
+		sourceMap, targetMap, sourceDirMap, srcRelTargetDirMap, prevStates)
+	names := matched.names
+	targetMap, srcRelTargetDirMap, srcRelTargetDirETags = matched.apply(
+		sourceMap, targetMap, sourceDirMap, srcRelTargetDirMap, sourceDirETags, srcRelTargetDirETags)
+
 	// Paths that the other side hides as system content must not enter the delta
 	// or the baseline: once copied they would look deleted on the next pass.
-	dropReservedCounterparts(job.ID, "source", job.TargetProvider, sourceMap, sourceDirMap, sourceDirETags, func(relPath string) string {
-		return getTargetAbsPath(relPath, job.TargetDir)
-	})
+	dropReservedCounterparts(job.ID, "source", job.TargetProvider, sourceMap, sourceDirMap, sourceDirETags, names.targetAbs)
 	dropReservedCounterparts(job.ID, "target", job.SourceProvider, targetMap, srcRelTargetDirMap, srcRelTargetDirETags, cleanRelPath)
 
 	// Only delete terminal tasks from the previous pass. PENDING tasks that
@@ -622,6 +638,15 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 		sourceDirMap, srcRelTargetDirMap, prevSourceDirs, prevTargetDirs,
 	)
 	tasks = append(tasks, directoryTasks...)
+	for _, skip := range matched.skips {
+		tasks = append(tasks, taskToCreate{
+			filePath:     skip.relPath,
+			resourceType: "files",
+			action:       actionSkipName,
+			side:         skip.side,
+			skipReason:   skip.reason,
+		})
+	}
 	directoryCleanupCandidates = append(directoryCleanupCandidates, directoryCleanup...)
 
 	totalCreatedTasks := len(renameTasks) + len(tasks)
@@ -631,12 +656,13 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 		// Empty-only cleanup is also safe for an otherwise empty pass because its
 		// live listing is the final authority before any provider delete.
 		applyDirectoryCleanupResults(
-			cleanupEmptyDirectories(ctx, job.TargetDir, sourceClient, targetClient, directoryCleanupCandidates),
+			cleanupEmptyDirectories(ctx, names, sourceClient, targetClient, directoryCleanupCandidates),
 			sourceDirMap, srcRelTargetDirMap, sourceDirETags, srcRelTargetDirETags,
 		)
 		// The baseline and lifecycle result must commit together. Otherwise a
 		// successful empty pass can lose deletion/conflict history.
 		upserts, deletes := syncStateChanges(job.ID, sourceMap, targetMap, prevSource, prevTarget, sourceDirETags, srcRelTargetDirETags, sourceDirMap, srcRelTargetDirMap, prevSourceDirs, prevTargetDirs, nil)
+		names.storeTargetPaths(upserts)
 		finalized, err := e.Finalize(Finalization{JobID: job.ID, Generation: generation, Status: "SUCCESS", StateUpserts: upserts, StateDeletes: deletes, Empty: true})
 		if err != nil {
 			slog.Error("failed to finalize empty sync pass", "sync_job_id", syncJobID, "error", err)
@@ -670,6 +696,11 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 			tc.id = uuid.NewString()
 		}
 
+		status, resolvedTargetPath := "PENDING", names.targetAbs(tc.filePath)
+		if tc.skipReason != "" {
+			status, resolvedTargetPath = "SKIPPED", ""
+		}
+
 		dbTasks = append(dbTasks, &db.Task{
 			ID:                 tc.id,
 			SyncJobID:          job.ID,
@@ -678,7 +709,9 @@ func (e *Engine) runSyncPass(serverCtx context.Context, syncJobID string, genera
 			FilePath:           tc.filePath,
 			FileSize:           tc.fileSize,
 			SourceHash:         sql.NullString{String: tc.sourceHash, Valid: tc.sourceHash != ""},
-			Status:             "PENDING",
+			Status:             status,
+			ErrorMessage:       sql.NullString{String: tc.skipReason, Valid: tc.skipReason != ""},
+			ResolvedTargetPath: resolvedTargetPath,
 			ResourceType:       tc.resourceType,
 			Metadata:           metaJSON,
 		})
@@ -840,7 +873,7 @@ SyncTaskPoll:
 	// Reconcile the pre-transfer scans with every verified destination before
 	// making them durable. Failed and unreconciled paths remain protected so a
 	// later pass can retry from their prior baseline.
-	reconcileSuccessfulOperations(ctx, job.TargetDir, sourceClient, targetClient,
+	reconcileSuccessfulOperations(ctx, names, sourceClient, targetClient,
 		sourceMap, targetMap, sourceDirMap, srcRelTargetDirMap,
 		sourceDirETags, srcRelTargetDirETags, stats.completedOperations, stats.protectedPaths)
 	// A protected path deliberately retains its old file baseline. Do not retain
@@ -852,7 +885,7 @@ SyncTaskPoll:
 	// live listing remains the authority, so failed work retains any surviving
 	// descendant and blocks cleanup. Remove only empty deleted-source dirs.
 	applyDirectoryCleanupResults(
-		cleanupEmptyDirectories(ctx, job.TargetDir, sourceClient, targetClient, directoryCleanupCandidates),
+		cleanupEmptyDirectories(ctx, names, sourceClient, targetClient, directoryCleanupCandidates),
 		sourceDirMap, srcRelTargetDirMap, sourceDirETags, srcRelTargetDirETags,
 	)
 
@@ -860,6 +893,7 @@ SyncTaskPoll:
 	// The predicate excludes FAILED/PAUSED_*, so a concurrent task-worker
 	// failure is not overwritten.
 	upserts, deletes := syncStateChanges(job.ID, sourceMap, targetMap, prevSource, prevTarget, sourceDirETags, srcRelTargetDirETags, sourceDirMap, srcRelTargetDirMap, prevSourceDirs, prevTargetDirs, stats.protectedPaths)
+	names.storeTargetPaths(upserts)
 	finalized, err := e.Finalize(Finalization{JobID: job.ID, Generation: generation, Status: finalRunStatus, Error: finalErr, Total: total, Processed: completed + skipped, Changed: changedCount, Deleted: deletedCount, Failed: failed, StateUpserts: upserts, StateDeletes: deletes})
 	if err != nil {
 		slog.Error("failed to finalize sync pass", "sync_job_id", syncJobID, "outcome", finalRunStatus, "total", total, "processed", completed+skipped, "changed", changedCount, "deleted", deletedCount, "failed", failed, "error", err)

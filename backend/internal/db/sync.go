@@ -124,6 +124,9 @@ type SyncState struct {
 	SourceHash string       `json:"source_hash,omitempty"`
 	TargetHash string       `json:"target_hash,omitempty"`
 	ETag       string       `json:"etag,omitempty"`
+	// TargetPath is the path below the target directory of a target entry whose
+	// name there differs from RelPath; empty when both are equal.
+	TargetPath string `json:"target_path,omitempty"`
 }
 
 // SyncStateDelete identifies one baseline row to remove during a sync-state
@@ -1017,7 +1020,7 @@ func updateClaimedSyncTaskStatus(db *sql.DB, ctx context.Context, t *Task) error
 // listSyncStateByJob lists all sync states for a job
 func listSyncStateByJob(db *sql.DB, syncJobID string) ([]SyncState, error) {
 	query := `
-		SELECT id, sync_job_id, side, rel_path, size, mtime, source_hash, target_hash, etag
+		SELECT id, sync_job_id, side, rel_path, size, mtime, source_hash, target_hash, etag, COALESCE(target_path, '')
 		FROM sync_state WHERE sync_job_id = $1
 	`
 	rows, err := db.Query(query, syncJobID)
@@ -1030,7 +1033,7 @@ func listSyncStateByJob(db *sql.DB, syncJobID string) ([]SyncState, error) {
 	for rows.Next() {
 		var s SyncState
 		var etagVal sql.NullString
-		err := rows.Scan(&s.ID, &s.SyncJobID, &s.Side, &s.RelPath, &s.Size, &s.Mtime, &s.SourceHash, &s.TargetHash, &etagVal)
+		err := rows.Scan(&s.ID, &s.SyncJobID, &s.Side, &s.RelPath, &s.Size, &s.Mtime, &s.SourceHash, &s.TargetHash, &etagVal, &s.TargetPath)
 		if err != nil {
 			return nil, err
 		}
@@ -1072,8 +1075,8 @@ func bulkCreateSyncTasks(ctx context.Context, db *sql.DB, tasks []*Task) error {
 		}
 		batch := tasks[start:end]
 
-		// Each row has 11 params, including caller-generated task and prerequisite IDs.
-		const paramsPerRow = 11
+		// Each row has 13 params, including caller-generated task and prerequisite IDs.
+		const paramsPerRow = 13
 		args := make([]interface{}, 0, len(batch)*paramsPerRow)
 		valuesClauses := make([]string, 0, len(batch))
 
@@ -1090,14 +1093,15 @@ func bulkCreateSyncTasks(ctx context.Context, db *sql.DB, tasks []*Task) error {
 			if t.PrerequisiteTaskID != "" {
 				prerequisiteID = sql.NullString{String: t.PrerequisiteTaskID, Valid: true}
 			}
-			args = append(args, t.ID, migID, syncID, prerequisiteID, t.PassGeneration, t.FilePath, t.FileSize, t.SourceHash, t.Status, t.ResourceType, t.Metadata)
+			resolvedTargetPath := sql.NullString{String: t.ResolvedTargetPath, Valid: t.ResolvedTargetPath != ""}
+			args = append(args, t.ID, migID, syncID, prerequisiteID, t.PassGeneration, t.FilePath, t.FileSize, t.SourceHash, t.Status, t.ResourceType, t.Metadata, resolvedTargetPath, t.ErrorMessage)
 			valuesClauses = append(valuesClauses,
-				fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
-					base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11),
+				fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+					base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11, base+12, base+13),
 			)
 		}
 
-		query := "INSERT INTO tasks (id, migration_id, sync_job_id, prerequisite_task_id, pass_generation, file_path, file_size, source_hash, status, resource_type, metadata) VALUES " +
+		query := "INSERT INTO tasks (id, migration_id, sync_job_id, prerequisite_task_id, pass_generation, file_path, file_size, source_hash, status, resource_type, metadata, resolved_target_path, error_message) VALUES " +
 			strings.Join(valuesClauses, ",")
 
 		if _, err := tx.ExecContext(dbCtx, query, args...); err != nil {
@@ -1115,14 +1119,15 @@ func bulkUpsertSyncStatesTx(tx *sql.Tx, upserts []*SyncState, deletes []SyncStat
 
 	// Prepare the upsert statement once and reuse it for all rows.
 	upsertStmt, err := tx.Prepare(`
-		INSERT INTO sync_state (sync_job_id, side, rel_path, size, mtime, source_hash, target_hash, etag)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO sync_state (sync_job_id, side, rel_path, size, mtime, source_hash, target_hash, etag, target_path)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
 		ON CONFLICT (sync_job_id, side, rel_path) DO UPDATE SET
 			size        = EXCLUDED.size,
 			mtime       = EXCLUDED.mtime,
 			source_hash = EXCLUDED.source_hash,
 			target_hash = EXCLUDED.target_hash,
-			etag        = EXCLUDED.etag
+			etag        = EXCLUDED.etag,
+			target_path = EXCLUDED.target_path
 	`)
 	if err != nil {
 		return fmt.Errorf("bulk upsert sync states: prepare upsert: %w", err)
@@ -1134,7 +1139,7 @@ func bulkUpsertSyncStatesTx(tx *sql.Tx, upserts []*SyncState, deletes []SyncStat
 		if s.ETag != "" {
 			etagVal = sql.NullString{String: s.ETag, Valid: true}
 		}
-		if _, err := upsertStmt.Exec(s.SyncJobID, s.Side, s.RelPath, s.Size, s.Mtime, s.SourceHash, s.TargetHash, etagVal); err != nil {
+		if _, err := upsertStmt.Exec(s.SyncJobID, s.Side, s.RelPath, s.Size, s.Mtime, s.SourceHash, s.TargetHash, etagVal, s.TargetPath); err != nil {
 			return fmt.Errorf("bulk upsert sync states: exec upsert %s/%s/%s: %w", s.SyncJobID, s.Side, s.RelPath, err)
 		}
 	}

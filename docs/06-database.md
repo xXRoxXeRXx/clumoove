@@ -175,10 +175,11 @@ migration whose current notification generation has no event, protecting histori
 | `id` | UUID PK | `gen_random_uuid()` |
 | `sync_job_id` | UUID → `sync_jobs` ON DELETE CASCADE | UNIQUE with `(side, rel_path)` |
 | `side` | TEXT NOT NULL | `source`, `target` |
-| `rel_path` | TEXT NOT NULL | |
+| `rel_path` | TEXT NOT NULL | source path; entries of both sides are matched by it |
 | `size` | BIGINT NOT NULL DEFAULT 0 | |
 | `mtime` | TIMESTAMPTZ | |
 | `source_hash` / `target_hash` / `etag` | TEXT | |
+| `target_path` | TEXT | path below the target directory of a `target` entry whose name differs there because a provider does not allow the original; `NULL` when equal to `rel_path` |
 
 ### `backup_jobs`
 | Column | Type | Notes |

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"backend/internal/db"
 	"backend/internal/providerconn"
 	"backend/internal/queue"
 	"backend/internal/sanitize"
@@ -30,6 +31,15 @@ type syncTransferTarget interface {
 	storage.FileHasher
 	atomicRenameChecker
 	VerificationMode() storage.VerificationMode
+}
+
+// syncTargetPath returns the path of a sync task on the target provider. The
+// sync engine chooses it, including the names that the target requires.
+func syncTargetPath(task *db.Task, targetDir string) string {
+	if task.ResolvedTargetPath != "" {
+		return task.ResolvedTargetPath
+	}
+	return path.Clean(path.Join(targetDir, task.FilePath))
 }
 
 // processSyncTask handles execution of a single task belonging to a sync job.
@@ -138,17 +148,8 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			if err != nil {
 				return fmt.Errorf("failed to connect to target provider for mkdir: %w", err)
 			}
-			mkPath = path.Clean(path.Join(job.TargetDir, task.FilePath))
+			mkPath = syncTargetPath(task, job.TargetDir)
 			mkProvider = job.TargetProvider
-		}
-
-		// Sanitize directory name
-		dirName := path.Base(mkPath)
-		sanitized := sanitize.SanitizeFilename(dirName, mkProvider)
-		if sanitized.Changed {
-			mkPath = path.Join(path.Dir(mkPath), sanitized.SanitizedName)
-			processorLogf("[Worker] Sanitized directory name: %s -> %s (%s)",
-				dirName, sanitized.SanitizedName, strings.Join(sanitized.Reasons, ", "))
 		}
 
 		// Check for case collisions on case-insensitive providers
@@ -186,7 +187,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			if err != nil {
 				return fmt.Errorf("failed to connect to target provider: %w", err)
 			}
-			delPath = path.Clean(path.Join(job.TargetDir, task.FilePath))
+			delPath = syncTargetPath(task, job.TargetDir)
 		}
 		if err := delClient.DeleteFile(ctx, task.ResourceType, delPath); err != nil {
 			if side == "source" {
@@ -208,7 +209,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			return fmt.Errorf("failed to connect to target provider for conflict: %w", err)
 		}
 
-		tgtPath := path.Clean(path.Join(job.TargetDir, task.FilePath))
+		tgtPath := syncTargetPath(task, job.TargetDir)
 		dir := path.Dir(tgtPath)
 		base := path.Base(tgtPath)
 		ext := path.Ext(base)
@@ -241,7 +242,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			return fmt.Errorf("failed to connect to target (source) provider: %w", err)
 		}
 
-		srcPath = path.Clean(path.Join(job.TargetDir, task.FilePath))
+		srcPath = syncTargetPath(task, job.TargetDir)
 		tgtPath = task.FilePath
 		srcProvider = job.TargetProvider
 		tgtProvider = job.SourceProvider
@@ -253,7 +254,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		}
 
 		srcPath = task.FilePath
-		tgtPath = path.Clean(path.Join(job.TargetDir, task.FilePath))
+		tgtPath = syncTargetPath(task, job.TargetDir)
 		srcProvider = job.SourceProvider
 		tgtProvider = job.TargetProvider
 	}

@@ -805,12 +805,19 @@ $$ language 'plpgsql'`)
 				source_hash TEXT,
 				target_hash TEXT,
 				etag TEXT,
+				target_path TEXT,
 				UNIQUE (sync_job_id, side, rel_path)
 			)`)
 			if err != nil {
 				releaseLock()
 				db.Close()
 				return nil, fmt.Errorf("schema migration sync_state: %w", err)
+			}
+			_, err = db.Exec(`ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS target_path TEXT`)
+			if err != nil {
+				releaseLock()
+				db.Close()
+				return nil, fmt.Errorf("schema migration sync_state target_path: %w", err)
 			}
 			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_sync_state_job ON sync_state(sync_job_id, side)`)
 			if err != nil {

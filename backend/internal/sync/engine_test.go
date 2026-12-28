@@ -203,7 +203,7 @@ func TestCleanupEmptyDirectoriesPreservesChangedDescendant(t *testing.T) {
 		},
 	}
 
-	removed := cleanupEmptyDirectories(context.Background(), "/backup", provider, provider, []directoryCleanupCandidate{{relPath: "/folder", side: "target"}})
+	removed := cleanupEmptyDirectories(context.Background(), syncNames{targetDir: "/backup"}, provider, provider, []directoryCleanupCandidate{{relPath: "/folder", side: "target"}})
 	if len(removed) != 0 || len(deleted) != 0 {
 		t.Fatalf("changed descendant allowed directory cleanup: removed=%#v deleted=%#v", removed, deleted)
 	}
@@ -227,7 +227,7 @@ func TestCleanupEmptyDirectoriesPreservesFailedTransferSibling(t *testing.T) {
 		},
 	}
 
-	removed := cleanupEmptyDirectories(context.Background(), "/backup", provider, provider, []directoryCleanupCandidate{{relPath: "/folder", side: "target"}})
+	removed := cleanupEmptyDirectories(context.Background(), syncNames{targetDir: "/backup"}, provider, provider, []directoryCleanupCandidate{{relPath: "/folder", side: "target"}})
 	if len(removed) != 0 || deleteCalls != 0 {
 		t.Fatalf("failed-transfer sibling allowed directory cleanup: removed=%#v deletes=%d", removed, deleteCalls)
 	}
@@ -256,7 +256,7 @@ func TestCleanupEmptyDirectoriesRunsBottomUp(t *testing.T) {
 		},
 	}
 
-	removed := cleanupEmptyDirectories(context.Background(), "/backup", provider, provider, []directoryCleanupCandidate{
+	removed := cleanupEmptyDirectories(context.Background(), syncNames{targetDir: "/backup"}, provider, provider, []directoryCleanupCandidate{
 		{relPath: "/folder", side: "target"},
 		{relPath: "/folder/child", side: "target"},
 	})
@@ -281,7 +281,7 @@ func TestCleanupEmptyDirectoriesTreatsNotFoundAsRemoved(t *testing.T) {
 	}
 
 	candidate := directoryCleanupCandidate{relPath: "/gone", side: "target"}
-	removed := cleanupEmptyDirectories(context.Background(), "/backup", provider, provider, []directoryCleanupCandidate{candidate})
+	removed := cleanupEmptyDirectories(context.Background(), syncNames{targetDir: "/backup"}, provider, provider, []directoryCleanupCandidate{candidate})
 	if len(removed) != 1 || removed[0] != candidate {
 		t.Fatalf("not-found cleanup result = %#v; want %#v", removed, []directoryCleanupCandidate{candidate})
 	}
@@ -310,7 +310,7 @@ func TestCleanupEmptyDirectoriesSkipsRootAndDeduplicatesCandidates(t *testing.T)
 		},
 	}
 
-	removed := cleanupEmptyDirectories(context.Background(), "/backup", provider, provider, []directoryCleanupCandidate{
+	removed := cleanupEmptyDirectories(context.Background(), syncNames{targetDir: "/backup"}, provider, provider, []directoryCleanupCandidate{
 		{relPath: "/", side: "target"},
 		{relPath: "/folder", side: "target"},
 		{relPath: "//folder", side: "target"},
@@ -614,7 +614,7 @@ func TestReconcileSuccessfulDownloadUsesPostTransferDestinationBaseline(t *testi
 		return storage.CloudResource{}, nil
 	}}
 
-	reconcileSuccessfulOperations(context.Background(), "/", source, target,
+	reconcileSuccessfulOperations(context.Background(), syncNames{targetDir: "/"}, source, target,
 		sourceMap, targetMap, sourceDirs, targetDirs, sourceETags, targetETags,
 		[]completedTaskOperation{{filePath: "/report.txt", action: "download"}}, map[string]bool{})
 
@@ -684,7 +684,7 @@ func TestReconcileSuccessfulUploadPreventsDeletedSourceResurrection(t *testing.T
 		return storage.CloudResource{Path: resourcePath, Size: 1, LastModified: now, Hash: "SHA1:b"}, nil
 	}}
 
-	reconcileSuccessfulOperations(context.Background(), "/", source, target,
+	reconcileSuccessfulOperations(context.Background(), syncNames{targetDir: "/"}, source, target,
 		sourceMap, targetMap, sourceDirs, targetDirs, map[string]string{}, map[string]string{},
 		[]completedTaskOperation{{filePath: "/gone.txt", action: "upload"}}, map[string]bool{})
 	if _, ok := targetMap["/gone.txt"]; !ok {
@@ -749,7 +749,7 @@ func TestReconcileSuccessfulTransferProtectsPathWhenDestinationMetadataUnavailab
 		return storage.CloudResource{}, nil
 	}}
 
-	reconcileSuccessfulOperations(context.Background(), "/", source, target,
+	reconcileSuccessfulOperations(context.Background(), syncNames{targetDir: "/"}, source, target,
 		sourceMap, targetMap, map[string]bool{"/": true}, map[string]bool{"/": true},
 		map[string]string{"/": "source-before"}, map[string]string{"/": "target-before"},
 		[]completedTaskOperation{{filePath: "/retry.txt", action: "download"}}, protectedPaths)
@@ -1031,7 +1031,7 @@ func TestReconcileSuccessfulOperationsAcceptsInspectOnlyClients(t *testing.T) {
 	protected := map[string]bool{}
 	reconcileSuccessfulOperations(
 		context.Background(),
-		"/target",
+		syncNames{targetDir: "/target"},
 		src,
 		tgt,
 		sourceMap,
