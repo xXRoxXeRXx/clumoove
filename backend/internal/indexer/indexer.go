@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/observability"
@@ -115,6 +114,7 @@ func NewIndexer(cfg Config) (*Indexer, error) {
 		oauthCredentials: cfg.OAuthCredentials,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
+			Migrations:    cfg.Migrations,
 			Rotations:     cfg.Rotations,
 			Locker:        cfg.Queue,
 			EncryptionKey: cfg.EncryptionKey,
@@ -219,7 +219,9 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	// persisted so the worker does not need to refresh again.
 	if mig.SourceRefreshTokenEncrypted.Valid && mig.SourceRefreshTokenEncrypted.String != "" {
 		spec.RefreshOAuth = func(refreshCtx context.Context, currentAccess string) (string, error) {
-			return idx.ensureFreshSourceToken(refreshCtx, migID, mig, currentAccess)
+			refreshCtx, cancel := context.WithTimeout(refreshCtx, 30*time.Second)
+			defer cancel()
+			return idx.refresher().EnsureFreshMigrationToken(refreshCtx, mig, "source", currentAccess)
 		}
 	}
 	conn := providerconn.New(idx.encryptionKey, nil)
@@ -522,98 +524,6 @@ func directoryTaskMetadata() map[string]interface{} {
 	return map[string]interface{}{"action": "mkdir"}
 }
 
-// ensureFreshSourceToken refreshes an OAuth source access token if it is expired
-// or near expiry (mirroring the worker's inline refresh). It returns the freshly
-// decrypted access token and persists the new token pair atomically under a
-// per-migration distributed lock with CAS update validation.
-func (idx *Indexer) ensureFreshSourceToken(parentCtx context.Context, migID string, mig *db.Migration, accessToken string) (string, error) {
-	if !mig.SourceTokenExpiresAt.Valid || time.Now().Before(mig.SourceTokenExpiresAt.Time.Add(-2*time.Minute)) {
-		return accessToken, nil
-	}
-	if !mig.SourceRefreshTokenEncrypted.Valid || mig.SourceRefreshTokenEncrypted.String == "" {
-		return accessToken, nil
-	}
-
-	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
-	defer cancel()
-	logger := observability.Logger(ctx)
-
-	expectedRefreshEnc := mig.SourceRefreshTokenEncrypted.String
-	refreshToken, err := crypto.DecryptWithDomain(expectedRefreshEnc, idx.encryptionKey, crypto.DomainOAuthRefreshToken)
-	if err != nil {
-		return "", fmt.Errorf("failed to decrypt source refresh token: %w", err)
-	}
-	defer crypto.ZeroString(&refreshToken)
-
-	var emptyRefresh bool
-	refresher := idx.refresher()
-	res, err := refresher.Refresh(ctx, oauth.OwnerRefresh{
-		UserID:          mig.UserID.String,
-		Provider:        mig.SourceProvider,
-		RefreshToken:    refreshToken,
-		Label:           "migration " + migID + " source",
-		Sink:            idx.migrations.TokenSink(migID, "source"),
-		ExpectedRefresh: expectedRefreshEnc,
-		OnWait: func(context.Context) (string, bool) {
-			if latestMig, lerr := idx.migrations.GetMigration(migID); lerr == nil {
-				if latestMig.SourceTokenExpiresAt.Valid && time.Now().Before(latestMig.SourceTokenExpiresAt.Time.Add(-2*time.Minute)) {
-					if latestAccess, derr := crypto.DecryptWithDomain(latestMig.SourcePasswordEncrypted, idx.encryptionKey, crypto.DomainOAuthAccessToken); derr == nil {
-						return latestAccess, true
-					}
-				}
-			}
-			return "", false
-		},
-		OnLocked: func(_ context.Context, target string) (oauth.LockedState, error) {
-			latestMig, lerr := idx.migrations.GetMigration(migID)
-			if lerr != nil {
-				return oauth.LockedState{}, nil
-			}
-			mig = latestMig
-			if latestMig.SourceTokenExpiresAt.Valid && time.Now().Before(latestMig.SourceTokenExpiresAt.Time.Add(-2*time.Minute)) {
-				if latestAccess, derr := crypto.DecryptWithDomain(latestMig.SourcePasswordEncrypted, idx.encryptionKey, crypto.DomainOAuthAccessToken); derr == nil {
-					return oauth.LockedState{Adopt: true, AdoptedAccess: latestAccess}, nil
-				}
-			}
-			if !latestMig.SourceRefreshTokenEncrypted.Valid || latestMig.SourceRefreshTokenEncrypted.String == "" {
-				emptyRefresh = true
-				return oauth.LockedState{Adopt: true, AdoptedAccess: accessToken}, nil
-			}
-			if latestMig.SourceRefreshTokenEncrypted.String != expectedRefreshEnc {
-				expectedRefreshEnc = latestMig.SourceRefreshTokenEncrypted.String
-				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, idx.encryptionKey, crypto.DomainOAuthRefreshToken)
-				if decErr != nil {
-					return oauth.LockedState{}, fmt.Errorf("failed to decrypt source refresh token: %w", decErr)
-				}
-				if updatedPlain != "" && updatedPlain != target {
-					refreshToken = updatedPlain
-					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
-				}
-				return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
-			}
-			return oauth.LockedState{}, nil
-		},
-		AdoptSuperseded: refresher.AdoptDecryptedWinner(func(persistCtx context.Context) (string, error) {
-			logger.Info("indexing_source_token_update_conflict")
-			latestMig, lerr := idx.migrations.GetMigrationContext(persistCtx, migID)
-			if lerr != nil {
-				return "", lerr
-			}
-			return latestMig.SourcePasswordEncrypted, nil
-		}),
-	})
-	if err != nil {
-		return "", fmt.Errorf("oauth refresh failed for source (%s): %w", mig.SourceProvider, err)
-	}
-	if emptyRefresh {
-		return accessToken, nil
-	}
-	if res.Adopted {
-		return res.AdoptedAccess, nil
-	}
-	return res.Token.AccessToken, nil
-}
-
 // refresher returns the indexer's shared OAuth refresher.
 func (idx *Indexer) refresher() *oauth.Refresher {
 	if idx.oauthRefresher != nil {
@@ -621,6 +531,7 @@ func (idx *Indexer) refresher() *oauth.Refresher {
 	}
 	return oauth.NewRefresher(oauth.RefresherConfig{
 		Credentials:   idx.oauthCredentials,
+		Migrations:    idx.migrations,
 		Rotations:     idx.rotations,
 		Locker:        idx.queue,
 		EncryptionKey: idx.encryptionKey,

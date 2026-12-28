@@ -221,10 +221,18 @@ Connection failures can embed URLs with credentials (`https://user:pass@host/…
 
 - OAuth2 access/refresh tokens are stored AES-GCM encrypted on migrations, sync jobs, backup jobs, and active restore runs
   (`source_refresh_token_encrypted`, `target_refresh_token_encrypted`).
-- `oauthRotationDaemon` (API gateway) proactively refreshes Dropbox, Google, OneDrive, HiDrive, and Box tokens before expiry for migrations, sync jobs, and restore runs. Backup runs use their own coordinated refresh logic.
+- `oauthRotationDaemon` (API gateway) proactively refreshes Dropbox, Google, OneDrive, HiDrive, and Box tokens before expiry for migrations, sync jobs, and restore runs. Backup runs refresh when they need a token.
 - OAuth provider responses are limited to 1 MiB. Provider-controlled error descriptions are never returned or logged; only a rejected refresh credential (`invalid_grant`/equivalent) is terminal, while transient refresh failures remain eligible for the next rotation or task retry pass.
-- The worker also refreshes inline when a token is expired or within 2 minutes of expiry, using a
-  per-migration mutex (`getOrCreateRefreshLock`) to serialize refreshes.
+- Every refresh of a stored token goes through `oauth.Refresher.EnsureFresh` (`backend/internal/oauth/fresh.go`). Migrations,
+  sync jobs, backup jobs, restore runs, backup repositories and connection profiles only supply how to load
+  and persist their credentials. The same rules apply to all of them:
+  - A token is refreshed when it is expired or within 2 minutes of expiry (5 minutes for the daemon).
+  - A token without a stored expiry is refreshed, because its age is unknown; the refresh records an expiry.
+  - If the credentials cannot be re-read under the token lock, nothing is refreshed and the operation fails.
+    A refresh may invalidate the old token, so it must not run while the replacement might not be stored.
+  - If another process stored a newer token meanwhile, that token is used, provided it is still valid.
+  - A refresh token supplied in a request is refreshed instead of the one stored in the profile, and is
+    persisted only if it is, or was rotated into, the stored one.
 - **Token rotation:** the new token pair is encrypted and persisted **atomically** before the old
   refresh token is considered consumed. A single-use refresh token that fails to persist would otherwise
   cause a permanent auth failure, so encryption failure is fatal (aborts the task).

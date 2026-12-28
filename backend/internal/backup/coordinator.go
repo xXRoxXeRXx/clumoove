@@ -1471,73 +1471,46 @@ func (c *Coordinator) recordAccount(ctx context.Context, jobID, role, provider, 
 	return c.store.RecordBackupAccountContext(ctx, jobID, role, account.ID)
 }
 
+// ensureFreshOAuthToken makes sure that one side of job holds a usable OAuth
+// token. After a reload job is the stored job, so that credentials replaced
+// during a run stay consistent with the connection they belong to.
 func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJob, role string) error {
 	provider := job.SourceProvider
-	accessEncrypted := &job.SourcePasswordEncrypted
-	refreshEncrypted := &job.SourceRefreshTokenEncrypted
-	expiresAt := &job.SourceTokenExpiresAt
 	if role == "target" {
 		provider = job.TargetProvider
-		accessEncrypted = &job.TargetPasswordEncrypted
-		refreshEncrypted = &job.TargetRefreshTokenEncrypted
-		expiresAt = &job.TargetTokenExpiresAt
 	}
-	if !oauth.IsProvider(provider) || (expiresAt.Valid && time.Now().Before(expiresAt.Time.Add(-2*time.Minute))) {
-		return nil
-	}
-	if !refreshEncrypted.Valid || refreshEncrypted.String == "" {
-		return errors.New("backup OAuth refresh credential is unavailable")
-	}
-	expectedRefreshEnc := refreshEncrypted.String
-	refresh, err := crypto.DecryptWithDomain(expectedRefreshEnc, c.encryptionKey, crypto.DomainOAuthRefreshToken)
-	if err != nil {
-		return fmt.Errorf("decrypt backup OAuth refresh token: %w", err)
-	}
-	defer crypto.ZeroString(&refresh)
-
-	res, err := c.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:          job.UserID,
-		Provider:        provider,
-		RefreshToken:    refresh,
-		Label:           "backup job " + job.ID + " " + role,
-		Sink:            c.store.BackupJobTokenSink(job.ID, role),
-		ExpectedRefresh: expectedRefreshEnc,
-		OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
-			latestJob, lerr := c.store.GetBackupJobForOwnerContext(lockCtx, job.ID, job.UserID)
-			if lerr != nil || latestJob == nil {
-				return oauth.LockedState{}, nil
+	jobID, userID := job.ID, job.UserID
+	fresh, err := c.refresher().EnsureFresh(ctx, oauth.TokenOwner{
+		UserID:   userID,
+		Provider: provider,
+		Label:    "backup job " + jobID + " " + role,
+		Current:  backupJobToken(job, role),
+		Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+			latest, err := c.store.GetBackupJobForOwnerContext(loadCtx, jobID, userID)
+			if err != nil {
+				return oauth.StoredToken{}, err
 			}
-			*job = *latestJob
-			if expiresAt.Valid && time.Now().Before(expiresAt.Time.Add(-2*time.Minute)) {
-				return oauth.LockedState{Adopt: true, AdoptedAccess: *accessEncrypted}, nil
-			}
-			if refreshEncrypted.Valid && refreshEncrypted.String != "" && refreshEncrypted.String != expectedRefreshEnc {
-				expectedRefreshEnc = refreshEncrypted.String
-				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, c.encryptionKey, crypto.DomainOAuthRefreshToken)
-				if decErr != nil {
-					return oauth.LockedState{}, fmt.Errorf("decrypt backup OAuth refresh token: %w", decErr)
-				}
-				if updatedPlain != "" && updatedPlain != target {
-					refresh = updatedPlain
-					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
-				}
-				return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
-			}
-			return oauth.LockedState{}, nil
+			*job = *latest
+			return backupJobToken(job, role), nil
 		},
-	})
+		Sink: func() db.OAuthTokenSink { return c.store.BackupJobTokenSink(jobID, role) },
+	}, oauth.FreshOptions{})
 	if err != nil {
 		return fmt.Errorf("refresh backup OAuth token: %w", err)
 	}
-	if res.Persisted != nil {
-		*accessEncrypted = res.Persisted.Access
-		*refreshEncrypted = res.Persisted.NullRefresh()
-		*expiresAt = res.Persisted.NullExpiresAt()
-	}
-	if res.Adopted {
-		*accessEncrypted = res.AdoptedAccess
+	if role == "target" {
+		job.TargetPasswordEncrypted, job.TargetRefreshTokenEncrypted, job.TargetTokenExpiresAt = fresh.Stored.Access, fresh.Stored.Refresh, fresh.Stored.ExpiresAt
+	} else {
+		job.SourcePasswordEncrypted, job.SourceRefreshTokenEncrypted, job.SourceTokenExpiresAt = fresh.Stored.Access, fresh.Stored.Refresh, fresh.Stored.ExpiresAt
 	}
 	return nil
+}
+
+func backupJobToken(job *db.BackupJob, role string) oauth.StoredToken {
+	if role == "target" {
+		return oauth.StoredToken{Access: job.TargetPasswordEncrypted, Refresh: job.TargetRefreshTokenEncrypted, ExpiresAt: job.TargetTokenExpiresAt}
+	}
+	return oauth.StoredToken{Access: job.SourcePasswordEncrypted, Refresh: job.SourceRefreshTokenEncrypted, ExpiresAt: job.SourceTokenExpiresAt}
 }
 
 // refresher returns the coordinator's shared OAuth refresher.

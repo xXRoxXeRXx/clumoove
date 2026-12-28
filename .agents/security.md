@@ -14,6 +14,7 @@
 - **OAuth2 Token Handling**:
   - Encrypted on migration/sync records (`source_refresh_token_encrypted`, `target_refresh_token_encrypted`).
   - Rotated by `oauthRotationDaemon` before expiration. Transient refresh failures are retried; only rejected credentials terminate jobs. Token updates are atomic against previous ciphertext. Responses capped at 1 MiB; upstream provider errors are never forwarded.
+  - Refresh stored tokens only through `oauth.Refresher.EnsureFresh` (`internal/oauth/fresh.go`): supply a `TokenOwner` that loads and persists the credential, never an own `OnLocked`. Its doc comment defines how a missing expiry, a failed reload and concurrent winners are handled.
 - **Refresh Tokens & Sessions**:
   - Stored as hashes only, mapped to public session IDs and capped User-Agent strings.
   - Revocation by ID does not disclose whether a cross-account session exists.

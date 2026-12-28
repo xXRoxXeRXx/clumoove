@@ -2,31 +2,11 @@ package oauth
 
 import (
 	"context"
-	"database/sql"
+	"errors"
 	"fmt"
-	"time"
 
-	"backend/internal/crypto"
 	"backend/internal/db"
 )
-
-type jobOAuthTokenSnapshot struct {
-	accessEnc  string
-	refreshEnc sql.NullString
-	expiresAt  sql.NullTime
-	provider   string
-}
-
-type jobOAuthTokenState interface {
-	OAuthWorkKind() string
-	OAuthJobID() string
-	OAuthUserID() string
-	OAuthTokens(role string) jobOAuthTokenSnapshot
-	OAuthUpdatedAt() time.Time
-	ApplyOAuthTokens(role, access string, refresh sql.NullString, expires sql.NullTime)
-	ReloadOAuthTokens(context.Context) error
-	OAuthTokenSink(role string) db.OAuthTokenSink
-}
 
 // JobMigrationStore is the narrow migration persistence seam required by
 // Refresher's migration token lifecycle methods.
@@ -42,197 +22,134 @@ type JobSyncStore interface {
 	SyncJobTokenSink(syncJobID, role string) db.OAuthReauthSink
 }
 
-// EnsureFreshMigrationToken refreshes a migration's OAuth access token when
-// expired or within 2 minutes of expiry, returning access unchanged otherwise.
+// EnsureFreshMigrationToken returns a usable access token for one side of a
+// migration and updates mig to the stored credentials. It returns access if no
+// refresh is due or the migration has no refresh token.
 func (r *Refresher) EnsureFreshMigrationToken(ctx context.Context, mig *db.Migration, role, access string) (string, error) {
-	return r.refreshJobLifecycle(ctx, &migrationJobTokenState{store: r.cfg.Migrations, migration: mig}, role, access, false)
+	return r.freshMigrationToken(ctx, mig, role, access, false)
 }
 
 // ForceRefreshMigrationToken forces a refresh after an OAuth provider rejects
 // the current migration access token.
 func (r *Refresher) ForceRefreshMigrationToken(ctx context.Context, mig *db.Migration, role string) (string, error) {
-	return r.refreshJobLifecycle(ctx, &migrationJobTokenState{store: r.cfg.Migrations, migration: mig}, role, "", true)
+	return r.freshMigrationToken(ctx, mig, role, "", true)
 }
 
-// EnsureFreshSyncToken refreshes a sync job's OAuth access token when expired
-// or within 2 minutes of expiry, returning access unchanged otherwise.
+// EnsureFreshSyncToken returns a usable access token for one side of a sync job
+// and updates job to the stored credentials. It returns access if no refresh is
+// due or the job has no refresh token.
 func (r *Refresher) EnsureFreshSyncToken(ctx context.Context, job *db.SyncJob, role, access string) (string, error) {
-	return r.refreshJobLifecycle(ctx, &syncJobTokenState{store: r.cfg.Syncs, job: job}, role, access, false)
+	return r.freshSyncToken(ctx, job, role, access, false)
 }
 
 // ForceRefreshSyncToken forces a refresh after an OAuth provider rejects the
 // current sync-job access token.
 func (r *Refresher) ForceRefreshSyncToken(ctx context.Context, job *db.SyncJob, role string) (string, error) {
-	return r.refreshJobLifecycle(ctx, &syncJobTokenState{store: r.cfg.Syncs, job: job}, role, "", true)
+	return r.freshSyncToken(ctx, job, role, "", true)
 }
 
-func (r *Refresher) refreshJobLifecycle(ctx context.Context, state jobOAuthTokenState, role, access string, force bool) (string, error) {
-	initial := state.OAuthTokens(role)
-	if !initial.refreshEnc.Valid || initial.refreshEnc.String == "" {
-		if force {
-			return "", fmt.Errorf("no OAuth refresh token is stored for %s", role)
-		}
-		return access, nil
+func (r *Refresher) freshMigrationToken(ctx context.Context, mig *db.Migration, role, access string, force bool) (string, error) {
+	provider := mig.TargetProvider
+	if role == "source" {
+		provider = mig.SourceProvider
 	}
-	if !force && initial.expiresAt.Valid && r.now().Before(initial.expiresAt.Time.Add(-2*time.Minute)) {
-		return access, nil
-	}
-
-	originalUpdatedAt := state.OAuthUpdatedAt()
-	expectedRefreshEnc := initial.refreshEnc.String
-	refresh, err := crypto.DecryptWithDomain(expectedRefreshEnc, r.cfg.EncryptionKey, crypto.DomainOAuthRefreshToken)
-	if err != nil {
-		return "", fmt.Errorf("decrypt %s refresh token: %w", role, err)
-	}
-	defer crypto.ZeroString(&refresh)
-
-	// Hold the job-role lock alongside the token lock so concurrent force-refreshes
-	// on the same job serialize cleanly even if the underlying token rotates.
-	jobRelease := r.jobLocks.Lock(fmt.Sprintf("%s:%s:%s", state.OAuthWorkKind(), state.OAuthJobID(), role))
-	defer jobRelease()
-
-	res, err := r.Refresh(ctx, OwnerRefresh{
-		UserID:          state.OAuthUserID(),
-		Provider:        initial.provider,
-		RefreshToken:    refresh,
-		Label:           fmt.Sprintf("%s %s %s", state.OAuthWorkKind(), state.OAuthJobID(), role),
-		Sink:            state.OAuthTokenSink(role),
-		ExpectedRefresh: expectedRefreshEnc,
-		OnWait: func(waitCtx context.Context) (string, bool) {
-			if state.ReloadOAuthTokens(waitCtx) == nil {
-				latest := state.OAuthTokens(role)
-				if !force && latest.expiresAt.Valid && r.now().Before(latest.expiresAt.Time.Add(-2*time.Minute)) {
-					if decrypted, decryptErr := crypto.DecryptWithDomain(latest.accessEnc, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken); decryptErr == nil {
-						return decrypted, true
-					}
-				}
-			}
-			return "", false
-		},
-		OnLocked: func(lockCtx context.Context, target string) (LockedState, error) {
-			if err := state.ReloadOAuthTokens(lockCtx); err != nil {
-				return LockedState{}, fmt.Errorf("reload OAuth token state: %w", err)
-			}
-			latest := state.OAuthTokens(role)
-			decrypted, err := crypto.DecryptWithDomain(latest.accessEnc, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken)
+	fresh, err := r.EnsureFresh(ctx, TokenOwner{
+		UserID:   mig.UserID.String,
+		Provider: provider,
+		Label:    fmt.Sprintf("migration %s %s", mig.ID, role),
+		Current:  MigrationToken(mig, role),
+		Load: func(loadCtx context.Context) (StoredToken, error) {
+			latest, err := r.cfg.Migrations.GetMigrationContext(loadCtx, mig.ID)
 			if err != nil {
-				return LockedState{}, fmt.Errorf("decrypt %s access token: %w", role, err)
+				return StoredToken{}, err
 			}
-			if force && state.OAuthUpdatedAt().After(originalUpdatedAt) {
-				return LockedState{Adopt: true, AdoptedAccess: decrypted}, nil
-			}
-			if !force && latest.expiresAt.Valid && r.now().Before(latest.expiresAt.Time.Add(-2*time.Minute)) {
-				return LockedState{Adopt: true, AdoptedAccess: decrypted}, nil
-			}
-			if latest.refreshEnc.Valid && latest.refreshEnc.String != "" && latest.refreshEnc.String != expectedRefreshEnc {
-				expectedRefreshEnc = latest.refreshEnc.String
-				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, r.cfg.EncryptionKey, crypto.DomainOAuthRefreshToken)
-				if decErr != nil {
-					return LockedState{}, fmt.Errorf("decrypt %s refresh token: %w", role, decErr)
-				}
-				if updatedPlain != "" && updatedPlain != target {
-					refresh = updatedPlain
-					return LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
-				}
-				return LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
-			}
-			return LockedState{}, nil
+			setMigrationToken(mig, "source", MigrationToken(latest, "source"))
+			setMigrationToken(mig, "target", MigrationToken(latest, "target"))
+			mig.UpdatedAt = latest.UpdatedAt
+			return MigrationToken(mig, role), nil
 		},
-		AdoptSuperseded: r.AdoptDecryptedWinner(func(persistCtx context.Context) (string, error) {
-			if err := state.ReloadOAuthTokens(persistCtx); err != nil {
-				return "", err
+		Sink: func() db.OAuthTokenSink { return r.cfg.Migrations.TokenSink(mig.ID, role) },
+	}, FreshOptions{Force: force})
+	if err != nil {
+		return accessWithoutRefreshToken(role, access, force, err)
+	}
+	setMigrationToken(mig, role, fresh.Stored)
+	return plainAccess(fresh, access), nil
+}
+
+func (r *Refresher) freshSyncToken(ctx context.Context, job *db.SyncJob, role, access string, force bool) (string, error) {
+	provider := job.TargetProvider
+	if role == "source" {
+		provider = job.SourceProvider
+	}
+	fresh, err := r.EnsureFresh(ctx, TokenOwner{
+		UserID:   job.UserID,
+		Provider: provider,
+		Label:    fmt.Sprintf("sync %s %s", job.ID, role),
+		Current:  SyncJobToken(job, role),
+		Load: func(loadCtx context.Context) (StoredToken, error) {
+			latest, err := r.cfg.Syncs.GetSyncJobContext(loadCtx, job.ID)
+			if err != nil {
+				return StoredToken{}, err
 			}
-			return state.OAuthTokens(role).accessEnc, nil
-		}),
-	})
+			setSyncJobToken(job, "source", SyncJobToken(latest, "source"))
+			setSyncJobToken(job, "target", SyncJobToken(latest, "target"))
+			job.UpdatedAt = latest.UpdatedAt
+			return SyncJobToken(job, role), nil
+		},
+		Sink: func() db.OAuthTokenSink { return r.cfg.Syncs.SyncJobTokenSink(job.ID, role) },
+	}, FreshOptions{Force: force})
 	if err != nil {
-		return "", fmt.Errorf("refresh OAuth token for %s: %w", role, err)
+		return accessWithoutRefreshToken(role, access, force, err)
 	}
-	if res.Persisted != nil {
-		state.ApplyOAuthTokens(role, res.Persisted.Access, res.Persisted.NullRefresh(), res.Persisted.NullExpiresAt())
-	}
-	if res.Adopted {
-		return res.AdoptedAccess, nil
-	}
-	return res.Token.AccessToken, nil
+	setSyncJobToken(job, role, fresh.Stored)
+	return plainAccess(fresh, access), nil
 }
 
-type migrationJobTokenState struct {
-	store     JobMigrationStore
-	migration *db.Migration
+// accessWithoutRefreshToken lets a job that never had a refresh token try the
+// access token it has. Every other failure is final.
+func accessWithoutRefreshToken(role, access string, force bool, err error) (string, error) {
+	if !force && errors.Is(err, ErrNoRefreshToken) {
+		return access, nil
+	}
+	return "", fmt.Errorf("refresh OAuth token for %s: %w", role, err)
 }
 
-func (s *migrationJobTokenState) OAuthWorkKind() string     { return "migration" }
-func (s *migrationJobTokenState) OAuthJobID() string        { return s.migration.ID }
-func (s *migrationJobTokenState) OAuthUserID() string       { return s.migration.UserID.String }
-func (s *migrationJobTokenState) OAuthUpdatedAt() time.Time { return s.migration.UpdatedAt }
-func (s *migrationJobTokenState) OAuthTokens(role string) jobOAuthTokenSnapshot {
-	if role == "source" {
-		return jobOAuthTokenSnapshot{s.migration.SourcePasswordEncrypted, s.migration.SourceRefreshTokenEncrypted, s.migration.SourceTokenExpiresAt, s.migration.SourceProvider}
+func plainAccess(fresh FreshToken, access string) string {
+	if fresh.Outcome == TokenUnchanged {
+		return access
 	}
-	return jobOAuthTokenSnapshot{s.migration.TargetPasswordEncrypted, s.migration.TargetRefreshTokenEncrypted, s.migration.TargetTokenExpiresAt, s.migration.TargetProvider}
+	return fresh.AccessToken
 }
-func (s *migrationJobTokenState) ApplyOAuthTokens(role, access string, refresh sql.NullString, expires sql.NullTime) {
+
+// MigrationToken returns the OAuth credential of one side of a migration.
+func MigrationToken(mig *db.Migration, role string) StoredToken {
 	if role == "source" {
-		s.migration.SourcePasswordEncrypted = access
-		s.migration.SourceRefreshTokenEncrypted = refresh
-		s.migration.SourceTokenExpiresAt = expires
+		return StoredToken{mig.SourcePasswordEncrypted, mig.SourceRefreshTokenEncrypted, mig.SourceTokenExpiresAt}
+	}
+	return StoredToken{mig.TargetPasswordEncrypted, mig.TargetRefreshTokenEncrypted, mig.TargetTokenExpiresAt}
+}
+
+func setMigrationToken(mig *db.Migration, role string, token StoredToken) {
+	if role == "source" {
+		mig.SourcePasswordEncrypted, mig.SourceRefreshTokenEncrypted, mig.SourceTokenExpiresAt = token.Access, token.Refresh, token.ExpiresAt
 	} else {
-		s.migration.TargetPasswordEncrypted = access
-		s.migration.TargetRefreshTokenEncrypted = refresh
-		s.migration.TargetTokenExpiresAt = expires
+		mig.TargetPasswordEncrypted, mig.TargetRefreshTokenEncrypted, mig.TargetTokenExpiresAt = token.Access, token.Refresh, token.ExpiresAt
 	}
-}
-func (s *migrationJobTokenState) ReloadOAuthTokens(ctx context.Context) error {
-	latest, err := s.store.GetMigrationContext(ctx, s.migration.ID)
-	if err != nil {
-		return err
-	}
-	s.ApplyOAuthTokens("source", latest.SourcePasswordEncrypted, latest.SourceRefreshTokenEncrypted, latest.SourceTokenExpiresAt)
-	s.ApplyOAuthTokens("target", latest.TargetPasswordEncrypted, latest.TargetRefreshTokenEncrypted, latest.TargetTokenExpiresAt)
-	s.migration.UpdatedAt = latest.UpdatedAt
-	return nil
-}
-func (s *migrationJobTokenState) OAuthTokenSink(role string) db.OAuthTokenSink {
-	return s.store.TokenSink(s.migration.ID, role)
 }
 
-type syncJobTokenState struct {
-	store JobSyncStore
-	job   *db.SyncJob
+// SyncJobToken returns the OAuth credential of one side of a sync job.
+func SyncJobToken(job *db.SyncJob, role string) StoredToken {
+	if role == "source" {
+		return StoredToken{job.SourcePasswordEncrypted, job.SourceRefreshTokenEncrypted, job.SourceTokenExpiresAt}
+	}
+	return StoredToken{job.TargetPasswordEncrypted, job.TargetRefreshTokenEncrypted, job.TargetTokenExpiresAt}
 }
 
-func (s *syncJobTokenState) OAuthWorkKind() string     { return "sync" }
-func (s *syncJobTokenState) OAuthJobID() string        { return s.job.ID }
-func (s *syncJobTokenState) OAuthUserID() string       { return s.job.UserID }
-func (s *syncJobTokenState) OAuthUpdatedAt() time.Time { return s.job.UpdatedAt }
-func (s *syncJobTokenState) OAuthTokens(role string) jobOAuthTokenSnapshot {
+func setSyncJobToken(job *db.SyncJob, role string, token StoredToken) {
 	if role == "source" {
-		return jobOAuthTokenSnapshot{s.job.SourcePasswordEncrypted, s.job.SourceRefreshTokenEncrypted, s.job.SourceTokenExpiresAt, s.job.SourceProvider}
-	}
-	return jobOAuthTokenSnapshot{s.job.TargetPasswordEncrypted, s.job.TargetRefreshTokenEncrypted, s.job.TargetTokenExpiresAt, s.job.TargetProvider}
-}
-func (s *syncJobTokenState) ApplyOAuthTokens(role, access string, refresh sql.NullString, expires sql.NullTime) {
-	if role == "source" {
-		s.job.SourcePasswordEncrypted = access
-		s.job.SourceRefreshTokenEncrypted = refresh
-		s.job.SourceTokenExpiresAt = expires
+		job.SourcePasswordEncrypted, job.SourceRefreshTokenEncrypted, job.SourceTokenExpiresAt = token.Access, token.Refresh, token.ExpiresAt
 	} else {
-		s.job.TargetPasswordEncrypted = access
-		s.job.TargetRefreshTokenEncrypted = refresh
-		s.job.TargetTokenExpiresAt = expires
+		job.TargetPasswordEncrypted, job.TargetRefreshTokenEncrypted, job.TargetTokenExpiresAt = token.Access, token.Refresh, token.ExpiresAt
 	}
-}
-func (s *syncJobTokenState) ReloadOAuthTokens(ctx context.Context) error {
-	latest, err := s.store.GetSyncJobContext(ctx, s.job.ID)
-	if err != nil {
-		return err
-	}
-	s.ApplyOAuthTokens("source", latest.SourcePasswordEncrypted, latest.SourceRefreshTokenEncrypted, latest.SourceTokenExpiresAt)
-	s.ApplyOAuthTokens("target", latest.TargetPasswordEncrypted, latest.TargetRefreshTokenEncrypted, latest.TargetTokenExpiresAt)
-	s.job.UpdatedAt = latest.UpdatedAt
-	return nil
-}
-func (s *syncJobTokenState) OAuthTokenSink(role string) db.OAuthTokenSink {
-	return s.store.SyncJobTokenSink(s.job.ID, role)
 }

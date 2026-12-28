@@ -340,52 +340,6 @@ func TestRefresherNamesThePersistStageAndOwner(t *testing.T) {
 	}
 }
 
-func TestAdoptDecryptedWinner(t *testing.T) {
-	t.Parallel()
-	refresher := newTestRefresher(t, nil, time.Now(), nil)
-	winner, err := crypto.EncryptWithDomain("winner-access", refresherTestKey, crypto.DomainOAuthAccessToken)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for name, tc := range map[string]struct {
-		load       func(context.Context) (string, error)
-		wantAccess string
-		wantOK     bool
-	}{
-		"decrypts the winner":    {load: func(context.Context) (string, error) { return winner, nil }, wantAccess: "winner-access", wantOK: true},
-		"load failure declines":  {load: func(context.Context) (string, error) { return "", errors.New("gone") }},
-		"undecryptable declines": {load: func(context.Context) (string, error) { return "not-ciphertext", nil }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			access, ok := refresher.AdoptDecryptedWinner(tc.load)(context.Background())
-			if access != tc.wantAccess || ok != tc.wantOK {
-				t.Fatalf("adopt = %q, %v; want %q, %v", access, ok, tc.wantAccess, tc.wantOK)
-			}
-		})
-	}
-}
-
-func TestRefresherAdoptsDecryptedWinnerThroughTheHook(t *testing.T) {
-	t.Parallel()
-	refresher := newTestRefresher(t, nil, time.Now(), providerReturning("a", "r", 3600))
-	winner, _ := crypto.EncryptWithDomain("winner-access", refresherTestKey, crypto.DomainOAuthAccessToken)
-
-	res, err := refresher.Refresh(context.Background(), OwnerRefresh{
-		UserID: "u1", Provider: "google", RefreshToken: "T1",
-		Sink:            &recordingSink{err: db.ErrOAuthTokenConflict},
-		ExpectedRefresh: "enc",
-		AdoptSuperseded: refresher.AdoptDecryptedWinner(func(context.Context) (string, error) { return winner, nil }),
-	})
-	if err != nil {
-		t.Fatalf("Refresh() error = %v", err)
-	}
-	if !res.Adopted || res.AdoptedAccess != "winner-access" {
-		t.Fatalf("Refresh() = %+v, want the decrypted winner adopted", res)
-	}
-}
-
 // Call sites no longer wrap the provider call in their own timeout, so the
 // refresher must hand the callback a context that is already bounded.
 func TestRefresherBoundsTheProviderCall(t *testing.T) {

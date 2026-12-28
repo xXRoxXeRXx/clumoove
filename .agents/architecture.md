@@ -41,7 +41,7 @@ Run by the worker runtime (`cmd/worker/runtime.go`, `runWorker`) alongside `Proc
   - Reserve a pack with `MarkBackupPackDeletePendingContext` before deleting its remote object.
 
 ## Daemon Processes in API
-- **OAuth Token Rotation (`oauthRotationDaemon`)**: Rotates Dropbox, Google, OneDrive, HiDrive, and Box refresh tokens for active migrations, sync jobs, and restore runs before expiry. (Backup runs coordinate refresh separately).
+- **OAuth Token Rotation (`oauthRotationDaemon`)**: Rotates Dropbox, Google, OneDrive, HiDrive, and Box refresh tokens for active migrations, sync jobs, and restore runs before expiry. (Backup runs refresh on demand; all refreshes share `oauth.Refresher.EnsureFresh`).
 - **Garbage Collector (`migrationGarbageCollector`)**: Runs hourly; deletes terminal migrations and cascaded task histories after 30 days. Stops cleanly with API context.
 
 ## Public Website & Frontend Deployment

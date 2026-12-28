@@ -113,31 +113,6 @@ func TestConflictNeedsRename(t *testing.T) {
 	}
 }
 
-func TestShouldRefreshToken(t *testing.T) {
-	now := time.Now()
-
-	// No expiry known → do not refresh (preserves pre-existing behaviour;
-	// callers now always populate an expiry on creation).
-	if shouldRefreshToken(sql.NullTime{Valid: false}) {
-		t.Error("shouldRefreshToken(invalid) = true; want false")
-	}
-
-	// Expires in 10 minutes → still valid, no refresh.
-	if shouldRefreshToken(sql.NullTime{Time: now.Add(10 * time.Minute), Valid: true}) {
-		t.Error("shouldRefreshToken(10m) = true; want false")
-	}
-
-	// Expires in 1 minute (< 2-min threshold) → refresh.
-	if !shouldRefreshToken(sql.NullTime{Time: now.Add(1 * time.Minute), Valid: true}) {
-		t.Error("shouldRefreshToken(1m) = false; want true")
-	}
-
-	// Already expired → refresh.
-	if !shouldRefreshToken(sql.NullTime{Time: now.Add(-1 * time.Hour), Valid: true}) {
-		t.Error("shouldRefreshToken(expired) = false; want true")
-	}
-}
-
 func TestIsFileMatchingTarget(t *testing.T) {
 	now := time.Now()
 

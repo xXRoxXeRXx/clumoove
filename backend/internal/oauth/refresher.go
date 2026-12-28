@@ -49,11 +49,12 @@ type RefresherConfig struct {
 }
 
 // Refresher runs token-locked, chain-aware OAuth refreshes against shared
-// infrastructure and coordinates migration/sync job token lifecycles.
+// infrastructure. Callers keep an owner's stored token usable with EnsureFresh;
+// Refresh is the building block below it.
 // See RefreshWithRotationLock for the locking guarantees.
 type Refresher struct {
-	cfg      RefresherConfig
-	jobLocks KeyLockSet
+	cfg        RefresherConfig
+	ownerLocks KeyLockSet
 }
 
 // NewRefresher returns a Refresher bound to cfg. A Locker holding a nil pointer
@@ -210,6 +211,15 @@ func (r *Refresher) now() time.Time {
 	return time.Now()
 }
 
+// expiresAt is when a token the provider has just issued expires.
+func (r *Refresher) expiresAt(resp *TokenResponse) time.Time {
+	lifetime := time.Duration(resp.ExpiresIn) * time.Second
+	if resp.ExpiresIn <= 0 {
+		lifetime = defaultAccessTokenLifetime
+	}
+	return r.now().Add(lifetime)
+}
+
 func (r *Refresher) persistRotation(
 	ctx context.Context,
 	req OwnerRefresh,
@@ -228,11 +238,7 @@ func (r *Refresher) persistRotation(
 	if err != nil {
 		return "", false, nil, fmt.Errorf("%w: %s refresh token: %w", ErrRotatedTokenEncrypt, req.Label, err)
 	}
-	lifetime := time.Duration(resp.ExpiresIn) * time.Second
-	if resp.ExpiresIn <= 0 {
-		lifetime = defaultAccessTokenLifetime
-	}
-	tokens := db.EncryptedOAuthTokens{Access: access, Refresh: refresh, ExpiresAt: r.now().Add(lifetime)}
+	tokens := db.EncryptedOAuthTokens{Access: access, Refresh: refresh, ExpiresAt: r.expiresAt(resp)}
 
 	if err := req.Sink.Persist(ctx, tokens, expectedRefresh); err != nil {
 		if errors.Is(err, db.ErrOAuthTokenConflict) && req.AdoptSuperseded != nil {
@@ -243,19 +249,4 @@ func (r *Refresher) persistRotation(
 		return "", false, nil, fmt.Errorf("%w: %s: %w", ErrRotatedTokenPersist, req.Label, err)
 	}
 	return "", false, &tokens, nil
-}
-
-// AdoptDecryptedWinner builds an AdoptSuperseded hook for owners whose callers
-// work with plaintext access tokens: it loads the encrypted access token the
-// winning rotation stored and decrypts it. Any load or decrypt failure declines
-// adoption, which surfaces the superseded error instead.
-func (r *Refresher) AdoptDecryptedWinner(load func(ctx context.Context) (accessEncrypted string, err error)) func(ctx context.Context) (string, bool) {
-	return func(ctx context.Context) (string, bool) {
-		accessEncrypted, err := load(ctx)
-		if err != nil {
-			return "", false
-		}
-		access, err := crypto.DecryptWithDomain(accessEncrypted, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken)
-		return access, err == nil
-	}
 }

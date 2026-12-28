@@ -858,13 +858,6 @@ func TestOwnedProfileAccessForwardsMegaSessionOption(t *testing.T) {
 	clear(masterKey)
 }
 
-func TestProfileOAuthAccessNeedsRefreshOnlyForOAuthProfiles(t *testing.T) {
-	profile := &db.ConnectionProfile{Provider: "nextcloud"}
-	if profileOAuthAccessNeedsRefresh(profile, "", time.Date(2026, time.August, 14, 20, 0, 0, 0, time.UTC)) {
-		t.Fatal("non-OAuth profiles must not enter the OAuth credential lifecycle")
-	}
-}
-
 func TestOwnedProfileAccessLoadAndVerifyOwned(t *testing.T) {
 	database, state := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
 		"profile-1": profileTestRow("profile-1", "user-1", "nextcloud", "https://cloud.example.test", "alice", "enc"),

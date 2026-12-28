@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/observability"
@@ -25,11 +24,11 @@ type backgroundDaemon interface {
 // oauthRotationDaemon owns proactive OAuth refresh-token rotation for active
 // migrations, sync jobs, and restore runs.
 type oauthRotationDaemon struct {
-	db            *sql.DB
-	migrations    db.MigrationStore
-	syncs         db.SyncStore
-	restores      db.RestoreStore
-	queue         *queue.Queue
+	db               *sql.DB
+	migrations       db.MigrationStore
+	syncs            db.SyncStore
+	restores         db.RestoreStore
+	queue            *queue.Queue
 	encryptionKey    string
 	cache            *oauth.RotationCache
 	oauthCredentials *oauth.CredentialSource
@@ -78,16 +77,6 @@ func oauthRotationLogger(ctx context.Context) *slog.Logger {
 	return observability.Logger(ctx).With(slog.String("component", "oauth_rotation"))
 }
 
-// shouldSkipOAuthTokenRotation checks whether a token's expiry still lies sufficiently
-// far in the future (at least 5 minutes) that rotation by the background daemon should
-// be skipped, for example because a worker recently performed an inline refresh.
-func shouldSkipOAuthTokenRotation(expiresAt time.Time, now time.Time) bool {
-	if expiresAt.IsZero() {
-		return false
-	}
-	return now.Before(expiresAt.Add(-5 * time.Minute))
-}
-
 // isOAuthRotationAlreadyResolved detects whether a concurrent worker has already
 // persisted a new refresh token in the database, meaning that an invalid_grant /
 // rejected refresh token was caused by rotation race rather than real revocation.
@@ -120,26 +109,17 @@ func (d *oauthRotationDaemon) rotateExpiringOAuthTokens(ctx context.Context) {
 				jobID:    entry.MigrationID,
 				role:     entry.Role,
 				provider: entry.Provider,
-				loadSnapshot: func(loadCtx context.Context) (string, string, time.Time, bool, string, error) {
-					mig, loadErr := d.migrations.GetMigrationContext(loadCtx, entry.MigrationID)
-					if loadErr != nil {
-						return "", "", time.Time{}, false, "", loadErr
+				load: func(loadCtx context.Context) (rotationSnapshot, error) {
+					mig, err := d.migrations.GetMigrationContext(loadCtx, entry.MigrationID)
+					if err != nil {
+						return rotationSnapshot{}, err
 					}
-					active := mig.Status == "RUNNING" || mig.Status == "INDEXING"
-					var refreshEnc string
-					var expiresAt time.Time
-					if entry.Role == "source" {
-						refreshEnc = mig.SourceRefreshTokenEncrypted.String
-						if mig.SourceTokenExpiresAt.Valid {
-							expiresAt = mig.SourceTokenExpiresAt.Time
-						}
-					} else {
-						refreshEnc = mig.TargetRefreshTokenEncrypted.String
-						if mig.TargetTokenExpiresAt.Valid {
-							expiresAt = mig.TargetTokenExpiresAt.Time
-						}
-					}
-					return mig.UserID.String, refreshEnc, expiresAt, active, mig.Status, nil
+					return rotationSnapshot{
+						userID: mig.UserID.String,
+						token:  oauth.MigrationToken(mig, entry.Role),
+						active: mig.Status == "RUNNING" || mig.Status == "INDEXING",
+						status: mig.Status,
+					}, nil
 				},
 				sink: d.migrations.TokenSink(entry.MigrationID, entry.Role),
 				markFailed: func() {
@@ -157,26 +137,17 @@ func (d *oauthRotationDaemon) rotateExpiringOAuthTokens(ctx context.Context) {
 				jobID:    entry.SyncJobID,
 				role:     entry.Role,
 				provider: entry.Provider,
-				loadSnapshot: func(loadCtx context.Context) (string, string, time.Time, bool, string, error) {
-					job, loadErr := d.syncs.GetSyncJobContext(loadCtx, entry.SyncJobID)
-					if loadErr != nil {
-						return "", "", time.Time{}, false, "", loadErr
+				load: func(loadCtx context.Context) (rotationSnapshot, error) {
+					job, err := d.syncs.GetSyncJobContext(loadCtx, entry.SyncJobID)
+					if err != nil {
+						return rotationSnapshot{}, err
 					}
-					active := job.Status == "RUNNING" || job.Status == "ACTIVE"
-					var refreshEnc string
-					var expiresAt time.Time
-					if entry.Role == "source" {
-						refreshEnc = job.SourceRefreshTokenEncrypted.String
-						if job.SourceTokenExpiresAt.Valid {
-							expiresAt = job.SourceTokenExpiresAt.Time
-						}
-					} else {
-						refreshEnc = job.TargetRefreshTokenEncrypted.String
-						if job.TargetTokenExpiresAt.Valid {
-							expiresAt = job.TargetTokenExpiresAt.Time
-						}
-					}
-					return job.UserID, refreshEnc, expiresAt, active, job.Status, nil
+					return rotationSnapshot{
+						userID: job.UserID,
+						token:  oauth.SyncJobToken(job, entry.Role),
+						active: job.Status == "RUNNING" || job.Status == "ACTIVE",
+						status: job.Status,
+					}, nil
 				},
 				sink: d.syncs.SyncJobTokenSink(entry.SyncJobID, entry.Role),
 				markFailed: func() {
@@ -194,16 +165,13 @@ func (d *oauthRotationDaemon) rotateExpiringOAuthTokens(ctx context.Context) {
 				jobID:    entry.RestoreRunID,
 				role:     "target",
 				provider: entry.Provider,
-				loadSnapshot: func(loadCtx context.Context) (string, string, time.Time, bool, string, error) {
-					_, refreshEnc, expiresAt, loadErr := d.restores.GetRestoreRunCredentialSnapshotContext(loadCtx, entry.RestoreRunID)
-					if loadErr != nil {
-						return entry.UserID, "", time.Time{}, false, "", loadErr
-					}
-					var exp time.Time
-					if expiresAt.Valid {
-						exp = expiresAt.Time
-					}
-					return entry.UserID, refreshEnc.String, exp, true, "", nil
+				load: func(loadCtx context.Context) (rotationSnapshot, error) {
+					access, refresh, expiresAt, err := d.restores.GetRestoreRunCredentialSnapshotContext(loadCtx, entry.RestoreRunID)
+					return rotationSnapshot{
+						userID: entry.UserID,
+						token:  oauth.StoredToken{Access: access, Refresh: refresh, ExpiresAt: expiresAt},
+						active: true,
+					}, err
 				},
 				sink: d.restores.RestoreRunTokenSink(entry.RestoreRunID),
 			})
@@ -224,14 +192,29 @@ func (d *oauthRotationDaemon) rotateExpiringOAuthTokens(ctx context.Context) {
 	}
 }
 
+// daemonRotationMargin is how long before expiry the daemon rotates a token.
+// It exceeds the margin of the workers, so they rarely have to refresh inline,
+// while a token a worker has just renewed is left alone.
+const daemonRotationMargin = 5 * time.Minute
+
+// errRotationJobInactive stops the rotation for a job that no longer runs.
+var errRotationJobInactive = errors.New("job is not active")
+
+type rotationSnapshot struct {
+	userID string
+	token  oauth.StoredToken
+	active bool
+	status string
+}
+
 type expiringOAuthJobSpec struct {
-	jobType      string
-	jobID        string
-	role         string
-	provider     string
-	loadSnapshot func(ctx context.Context) (userID, refreshEnc string, expiresAt time.Time, active bool, status string, err error)
-	sink         db.OAuthTokenSink
-	markFailed   func()
+	jobType    string
+	jobID      string
+	role       string
+	provider   string
+	load       func(ctx context.Context) (rotationSnapshot, error)
+	sink       db.OAuthTokenSink
+	markFailed func()
 }
 
 // refresher binds the daemon's shared rotation infrastructure. The queue is the
@@ -247,89 +230,75 @@ func (d *oauthRotationDaemon) refresher() *oauth.Refresher {
 }
 
 func (d *oauthRotationDaemon) rotateExpiringOAuthJob(ctx context.Context, logger *slog.Logger, spec expiringOAuthJobSpec) {
-	userID, currentRefreshEnc, currentExpiresAt, active, status, err := spec.loadSnapshot(ctx)
+	logger = logger.With(slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role))
+	snapshot, err := spec.load(ctx)
 	if err != nil {
-		logger.ErrorContext(ctx, "oauth_rotation_fetch_failed", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		logger.ErrorContext(ctx, "oauth_rotation_fetch_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		return
 	}
-	if !active {
-		logger.DebugContext(ctx, fmt.Sprintf("oauth_rotation_%s_not_active", spec.jobType), slog.String("job_id", spec.jobID), slog.String("status", status))
-		return
+	notActive := func() {
+		logger.DebugContext(ctx, fmt.Sprintf("oauth_rotation_%s_not_active", spec.jobType), slog.String("status", snapshot.status))
 	}
-	if currentRefreshEnc == "" {
-		return
-	}
-	if shouldSkipOAuthTokenRotation(currentExpiresAt, time.Now()) {
-		logger.DebugContext(ctx, "oauth_rotation_already_fresh", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role))
+	if !snapshot.active {
+		notActive()
 		return
 	}
 
-	refreshToken, err := crypto.DecryptWithDomain(currentRefreshEnc, d.encryptionKey, crypto.DomainOAuthRefreshToken)
-	if err != nil {
-		logger.ErrorContext(ctx, "oauth_rotation_decrypt_failed", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+	fresh, err := d.refresher().EnsureFresh(ctx, oauth.TokenOwner{
+		UserID:   snapshot.userID,
+		Provider: spec.provider,
+		Label:    spec.jobType + " " + spec.jobID + " " + spec.role,
+		Current:  snapshot.token,
+		Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+			latest, err := spec.load(loadCtx)
+			if err != nil {
+				return oauth.StoredToken{}, err
+			}
+			snapshot = latest
+			if !latest.active {
+				return oauth.StoredToken{}, errRotationJobInactive
+			}
+			return latest.token, nil
+		},
+		Sink: func() db.OAuthTokenSink { return spec.sink },
+	}, oauth.FreshOptions{Margin: daemonRotationMargin})
+	switch {
+	case errors.Is(err, errRotationJobInactive):
+		notActive()
 		return
-	}
-	defer crypto.ZeroString(&refreshToken)
-
-	res, err := d.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:          userID,
-		Provider:        spec.provider,
-		RefreshToken:    refreshToken,
-		Label:           spec.jobType + " " + spec.role,
-		Sink:            spec.sink,
-		ExpectedRefresh: currentRefreshEnc,
-		OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
-			_, latestRefreshEnc, latestExpiresAt, latestActive, _, lerr := spec.loadSnapshot(lockCtx)
-			if lerr != nil {
-				return oauth.LockedState{}, nil
-			}
-			if !latestActive || latestRefreshEnc == "" || shouldSkipOAuthTokenRotation(latestExpiresAt, time.Now()) {
-				return oauth.LockedState{Adopt: true}, nil
-			}
-			if latestRefreshEnc != currentRefreshEnc {
-				currentRefreshEnc = latestRefreshEnc
-				updatedPlain, decErr := crypto.DecryptWithDomain(currentRefreshEnc, d.encryptionKey, crypto.DomainOAuthRefreshToken)
-				if decErr != nil {
-					return oauth.LockedState{}, decErr
-				}
-				if updatedPlain != "" && updatedPlain != target {
-					refreshToken = updatedPlain
-					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: currentRefreshEnc}, nil
-				}
-				return oauth.LockedState{ExpectedRefresh: currentRefreshEnc}, nil
-			}
-			return oauth.LockedState{}, nil
-		},
-		AdoptSuperseded: func(persistCtx context.Context) (string, bool) {
-			logger.InfoContext(persistCtx, "oauth_rotation_update_conflict", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role))
-			return "", true
-		},
-	})
-	if err != nil {
+	case errors.Is(err, oauth.ErrNoRefreshToken):
+		return
+	case errors.Is(err, db.ErrOAuthTokenConflict) && !errors.Is(err, oauth.ErrRotationPersistence):
+		// The job ended or its credentials were replaced meanwhile.
+		logger.InfoContext(ctx, "oauth_rotation_update_conflict")
+		return
+	case err != nil:
 		// One event per failure, named for the stage that failed.
 		event := "oauth_rotation_refresh_failed"
 		switch {
+		case errors.Is(err, oauth.ErrOwnerReload):
+			event = "oauth_rotation_fetch_failed"
+		case errors.Is(err, oauth.ErrStoredTokenDecrypt):
+			event = "oauth_rotation_decrypt_failed"
 		case errors.Is(err, oauth.ErrRotatedTokenEncrypt):
 			event = "oauth_rotation_encrypt_failed"
 		case errors.Is(err, oauth.ErrRotatedTokenPersist):
 			event = "oauth_rotation_persist_failed"
 		}
-		logger.ErrorContext(ctx, event, slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role), slog.String("provider", spec.provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		logger.ErrorContext(ctx, event, slog.String("provider", spec.provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		if errors.Is(err, oauth.ErrRefreshTokenInvalid) && spec.markFailed != nil {
-			if _, freshRefreshEnc, _, _, _, ferr := spec.loadSnapshot(ctx); ferr == nil && isOAuthRotationAlreadyResolved(currentRefreshEnc, freshRefreshEnc) {
-				logger.InfoContext(ctx, "oauth_rotation_already_resolved", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role))
+			if latest, lerr := spec.load(ctx); lerr == nil && isOAuthRotationAlreadyResolved(snapshot.token.Refresh.String, latest.token.Refresh.String) {
+				logger.InfoContext(ctx, "oauth_rotation_already_resolved")
 				return
 			}
 			spec.markFailed()
 		}
 		return
 	}
-	if res.Adopted {
-		return
+	switch fresh.Outcome {
+	case oauth.TokenUnchanged:
+		logger.DebugContext(ctx, "oauth_rotation_already_fresh")
+	case oauth.TokenRotated:
+		logger.InfoContext(ctx, "oauth_rotation_completed", slog.String("provider", spec.provider), slog.Time("expires_at", fresh.ExpiresAt.Time))
 	}
-	var rotatedExpiresAt time.Time
-	if res.Persisted != nil {
-		rotatedExpiresAt = res.Persisted.ExpiresAt
-	}
-	logger.InfoContext(ctx, "oauth_rotation_completed", slog.String("job_type", spec.jobType), slog.String("job_id", spec.jobID), slog.String("role", spec.role), slog.String("provider", spec.provider), slog.Time("expires_at", rotatedExpiresAt))
 }

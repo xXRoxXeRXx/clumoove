@@ -282,3 +282,19 @@ func TestOAuthTokenSinksHonorContext(t *testing.T) {
 		}
 	}
 }
+
+// Removing a repository needs a working token, so a job being deleted still
+// stores rotated ones.
+func TestBackupJobBeingDeletedStoresRotatedTokens(t *testing.T) {
+	database := newTestDatabaseWithUser(t)
+	seedCredentialRow("backup_jobs")(t, database, "old-access", "old-refresh", time.Now())
+	if _, err := database.Exec(`UPDATE backup_jobs SET status = 'DELETING', deletion_state = 'DELETING' WHERE id = md5('owner-1')::uuid`); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewBackupJobTokenSink(database, testID("owner-1"), "target").Persist(context.Background(), rotated("new-access", "new-refresh"), "old-refresh"); err != nil {
+		t.Fatalf("Persist() error = %v", err)
+	}
+	if access, refresh := readCredentialSlot("backup_jobs", "target")(t, database); access != "new-access" || refresh != "new-refresh" {
+		t.Fatalf("stored tokens = %q/%q, want the rotated pair", access, refresh)
+	}
+}

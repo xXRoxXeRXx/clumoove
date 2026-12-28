@@ -147,9 +147,10 @@ func newSyncJobTokenSink(database *sql.DB, syncJobID, role string) OAuthReauthSi
 }
 
 // backupCredentialQuery is the CAS UPDATE for a backup job's credential snapshot.
-// Rotation only touches live jobs, so a job being deleted keeps its tokens.
+// A job being deleted still rotates: removing its repository needs a working
+// token, also when the removal is retried after a single-use token was spent.
 func backupCredentialQuery(prefix string) string {
-	return "UPDATE backup_jobs SET " + prefix + "_password_encrypted = $1, " + prefix + "_refresh_token_encrypted = $2, " + prefix + "_token_expires_at = $3 WHERE id = $4 AND " + prefix + "_refresh_token_encrypted = $5 AND deletion_state = 'ACTIVE'"
+	return "UPDATE backup_jobs SET " + prefix + "_password_encrypted = $1, " + prefix + "_refresh_token_encrypted = $2, " + prefix + "_token_expires_at = $3 WHERE id = $4 AND " + prefix + "_refresh_token_encrypted = $5 AND deletion_state <> 'DELETED'"
 }
 
 // NewBackupJobTokenSink persists the source or target OAuth tokens of a backup

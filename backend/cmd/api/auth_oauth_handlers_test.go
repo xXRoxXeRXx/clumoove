@@ -7,73 +7,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"backend/internal/crypto"
 	"backend/internal/oauth"
 )
-
-// TestShouldSkipOAuthTokenRotation verifies the background daemon's freshness guard.
-// Tokens renewed recently (e.g. by a worker inline) must NOT be rotated again.
-func TestShouldSkipOAuthTokenRotation(t *testing.T) {
-	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
-
-	cases := []struct {
-		name      string
-		expiresAt time.Time
-		wantSkip  bool
-	}{
-		{
-			name:      "zero expiresAt does not skip",
-			expiresAt: time.Time{},
-			wantSkip:  false,
-		},
-		{
-			name:      "expired token does not skip",
-			expiresAt: now.Add(-5 * time.Minute),
-			wantSkip:  false,
-		},
-		{
-			name:      "token expiring in 1 minute does not skip",
-			expiresAt: now.Add(1 * time.Minute),
-			wantSkip:  false,
-		},
-		{
-			name:      "token expiring in 4m59s does not skip (inside 5 min threshold)",
-			expiresAt: now.Add(5*time.Minute - time.Second),
-			wantSkip:  false,
-		},
-		{
-			name:      "token expiring in exactly 5m does not skip",
-			expiresAt: now.Add(5 * time.Minute),
-			wantSkip:  false,
-		},
-		{
-			name:      "token expiring in 5m1s skips rotation (already fresh)",
-			expiresAt: now.Add(5*time.Minute + time.Second),
-			wantSkip:  true,
-		},
-		{
-			name:      "token expiring in 10 minutes skips rotation",
-			expiresAt: now.Add(10 * time.Minute),
-			wantSkip:  true,
-		},
-		{
-			name:      "token expiring in 1 hour (freshly issued) skips rotation",
-			expiresAt: now.Add(1 * time.Hour),
-			wantSkip:  true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := shouldSkipOAuthTokenRotation(tc.expiresAt, now)
-			if got != tc.wantSkip {
-				t.Fatalf("shouldSkipOAuthTokenRotation(%v, %v) = %v, want %v", tc.expiresAt, now, got, tc.wantSkip)
-			}
-		})
-	}
-}
 
 // TestIsOAuthRotationAlreadyResolved verifies the bail-out logic that protects against
 // race conditions where a concurrent worker already refreshed the token in the DB.

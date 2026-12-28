@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"testing"
+	"time"
 
 	"backend/internal/crypto"
 	"backend/internal/db"
@@ -138,4 +139,51 @@ func TestOpenSyncJobEndpointProfileAndDirectPaths(t *testing.T) {
 			t.Fatal("cleanup did not close direct provider")
 		}
 	})
+}
+
+type reloadableSyncStore struct {
+	*fakeSyncStore
+	loads int
+}
+
+func (s *reloadableSyncStore) GetSyncJobContext(_ context.Context, id string) (*db.SyncJob, error) {
+	s.loads++
+	job := s.jobs[id]
+	return &job, nil
+}
+func (*reloadableSyncStore) SyncJobTokenSink(string, string) db.OAuthReauthSink { return nil }
+
+// A provider that refuses the refresh does not end the request: the stored
+// access token is tried instead.
+func TestOpenSyncJobEndpointFallsBackToTheStoredAccessToken(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	accessEnc, _ := crypto.EncryptWithDomain("stored-access", key, crypto.DomainOAuthAccessToken)
+	refreshEnc, _ := crypto.EncryptWithDomain("refresh", key, crypto.DomainOAuthRefreshToken)
+	job := db.SyncJob{
+		ID: "sync-1", UserID: "user-1", SourceProvider: "google",
+		SourcePasswordEncrypted:     accessEnc,
+		SourceRefreshTokenEncrypted: sql.NullString{String: refreshEnc, Valid: true},
+		SourceTokenExpiresAt:        sql.NullTime{Time: time.Now().Add(-time.Hour), Valid: true},
+	}
+	var password string
+	api := (&APIServer{encryptionKey: key, providerFactory: func(_ context.Context, _, _, _, secret string, _ ...storage.ProviderOption) (profileProvider, error) {
+		password = secret
+		return &syncTestBrowserProvider{legacyFileManagerTestProvider: &legacyFileManagerTestProvider{}}, nil
+	}}).syncs()
+	// Without configured OAuth credentials every refresh fails at the provider stage.
+	store := &reloadableSyncStore{fakeSyncStore: newFakeSyncStore()}
+	store.jobs[job.ID] = job
+	api.syncDependencies.syncs = store
+
+	endpoint, err := openSyncJobEndpoint[migrationBrowser](api, context.Background(), job.ID, job.UserID, "source", &job)
+	if err != nil {
+		t.Fatalf("openSyncJobEndpoint() error = %v", err)
+	}
+	endpoint.Close()
+	if store.loads == 0 {
+		t.Error("no refresh was attempted")
+	}
+	if password != "stored-access" {
+		t.Errorf("opened with %q, want the stored access token", password)
+	}
 }

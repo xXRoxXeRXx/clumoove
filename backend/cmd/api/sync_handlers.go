@@ -13,26 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/providerconn"
 	"backend/internal/queue"
 	"backend/internal/storage"
 )
-
-type syncBrowseCredentials struct {
-	provider    string
-	url         string
-	username    string
-	password    string
-	megaSession storage.MegaSession
-}
-
-func (c *syncBrowseCredentials) clear() {
-	crypto.ZeroString(&c.password)
-	clear(c.megaSession.MasterKey)
-}
 
 type openedSyncEndpoint[T any] struct {
 	Client   T
@@ -50,6 +36,7 @@ func (e *openedSyncEndpoint[T]) Close() {
 func (api *syncAPI) refresher() *oauth.Refresher {
 	return oauth.NewRefresher(oauth.RefresherConfig{
 		Credentials:   api.oauthCredentials,
+		Syncs:         api.syncs,
 		DB:            api.db,
 		Cache:         api.oauthRotations,
 		Locker:        api.oauthLocker,
@@ -80,105 +67,17 @@ func openSyncJobEndpoint[T any](api *syncAPI, ctx context.Context, id, userID, r
 	}
 
 	// Profile-less jobs predate reusable profiles and retain their encrypted
-	// credential snapshot for compatibility.
-	creds := syncBrowseCredentials{
-		provider: job.SourceProvider,
-		url:      job.SourceURL,
-		username: job.SourceUsername,
+	// credential snapshot for compatibility. A provider that rejects the refresh
+	// does not end the request: the stored access token may still be accepted.
+	if _, err := api.refresher().EnsureFreshSyncToken(ctx, job, role, ""); err != nil && !errors.Is(err, oauth.ErrProviderRefresh) {
+		return nil, err
 	}
-	passwordEncrypted := job.SourcePasswordEncrypted
-	refreshEncrypted := job.SourceRefreshTokenEncrypted.String
-	expiresAt := job.SourceTokenExpiresAt
+	spec := providerconn.Spec{Provider: job.SourceProvider, URL: job.SourceURL, Username: job.SourceUsername}
 	if role == "target" {
-		creds.provider = job.TargetProvider
-		creds.url = job.TargetURL
-		creds.username = job.TargetUsername
-		passwordEncrypted = job.TargetPasswordEncrypted
-		refreshEncrypted = job.TargetRefreshTokenEncrypted.String
-		expiresAt = job.TargetTokenExpiresAt
+		spec = providerconn.Spec{Provider: job.TargetProvider, URL: job.TargetURL, Username: job.TargetUsername}
 	}
-
-	if oauth.IsProvider(creds.provider) && expiresAt.Valid && !time.Now().Before(expiresAt.Time.Add(-2*time.Minute)) && refreshEncrypted != "" {
-		expectedRefreshEnc := refreshEncrypted
-		refreshToken, err := crypto.DecryptWithDomain(expectedRefreshEnc, api.encryptionKey, crypto.DomainOAuthRefreshToken)
-		if err != nil {
-			return nil, err
-		}
-		defer crypto.ZeroString(&refreshToken)
-		if refreshToken != "" {
-			refresher := api.refresher()
-			res, rerr := refresher.Refresh(ctx, oauth.OwnerRefresh{
-				UserID:          userID,
-				Provider:        creds.provider,
-				RefreshToken:    refreshToken,
-				Label:           "sync job " + id + " " + role,
-				Sink:            api.syncs.SyncJobTokenSink(id, role),
-				ExpectedRefresh: expectedRefreshEnc,
-				OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
-					latestJob, lerr := api.syncs.GetSyncJobContext(lockCtx, id)
-					if lerr != nil {
-						return oauth.LockedState{}, nil
-					}
-					latestPassEnc := latestJob.SourcePasswordEncrypted
-					latestRefreshEnc := latestJob.SourceRefreshTokenEncrypted.String
-					latestExpiresAt := latestJob.SourceTokenExpiresAt
-					if role == "target" {
-						latestPassEnc = latestJob.TargetPasswordEncrypted
-						latestRefreshEnc = latestJob.TargetRefreshTokenEncrypted.String
-						latestExpiresAt = latestJob.TargetTokenExpiresAt
-					}
-					if latestExpiresAt.Valid && time.Now().Before(latestExpiresAt.Time.Add(-2*time.Minute)) && latestPassEnc != "" {
-						if plain, derr := crypto.DecryptWithDomain(latestPassEnc, api.encryptionKey, crypto.DomainOAuthAccessToken); derr == nil {
-							return oauth.LockedState{Adopt: true, AdoptedAccess: plain}, nil
-						}
-					}
-					if latestRefreshEnc != "" && latestRefreshEnc != expectedRefreshEnc {
-						expectedRefreshEnc = latestRefreshEnc
-						updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, api.encryptionKey, crypto.DomainOAuthRefreshToken)
-						if decErr != nil {
-							return oauth.LockedState{}, decErr
-						}
-						if updatedPlain != "" && updatedPlain != target {
-							refreshToken = updatedPlain
-							return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
-						}
-						return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
-					}
-					return oauth.LockedState{}, nil
-				},
-				AdoptSuperseded: refresher.AdoptDecryptedWinner(func(persistCtx context.Context) (string, error) {
-					latestJob, lerr := api.syncs.GetSyncJobContext(persistCtx, id)
-					if lerr != nil {
-						return "", lerr
-					}
-					if role == "target" {
-						return latestJob.TargetPasswordEncrypted, nil
-					}
-					return latestJob.SourcePasswordEncrypted, nil
-				}),
-			})
-			if rerr == nil {
-				if res.Adopted {
-					creds.password = res.AdoptedAccess
-				} else if res.Token != nil {
-					creds.password = res.Token.AccessToken
-				}
-			} else if !errors.Is(rerr, oauth.ErrProviderRefresh) {
-				creds.clear()
-				return nil, rerr
-			}
-		}
-	}
-
-	rawClient, err := api.profiles.openScopedProvider(ctx, userID, providerconn.Spec{
-		Provider:          creds.provider,
-		URL:               creds.url,
-		Username:          creds.username,
-		PlaintextPassword: creds.password,
-		PasswordEncrypted: passwordEncrypted,
-		MegaSession:       creds.megaSession,
-	})
-	creds.clear()
+	spec.PasswordEncrypted = oauth.SyncJobToken(job, role).Access
+	rawClient, err := api.profiles.openScopedProvider(ctx, userID, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +85,7 @@ func openSyncJobEndpoint[T any](api *syncAPI, ctx context.Context, id, userID, r
 	if err != nil {
 		return nil, err
 	}
-	return &openedSyncEndpoint[T]{Client: client, Provider: creds.provider, closeFn: func() { _ = rawClient.Close() }}, nil
+	return &openedSyncEndpoint[T]{Client: client, Provider: spec.Provider, closeFn: func() { _ = rawClient.Close() }}, nil
 }
 
 func syncJobRefreshTokenEncrypted(role string, job *db.SyncJob) string {
@@ -747,7 +646,7 @@ func sanitizeCSVFormula(input string) string {
 
 // parseSyncTokenExpiry converts an optional RFC3339 expiry timestamp from the
 // request into a sql.NullTime. A missing/invalid value falls back to "now" so
-// the engine's ensureFreshToken treats the token as already-expired and refreshes
+// the token refresh treats the token as already-expired and refreshes
 // on first use (safer than silently assuming a far-future expiry).
 func parseSyncTokenExpiry(raw *string) sql.NullTime {
 	if raw == nil || *raw == "" {

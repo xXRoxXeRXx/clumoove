@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -622,11 +621,6 @@ func (a *ownedProfileAccess) encryptMegaSession(session storage.MegaSession) (st
 	return sessionID, masterKey, nil
 }
 
-func profileOAuthAccessNeedsRefresh(profile *db.ConnectionProfile, accessToken string, now time.Time) bool {
-	return oauth.IsProvider(profile.Provider) &&
-		(accessToken == "" || !profile.TokenExpiresAt.Valid || profile.TokenExpiresAt.Time.Before(now.Add(2*time.Minute)))
-}
-
 // profileOAuthRefreshPolicy chooses whether a saved OAuth access token is
 // refreshed eagerly or only when it is missing or close to expiry.
 type profileOAuthRefreshPolicy uint8
@@ -674,21 +668,16 @@ func (a *ownedProfileAccess) resolveCredentials(ctx context.Context, userID, pro
 			clear(plain)
 		}
 	}
-	var storedRefresh string
-	defer crypto.ZeroString(&storedRefresh)
-	if profile.RefreshTokenEncrypted != "" {
+	if profile.RefreshTokenEncrypted != "" && base.RefreshToken == "" {
 		plain, decryptErr := crypto.DecryptBytesWithDomain(profile.RefreshTokenEncrypted, a.encryptionKey, crypto.DomainOAuthRefreshToken)
 		if decryptErr != nil {
-			if base.RefreshToken == "" && secretFailurePolicy == failOnProfileSecretError {
+			if secretFailurePolicy == failOnProfileSecretError {
 				creds.clear()
 				return base, nil, fmt.Errorf("%w: %w", errProfileSecret, decryptErr)
 			}
 		} else {
-			storedRefresh = string(plain)
+			creds.RefreshToken = string(plain)
 			clear(plain)
-			if base.RefreshToken == "" {
-				creds.RefreshToken = storedRefresh
-			}
 		}
 	}
 	if creds.Provider == "mega" && (profile.MegaSessionIDEncrypted != "" || profile.MegaMasterKeyEncrypted != "") {
@@ -704,7 +693,7 @@ func (a *ownedProfileAccess) resolveCredentials(ctx context.Context, userID, pro
 	}
 	if creds.RefreshToken != "" && oauth.IsProvider(profile.Provider) {
 		var err error
-		creds, err = a.resolveAndRefreshOAuth(ctx, userID, base.Password == "", base.RefreshToken, profile, creds, storedRefresh, refreshPolicy, secretFailurePolicy)
+		creds, err = a.resolveAndRefreshOAuth(ctx, userID, base.Password == "", base.RefreshToken, profile, creds, refreshPolicy)
 		if err != nil {
 			creds.clear()
 			return base, nil, err
@@ -713,6 +702,9 @@ func (a *ownedProfileAccess) resolveCredentials(ctx context.Context, userID, pro
 	return creds, profile, nil
 }
 
+// resolveAndRefreshOAuth makes the OAuth tokens in creds usable. An access token
+// from the request (allowRefresh false) is never refreshed; a refresh token from
+// the request (suppliedRefresh) is refreshed in place of the stored one.
 func (a *ownedProfileAccess) resolveAndRefreshOAuth(
 	ctx context.Context,
 	userID string,
@@ -720,16 +712,8 @@ func (a *ownedProfileAccess) resolveAndRefreshOAuth(
 	suppliedRefresh string,
 	profile *db.ConnectionProfile,
 	creds profileCreds,
-	storedRefresh string,
 	refreshPolicy profileOAuthRefreshPolicy,
-	secretFailurePolicy profileSecretFailurePolicy,
 ) (profileCreds, error) {
-	initialRefresh := creds.RefreshToken
-	rowRefreshEnc := profile.RefreshTokenEncrypted
-	var resolvedFromRotation string
-	defer crypto.ZeroString(&resolvedFromRotation)
-	defer crypto.ZeroString(&storedRefresh)
-
 	if !allowRefresh {
 		var backupStore oauth.RotationBackupStore
 		if bs, ok := a.oauthLocker.(oauth.RotationBackupStore); ok {
@@ -740,131 +724,67 @@ func (a *ownedProfileAccess) resolveAndRefreshOAuth(
 			return creds, err
 		}
 		if ok {
-			resolvedFromRotation = rotated
 			creds.RefreshToken = rotated
 		}
 		return creds, nil
 	}
 
-	var isProfileToken bool
-	result, err := a.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:          userID,
-		Provider:        creds.Provider,
-		RefreshToken:    creds.RefreshToken,
-		Label:           "connection profile " + profile.ID,
-		Sink:            a.profileStore().TokenSink(profile.ID),
-		ExpectedRefresh: profile.RefreshTokenEncrypted,
-		ExtraAliases:    []string{initialRefresh, suppliedRefresh},
-		OnLocked: func(ctx context.Context, target string) (oauth.LockedState, error) {
-			creds.RefreshToken = target
-			rowChanged, reloadErr := a.reloadProfileOAuthState(ctx, profile, suppliedRefresh, rowRefreshEnc, &creds, &storedRefresh, secretFailurePolicy)
-			if reloadErr != nil {
-				return oauth.LockedState{}, reloadErr
+	fresh, err := a.refresher().EnsureFresh(ctx, oauth.TokenOwner{
+		UserID:   userID,
+		Provider: creds.Provider,
+		Label:    "connection profile " + profile.ID,
+		Current:  profileToken(profile),
+		Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+			latest, err := a.profileStore().GetConnectionProfile(loadCtx, profile.ID)
+			if err != nil {
+				return oauth.StoredToken{}, err
 			}
-			if rowChanged {
-				rowRefreshEnc = profile.RefreshTokenEncrypted
-				if suppliedRefresh == "" && storedRefresh != "" && storedRefresh != target {
-					// Another writer updated the profile's stored refresh token while we waited.
-					// Release target's lock and re-acquire on the newer token before inspecting/refreshing.
-					return oauth.LockedState{
-						UpdatedRefreshToken: storedRefresh,
-						ExpectedRefresh:     profile.RefreshTokenEncrypted,
-					}, nil
-				}
+			if latest == nil || latest.UserID != profile.UserID {
+				return oauth.StoredToken{}, errProfileNotOwned
 			}
-			now := a.currentTime()
-			if refreshPolicy != refreshOAuthAlways && !profileOAuthAccessNeedsRefresh(profile, creds.Password, now) {
-				return oauth.LockedState{Adopt: true}, nil
-			}
-			isProfileToken = suppliedRefresh == "" || (storedRefresh != "" && (subtle.ConstantTimeCompare([]byte(suppliedRefresh), []byte(storedRefresh)) == 1 || subtle.ConstantTimeCompare([]byte(target), []byte(storedRefresh)) == 1))
-			state := oauth.LockedState{
-				ExpectedRefresh: profile.RefreshTokenEncrypted,
-				SkipPersist:     !isProfileToken,
-			}
-			if isProfileToken {
-				state.ExtraAliases = []string{storedRefresh}
-			}
-			return state, nil
+			*profile = *latest
+			return profileToken(profile), nil
 		},
+		Sink: func() db.OAuthTokenSink { return a.profileStore().TokenSink(profile.ID) },
+	}, oauth.FreshOptions{
+		Force:           refreshPolicy == refreshOAuthAlways,
+		SuppliedRefresh: suppliedRefresh,
 	})
 	if err != nil {
+		if errors.Is(err, oauth.ErrStoredTokenDecrypt) {
+			err = fmt.Errorf("%w: %w", errProfileSecret, err)
+		}
 		return creds, err
 	}
-	if result.Persisted != nil {
-		profile.PasswordEncrypted = result.Persisted.Access
-		profile.RefreshTokenEncrypted = result.Persisted.Refresh
-		profile.TokenExpiresAt = result.Persisted.NullExpiresAt()
-	}
-	if result.Adopted {
-		return creds, nil
-	}
+	profile.PasswordEncrypted = fresh.Stored.Access
+	profile.RefreshTokenEncrypted = fresh.Stored.Refresh.String
+	profile.TokenExpiresAt = fresh.Stored.ExpiresAt
 
-	token := result.Token
-	if isProfileToken {
-		creds.TokenExpiresAt = profile.TokenExpiresAt
-	} else {
-		expiresIn := token.ExpiresIn
-		if expiresIn <= 0 {
-			expiresIn = 3600
+	switch fresh.Outcome {
+	case oauth.TokenUnchanged:
+		return creds, nil
+	case oauth.TokenAdopted:
+		stored, err := crypto.DecryptWithDomain(profile.RefreshTokenEncrypted, a.encryptionKey, crypto.DomainOAuthRefreshToken)
+		if err != nil {
+			return creds, fmt.Errorf("%w: %w", errProfileSecret, err)
 		}
-		creds.TokenExpiresAt = sql.NullTime{Time: a.currentTime().Add(time.Duration(expiresIn) * time.Second), Valid: true}
+		creds.RefreshToken = stored
+	case oauth.TokenRotated:
+		if fresh.RefreshToken != "" {
+			creds.RefreshToken = fresh.RefreshToken
+		}
 	}
-	creds.Password = token.AccessToken
-	if token.RefreshToken != "" {
-		resolvedFromRotation = token.RefreshToken
-		creds.RefreshToken = token.RefreshToken
-	}
+	creds.Password = fresh.AccessToken
+	creds.TokenExpiresAt = fresh.ExpiresAt
 	return creds, nil
 }
 
-func (a *ownedProfileAccess) reloadProfileOAuthState(
-	ctx context.Context,
-	profile *db.ConnectionProfile,
-	suppliedRefresh string,
-	expectedRowRefreshEnc string,
-	creds *profileCreds,
-	storedRefresh *string,
-	secretFailurePolicy profileSecretFailurePolicy,
-) (bool, error) {
-	store := a.profileStore()
-	if store == nil || profile == nil || profile.ID == "" {
-		return false, nil
+func profileToken(profile *db.ConnectionProfile) oauth.StoredToken {
+	return oauth.StoredToken{
+		Access:    profile.PasswordEncrypted,
+		Refresh:   sql.NullString{String: profile.RefreshTokenEncrypted, Valid: profile.RefreshTokenEncrypted != ""},
+		ExpiresAt: profile.TokenExpiresAt,
 	}
-	latest, err := store.GetConnectionProfile(ctx, profile.ID)
-	if err != nil || latest == nil || latest.UserID != profile.UserID {
-		return false, nil
-	}
-	rowChanged := latest.RefreshTokenEncrypted != expectedRowRefreshEnc
-	*profile = *latest
-	if latest.RefreshTokenEncrypted != "" {
-		plain, decErr := crypto.DecryptBytesWithDomain(latest.RefreshTokenEncrypted, a.encryptionKey, crypto.DomainOAuthRefreshToken)
-		if decErr != nil {
-			if suppliedRefresh == "" && secretFailurePolicy == failOnProfileSecretError {
-				return rowChanged, fmt.Errorf("%w: %w", errProfileSecret, decErr)
-			}
-		} else {
-			*storedRefresh = string(plain)
-			clear(plain)
-			if suppliedRefresh == "" && rowChanged && *storedRefresh != "" {
-				creds.RefreshToken = *storedRefresh
-			}
-		}
-	}
-	if suppliedRefresh == "" {
-		creds.TokenExpiresAt = latest.TokenExpiresAt
-		if latest.PasswordEncrypted != "" {
-			plain, decErr := crypto.DecryptBytesWithDomain(latest.PasswordEncrypted, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(creds.Provider)))
-			if decErr != nil {
-				if secretFailurePolicy == failOnProfileSecretError {
-					return rowChanged, fmt.Errorf("%w: %w", errProfileSecret, decErr)
-				}
-			} else {
-				creds.Password = string(plain)
-				clear(plain)
-			}
-		}
-	}
-	return rowChanged, nil
 }
 
 type profileProviderFactory func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error)

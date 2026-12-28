@@ -526,142 +526,47 @@ func isPermanentRestoreError(err error) bool {
 // A retry always receives a fresh preview, and terminalization clears this
 // snapshot, so neither a profile nor a historical restore job retains a
 // runnable direct credential.
-func (c *Coordinator) ensureFreshRestoreTargetOAuthToken(ctx context.Context, userID, runID, provider, accessEncrypted string, refreshEncrypted sql.NullString, expiresAt sql.NullTime) (string, error) {
-	if !oauth.IsProvider(provider) {
-		return accessEncrypted, nil
-	}
-	if !refreshEncrypted.Valid || refreshEncrypted.String == "" {
-		return "", errors.New("restore OAuth refresh credential is unavailable")
-	}
-	if expiresAt.Valid && time.Now().Before(expiresAt.Time.Add(-2*time.Minute)) {
-		return accessEncrypted, nil
-	}
-	expectedRefreshEnc := refreshEncrypted.String
-	refresh, err := crypto.DecryptWithDomain(expectedRefreshEnc, c.encryptionKey, crypto.DomainOAuthRefreshToken)
-	if err != nil {
-		return "", fmt.Errorf("decrypt restore OAuth refresh token: %w", err)
-	}
-	defer crypto.ZeroString(&refresh)
-
-	res, err := c.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:          userID,
-		Provider:        provider,
-		RefreshToken:    refresh,
-		Label:           "restore run " + runID,
-		Sink:            c.store.RestoreRunTokenSink(runID),
-		ExpectedRefresh: expectedRefreshEnc,
-		OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
-			latestAccess, latestRefreshEnc, latestExpires, loadErr := c.store.GetRestoreRunCredentialSnapshotContext(lockCtx, runID)
-			if loadErr != nil {
-				return oauth.LockedState{}, nil
-			}
-			if latestExpires.Valid && time.Now().Before(latestExpires.Time.Add(-2*time.Minute)) && latestAccess != "" {
-				return oauth.LockedState{Adopt: true, AdoptedAccess: latestAccess}, nil
-			}
-			if latestRefreshEnc.Valid && latestRefreshEnc.String != "" && latestRefreshEnc.String != expectedRefreshEnc {
-				expectedRefreshEnc = latestRefreshEnc.String
-				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, c.encryptionKey, crypto.DomainOAuthRefreshToken)
-				if decErr != nil {
-					return oauth.LockedState{}, fmt.Errorf("decrypt restore OAuth refresh token: %w", decErr)
-				}
-				if updatedPlain != "" && updatedPlain != target {
-					refresh = updatedPlain
-					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
-				}
-				return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
-			}
-			return oauth.LockedState{}, nil
+func (c *Coordinator) ensureFreshRestoreTargetOAuthToken(ctx context.Context, userID, runID, provider string, current oauth.StoredToken) (string, error) {
+	fresh, err := c.refresher().EnsureFresh(ctx, oauth.TokenOwner{
+		UserID:   userID,
+		Provider: provider,
+		Label:    "restore run " + runID + " target",
+		Current:  current,
+		Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+			access, refresh, expiresAt, err := c.store.GetRestoreRunCredentialSnapshotContext(loadCtx, runID)
+			return oauth.StoredToken{Access: access, Refresh: refresh, ExpiresAt: expiresAt}, err
 		},
-		AdoptSuperseded: func(persistCtx context.Context) (string, bool) {
-			latestAccess, _, latestExpires, latestErr := c.store.GetRestoreRunCredentialSnapshotContext(persistCtx, runID)
-			return latestAccess, latestErr == nil && latestAccess != "" && latestExpires.Valid
-		},
-	})
+		Sink: func() db.OAuthTokenSink { return c.store.RestoreRunTokenSink(runID) },
+	}, oauth.FreshOptions{})
 	if err != nil {
 		return "", fmt.Errorf("refresh restore OAuth token: %w", err)
 	}
-	if res.Adopted {
-		return res.AdoptedAccess, nil
-	}
-	if res.Persisted != nil {
-		return res.Persisted.Access, nil
-	}
-	return "", nil
+	return fresh.Stored.Access, nil
 }
 
 func (c *Coordinator) ensureFreshRepositoryOAuthToken(ctx context.Context, connection *db.BackupRepositoryConnection) (string, error) {
-	if connection == nil || !oauth.IsProvider(connection.Provider) {
-		if connection == nil {
-			return "", errors.New("restore repository connection is unavailable")
-		}
-		return connection.PasswordEncrypted, nil
-	}
-	if !connection.RefreshTokenEncrypted.Valid || connection.RefreshTokenEncrypted.String == "" {
-		return "", errors.New("backup repository OAuth refresh credential is unavailable")
-	}
-	if connection.TokenExpiresAt.Valid && time.Now().Before(connection.TokenExpiresAt.Time.Add(-2*time.Minute)) {
-		return connection.PasswordEncrypted, nil
-	}
-	expectedRefreshEnc := connection.RefreshTokenEncrypted.String
-	refresh, err := crypto.DecryptWithDomain(expectedRefreshEnc, c.encryptionKey, crypto.DomainOAuthRefreshToken)
-	if err != nil {
-		return "", err
-	}
-	defer crypto.ZeroString(&refresh)
-
-	res, err := c.refresher().Refresh(ctx, oauth.OwnerRefresh{
-		UserID:          connection.UserID,
-		Provider:        connection.Provider,
-		RefreshToken:    refresh,
-		Label:           "backup repository " + connection.BackupJobID,
-		Sink:            c.store.BackupRepositoryTokenSink(connection.BackupJobID),
-		ExpectedRefresh: expectedRefreshEnc,
-		OnLocked: func(lockCtx context.Context, target string) (oauth.LockedState, error) {
-			latest, loadErr := c.store.GetBackupRepositoryConnectionContext(lockCtx, connection.BackupJobID)
-			if loadErr != nil {
-				return oauth.LockedState{}, nil
+	fresh, err := c.refresher().EnsureFresh(ctx, oauth.TokenOwner{
+		UserID:   connection.UserID,
+		Provider: connection.Provider,
+		Label:    "backup repository " + connection.BackupJobID,
+		Current:  repositoryToken(connection),
+		Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+			latest, err := c.store.GetBackupRepositoryConnectionContext(loadCtx, connection.BackupJobID)
+			if err != nil {
+				return oauth.StoredToken{}, err
 			}
-			if latest.TokenExpiresAt.Valid && time.Now().Before(latest.TokenExpiresAt.Time.Add(-2*time.Minute)) && latest.PasswordEncrypted != "" {
-				return oauth.LockedState{Adopt: true, AdoptedAccess: latest.PasswordEncrypted}, nil
-			}
-			if latest.RefreshTokenEncrypted.Valid && latest.RefreshTokenEncrypted.String != "" && latest.RefreshTokenEncrypted.String != expectedRefreshEnc {
-				expectedRefreshEnc = latest.RefreshTokenEncrypted.String
-				updatedPlain, decErr := crypto.DecryptWithDomain(expectedRefreshEnc, c.encryptionKey, crypto.DomainOAuthRefreshToken)
-				if decErr != nil {
-					return oauth.LockedState{}, decErr
-				}
-				if updatedPlain != "" && updatedPlain != target {
-					refresh = updatedPlain
-					return oauth.LockedState{UpdatedRefreshToken: updatedPlain, ExpectedRefresh: expectedRefreshEnc}, nil
-				}
-				return oauth.LockedState{ExpectedRefresh: expectedRefreshEnc}, nil
-			}
-			return oauth.LockedState{}, nil
+			return repositoryToken(latest), nil
 		},
-		AdoptSuperseded: func(persistCtx context.Context) (string, bool) {
-			latest, loadErr := c.store.GetBackupRepositoryConnectionContext(persistCtx, connection.BackupJobID)
-			return latestPassword(latest, loadErr)
-		},
-	})
+		Sink: func() db.OAuthTokenSink { return c.store.BackupRepositoryTokenSink(connection.BackupJobID) },
+	}, oauth.FreshOptions{})
 	if err != nil {
 		return "", fmt.Errorf("refresh backup repository OAuth token: %w", err)
 	}
-	if res.Adopted {
-		return res.AdoptedAccess, nil
-	}
-	if res.Persisted != nil {
-		return res.Persisted.Access, nil
-	}
-	return "", nil
+	return fresh.Stored.Access, nil
 }
 
-// latestPassword returns the encrypted access token a concurrent rotation left
-// on the repository connection, if any.
-func latestPassword(latest *db.BackupRepositoryConnection, loadErr error) (string, bool) {
-	if loadErr != nil || latest == nil || latest.PasswordEncrypted == "" {
-		return "", false
-	}
-	return latest.PasswordEncrypted, true
+func repositoryToken(connection *db.BackupRepositoryConnection) oauth.StoredToken {
+	return oauth.StoredToken{Access: connection.PasswordEncrypted, Refresh: connection.RefreshTokenEncrypted, ExpiresAt: connection.TokenExpiresAt}
 }
 
 // refresher returns the coordinator's shared OAuth refresher.
@@ -713,7 +618,9 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 	if targetPasswordEncrypted == "" && runTarget.TargetProvider != "local" {
 		return errors.New("restore target credential snapshot is unavailable")
 	}
-	targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, targetPasswordEncrypted, runTarget.TargetRefreshEncrypted, runTarget.TargetTokenExpiresAt)
+	targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, oauth.StoredToken{
+		Access: targetPasswordEncrypted, Refresh: runTarget.TargetRefreshEncrypted, ExpiresAt: runTarget.TargetTokenExpiresAt,
+	})
 	if err != nil {
 		return err
 	}

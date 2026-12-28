@@ -157,6 +157,7 @@ func NewEngine(cfg Config) *Engine {
 		oauthCredentials: cfg.OAuthCredentials,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
+			Syncs:         cfg.Syncs,
 			Rotations:     cfg.Rotations,
 			Locker:        cfg.Queue,
 			EncryptionKey: cfg.EncryptionKey,
@@ -218,7 +219,7 @@ func (e *Engine) openSyncProvider(ctx context.Context, conn *providerconn.Connec
 	}
 	if hasRefresh {
 		spec.RefreshOAuth = func(refreshCtx context.Context, currentAccess string) (string, error) {
-			return e.ensureFreshToken(refreshCtx, job.ID, job, role, currentAccess)
+			return e.refresher().EnsureFreshSyncToken(refreshCtx, job, role, currentAccess)
 		}
 	}
 	client, err := conn.Open(ctx, spec)
@@ -972,7 +973,7 @@ func (e *Engine) failSync(id string, generation int, errMsg string) {
 }
 
 // Delta calculation, state update, and listing helpers (updateSyncStates, listFiles,
-// isFileModified, isFileMatchingTarget, ensureFreshToken) are located in delta.go.
+// isFileModified, isFileMatchingTarget) are located in delta.go.
 
 // audit records an audit entry; it is a no-op for an engine built without a
 // database (tests).
