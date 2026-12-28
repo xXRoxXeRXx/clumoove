@@ -78,6 +78,18 @@ func (p *ImmichProvider) VerificationMode() VerificationMode {
 	return p.catalogueTraits.verificationMode("immich")
 }
 func (p *ImmichProvider) UsesNativeDuplicateDetection() bool { return true }
+
+// isImmichMedia reports whether name has an extension accepted by Immich's
+// media MIME registry (including common RAW camera formats, excluding sidecars
+// and documents).
+func isImmichMedia(name string) bool {
+	ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
+	switch ext {
+	case "3fr", "3g2", "3gp", "ari", "arw", "avif", "avi", "bay", "bmp", "cap", "cine", "cr2", "cr3", "crw", "dcr", "dcs", "dng", "drf", "eip", "erf", "fff", "flv", "gif", "heic", "heif", "iiq", "jpeg", "jpg", "k25", "kdc", "m4v", "mef", "mjpeg", "mkv", "mos", "mov", "mp4", "mpeg", "mpg", "mrw", "nef", "nrw", "orf", "ori", "pef", "png", "ptx", "pxn", "raf", "raw", "rwl", "rw2", "r3d", "sr2", "srf", "srw", "tif", "tiff", "vob", "webm", "webp", "wmv", "x3f":
+		return true
+	}
+	return false
+}
 func (p *ImmichProvider) checkType(t string) error {
 	if t != "files" {
 		return fmt.Errorf("immich only supports files")

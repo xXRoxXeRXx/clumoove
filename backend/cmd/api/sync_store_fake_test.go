@@ -29,7 +29,7 @@ func newFakeSyncStore() *fakeSyncStore {
 }
 
 func (f *fakeSyncStore) add(id, owner string) {
-	f.jobs[id] = db.SyncJob{ID: id, UserID: owner, Status: "IDLE"}
+	f.jobs[id] = db.SyncJob{ID: id, UserID: owner, Status: "IDLE", SourceProvider: "nextcloud", TargetProvider: "webdav"}
 }
 
 func (f *fakeSyncStore) VerifySyncJobOwnershipContext(_ context.Context, id, userID string) (bool, error) {

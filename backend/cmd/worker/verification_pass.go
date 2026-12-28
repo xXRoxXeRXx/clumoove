@@ -282,15 +282,16 @@ func (v *checksumVerifier) verifyTask(
 
 	targetPath := processor.EffectiveTargetPath(task, cfg.TargetDir, cfg.SourceProvider, cfg.TargetProvider)
 	targetResourceID := ""
-	if cfg.TargetProvider == "immich" {
+	verifiesByResourceID := storage.TargetVerifiesByResourceID(cfg.TargetProvider)
+	if verifiesByResourceID {
 		var metadata storage.FileMetadata
 		if err := json.Unmarshal(task.Metadata, &metadata); err != nil {
-			workerLogf("verifier", "[VERIFIER] Immich task %s has invalid metadata; leaving it unverified: %v\n", task.ID, err)
+			workerLogf("verifier", "[VERIFIER] Target-ID task %s has invalid metadata; leaving it unverified: %v\n", task.ID, err)
 			return true
 		}
 		assetID := metadata.CustomProps["immich_target_asset_id"]
 		if strings.TrimSpace(assetID) == "" {
-			workerLogf("verifier", "[VERIFIER] Immich task %s has no persisted target asset ID; leaving it unverified until retransfer.\n", task.ID)
+			workerLogf("verifier", "[VERIFIER] Target-ID task %s has no persisted target asset ID; leaving it unverified until retransfer.\n", task.ID)
 			return true
 		}
 		targetResourceID = assetID
@@ -353,7 +354,7 @@ func (v *checksumVerifier) verifyTask(
 		taskCancel()
 
 		if (errHash == nil && targetHash != "") || isNonRetryableHashError(errHash) ||
-			(cfg.TargetProvider == "immich" && errors.Is(errHash, storage.ErrNotFound)) {
+			(verifiesByResourceID && errors.Is(errHash, storage.ErrNotFound)) {
 			break
 		}
 		if attempt < 2 {

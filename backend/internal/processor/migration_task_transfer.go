@@ -243,18 +243,18 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 		}
 		return err
 	}
-	if mig.TargetProvider == "immich" {
+	if storage.TargetVerifiesByResourceID(mig.TargetProvider) {
 		if transfer.UploadReceipt.TargetResourceID == "" {
-			return fmt.Errorf("immich upload completed without target asset ID")
+			return fmt.Errorf("%s upload completed without target asset ID", mig.TargetProvider)
 		}
 		storage.SetImmichTargetAssetID(&transferMeta, transfer.UploadReceipt.TargetResourceID)
 		metadata, err := json.Marshal(transferMeta)
 		if err != nil {
-			return fmt.Errorf("marshal immich target asset metadata: %w", err)
+			return fmt.Errorf("marshal %s target asset metadata: %w", mig.TargetProvider, err)
 		}
 		task.Metadata = metadata
 		if err := p.tasks.UpdateClaimedTaskMetadata(ctx, task.Lease(), task.Metadata); err != nil {
-			return fmt.Errorf("persist immich target asset ID: %w", err)
+			return fmt.Errorf("persist %s target asset ID: %w", mig.TargetProvider, err)
 		}
 	}
 

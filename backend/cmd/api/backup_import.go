@@ -57,7 +57,7 @@ func (api *backupAPI) openBackupImportSource(ctx context.Context, w http.Respons
 		api.writeBackupProfileResolutionError(w, err)
 		return nil, false
 	}
-	if !storage.IsValidProvider(profile.Provider) || !storage.ProviderSupportsResourceType(profile.Provider, "files") || profile.Provider == "immich" {
+	if !storage.IsValidProvider(profile.Provider) || !storage.ProviderSupportsResourceType(profile.Provider, "files") || !storage.ProviderSupportsJob(profile.Provider, storage.JobKindBackup) {
 		writeValidationError(w, ErrProviderUnsupported)
 		return nil, false
 	}

@@ -22,6 +22,11 @@ import { SaveProfileRow } from './connect/SaveProfileRow';
 import { ProviderSelector } from './connect/ProviderSelector';
 import { ProviderFields } from './connect/ProviderFields';
 import {
+  buildProviderOptions,
+  toBackendProvider,
+  type ProviderChoiceId,
+} from './connect/providerOptions';
+import {
   createConnectionDraft,
   createConnectionWorkflow,
   type ConnectionDraft,
@@ -35,12 +40,6 @@ interface ConnectFormProps {
   localStorageEnabled?: boolean;
   oauthProviders?: Record<string, boolean>;
   onBack?: () => void;
-}
-
-type ProviderChoiceId = ProviderId | 'microsoft365';
-
-function toBackendProvider(choice: ProviderChoiceId): ProviderId {
-  return choice === 'microsoft365' ? 'onedrive' : choice;
 }
 
 function resetDraftForProvider(provider: ProviderId): ConnectionDraft {
@@ -227,30 +226,10 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
     }
   };
 
-  const providerOptions = useMemo<{ id: ProviderChoiceId; name: string }[]>(() => [
-    { id: 'nextcloud', name: 'Nextcloud' },
-    { id: 'opencloud', name: 'OpenCloud' },
-    { id: 'seafile', name: 'Seafile' },
-    { id: 'webdav', name: 'WebDAV' },
-    { id: 'magentacloud', name: 'MagentaCLOUD' },
-    { id: 'koofr', name: 'Koofr' },
-    { id: 'smb', name: 'SMB/CIFS' },
-    { id: 's3', name: 'S3' },
-    { id: 'sftp', name: 'SFTP' },
-    { id: 'ftp', name: 'FTPS' },
-    { id: 'mega', name: 'MEGA' },
-    ...(localStorageEnabled ? [{ id: 'immich' as const, name: 'Immich' }] : []),
-    ...(oauthProviders.dropbox ? [{ id: 'dropbox' as const, name: 'Dropbox' }] : []),
-    ...(oauthProviders.google ? [{ id: 'google' as const, name: 'Google' }] : []),
-    ...(oauthProviders.onedrive ? [
-      { id: 'onedrive' as const, name: 'OneDrive Personal' },
-      { id: 'microsoft365' as const, name: 'Microsoft 365' },
-    ] : []),
-    ...(oauthProviders.sharepoint ? [{ id: 'sharepoint' as const, name: 'SharePoint' }] : []),
-    ...(oauthProviders.hidrive ? [{ id: 'hidrive' as const, name: 'HiDrive' }] : []),
-    ...(oauthProviders.box ? [{ id: 'box' as const, name: 'Box' }] : []),
-    ...(localStorageEnabled ? [{ id: 'local' as const, name: 'Local' }] : []),
-  ], [localStorageEnabled, oauthProviders]);
+  const providerOptions = useMemo(
+    () => buildProviderOptions({ localStorageEnabled, oauthProviders }),
+    [localStorageEnabled, oauthProviders],
+  );
 
   return (
     <div className="w-full max-w-5xl mx-auto py-2 space-y-6">

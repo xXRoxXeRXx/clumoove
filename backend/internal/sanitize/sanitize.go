@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"backend/internal/storage"
 )
 
 var credURLRe = regexp.MustCompile(`(?i)([a-z][a-z0-9+.\-]*://)[^/\s@?#]+@`)
@@ -32,87 +34,31 @@ var reservedWindowsNames = map[string]bool{
 	"lpt5": true, "lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true,
 }
 
-var providerForbiddenChars = map[string][]rune{
-	"smb":          {'\\', '/', ':', '*', '?', '"', '<', '>', '|'},
-	"onedrive":     {'\\', '/', ':', '*', '?', '"', '<', '>', '|'},
-	"sharepoint":   {'\\', '/', ':', '*', '?', '"', '<', '>', '|'},
-	"dropbox":      {'/'},
-	"google":       {'/'},
-	"nextcloud":    {'/'},
-	"opencloud":    {'/'},
-	"magentacloud": {'/'},
-	"webdav":       {'/'},
-	"sftp":         {'/'},
-	"ftp":          {'/'},
-	"hidrive":      {'/'},
-	"local":        {'/'},
-	"seafile":      {'/'},
-	"mega":         {'/'},
-	"koofr":        {'\\', '/'},
-	"box":          {'\\', '/'},
-}
-
-var providerMaxLength = map[string]int{
-	"smb":          255,
-	"onedrive":     255,
-	"sharepoint":   255,
-	"dropbox":      255,
-	"google":       255,
-	"hidrive":      255,
-	"nextcloud":    255,
-	"magentacloud": 255,
-	"webdav":       255,
-	"sftp":         255,
-	"seafile":      255,
-	"mega":         255, // MEGA limits each path segment to 255 Unicode runes.
-	"box":          255,
-	"s3":           1024,
-}
-
-var providerMaxPathLength = map[string]int{
-	"hidrive":    1020,
-	"onedrive":   400,
-	"sharepoint": 400,
+func nameRulesFor(provider string) storage.NameRules {
+	rules, _ := storage.NameRulesFor(provider)
+	return rules
 }
 
 func GetMaxPathLength(provider string) int {
-	if ml, ok := providerMaxPathLength[provider]; ok {
-		return ml
-	}
-	return 4096
+	return nameRulesFor(provider).MaxPathLength
 }
 
 // IsPathTooLong reports whether path exceeds targetProvider's maximum allowed
-// path length. OneDrive specifies its 400-character limit in Unicode
-// characters, while HiDrive's ext4-derived limit is measured in UTF-8 bytes.
+// path length.
 func IsPathTooLong(path string, targetProvider string) bool {
-	if targetProvider == "onedrive" || targetProvider == "sharepoint" {
-		return utf8.RuneCountInString(path) > GetMaxPathLength(targetProvider)
+	rules := nameRulesFor(targetProvider)
+	if rules.PathLengthUnit == storage.LengthUnitRunes {
+		return utf8.RuneCountInString(path) > rules.MaxPathLength
 	}
-	return len(path) > GetMaxPathLength(targetProvider)
-}
-
-// Case-insensitive providers. Note: HiDrive runs on ext4 (Linux) and is
-// case-sensitive, so it is intentionally omitted from caseInsensitiveProviders.
-var caseInsensitiveProviders = map[string]bool{
-	"dropbox":    true,
-	"google":     true,
-	"smb":        true,
-	"onedrive":   true,
-	"sharepoint": true,
-	"koofr":      true,
-	"box":        true,
+	return len(path) > rules.MaxPathLength
 }
 
 func IsCaseInsensitive(provider string) bool {
-	return caseInsensitiveProviders[provider]
+	return nameRulesFor(provider).CaseInsensitive
 }
 
 func GetForbiddenChars(provider string) []rune {
-	if chars, ok := providerForbiddenChars[provider]; ok {
-		return chars
-	}
-	return nil
+	return nameRulesFor(provider).ForbiddenChars
 }
 
 func SanitizeFilename(name string, targetProvider string) SanitizeResult {
@@ -128,7 +74,9 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 		return result
 	}
 
-	if targetProvider == "smb" || targetProvider == "onedrive" || targetProvider == "sharepoint" {
+	rules := nameRulesFor(targetProvider)
+
+	if rules.RejectWindowsReserved {
 		sanitized := sanitizeWindowsReserved(result.SanitizedName)
 		if sanitized != result.SanitizedName {
 			result.SanitizedName = sanitized
@@ -137,9 +85,8 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 		}
 	}
 
-	forbidden := GetForbiddenChars(targetProvider)
-	if len(forbidden) > 0 {
-		sanitized := replaceForbidden(result.SanitizedName, forbidden)
+	if len(rules.ForbiddenChars) > 0 {
+		sanitized := replaceForbidden(result.SanitizedName, rules.ForbiddenChars)
 		if sanitized != result.SanitizedName {
 			result.SanitizedName = sanitized
 			result.Changed = true
@@ -147,10 +94,7 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 		}
 	}
 
-	// Some Seafile deployments reject Unicode symbol characters (including
-	// emoji) in file and directory names. Replace them before creating target
-	// paths so a single unsupported source name does not fail a migration.
-	if targetProvider == "seafile" {
+	if rules.ReplaceUnicodeSymbols {
 		sanitized := replaceUnicodeSymbols(result.SanitizedName)
 		if sanitized != result.SanitizedName {
 			result.SanitizedName = sanitized
@@ -159,7 +103,7 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 		}
 	}
 
-	if targetProvider == "smb" || targetProvider == "onedrive" || targetProvider == "sharepoint" {
+	if rules.TrimWindowsTrailing {
 		sanitized := trimWindowsTrailing(result.SanitizedName)
 		if sanitized != result.SanitizedName {
 			result.SanitizedName = sanitized
@@ -168,23 +112,23 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 		}
 	}
 
-	if targetProvider == "box" {
+	if rules.TrimSurroundingSpaces {
 		trimmed := strings.Trim(result.SanitizedName, " ")
 		if trimmed != result.SanitizedName {
 			result.SanitizedName = trimmed
 			result.Changed = true
 			result.Reasons = append(result.Reasons, "trailing_chars")
 		}
-		if result.SanitizedName == "." || result.SanitizedName == ".." {
-			result.SanitizedName = "_" + result.SanitizedName
-			result.Changed = true
-			result.Reasons = append(result.Reasons, "reserved_name")
-		}
 	}
 
-	maxLen := getMaxFilenameLength(targetProvider)
-	if filenameLength(result.SanitizedName, targetProvider) > maxLen {
-		result.SanitizedName = truncatePreserveExt(result.SanitizedName, maxLen, targetProvider)
+	if rules.RejectDotNames && (result.SanitizedName == "." || result.SanitizedName == "..") {
+		result.SanitizedName = "_" + result.SanitizedName
+		result.Changed = true
+		result.Reasons = append(result.Reasons, "reserved_name")
+	}
+
+	if filenameLengthWithRules(result.SanitizedName, rules) > rules.MaxNameLength {
+		result.SanitizedName = truncatePreserveExt(result.SanitizedName, rules.MaxNameLength, targetProvider)
 		result.Changed = true
 		result.Reasons = append(result.Reasons, "length_truncated")
 	}
@@ -199,14 +143,15 @@ func SanitizeFilename(name string, targetProvider string) SanitizeResult {
 }
 
 func getMaxFilenameLength(provider string) int {
-	if maxLength, ok := providerMaxLength[provider]; ok {
-		return maxLength
-	}
-	return 255
+	return nameRulesFor(provider).MaxNameLength
 }
 
 func filenameLength(name, provider string) int {
-	if provider == "hidrive" {
+	return filenameLengthWithRules(name, nameRulesFor(provider))
+}
+
+func filenameLengthWithRules(name string, rules storage.NameRules) int {
+	if rules.NameLengthUnit == storage.LengthUnitBytes {
 		return len(name)
 	}
 	return utf8.RuneCountInString(name)
@@ -216,7 +161,7 @@ func truncateFilename(name string, maxLen int, provider string) string {
 	if maxLen <= 0 {
 		return ""
 	}
-	if provider != "hidrive" {
+	if nameRulesFor(provider).NameLengthUnit != storage.LengthUnitBytes {
 		runes := []rune(name)
 		if len(runes) > maxLen {
 			runes = runes[:maxLen]

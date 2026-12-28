@@ -740,7 +740,9 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !storage.IsValidProvider(src.Provider) || !storage.IsValidProvider(tgt.Provider) {
+	if !storage.IsValidProvider(src.Provider) || !storage.IsValidProvider(tgt.Provider) ||
+		!storage.ProviderSupportsJob(src.Provider, storage.JobKindMigration) ||
+		!storage.ProviderSupportsJob(tgt.Provider, storage.JobKindMigration) {
 		writeValidationError(w, ErrProviderUnsupported)
 		return
 	}
@@ -781,9 +783,10 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, ErrConflictStrategyInvalid)
 		return
 	}
-	// Conflict strategy controls writes at the target; Immich remains a valid
-	// source with any strategy supported by the non-Immich target.
-	if tgt.Provider == "immich" && req.ConflictStrategy != "SKIP" {
+	// Conflict strategy controls writes at the target; providers with
+	// restricted target strategies remain valid sources with any strategy
+	// supported by the target.
+	if !storage.ProviderSupportsTargetConflictStrategy(tgt.Provider, req.ConflictStrategy) {
 		writeError(w, http.StatusBadRequest, ErrImmichConflictStrategy)
 		return
 	}

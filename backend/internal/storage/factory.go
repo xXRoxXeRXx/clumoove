@@ -67,6 +67,146 @@ func WithProviderThreads(threads int) ProviderOption {
 	}
 }
 
+// LengthUnit specifies how a provider measures filename or path length limits.
+type LengthUnit string
+
+const (
+	LengthUnitRunes LengthUnit = "runes"
+	LengthUnitBytes LengthUnit = "bytes"
+)
+
+// NameRules describes a storage provider's filename and path constraints.
+type NameRules struct {
+	ForbiddenChars        []rune
+	MaxNameLength         int
+	NameLengthUnit        LengthUnit
+	MaxPathLength         int
+	PathLengthUnit        LengthUnit
+	CaseInsensitive       bool
+	RejectWindowsReserved bool
+	TrimWindowsTrailing   bool
+	ReplaceUnicodeSymbols bool
+	TrimSurroundingSpaces bool
+	RejectDotNames        bool
+}
+
+// DefaultNameRules returns the fallback name rules used for unknown/unregistered
+// providers. Every registered provider in the catalogue declares explicit rules.
+func DefaultNameRules() NameRules {
+	return NameRules{
+		MaxNameLength:  255,
+		NameLengthUnit: LengthUnitRunes,
+		MaxPathLength:  4096,
+		PathLengthUnit: LengthUnitBytes,
+	}
+}
+
+func validateNameRules(r NameRules) error {
+	if r.MaxNameLength <= 0 {
+		return fmt.Errorf("MaxNameLength must be positive")
+	}
+	if r.MaxPathLength <= 0 {
+		return fmt.Errorf("MaxPathLength must be positive")
+	}
+	if r.NameLengthUnit != LengthUnitRunes && r.NameLengthUnit != LengthUnitBytes {
+		return fmt.Errorf("NameLengthUnit must be %q or %q", LengthUnitRunes, LengthUnitBytes)
+	}
+	if r.PathLengthUnit != LengthUnitRunes && r.PathLengthUnit != LengthUnitBytes {
+		return fmt.Errorf("PathLengthUnit must be %q or %q", LengthUnitRunes, LengthUnitBytes)
+	}
+	return nil
+}
+
+func cloneNameRules(r NameRules) NameRules {
+	if len(r.ForbiddenChars) > 0 {
+		cloned := make([]rune, len(r.ForbiddenChars))
+		copy(cloned, r.ForbiddenChars)
+		r.ForbiddenChars = cloned
+	}
+	return r
+}
+
+// JobKind identifies a background job workflow.
+type JobKind string
+
+const (
+	JobKindMigration JobKind = "migration"
+	JobKindSync      JobKind = "sync"
+	JobKindBackup    JobKind = "backup"
+	JobKindRestore   JobKind = "restore"
+)
+
+// JobSupport describes which background job workflows a provider supports.
+type JobSupport struct {
+	Migration bool
+	Sync      bool
+	Backup    bool
+	Restore   bool
+}
+
+func (j JobSupport) any() bool {
+	return j.Migration || j.Sync || j.Backup || j.Restore
+}
+
+func (j JobSupport) supports(kind JobKind) bool {
+	switch kind {
+	case JobKindMigration:
+		return j.Migration
+	case JobKindSync:
+		return j.Sync
+	case JobKindBackup:
+		return j.Backup
+	case JobKindRestore:
+		return j.Restore
+	default:
+		return false
+	}
+}
+
+var (
+	standardJobSupport = JobSupport{Migration: true, Sync: true, Backup: true, Restore: true}
+
+	slashForbiddenChars   = []rune{'/'}
+	slashesForbiddenChars = []rune{'\\', '/'}
+	windowsForbiddenChars = []rune{'\\', '/', ':', '*', '?', '"', '<', '>', '|'}
+
+	posixNameRules = NameRules{
+		ForbiddenChars: slashForbiddenChars,
+		MaxNameLength:  255,
+		NameLengthUnit: LengthUnitRunes,
+		MaxPathLength:  4096,
+		PathLengthUnit: LengthUnitBytes,
+	}
+	caseInsensitiveSlashNameRules = NameRules{
+		ForbiddenChars:  slashForbiddenChars,
+		MaxNameLength:   255,
+		NameLengthUnit:  LengthUnitRunes,
+		MaxPathLength:   4096,
+		PathLengthUnit:  LengthUnitBytes,
+		CaseInsensitive: true,
+	}
+	graphWindowsNameRules = NameRules{
+		ForbiddenChars:        windowsForbiddenChars,
+		MaxNameLength:         255,
+		NameLengthUnit:        LengthUnitRunes,
+		MaxPathLength:         400,
+		PathLengthUnit:        LengthUnitRunes,
+		CaseInsensitive:       true,
+		RejectWindowsReserved: true,
+		TrimWindowsTrailing:   true,
+	}
+	smbWindowsNameRules = NameRules{
+		ForbiddenChars:        windowsForbiddenChars,
+		MaxNameLength:         255,
+		NameLengthUnit:        LengthUnitRunes,
+		MaxPathLength:         4096,
+		PathLengthUnit:        LengthUnitBytes,
+		CaseInsensitive:       true,
+		RejectWindowsReserved: true,
+		TrimWindowsTrailing:   true,
+	}
+)
+
 type providerRegistration struct {
 	Type                      string
 	RequiresHost              bool
@@ -75,9 +215,16 @@ type providerRegistration struct {
 	RejectsURLUserinfo        bool
 	ValidateURL                  func(urlStr string) error
 	IsVirtual                    bool
+	Jobs                         JobSupport
+	NameRules                    NameRules
 	SupportedResourceTypes       map[string]bool
 	SupportedSourceResourceTypes map[string]bool
 	SupportsAtomicRename         bool
+	OnlySkipConflictStrategy     bool
+	VerifiesByTargetResourceID   bool
+	// AcceptsTargetFile reports whether the provider accepts a file with the
+	// given name as a migration target. Nil means all file names are accepted.
+	AcceptsTargetFile         func(name string) bool
 	VerificationMode          VerificationMode
 	NativeHash                *NativeHash
 	IgnoresListedSourceHash   bool
@@ -143,6 +290,13 @@ func newProviderCatalogue(entries []providerRegistration) (*providerCatalogue, e
 		if entry.VerificationMode == "" {
 			return nil, fmt.Errorf("provider %q registration requires a verification mode", entry.Type)
 		}
+		if err := validateNameRules(entry.NameRules); err != nil {
+			return nil, fmt.Errorf("provider %q registration requires valid name rules: %w", entry.Type, err)
+		}
+		if !entry.Jobs.any() {
+			return nil, fmt.Errorf("provider %q registration requires at least one supported job type", entry.Type)
+		}
+		entry.NameRules = cloneNameRules(entry.NameRules)
 		order = append(order, entry.Type)
 		byType[entry.Type] = entry
 	}
@@ -183,6 +337,51 @@ func (c *providerCatalogue) providerSupportsTargetResourceType(providerType, res
 func (c *providerCatalogue) isVirtualProvider(providerType string) bool {
 	entry, ok := c.entries[providerType]
 	return ok && entry.IsVirtual
+}
+
+func (c *providerCatalogue) nameRulesFor(providerType string) (NameRules, bool) {
+	entry, ok := c.entries[providerType]
+	if !ok {
+		return DefaultNameRules(), false
+	}
+	return cloneNameRules(entry.NameRules), true
+}
+
+func (c *providerCatalogue) jobSupportFor(providerType string) JobSupport {
+	entry, ok := c.entries[providerType]
+	if !ok {
+		return JobSupport{}
+	}
+	return entry.Jobs
+}
+
+func (c *providerCatalogue) providerSupportsJob(providerType string, kind JobKind) bool {
+	entry, ok := c.entries[providerType]
+	return ok && entry.Jobs.supports(kind)
+}
+
+func (c *providerCatalogue) providerSupportsTargetConflictStrategy(providerType, strategy string) bool {
+	entry, ok := c.entries[providerType]
+	if !ok {
+		return false
+	}
+	if entry.OnlySkipConflictStrategy {
+		return strategy == "SKIP"
+	}
+	return strategy == "SKIP" || strategy == "OVERWRITE" || strategy == "RENAME"
+}
+
+func (c *providerCatalogue) targetAcceptsFile(providerType, name string) bool {
+	entry, ok := c.entries[providerType]
+	if !ok || entry.AcceptsTargetFile == nil {
+		return true
+	}
+	return entry.AcceptsTargetFile(name)
+}
+
+func (c *providerCatalogue) targetVerifiesByResourceID(providerType string) bool {
+	entry, ok := c.entries[providerType]
+	return ok && entry.VerifiesByTargetResourceID
 }
 
 // ErrURLContainsCredentials reports a provider URL with userinfo. URLs are
@@ -422,6 +621,8 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresHost:             true,
 		RequiresHTTPS:            true,
 		RequiresEgressValidation: true,
+		Jobs:                     standardJobSupport,
+		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true, "calendars": true, "contacts": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -445,6 +646,8 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresHost:             true,
 		RequiresHTTPS:            true,
 		RequiresEgressValidation: true,
+		Jobs:                     standardJobSupport,
+		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -469,6 +672,8 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresHost:             true,
 		RequiresHTTPS:            true,
 		RequiresEgressValidation: true,
+		Jobs:                     standardJobSupport,
+		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -481,6 +686,8 @@ var providerCatalogueEntries = []providerRegistration{
 	{
 		Type:                      "dropbox",
 		NativeHash:                &nativeHashDropbox,
+		Jobs:                      standardJobSupport,
+		NameRules:                 caseInsensitiveSlashNameRules,
 		SupportedResourceTypes:    map[string]bool{"files": true},
 		SupportsAtomicRename:      true,
 		VerificationMode:          VerificationCryptographicHash,
@@ -494,6 +701,8 @@ var providerCatalogueEntries = []providerRegistration{
 	{
 		Type:                   "google",
 		NativeHash:             &nativeHashMD5,
+		Jobs:                   standardJobSupport,
+		NameRules:              caseInsensitiveSlashNameRules,
 		SupportedResourceTypes: map[string]bool{"files": true, "calendars": true, "contacts": true},
 		SupportsAtomicRename:   true,
 		VerificationMode:       VerificationCryptographicHash,
@@ -507,6 +716,8 @@ var providerCatalogueEntries = []providerRegistration{
 	{
 		Type:                         "onedrive",
 		NativeHash:                   &nativeHashQuickXor,
+		Jobs:                         standardJobSupport,
+		NameRules:                    graphWindowsNameRules,
 		SupportedResourceTypes:       map[string]bool{"files": true},
 		SupportedSourceResourceTypes: map[string]bool{"calendars": true, "contacts": true},
 		SupportsAtomicRename:         true,
@@ -522,6 +733,8 @@ var providerCatalogueEntries = []providerRegistration{
 		Type:                   "sharepoint",
 		NativeHash:             &nativeHashQuickXor,
 		ValidateURL:            ValidateSharePointConnectionURL,
+		Jobs:                   standardJobSupport,
+		NameRules:              graphWindowsNameRules,
 		RewritesContent:        isOfficeDocument,
 		ReservedPath:           sharePointReservedPath,
 		SupportedResourceTypes: map[string]bool{"files": true},
@@ -535,8 +748,17 @@ var providerCatalogueEntries = []providerRegistration{
 		},
 	},
 	{
-		Type:                   "hidrive",
-		NativeHash:             &nativeHashHiDrive,
+		Type:       "hidrive",
+		NativeHash: &nativeHashHiDrive,
+		Jobs:       standardJobSupport,
+		// HiDrive runs on ext4 (Linux): case-sensitive, byte-measured limits.
+		NameRules: NameRules{
+			ForbiddenChars: slashForbiddenChars,
+			MaxNameLength:  255,
+			NameLengthUnit: LengthUnitBytes,
+			MaxPathLength:  1020,
+			PathLengthUnit: LengthUnitBytes,
+		},
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   true,
 		VerificationMode:       VerificationCryptographicHash,
@@ -552,6 +774,8 @@ var providerCatalogueEntries = []providerRegistration{
 		Type:                     "smb",
 		RequiresHost:             true,
 		RequiresEgressValidation: true,
+		Jobs:                     standardJobSupport,
+		NameRules:                smbWindowsNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -562,9 +786,16 @@ var providerCatalogueEntries = []providerRegistration{
 		},
 	},
 	{
-		Type:                   "s3",
-		NativeHash:             &nativeHashSHA256,
-		RequiresHost:           true,
+		Type:         "s3",
+		NativeHash:   &nativeHashSHA256,
+		RequiresHost: true,
+		Jobs:         standardJobSupport,
+		NameRules: NameRules{
+			MaxNameLength:  1024,
+			NameLengthUnit: LengthUnitRunes,
+			MaxPathLength:  4096,
+			PathLengthUnit: LengthUnitBytes,
+		},
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   false,
 		VerificationMode:       VerificationSizeOnly,
@@ -579,6 +810,8 @@ var providerCatalogueEntries = []providerRegistration{
 		Type:                     "sftp",
 		RequiresHost:             true,
 		RequiresEgressValidation: true,
+		Jobs:                     standardJobSupport,
+		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -593,6 +826,8 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresHost:             true,
 		RequiresEgressValidation: true,
 		RejectsURLUserinfo:       true,
+		Jobs:                     standardJobSupport,
+		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -604,6 +839,8 @@ var providerCatalogueEntries = []providerRegistration{
 	},
 	{
 		Type:                   "magentacloud",
+		Jobs:                   standardJobSupport,
+		NameRules:              posixNameRules,
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   true,
 		VerificationMode:       VerificationSizeOnly,
@@ -617,8 +854,17 @@ var providerCatalogueEntries = []providerRegistration{
 		},
 	},
 	{
-		Type:                   "koofr",
-		NativeHash:             &nativeHashMD5,
+		Type:       "koofr",
+		NativeHash: &nativeHashMD5,
+		Jobs:       standardJobSupport,
+		NameRules: NameRules{
+			ForbiddenChars:  slashesForbiddenChars,
+			MaxNameLength:   255,
+			NameLengthUnit:  LengthUnitRunes,
+			MaxPathLength:   4096,
+			PathLengthUnit:  LengthUnitBytes,
+			CaseInsensitive: true,
+		},
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   false,
 		VerificationMode:       VerificationCryptographicHash,
@@ -631,6 +877,8 @@ var providerCatalogueEntries = []providerRegistration{
 	},
 	{
 		Type:                   "local",
+		Jobs:                   standardJobSupport,
+		NameRules:              posixNameRules,
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   true,
 		VerificationMode:       VerificationCryptographicHash,
@@ -644,15 +892,20 @@ var providerCatalogueEntries = []providerRegistration{
 		},
 	},
 	{
-		Type:                     "immich",
-		RequiresHost:             true,
-		RequiresHTTPS:            true,
-		RequiresEgressValidation: true,
-		IsVirtual:                true,
-		SupportedResourceTypes:   map[string]bool{"files": true},
-		SupportsAtomicRename:     false,
-		VerificationMode:         VerificationCryptographicHash,
-		ManagerCapabilities:      ManagerCapabilities{Browse: true, NativePagination: true, Download: true, DeleteFile: true, Thumbnails: true},
+		Type:                       "immich",
+		RequiresHost:               true,
+		RequiresHTTPS:              true,
+		RequiresEgressValidation:   true,
+		IsVirtual:                  true,
+		Jobs:                       JobSupport{Migration: true},
+		NameRules:                  DefaultNameRules(),
+		SupportedResourceTypes:     map[string]bool{"files": true},
+		SupportsAtomicRename:       false,
+		OnlySkipConflictStrategy:   true,
+		VerifiesByTargetResourceID: true,
+		AcceptsTargetFile:          isImmichMedia,
+		VerificationMode:           VerificationCryptographicHash,
+		ManagerCapabilities:        ManagerCapabilities{Browse: true, NativePagination: true, Download: true, DeleteFile: true, Thumbnails: true},
 		Construct: func(_ context.Context, urlStr, _, password string) (StorageProvider, error) {
 			return NewImmichProvider(urlStr, password)
 		},
@@ -662,11 +915,20 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresHost:             true,
 		RequiresHTTPS:            true,
 		RequiresEgressValidation: true,
-		SupportedResourceTypes:   map[string]bool{"files": true},
-		SupportsAtomicRename:     false,
-		VerificationMode:         VerificationSizeOnly,
-		ManagerCapabilities:      ManagerCapabilities{Browse: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: false, ConflictRename: true, Thumbnails: true},
-		ManagerPathMutation:      true,
+		Jobs:                     standardJobSupport,
+		NameRules: NameRules{
+			ForbiddenChars:        slashForbiddenChars,
+			MaxNameLength:         255,
+			NameLengthUnit:        LengthUnitRunes,
+			MaxPathLength:         4096,
+			PathLengthUnit:        LengthUnitBytes,
+			ReplaceUnicodeSymbols: true,
+		},
+		SupportedResourceTypes: map[string]bool{"files": true},
+		SupportsAtomicRename:   false,
+		VerificationMode:       VerificationSizeOnly,
+		ManagerCapabilities:    ManagerCapabilities{Browse: true, Download: true, Archive: true, Upload: true, Mkdir: true, Rename: true, Move: true, Copy: true, NativeCopy: true, DeleteFile: true, ConflictSkip: true, ConflictOverwrite: true, ConflictOverwriteAtomic: false, ConflictRename: true, Thumbnails: true},
+		ManagerPathMutation:    true,
 		ManagerSingleOp: func(locator, destination ManagerLocator, name string) bool {
 			// A renamed cross-directory Seafile item requires move then rename.
 			return path.Base(locator.Path) == name || path.Dir(locator.Path) == path.Clean(destination.Path)
@@ -677,6 +939,8 @@ var providerCatalogueEntries = []providerRegistration{
 	},
 	{
 		Type:                   "mega",
+		Jobs:                   standardJobSupport,
+		NameRules:              posixNameRules, // MEGA limits each path segment to 255 Unicode runes.
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   true,
 		VerificationMode:       VerificationSizeOnly,
@@ -692,7 +956,18 @@ var providerCatalogueEntries = []providerRegistration{
 		},
 	},
 	{
-		Type:                   "box",
+		Type:       "box",
+		Jobs:       standardJobSupport,
+		NameRules: NameRules{
+			ForbiddenChars:        slashesForbiddenChars,
+			MaxNameLength:         255,
+			NameLengthUnit:        LengthUnitRunes,
+			MaxPathLength:         4096,
+			PathLengthUnit:        LengthUnitBytes,
+			CaseInsensitive:       true,
+			TrimSurroundingSpaces: true,
+			RejectDotNames:        true,
+		},
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   false,
 		VerificationMode:       VerificationCryptographicHash,
@@ -757,6 +1032,41 @@ func ProviderSupportsTargetResourceType(providerType, resourceType string) bool 
 // IsVirtualProvider reports whether providerType uses virtual item references rather than filesystem paths.
 func IsVirtualProvider(providerType string) bool {
 	return defaultProviderCatalogue.isVirtualProvider(providerType)
+}
+
+// NameRulesFor returns the filename and path rules for providerType.
+// For unknown providers, it returns DefaultNameRules() and false.
+func NameRulesFor(providerType string) (NameRules, bool) {
+	return defaultProviderCatalogue.nameRulesFor(providerType)
+}
+
+// JobSupportFor returns which background job types providerType supports.
+func JobSupportFor(providerType string) JobSupport {
+	return defaultProviderCatalogue.jobSupportFor(providerType)
+}
+
+// ProviderSupportsJob reports whether providerType can be used for kind.
+func ProviderSupportsJob(providerType string, kind JobKind) bool {
+	return defaultProviderCatalogue.providerSupportsJob(providerType, kind)
+}
+
+// ProviderSupportsTargetConflictStrategy reports whether providerType accepts
+// strategy when acting as a migration target.
+func ProviderSupportsTargetConflictStrategy(providerType, strategy string) bool {
+	return defaultProviderCatalogue.providerSupportsTargetConflictStrategy(providerType, strategy)
+}
+
+// TargetAcceptsFile reports whether providerType accepts a file with the given
+// name as a migration target.
+func TargetAcceptsFile(providerType, name string) bool {
+	return defaultProviderCatalogue.targetAcceptsFile(providerType, name)
+}
+
+// TargetVerifiesByResourceID reports whether uploads to providerType must
+// persist and verify against a provider-assigned target resource ID instead of
+// a destination path.
+func TargetVerifiesByResourceID(providerType string) bool {
+	return defaultProviderCatalogue.targetVerifiesByResourceID(providerType)
 }
 
 // ValidateProviderURL verifies that a provider which needs a host actually has a

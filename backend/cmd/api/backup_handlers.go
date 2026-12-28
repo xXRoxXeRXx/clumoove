@@ -197,16 +197,12 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		return
 	}
 	targetProfileID := targetSnap.ProfileID
-	if targetSnap.Provider == "" {
+	if targetSnap.Provider == "" || !storage.IsValidProvider(targetSnap.Provider) || !storage.ProviderSupportsResourceType(targetSnap.Provider, "files") {
 		writeValidationError(w, ErrProviderUnsupported)
 		return
 	}
-	if targetSnap.Provider == "immich" {
+	if !storage.ProviderSupportsJob(targetSnap.Provider, storage.JobKindRestore) {
 		writeValidationError(w, ErrImmichBackupUnsupported)
-		return
-	}
-	if !storage.IsValidProvider(targetSnap.Provider) || !storage.ProviderSupportsResourceType(targetSnap.Provider, "files") {
-		writeValidationError(w, ErrProviderUnsupported)
 		return
 	}
 	if err := storage.ValidateProviderURL(targetSnap.Provider, targetSnap.URL); err != nil {
@@ -706,13 +702,13 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 	}
 	source, sourcePersisted := sourceSnap.Profile, sourceSnap.Creds
 	target, targetPersisted := targetSnap.Profile, targetSnap.Creds
-	if source.Provider == "immich" || target.Provider == "immich" {
-		writeValidationError(w, ErrImmichBackupUnsupported)
-		return
-	}
 	if !storage.IsValidProvider(source.Provider) || !storage.IsValidProvider(target.Provider) ||
 		!storage.ProviderSupportsResourceType(source.Provider, "files") || !storage.ProviderSupportsResourceType(target.Provider, "files") {
 		writeValidationError(w, ErrProviderUnsupported)
+		return
+	}
+	if !storage.ProviderSupportsJob(source.Provider, storage.JobKindBackup) || !storage.ProviderSupportsJob(target.Provider, storage.JobKindBackup) {
+		writeValidationError(w, ErrImmichBackupUnsupported)
 		return
 	}
 	if err := storage.ValidateProviderURL(source.Provider, source.URL); err != nil {

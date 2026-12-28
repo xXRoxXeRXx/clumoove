@@ -1030,7 +1030,8 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 		slog.String("target_provider", job.TargetProvider),
 		slog.Int("selected_path_count", len(job.SelectedPaths)),
 	)
-	if job.SourceProvider == "immich" || job.TargetProvider == "immich" ||
+	if !storage.ProviderSupportsJob(job.SourceProvider, storage.JobKindBackup) ||
+		!storage.ProviderSupportsJob(job.TargetProvider, storage.JobKindBackup) ||
 		!storage.ProviderSupportsResourceType(job.SourceProvider, "files") ||
 		!storage.ProviderSupportsResourceType(job.TargetProvider, "files") || len(job.SelectedPaths) == 0 {
 		c.fail(ctx, job, run, "BACKUP_FILES_UNSUPPORTED", nil)

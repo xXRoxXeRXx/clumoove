@@ -408,18 +408,21 @@ func TestIndexFolderFlushesPartialBatchAfterInFlightListingCancellation(t *testi
 	}
 }
 
-func TestIsImmichMedia(t *testing.T) {
+func TestTargetAcceptsFileImmichMedia(t *testing.T) {
 	media := []string{"photo.jpg", "PIC.JPEG", "video.mp4", "raw.cr2", "image.heic", "file.png"}
 	for _, m := range media {
-		if !isImmichMedia(m) {
-			t.Errorf("isImmichMedia(%q) = false, want true", m)
+		if !storage.TargetAcceptsFile("immich", m) {
+			t.Errorf("TargetAcceptsFile(immich, %q) = false, want true", m)
 		}
 	}
 
 	nonMedia := []string{".shards", "file.tmp", "vector.svg", "doc.pdf", "readme.md", "data.docx", "sheet.xlsx", "pres.odp", "file.doc"}
 	for _, nm := range nonMedia {
-		if isImmichMedia(nm) {
-			t.Errorf("isImmichMedia(%q) = true, want false", nm)
+		if storage.TargetAcceptsFile("immich", nm) {
+			t.Errorf("TargetAcceptsFile(immich, %q) = true, want false", nm)
+		}
+		if !storage.TargetAcceptsFile("nextcloud", nm) {
+			t.Errorf("TargetAcceptsFile(nextcloud, %q) = false, want true", nm)
 		}
 	}
 }

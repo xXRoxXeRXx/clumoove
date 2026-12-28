@@ -724,7 +724,45 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 				name: "missing verification mode",
 				entries: []providerRegistration{{
 					Type:                   "custom",
+					Jobs:                   standardJobSupport,
+					NameRules:              posixNameRules,
 					SupportedResourceTypes: map[string]bool{"files": true},
+					Construct:              stubConstruct,
+				}},
+			},
+			{
+				name: "missing name rules",
+				entries: []providerRegistration{{
+					Type:                   "custom",
+					Jobs:                   standardJobSupport,
+					SupportedResourceTypes: map[string]bool{"files": true},
+					VerificationMode:       VerificationSizeOnly,
+					Construct:              stubConstruct,
+				}},
+			},
+			{
+				name: "invalid name rules unit",
+				entries: []providerRegistration{{
+					Type: "custom",
+					Jobs: standardJobSupport,
+					NameRules: NameRules{
+						MaxNameLength:  255,
+						NameLengthUnit: "invalid",
+						MaxPathLength:  4096,
+						PathLengthUnit: LengthUnitBytes,
+					},
+					SupportedResourceTypes: map[string]bool{"files": true},
+					VerificationMode:       VerificationSizeOnly,
+					Construct:              stubConstruct,
+				}},
+			},
+			{
+				name: "missing job support",
+				entries: []providerRegistration{{
+					Type:                   "custom",
+					NameRules:              posixNameRules,
+					SupportedResourceTypes: map[string]bool{"files": true},
+					VerificationMode:       VerificationSizeOnly,
 					Construct:              stubConstruct,
 				}},
 			},
@@ -736,6 +774,21 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("mustBuildProviderCatalogue panics without name rules", func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("expected mustBuildProviderCatalogue to panic when name rules are missing")
+				}
+			}()
+			mustBuildProviderCatalogue([]providerRegistration{{
+				Type:                   "custom",
+				Jobs:                   standardJobSupport,
+				SupportedResourceTypes: map[string]bool{"files": true},
+				VerificationMode:       VerificationSizeOnly,
+				Construct:              stubConstruct,
+			}})
+		})
 	})
 
 	t.Run("single registration supplies validation rules and ordered list", func(t *testing.T) {
@@ -745,6 +798,8 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 				RequiresHost:             true,
 				RequiresHTTPS:            true,
 				RequiresEgressValidation: true,
+				Jobs:                     standardJobSupport,
+				NameRules:                posixNameRules,
 				SupportedResourceTypes:   map[string]bool{"files": true, "calendars": true},
 				VerificationMode:         VerificationSizeOnly,
 				Construct:                stubConstruct,
@@ -752,6 +807,8 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 			{
 				Type:                   "beta",
 				IsVirtual:              true,
+				Jobs:                   JobSupport{Migration: true},
+				NameRules:              DefaultNameRules(),
 				SupportedResourceTypes: map[string]bool{"files": true},
 				VerificationMode:       VerificationCryptographicHash,
 				Construct:              stubConstruct,
@@ -840,6 +897,8 @@ func TestProviderCatalogueConstructionSeam(t *testing.T) {
 				RequiresHost:             true,
 				RequiresHTTPS:            true,
 				RequiresEgressValidation: true,
+				Jobs:                     standardJobSupport,
+				NameRules:                posixNameRules,
 				SupportedResourceTypes:   map[string]bool{"files": true},
 				VerificationMode:         VerificationSizeOnly,
 				Construct: func(_ context.Context, urlStr, username, password string) (StorageProvider, error) {
@@ -852,6 +911,8 @@ func TestProviderCatalogueConstructionSeam(t *testing.T) {
 				RequiresHost:             true,
 				RequiresEgressValidation: true,
 				RejectsURLUserinfo:       true,
+				Jobs:                     standardJobSupport,
+				NameRules:                posixNameRules,
 				SupportedResourceTypes:   map[string]bool{"files": true},
 				VerificationMode:         VerificationSizeOnly,
 				Construct: func(_ context.Context, urlStr, username, password string) (StorageProvider, error) {
@@ -890,6 +951,8 @@ func TestProviderCatalogueManagerSeam(t *testing.T) {
 		cat, err := newProviderCatalogue([]providerRegistration{
 			{
 				Type:                   "path-custom",
+				Jobs:                   standardJobSupport,
+				NameRules:              posixNameRules,
 				SupportedResourceTypes: map[string]bool{"files": true},
 				VerificationMode:       VerificationSizeOnly,
 				ManagerCapabilities:    ManagerCapabilities{Browse: true, Download: true, Rename: true, Move: true, Copy: true},
@@ -904,6 +967,8 @@ func TestProviderCatalogueManagerSeam(t *testing.T) {
 			{
 				Type:                      "virtual-custom",
 				IsVirtual:                 true,
+				Jobs:                      JobSupport{Migration: true},
+				NameRules:                 DefaultNameRules(),
 				SupportedResourceTypes:    map[string]bool{"files": true},
 				VerificationMode:          VerificationSizeOnly,
 				ManagerCapabilities:       ManagerCapabilities{Browse: true, Download: true},
@@ -916,6 +981,8 @@ func TestProviderCatalogueManagerSeam(t *testing.T) {
 			},
 			{
 				Type:                   "windows-blocked",
+				Jobs:                   standardJobSupport,
+				NameRules:              posixNameRules,
 				SupportedResourceTypes: map[string]bool{"files": true},
 				VerificationMode:       VerificationSizeOnly,
 				ManagerCapabilities:    ManagerCapabilities{Browse: true, Rename: true, Move: true, Copy: true},
@@ -1098,6 +1165,8 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 		cat, err := newProviderCatalogue([]providerRegistration{
 			{
 				Type:                   "custom_nc",
+				Jobs:                   standardJobSupport,
+				NameRules:              posixNameRules,
 				SupportedResourceTypes: map[string]bool{"files": true},
 				SupportsAtomicRename:   false,
 				VerificationMode:       VerificationCryptographicHash,
@@ -1111,6 +1180,8 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 			},
 			{
 				Type:                   "custom_webdav",
+				Jobs:                   standardJobSupport,
+				NameRules:              posixNameRules,
 				SupportedResourceTypes: map[string]bool{"files": true},
 				SupportsAtomicRename:   false,
 				VerificationMode:       VerificationNone,
@@ -1191,6 +1262,8 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 		nilDAVCat, err := newProviderCatalogue([]providerRegistration{
 			{
 				Type:                   "nil_nc",
+				Jobs:                   standardJobSupport,
+				NameRules:              posixNameRules,
 				SupportedResourceTypes: map[string]bool{"files": true},
 				SupportsAtomicRename:   true,
 				VerificationMode:       VerificationSizeOnly,
@@ -1200,6 +1273,8 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 			},
 			{
 				Type:                   "typed_nil_webdav",
+				Jobs:                   standardJobSupport,
+				NameRules:              posixNameRules,
 				SupportedResourceTypes: map[string]bool{"files": true},
 				SupportsAtomicRename:   true,
 				VerificationMode:       VerificationSizeOnly,
@@ -1223,4 +1298,53 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 			t.Fatalf("wrapper structs with nil davProvider should fall back to their catalogue verification modes")
 		}
 	})
+}
+
+func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
+	if len(ValidProviders) != 19 {
+		t.Fatalf("len(ValidProviders) = %d, want 19", len(ValidProviders))
+	}
+
+	for _, providerType := range ValidProviders {
+		t.Run(providerType, func(t *testing.T) {
+			jobs := JobSupportFor(providerType)
+			wantJobs := JobSupport{Migration: true, Sync: true, Backup: true, Restore: true}
+			if providerType == "immich" {
+				wantJobs = JobSupport{Migration: true}
+			}
+			if jobs != wantJobs {
+				t.Fatalf("JobSupportFor(%q) = %+v, want %+v", providerType, jobs, wantJobs)
+			}
+			if ProviderSupportsJob(providerType, JobKindMigration) != wantJobs.Migration ||
+				ProviderSupportsJob(providerType, JobKindSync) != wantJobs.Sync ||
+				ProviderSupportsJob(providerType, JobKindBackup) != wantJobs.Backup ||
+				ProviderSupportsJob(providerType, JobKindRestore) != wantJobs.Restore {
+				t.Fatalf("ProviderSupportsJob(%q) disagrees with JobSupportFor", providerType)
+			}
+
+			if !ProviderSupportsTargetConflictStrategy(providerType, "SKIP") {
+				t.Fatalf("ProviderSupportsTargetConflictStrategy(%q, SKIP) = false, want true", providerType)
+			}
+			wantOverwrite := providerType != "immich"
+			if got := ProviderSupportsTargetConflictStrategy(providerType, "OVERWRITE"); got != wantOverwrite {
+				t.Fatalf("ProviderSupportsTargetConflictStrategy(%q, OVERWRITE) = %t, want %t", providerType, got, wantOverwrite)
+			}
+			if got := ProviderSupportsTargetConflictStrategy(providerType, "RENAME"); got != wantOverwrite {
+				t.Fatalf("ProviderSupportsTargetConflictStrategy(%q, RENAME) = %t, want %t", providerType, got, wantOverwrite)
+			}
+			if got := TargetVerifiesByResourceID(providerType); got != (providerType == "immich") {
+				t.Fatalf("TargetVerifiesByResourceID(%q) = %t, want %t", providerType, got, providerType == "immich")
+			}
+		})
+	}
+
+	if JobSupportFor("unknown") != (JobSupport{}) {
+		t.Fatalf("JobSupportFor(unknown) = %+v, want zero", JobSupportFor("unknown"))
+	}
+	if ProviderSupportsJob("unknown", JobKindMigration) {
+		t.Fatal("ProviderSupportsJob(unknown, migration) = true, want false")
+	}
+	if ProviderSupportsTargetConflictStrategy("unknown", "SKIP") {
+		t.Fatal("ProviderSupportsTargetConflictStrategy(unknown, SKIP) = true, want false")
+	}
 }

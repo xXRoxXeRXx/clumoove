@@ -201,7 +201,7 @@ func (api *syncAPI) handleCreateSync(w http.ResponseWriter, r *http.Request) {
 		writeValidationError(w, ErrRefreshTokenMissing)
 		return
 	}
-	if src.Provider == "immich" || tgt.Provider == "immich" {
+	if !storage.ProviderSupportsJob(src.Provider, storage.JobKindSync) || !storage.ProviderSupportsJob(tgt.Provider, storage.JobKindSync) {
 		writeError(w, http.StatusBadRequest, ErrImmichSyncUnsupported)
 		return
 	}
@@ -997,7 +997,7 @@ func (api *syncAPI) handleUpdateSyncScope(w http.ResponseWriter, r *http.Request
 	}
 
 	// The status guard is enforced by UpdateSyncJobScope under a row lock.
-	if job.SourceProvider == "immich" || job.TargetProvider == "immich" {
+	if !storage.ProviderSupportsJob(job.SourceProvider, storage.JobKindSync) || !storage.ProviderSupportsJob(job.TargetProvider, storage.JobKindSync) {
 		writeError(w, http.StatusBadRequest, ErrImmichSyncUnsupported)
 		return
 	}

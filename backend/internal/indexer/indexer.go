@@ -303,7 +303,7 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 			// Emit a mkdir task for the root selected directory itself (unless it
 			// is the root "/", which every provider already has). This ensures
 			// the directory is created on the target even when it is empty.
-			if p != "/" && mig.TargetProvider != "immich" && !storage.IsVirtualProvider(mig.SourceProvider) {
+			if p != "/" && !storage.IsVirtualProvider(mig.TargetProvider) && !storage.IsVirtualProvider(mig.SourceProvider) {
 				dirKey := fmt.Sprintf("dir:files:%s", p)
 				if !indexedPaths[dirKey] {
 					indexedPaths[dirKey] = true
@@ -338,7 +338,7 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 			}
 		} else {
 			// Single file
-			if mig.TargetProvider == "immich" && !isImmichMedia(res.Name) {
+			if !storage.TargetAcceptsFile(mig.TargetProvider, res.Name) {
 				continue
 			}
 			key := resourceIndexKey("files", p)
@@ -735,7 +735,7 @@ func indexFolderWithClaim(ctx context.Context, migrations MigrationStore, client
 				// Emit a mkdir task for every sub-directory encountered so that
 				// empty directories (no files inside) are created on the target.
 				dirKey := fmt.Sprintf("dir:%s:%s", resourceType, file.Path)
-				if targetProvider != "immich" && !storage.IsVirtualProvider(sourceProvider) && !indexedPaths[dirKey] {
+				if !storage.IsVirtualProvider(targetProvider) && !storage.IsVirtualProvider(sourceProvider) && !indexedPaths[dirKey] {
 					indexedPaths[dirKey] = true
 					mkdirMeta, _ := json.Marshal(directoryTaskMetadata())
 					if err := enqueueTask(&db.Task{
@@ -754,7 +754,7 @@ func indexFolderWithClaim(ctx context.Context, migrations MigrationStore, client
 					queue = append(queue, file.Path)
 				}
 			} else {
-				if targetProvider == "immich" && resourceType == "files" && !isImmichMedia(file.Name) {
+				if resourceType == "files" && !storage.TargetAcceptsFile(targetProvider, file.Name) {
 					continue
 				}
 				key := resourceIndexKey(resourceType, file.Path)
@@ -864,17 +864,6 @@ func resolveIndexedFileSize(ctx context.Context, provider any, resourceType, res
 		return 0, fmt.Errorf("provider does not resolve Google Workspace export sizes")
 	}
 	return size, err
-}
-
-// Immich accepts media formats supported by its current MIME registry, including
-// common RAW camera formats, but intentionally excludes sidecars and documents.
-func isImmichMedia(name string) bool {
-	ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
-	switch ext {
-	case "3fr", "3g2", "3gp", "ari", "arw", "avif", "avi", "bay", "bmp", "cap", "cine", "cr2", "cr3", "crw", "dcr", "dcs", "dng", "drf", "eip", "erf", "fff", "flv", "gif", "heic", "heif", "iiq", "jpeg", "jpg", "k25", "kdc", "m4v", "mef", "mjpeg", "mkv", "mos", "mov", "mp4", "mpeg", "mpg", "mrw", "nef", "nrw", "orf", "ori", "pef", "png", "ptx", "pxn", "raf", "raw", "rwl", "rw2", "r3d", "sr2", "srf", "srw", "tif", "tiff", "vob", "webm", "webp", "wmv", "x3f":
-		return true
-	}
-	return false
 }
 
 func indexingLeaseSettings(timeout time.Duration) (time.Duration, time.Duration) {

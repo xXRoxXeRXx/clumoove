@@ -22,18 +22,18 @@ import {
 import { ProviderFields } from './connect/ProviderFields';
 import { ProviderIcon } from './connect/ProviderIcon';
 import { ProviderSelector } from './connect/ProviderSelector';
+import {
+  buildProviderOptions,
+  toBackendProvider,
+  type ProviderChoiceId,
+  type ProviderOption,
+} from './connect/providerOptions';
 import { isOAuthProvider, type ProviderId } from '../types';
 
 export interface ConnectionManagerProps {
   apiUrl: string;
   localStorageEnabled?: boolean;
   oauthProviders?: Record<string, boolean>;
-}
-
-type ProviderChoiceId = ProviderId | 'microsoft365';
-
-function toBackendProvider(choice: ProviderChoiceId): ProviderId {
-  return choice === 'microsoft365' ? 'onedrive' : choice;
 }
 
 const isAbortError = (error: unknown) => error instanceof DOMException && error.name === 'AbortError';
@@ -148,31 +148,8 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
   };
 
   const providerOptions = useMemo(
-    (): { id: ProviderChoiceId; name: string }[] => [
-      { id: 'nextcloud', name: 'Nextcloud' },
-      { id: 'opencloud', name: 'OpenCloud' },
-      { id: 'seafile', name: 'Seafile' },
-      { id: 'webdav', name: 'WebDAV' },
-      { id: 'magentacloud', name: 'MagentaCLOUD' },
-      { id: 'koofr', name: 'Koofr' },
-      { id: 'smb', name: 'SMB/CIFS' },
-      { id: 's3', name: 'S3' },
-      { id: 'sftp', name: 'SFTP' },
-      { id: 'ftp', name: 'FTPS' },
-      { id: 'mega', name: 'MEGA' },
-      ...(localStorageEnabled ? [{ id: 'immich' as const, name: 'Immich' }] : []),
-      ...(oauthProviders.dropbox ? [{ id: 'dropbox' as const, name: 'Dropbox' }] : []),
-	...(oauthProviders.google ? [{ id: 'google' as const, name: 'Google' }] : []),
-      ...(oauthProviders.onedrive ? [
-        { id: 'onedrive' as const, name: 'OneDrive Personal' },
-        { id: 'microsoft365' as const, name: 'Microsoft 365' },
-      ] : []),
-      ...(oauthProviders.sharepoint ? [{ id: 'sharepoint' as const, name: 'SharePoint' }] : []),
-      ...(oauthProviders.hidrive ? [{ id: 'hidrive' as const, name: 'HiDrive' }] : []),
-      ...(oauthProviders.box ? [{ id: 'box' as const, name: 'Box' }] : []),
-      ...(localStorageEnabled ? [{ id: 'local' as const, name: 'Local' }] : []),
-    ],
-	[localStorageEnabled, oauthProviders.dropbox, oauthProviders.google, oauthProviders.onedrive, oauthProviders.sharepoint, oauthProviders.hidrive, oauthProviders.box]
+    () => buildProviderOptions({ localStorageEnabled, oauthProviders }),
+    [localStorageEnabled, oauthProviders],
   );
 
   return (
@@ -359,7 +336,7 @@ function ReauthorizeButton({ apiUrl, profile, includeOutlook = false, label, onR
 
 interface ProfileEditorProps {
   apiUrl: string;
-  providerOptions: { id: ProviderChoiceId; name: string }[];
+  providerOptions: ProviderOption[];
   editing: ConnectionProfilePublic | null;
   onClose: () => void;
   onSaved: () => void;

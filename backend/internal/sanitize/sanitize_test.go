@@ -1,9 +1,12 @@
 package sanitize
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"backend/internal/storage"
 )
 
 func TestSanitizeFilename_ForbiddenChars(t *testing.T) {
@@ -466,4 +469,126 @@ func containsReason(reasons []string, reason string) bool {
 		}
 	}
 	return false
+}
+
+func TestAllProvidersNameRulesTable(t *testing.T) {
+	slash := []rune{'/'}
+	slashes := []rune{'\\', '/'}
+	windows := []rune{'\\', '/', ':', '*', '?', '"', '<', '>', '|'}
+
+	tests := []struct {
+		provider            string
+		forbidden           []rune
+		maxNameLen          int
+		nameLenInBytes      bool
+		maxPathLen          int
+		pathLenInRunes      bool
+		caseInsensitive     bool
+		windowsReserved     bool
+		replaceUnicodeSym   bool
+		boxSpacesAndDotRule bool
+	}{
+		{"nextcloud", slash, 255, false, 4096, false, false, false, false, false},
+		{"opencloud", slash, 255, false, 4096, false, false, false, false, false},
+		{"webdav", slash, 255, false, 4096, false, false, false, false, false},
+		{"dropbox", slash, 255, false, 4096, false, true, false, false, false},
+		{"google", slash, 255, false, 4096, false, true, false, false, false},
+		{"onedrive", windows, 255, false, 400, true, true, true, false, false},
+		{"sharepoint", windows, 255, false, 400, true, true, true, false, false},
+		{"hidrive", slash, 255, true, 1020, false, false, false, false, false},
+		{"smb", windows, 255, false, 4096, false, true, true, false, false},
+		{"s3", nil, 1024, false, 4096, false, false, false, false, false},
+		{"sftp", slash, 255, false, 4096, false, false, false, false, false},
+		{"ftp", slash, 255, false, 4096, false, false, false, false, false},
+		{"magentacloud", slash, 255, false, 4096, false, false, false, false, false},
+		{"koofr", slashes, 255, false, 4096, false, true, false, false, false},
+		{"local", slash, 255, false, 4096, false, false, false, false, false},
+		{"immich", nil, 255, false, 4096, false, false, false, false, false},
+		{"seafile", slash, 255, false, 4096, false, false, false, true, false},
+		{"mega", slash, 255, false, 4096, false, false, false, false, false},
+		{"box", slashes, 255, false, 4096, false, true, false, false, true},
+	}
+
+	if len(tests) != len(storage.ValidProviders) {
+		t.Fatalf("table has %d providers, want %d (%v)", len(tests), len(storage.ValidProviders), storage.ValidProviders)
+	}
+
+	seen := make(map[string]bool, len(tests))
+	for _, tc := range tests {
+		seen[tc.provider] = true
+		t.Run(tc.provider, func(t *testing.T) {
+			if _, ok := storage.NameRulesFor(tc.provider); !ok {
+				t.Fatalf("NameRulesFor(%q) returned ok=false", tc.provider)
+			}
+			if got := GetForbiddenChars(tc.provider); !reflect.DeepEqual(got, tc.forbidden) {
+				t.Errorf("GetForbiddenChars(%q) = %q, want %q", tc.provider, got, tc.forbidden)
+			}
+			if got := getMaxFilenameLength(tc.provider); got != tc.maxNameLen {
+				t.Errorf("getMaxFilenameLength(%q) = %d, want %d", tc.provider, got, tc.maxNameLen)
+			}
+			if got := GetMaxPathLength(tc.provider); got != tc.maxPathLen {
+				t.Errorf("GetMaxPathLength(%q) = %d, want %d", tc.provider, got, tc.maxPathLen)
+			}
+			if got := IsCaseInsensitive(tc.provider); got != tc.caseInsensitive {
+				t.Errorf("IsCaseInsensitive(%q) = %t, want %t", tc.provider, got, tc.caseInsensitive)
+			}
+
+			// Verify filename length unit (bytes vs runes) using 2-byte UTF-8 rune 'ä'.
+			multibyteName := strings.Repeat("ä", tc.maxNameLen)
+			nameRes := SanitizeFilename(multibyteName, tc.provider)
+			if tc.nameLenInBytes {
+				if !nameRes.Changed || len(nameRes.SanitizedName) > tc.maxNameLen {
+					t.Errorf("expected byte-based truncation for %q, got %+v (len=%d)", tc.provider, nameRes, len(nameRes.SanitizedName))
+				}
+			} else if nameRes.Changed {
+				t.Errorf("expected rune-based limit to accept %d 'ä' runes for %q, got changed=%v", tc.maxNameLen, tc.provider, nameRes.Changed)
+			}
+
+			// Verify path length unit (runes vs bytes) using 2-byte UTF-8 rune 'ä'.
+			multibytePath := "/" + strings.Repeat("ä", tc.maxPathLen-1)
+			tooLong := IsPathTooLong(multibytePath, tc.provider)
+			if tc.pathLenInRunes && tooLong {
+				t.Errorf("IsPathTooLong(%q) = true for %d-rune path, want false", tc.provider, tc.maxPathLen)
+			}
+			if !tc.pathLenInRunes && !tooLong {
+				t.Errorf("IsPathTooLong(%q) = false for %d-byte path, want true", tc.provider, len(multibytePath))
+			}
+
+			// Verify Windows reserved + trailing rules.
+			conRes := SanitizeFilename("CON.txt", tc.provider)
+			if got := conRes.SanitizedName == "_CON.txt"; got != tc.windowsReserved {
+				t.Errorf("SanitizeFilename(CON.txt, %q) = %q, windowsReserved=%t", tc.provider, conRes.SanitizedName, tc.windowsReserved)
+			}
+			trailRes := SanitizeFilename("note. ", tc.provider)
+			if tc.windowsReserved {
+				if trailRes.SanitizedName != "note" {
+					t.Errorf("SanitizeFilename('note. ', %q) = %q, want 'note'", tc.provider, trailRes.SanitizedName)
+				}
+			} else if tc.boxSpacesAndDotRule {
+				if trailRes.SanitizedName != "note." {
+					t.Errorf("SanitizeFilename('note. ', %q) = %q, want 'note.'", tc.provider, trailRes.SanitizedName)
+				}
+			} else if trailRes.SanitizedName != "note. " {
+				t.Errorf("SanitizeFilename('note. ', %q) = %q, want unchanged", tc.provider, trailRes.SanitizedName)
+			}
+
+			// Verify Unicode symbol replacement (Seafile).
+			emojiRes := SanitizeFilename("🚀 plan.txt", tc.provider)
+			if got := emojiRes.SanitizedName == "_ plan.txt"; got != tc.replaceUnicodeSym {
+				t.Errorf("SanitizeFilename('🚀 plan.txt', %q) = %q, replaceUnicodeSym=%t", tc.provider, emojiRes.SanitizedName, tc.replaceUnicodeSym)
+			}
+
+			// Verify Box surrounding spaces & dot names.
+			dotRes := SanitizeFilename("..", tc.provider)
+			if got := dotRes.SanitizedName == "_.."; got != tc.boxSpacesAndDotRule {
+				t.Errorf("SanitizeFilename('..', %q) = %q, boxSpacesAndDotRule=%t", tc.provider, dotRes.SanitizedName, tc.boxSpacesAndDotRule)
+			}
+		})
+	}
+
+	for _, p := range storage.ValidProviders {
+		if !seen[p] {
+			t.Errorf("ValidProvider %q is missing from TestAllProvidersNameRulesTable", p)
+		}
+	}
 }
