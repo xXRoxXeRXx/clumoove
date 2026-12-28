@@ -88,7 +88,7 @@ func getRestorePreviewKeysContext(ctx context.Context, database *sql.DB, preview
 			JOIN backup_snapshot_item_blocks sib ON sib.backup_snapshot_item_id = i.id
 			JOIN backup_blocks b ON b.id = sib.backup_block_id AND b.backup_job_id = $1
 			WHERE i.backup_snapshot_id = $2 AND NOT i.is_dir AND i.state = 'AVAILABLE'
-			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR i.relative_path LIKE selected.path || '/%')
+			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/'))
 		)`, jobID, snapshotID, selectedPaths)
 	if err != nil {
 		return nil, err

@@ -243,7 +243,7 @@ func listRestorePreviewItemsContext(ctx context.Context, database *sql.DB, previ
 		SELECT i.relative_path, i.is_dir, i.size_bytes, i.state, i.mtime, i.metadata
 		FROM backup_snapshot_items i JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 		WHERE s.id = $1 AND s.backup_job_id = $2 AND s.state IN ('READY','PARTIAL') AND s.integrity_state <> 'DAMAGED'
-		AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR i.relative_path LIKE selected.path || '/%')
+		AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/'))
 		ORDER BY i.is_dir DESC, length(i.relative_path), i.relative_path`, preview.BackupSnapshotID, preview.BackupJobID, string(selected))
 	if err != nil {
 		return nil, err
@@ -279,7 +279,7 @@ func claimNextRestoreItemForWorkerContext(ctx context.Context, database *sql.DB,
 			WHERE parent.restore_run_id = i.restore_run_id AND parent.is_dir
 			AND parent.status IN ('PENDING','RUNNING')
 			AND parent.snapshot_relative_path <> i.snapshot_relative_path
-			AND i.snapshot_relative_path LIKE parent.snapshot_relative_path || '/%'
+			AND starts_with(i.snapshot_relative_path, parent.snapshot_relative_path || '/')
 		)
 		ORDER BY i.is_dir DESC, length(i.snapshot_relative_path), i.created_at FOR UPDATE OF i, r SKIP LOCKED LIMIT 1`).Scan(
 		&item.ID, &item.RestoreRunID, &item.ParentItemID, &item.SnapshotRelativePath, &item.IsDir, &item.SizeBytes, &item.FileSHA256, &item.SourceMTime, (*[]byte)(&item.SourceMetadata), &item.TargetPath, &item.ResolvedTargetPath, &item.Status, &item.VerificationKind, &item.OutcomeCode, &item.Attempts, &item.NextRetryAt, &item.ClaimEpoch, &item.WorkerHash, &item.ClaimDeadline, &item.ErrorCode)
@@ -484,7 +484,7 @@ func setRestoreDirectoryTargetPathContext(ctx context.Context, database *sql.DB,
 	if count, err := result.RowsAffected(); err != nil || count != 1 {
 		return errors.New("restore directory changed while renaming")
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE restore_items SET target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1), resolved_target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1) WHERE restore_run_id = $1 AND snapshot_relative_path LIKE $2 || '/%'`, runID, snapshotPath, targetPath)
+	_, err = tx.ExecContext(ctx, `UPDATE restore_items SET target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1), resolved_target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1) WHERE restore_run_id = $1 AND starts_with(snapshot_relative_path, $2::text || '/')`, runID, snapshotPath, targetPath)
 	if err != nil {
 		return err
 	}
@@ -500,7 +500,7 @@ func skipBlockedRestoreItemsContext(ctx context.Context, database *sql.DB) (int6
 			SELECT 1 FROM restore_items parent
 			WHERE parent.restore_run_id = child.restore_run_id AND parent.is_dir
 			AND parent.status IN ('SKIPPED','FAILED','CANCELLED')
-			AND child.snapshot_relative_path LIKE parent.snapshot_relative_path || '/%'
+			AND starts_with(child.snapshot_relative_path, parent.snapshot_relative_path || '/')
 		)`)
 	if err != nil {
 		return 0, err
@@ -879,7 +879,7 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 		SELECT EXISTS (
 			SELECT 1 FROM backup_snapshot_items i
 			WHERE i.backup_snapshot_id = $1 AND NOT i.is_dir AND i.state = 'AVAILABLE' AND i.size_bytes > 0
-			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($2::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR i.relative_path LIKE selected.path || '/%')
+			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($2::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/'))
 			AND (
 				NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks sib WHERE sib.backup_snapshot_item_id = i.id)
 				OR EXISTS (
@@ -907,7 +907,7 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 			CASE WHEN i.is_dir OR i.state = 'AVAILABLE' THEN NULL ELSE COALESCE(i.error_code, 'RESTORE_SOURCE_UNAVAILABLE') END
 		FROM backup_snapshot_items i
 		WHERE i.backup_snapshot_id = $3
-		AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($4::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR i.relative_path LIKE selected.path || '/%')`,
+		AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($4::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/'))`,
 		run.ID, job.TargetRoot, job.BackupSnapshotID.String, string(selectedPaths))
 	if err != nil {
 		return false, fmt.Errorf("create restore items: %w", err)
