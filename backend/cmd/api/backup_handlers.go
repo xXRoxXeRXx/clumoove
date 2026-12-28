@@ -745,6 +745,11 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 		writeValidationError(w, providerURLErrorCode(err, ErrProfileURLRequired))
 		return
 	}
+	if (oauth.IsProvider(source.Provider) && !sourcePersisted.RefreshTokenEncrypted.Valid) ||
+		(oauth.IsProvider(target.Provider) && !targetPersisted.RefreshTokenEncrypted.Valid) {
+		writeValidationError(w, ErrRefreshTokenMissing)
+		return
+	}
 	paths, valid := normalizeBackupPaths(req.SelectedPaths)
 	if !valid {
 		writeValidationError(w, ErrBackupPathsInvalid)

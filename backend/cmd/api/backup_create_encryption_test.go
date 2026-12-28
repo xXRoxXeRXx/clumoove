@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"backend/internal/backuprepo"
 	"backend/internal/crypto"
@@ -42,10 +43,26 @@ func newCreationTest(t *testing.T) *creationTest {
 	if err != nil {
 		t.Fatal(err)
 	}
+	oauthAccess, err := crypto.EncryptWithDomain("oauth-access", testAPISecret, crypto.DomainOAuthAccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oauthRefresh, err := crypto.EncryptWithDomain("oauth-refresh", testAPISecret, crypto.DomainOAuthRefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oauthWithRefresh := profileTestRow("p-oauth", "user-1", "google", "", "alice@example.test", oauthAccess)
+	oauthWithRefresh[7] = oauthRefresh
+	oauthWithRefresh[8] = time.Now().UTC().Add(time.Hour)
+	oauthNoRefresh := profileTestRow("p-oauth-no-refresh", "user-1", "google", "", "bob@example.test", oauthAccess)
+	oauthNoRefresh[8] = time.Now().UTC().Add(time.Hour)
+
 	profiles, _ := newBackupModuleTestDB(t, map[string][]driver.Value{
-		"p-src":   profileTestRow("p-src", "user-1", "nextcloud", "https://src.example.test", "alice", secret),
-		"p-tgt":   profileTestRow("p-tgt", "user-1", "webdav", "https://tgt.example.test", "bob", secret),
-		"p-other": profileTestRow("p-other", "user-2", "webdav", "https://other.example.test", "mallory", secret),
+		"p-src":              profileTestRow("p-src", "user-1", "nextcloud", "https://src.example.test", "alice", secret),
+		"p-tgt":              profileTestRow("p-tgt", "user-1", "webdav", "https://tgt.example.test", "bob", secret),
+		"p-other":            profileTestRow("p-other", "user-2", "webdav", "https://other.example.test", "mallory", secret),
+		"p-oauth":            oauthWithRefresh,
+		"p-oauth-no-refresh": oauthNoRefresh,
 	})
 	c := &creationTest{t: t, store: &createdJobStore{}, limiter: &scopedRateLimiter{blocked: map[string]bool{}}}
 	log := func(_ *http.Request, format string, args ...any) { fmt.Fprintf(&c.seen, format+"\n", args...) }
@@ -165,6 +182,8 @@ func TestCreatingABackupDerivesNoKeyForAnInvalidRequest(t *testing.T) {
 	}
 	// With every slot taken, any attempt to derive a key would answer 503.
 	c.refused(encrypted("target_profile_id", "p-other"), http.StatusNotFound, ErrProfileNotFound)
+	c.refused(encrypted("source_profile_id", "p-oauth-no-refresh"), http.StatusBadRequest, ErrRefreshTokenMissing)
+	c.refused(encrypted("target_profile_id", "p-oauth-no-refresh"), http.StatusBadRequest, ErrRefreshTokenMissing)
 	c.refused(encrypted("cron_expression", "invalid"), http.StatusBadRequest, ErrBackupCronInvalid)
 	c.refused(encrypted("threads", 17), http.StatusBadRequest, ErrThreadsOutOfRange)
 	c.limiter.blocked["migration-sync-mutation"] = true
@@ -179,5 +198,33 @@ func TestCreatingABackupDerivesNoKeyForAnInvalidRequest(t *testing.T) {
 		if rec := c.create(encrypted("threads", 2)); rec.Code != http.StatusOK {
 			t.Errorf("create with a free slot = %d %s, want 200", rec.Code, rec.Body)
 		}
+	}
+}
+
+func TestCreatingABackupRequiresOAuthRefreshToken(t *testing.T) {
+	c := newCreationTest(t)
+
+	c.refused(map[string]any{
+		"source_profile_id": "p-oauth-no-refresh",
+		"unencrypted":       true,
+	}, http.StatusBadRequest, ErrRefreshTokenMissing)
+
+	c.refused(map[string]any{
+		"target_profile_id": "p-oauth-no-refresh",
+		"unencrypted":       true,
+	}, http.StatusBadRequest, ErrRefreshTokenMissing)
+
+	if rec := c.create(map[string]any{
+		"source_profile_id": "p-oauth",
+		"unencrypted":       true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("create with oauth source refresh token = %d %s, want 200", rec.Code, rec.Body)
+	}
+
+	if rec := c.create(map[string]any{
+		"target_profile_id": "p-oauth",
+		"unencrypted":       true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("create with oauth target refresh token = %d %s, want 200", rec.Code, rec.Body)
 	}
 }
