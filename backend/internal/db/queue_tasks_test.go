@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/lib/pq"
 )
@@ -247,31 +246,12 @@ func TestDequeueTaskCommitsEmptyWhenCapacitySaturatesAfterCandidateLock(t *testi
 		result <- dequeueResult{claim: claim, err: err}
 	}()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		lockTx, err := database.BeginTx(context.Background(), nil)
-		if err != nil {
-			t.Fatalf("begin task lock probe: %v", err)
-		}
-		var lockedTaskID string
-		err = lockTx.QueryRow(`SELECT id FROM tasks WHERE id = $1 FOR UPDATE NOWAIT`, taskID).Scan(&lockedTaskID)
-		_ = lockTx.Rollback()
-		if err != nil {
-			var pqErr *pq.Error
-			if errors.As(err, &pqErr) && pqErr.Code == "55P03" {
-				break
-			}
-			t.Fatalf("probe candidate task lock: %v", err)
-		}
-		select {
-		case outcome := <-result:
-			t.Fatalf("dequeue returned before parent capacity changed: claim=%+v err=%v", outcome.claim, outcome.err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("dequeue did not lock the candidate task before the timeout")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Once the dequeue waits for the migration row it holds the candidate task.
+	// Probing the task lock before that could make its SKIP LOCKED miss the task.
+	waitForLockWaiters(t, database, 1)
+	var pqErr *pq.Error
+	if _, err := database.Exec(`SELECT id FROM tasks WHERE id = $1 FOR UPDATE NOWAIT`, taskID); !errors.As(err, &pqErr) || pqErr.Code != "55P03" {
+		t.Fatalf("probe candidate task lock: %v, want lock_not_available", err)
 	}
 
 	if _, err := parentTx.Exec(`UPDATE migrations SET threads = 0 WHERE id = $1`, createdMigrationID); err != nil {

@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"database/sql"
 	"testing"
+	"time"
 
 	"backend/internal/dbtest"
 
@@ -74,3 +75,21 @@ func newTestDatabaseWithUser(t *testing.T) *sql.DB {
 // testID returns the UUID that stands for a readable name. In SQL it is
 // md5('name')::uuid.
 func testID(name string) string { return uuid.UUID(md5.Sum([]byte(name))).String() }
+
+// waitForLockWaiters waits until want statements in the test database are blocked
+// by a lock.
+func waitForLockWaiters(t *testing.T, database *sql.DB, want int) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		if err := database.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting >= want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d blocked statements", want)
+}

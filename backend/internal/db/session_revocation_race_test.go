@@ -88,19 +88,3 @@ func TestRevokingSessionsBeatsConcurrentRotation(t *testing.T) {
 		}
 	}
 }
-
-func waitForLockWaiters(t *testing.T, database *sql.DB, want int) {
-	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		var waiting int
-		if err := database.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting >= want {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d blocked statements", want)
-}
