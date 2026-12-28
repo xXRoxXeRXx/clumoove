@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -81,3 +82,60 @@ func TestOneDriveDownloadRedirectPolicy(t *testing.T) {
 		t.Errorf("valid redirect: err = %v, authorization = %q", err, ok.Header.Get("Authorization"))
 	}
 }
+
+func TestOneDriveUploadSessionRejectsUnsafeURL(t *testing.T) {
+	tests := []struct {
+		name, uploadURL string
+		wantUpload      bool
+	}{
+		{"plaintext", "http://8.8.8.8/up?sig=secret", false},
+		{"loopback", "https://127.0.0.1/up?sig=secret", false},
+		{"metadata", "https://169.254.169.254/up?sig=secret", false},
+		{"no host", "https:///up?sig=secret", false},
+		{"malformed", "https://8.8.8.8/%zz?sig=secret", false},
+		{"public https", "https://8.8.8.8/up?sig=secret", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			uploaded := false
+			client := &http.Client{Transport: uploadSessionTransport(func(req *http.Request) (*http.Response, error) {
+				body, status := `{"uploadUrl":"`+tt.uploadURL+`"}`, http.StatusOK
+				if req.Method == http.MethodPut {
+					uploaded = true
+					body, status = `{}`, http.StatusCreated
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}
+			p := newOneDriveProvider("token", defaultOneDriveAPIBase, client)
+			err := p.sessionUpload(context.Background(), "/file.bin", strings.NewReader("data"), 4, nil)
+			if (err == nil) != tt.wantUpload || uploaded != tt.wantUpload {
+				t.Fatalf("sessionUpload() error = %v, uploaded = %v, want upload %v", err, uploaded, tt.wantUpload)
+			}
+			if err != nil && strings.Contains(err.Error(), "secret") {
+				t.Fatalf("error leaks the upload URL: %v", err)
+			}
+		})
+	}
+}
+
+func TestOneDriveUploadChunkRejectsUnsafeRedirect(t *testing.T) {
+	requests := 0
+	client := &http.Client{Transport: uploadSessionTransport(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": {"https://169.254.169.254/"}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	})}
+	p := newOneDriveProvider("token", defaultOneDriveAPIBase, client)
+	err := p.uploadChunk(context.Background(), "https://8.8.8.8/up", []byte("data"), 0, 4)
+	if err == nil || !strings.Contains(err.Error(), "redirect host rejected") || requests != 1 {
+		t.Fatalf("uploadChunk() error = %v after %d requests, want redirect rejection after 1", err, requests)
+	}
+}
+
+type uploadSessionTransport func(*http.Request) (*http.Response, error)
+
+func (f uploadSessionTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

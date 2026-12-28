@@ -754,6 +754,9 @@ func (p *OneDriveProvider) sessionUpload(ctx context.Context, filePath string, s
 	if session.UploadURL == "" {
 		return errors.New("onedrive upload session did not return an upload URL")
 	}
+	if err := p.validateUploadURL(ctx, session.UploadURL); err != nil {
+		return err
+	}
 
 	buf := make([]byte, oneDriveUploadChunkSize)
 	var offset int64
@@ -787,6 +790,25 @@ func (p *OneDriveProvider) sessionUpload(ctx context.Context, filePath string, s
 	return nil
 }
 
+// validateUploadURL checks the storage host Graph selected for an upload
+// session. Errors never contain the URL, which is itself a credential.
+func (p *OneDriveProvider) validateUploadURL(ctx context.Context, rawURL string) error {
+	if isLocalTestingEndpoint(p.apiBase) {
+		return nil
+	}
+	parsed, err := parseEgressURL(rawURL)
+	if err != nil {
+		return errors.New("invalid onedrive upload URL")
+	}
+	if parsed.Scheme != "https" {
+		return errors.New("onedrive upload URL rejected: HTTPS is required")
+	}
+	if err := ValidateEgressHostContext(ctx, parsed.Hostname()); err != nil {
+		return fmt.Errorf("onedrive upload host rejected: %w", err)
+	}
+	return nil
+}
+
 func (p *OneDriveProvider) uploadChunk(ctx context.Context, uploadURL string, chunk []byte, offset, total int64) error {
 	resp, err := p.doGraphRequest(ctx, graphRequestOptions{
 		method: http.MethodPut,
@@ -796,7 +818,8 @@ func (p *OneDriveProvider) uploadChunk(ctx context.Context, uploadURL string, ch
 			"Content-Type":  "application/octet-stream",
 			"Content-Range": fmt.Sprintf("bytes %d-%d/%d", offset, offset+int64(len(chunk))-1, total),
 		},
-		authorize: false,
+		authorize:     false,
+		checkRedirect: p.downloadCheckRedirect,
 	})
 	if err != nil {
 		return err
