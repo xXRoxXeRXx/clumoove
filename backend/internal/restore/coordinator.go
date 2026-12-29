@@ -101,7 +101,8 @@ type Store interface {
 	FinalizeCancellingRestoreRunsContext(ctx context.Context) (int, error)
 
 	ClaimNextRestoreItemForWorkerContext(ctx context.Context, workerID string) (*db.RestoreItem, error)
-	HeartbeatRestoreItemContext(ctx context.Context, lease db.Lease, runID, workerID string) error
+	HeartbeatRestoreItemContext(ctx context.Context, lease db.Lease, runID, workerID string) (db.RestoreClaimState, error)
+	CancelRestoreItemContext(ctx context.Context, lease db.Lease, runID string) error
 	RecoverStaleRestoreItemsContext(ctx context.Context) (int64, error)
 	SkipBlockedRestoreItemsContext(ctx context.Context) (int64, error)
 	ListRestoreItemBlocksContext(ctx context.Context, itemID, runID string) ([]db.RestoreItemBlock, error)
@@ -141,6 +142,8 @@ type Coordinator struct {
 	oauthLocker             oauth.TokenLocker
 	oauthCredentials        *oauth.CredentialSource
 	oauthRefresher          *oauth.Refresher
+	itemHeartbeatInterval   time.Duration
+	itemClaimGrace          time.Duration
 }
 
 // codeKeyUnavailable reports a restore without the keys of its encrypted
@@ -202,6 +205,8 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		restoreTargetFactory:    cfg.RestoreTargetFactory,
 		oauthLocker:             cfg.OAuthLocker,
 		oauthCredentials:        cfg.OAuthCredentials,
+		itemHeartbeatInterval:   itemHeartbeatInterval,
+		itemClaimGrace:          itemClaimGrace,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
 			Rotations:     cfg.Rotations,
@@ -296,6 +301,16 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	if err := c.restoreItem(ctx, item); err != nil {
 		failureCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
+		if errors.Is(err, errItemClaimLost) {
+			slog.Default().Warn("restore_item_claim_lost", slog.String("restore_item_id", item.ID))
+			return true, nil
+		}
+		if errors.Is(err, errRestoreCancelled) {
+			if err := c.store.CancelRestoreItemContext(failureCtx, item.Lease(), item.RestoreRunID); err != nil {
+				return true, fmt.Errorf("cancel restore item: %w", err)
+			}
+			return true, nil
+		}
 		errorCode := "RESTORE_TRANSFER_FAILED"
 		if errors.Is(err, ErrRestoreTypeConflict) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
@@ -583,14 +598,18 @@ func (c *Coordinator) refresher() *oauth.Refresher {
 }
 
 func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) error {
-	heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
-	heartbeatDone := make(chan struct{})
-	go c.heartbeatItem(heartbeatCtx, item, heartbeatDone)
-	defer func() {
-		cancelHeartbeat()
-		<-heartbeatDone
-	}()
+	claim := c.holdItemClaim(ctx, item)
+	defer claim.release()
+	if err := c.transferItem(ctx, claim, item); err != nil {
+		return claim.failure(err)
+	}
+	return nil
+}
 
+// transferItem restores one item under its claim. shutdown is the context of the
+// worker; everything up to the promotion runs under claim.work instead.
+func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, item *db.RestoreItem) error {
+	ctx := claim.work
 	runTarget, err := c.store.GetRestoreRunTargetConnectionContext(ctx, item.RestoreRunID)
 	if err != nil {
 		return fmt.Errorf("load restore connections: %w", err)
@@ -625,6 +644,7 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 		return err
 	}
 	ctx = storage.WithLocalUserScope(ctx, repository.UserID)
+	heldCtx := storage.WithLocalUserScope(claim.held, repository.UserID)
 	repositoryProvider, err := c.newRepositorySource(ctx, repository.Provider, repository.URL, repository.Username, repository.PasswordEncrypted, encryptedMegaSession{
 		id:        repository.MegaSessionIDEncrypted.String,
 		masterKey: repository.MegaMasterKeyEncrypted.String,
@@ -690,6 +710,12 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 		}
 	}
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
+	if !item.IsDir && item.ClaimEpoch > 1 && targetProvider.SupportsAtomicRename() {
+		// Before the conflict check, which may choose another target path.
+		if err := recoverInterruptedPromotion(ctx, targetProvider, item); err != nil {
+			return err
+		}
+	}
 	targetRoot, relativePath := splitRestoreTarget(runTarget.TargetRoot, item.TargetPath)
 	res, err := targetpath.Resolve(ctx, targetpath.Request{
 		SourcePath:       relativePath,
@@ -711,7 +737,10 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 		return c.skipResolvedRestoreItem(ctx, item, res.SkipKind)
 	}
 	if item.IsDir {
-		return c.applyRestoreDirectory(ctx, targetProvider, item, res)
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return c.applyRestoreDirectory(heldCtx, targetProvider, item, res)
 	}
 	overwriteExisting := res.OverwriteExisting
 	if err := targetProvider.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
@@ -749,8 +778,8 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 	uploadPath := item.TargetPath
 	backupPath := ""
 	if targetProvider.SupportsAtomicRename() {
-		uploadPath = fmt.Sprintf("%s.clumoove-restore-%s", item.TargetPath, shortRestoreID(item.ID))
-		backupPath = fmt.Sprintf("%s.clumoove-restore-backup-%s", item.TargetPath, shortRestoreID(item.ID))
+		uploadPath = restoreStagingPath(item, item.ClaimEpoch)
+		backupPath = restoreBackupPath(item)
 	}
 	reader, writer := io.Pipe()
 	reconstructed := make(chan error, 1)
@@ -798,23 +827,40 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 		uploadErr = targetProvider.StreamUpload(ctx, "files", uploadPath, throttledUpload, item.SizeBytes)
 	}
 	reader.Close()
-	if reconstructionErr := <-reconstructed; reconstructionErr != nil {
-		if targetProvider.SupportsAtomicRename() {
-			_ = targetProvider.DeleteFile(ctx, "files", uploadPath)
+	// Without the claim the target is left alone. The next claim removes the file.
+	discardStaging := func() {
+		if !targetProvider.SupportsAtomicRename() {
+			return
 		}
+		if _ = claim.renew(); heldCtx.Err() != nil {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(heldCtx, stagingCleanupTimeout)
+		defer cancel()
+		_ = targetProvider.DeleteFile(cleanupCtx, "files", uploadPath)
+	}
+	if reconstructionErr := <-reconstructed; reconstructionErr != nil {
+		discardStaging()
 		return reconstructionErr
 	}
 	if uploadErr != nil {
-		if targetProvider.SupportsAtomicRename() {
-			_ = targetProvider.DeleteFile(ctx, "files", uploadPath)
-		}
+		discardStaging()
 		return uploadErr
 	}
 	if targetProvider.SupportsAtomicRename() {
-		if err := promoteRestoreUpload(ctx, targetProvider, uploadPath, item.TargetPath, backupPath, overwriteExisting); err != nil {
+		if err := claim.renew(); err != nil {
+			discardStaging()
+			return err
+		}
+		if err := promoteRestoreUpload(heldCtx, targetProvider, uploadPath, item.TargetPath, backupPath, overwriteExisting); err != nil {
 			return err
 		}
 	}
+	// The file is in place now. A cancelled run still verifies and records it;
+	// only a lost claim or a shutdown stops here.
+	ctx, stopFinishing := context.WithCancel(heldCtx)
+	defer stopFinishing()
+	defer context.AfterFunc(shutdown, stopFinishing)()
 	exists, size, err := targetProvider.FileExists(ctx, "files", item.TargetPath)
 	if err != nil || !exists || !storage.TargetSizeMatches(runTarget.TargetProvider, item.TargetPath, size, item.SizeBytes) {
 		return errors.New("restore target size verification failed")
@@ -841,11 +887,21 @@ func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) err
 			}
 		}
 	}
-	if _, err = c.store.CompleteRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, item.SizeBytes, verificationKind); err != nil {
+	if err := claim.settle(); err != nil {
 		return err
+	}
+	completed, err := c.store.CompleteRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, item.SizeBytes, verificationKind)
+	if err != nil {
+		return err
+	}
+	if !completed {
+		return errItemClaimLost
 	}
 	return c.applyItemMetadata(ctx, targetProvider, item)
 }
+
+// stagingCleanupTimeout bounds the removal of a staging file after a failure.
+const stagingCleanupTimeout = 15 * time.Second
 
 func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *db.RestoreItem) error {
 	if !item.SourceMTime.Valid && len(item.SourceMetadata) == 0 {
@@ -867,22 +923,6 @@ func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *d
 		return c.store.WarnRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, "RESTORE_METADATA_FAILED")
 	}
 	return nil
-}
-
-func (c *Coordinator) heartbeatItem(ctx context.Context, item *db.RestoreItem, done chan<- struct{}) {
-	defer close(done)
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			heartbeatCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			_ = c.store.HeartbeatRestoreItemContext(heartbeatCtx, item.Lease(), item.RestoreRunID, c.workerID)
-			cancel()
-		}
-	}
 }
 
 func shortRestoreID(value string) string {
@@ -955,9 +995,51 @@ func (c *Coordinator) setItemTargetPath(ctx context.Context, item *db.RestoreIte
 	return nil
 }
 
+func restoreStagingPath(item *db.RestoreItem, epoch int64) string {
+	return fmt.Sprintf("%s.clumoove-restore-%s-%d", item.TargetPath, shortRestoreID(item.ID), epoch)
+}
+
+func restoreBackupPath(item *db.RestoreItem) string {
+	return fmt.Sprintf("%s.clumoove-restore-backup-%s", item.TargetPath, shortRestoreID(item.ID))
+}
+
+// recoverInterruptedPromotion cleans up after earlier claims on the item. An
+// original that was moved aside but not replaced goes back to its place, so that
+// it is neither lost nor missed by the conflict check. Old staging files are only
+// clutter, because every claim uses its own name.
+func recoverInterruptedPromotion(ctx context.Context, target uploadPromoter, item *db.RestoreItem) error {
+	backupPath := restoreBackupPath(item)
+	backupExists, _, err := target.FileExists(ctx, "files", backupPath)
+	if err != nil {
+		return fmt.Errorf("look for an interrupted restore: %w", err)
+	}
+	if backupExists {
+		targetExists, _, err := target.FileExists(ctx, "files", item.TargetPath)
+		if err != nil {
+			return fmt.Errorf("look for an interrupted restore: %w", err)
+		}
+		if !targetExists {
+			if err := target.RenameFile(ctx, "files", backupPath, item.TargetPath); err != nil {
+				return fmt.Errorf("put the original file back: %w", err)
+			}
+		}
+	}
+	for epoch := int64(1); epoch < item.ClaimEpoch; epoch++ {
+		stale := restoreStagingPath(item, epoch)
+		if exists, _, err := target.FileExists(ctx, "files", stale); err == nil && exists {
+			_ = target.DeleteFile(ctx, "files", stale)
+		}
+	}
+	return nil
+}
+
 // promoteRestoreUpload never deletes an existing target until the staged file
 // is complete. The backup is retained if cleanup fails so a transient provider
 // error cannot turn an overwrite into data loss.
+//
+// ctx ends when the claim is lost. That is respected before the files are swapped
+// and before the backup is deleted, but not in between: a swap that stops halfway
+// would leave the user without a file at the target path.
 func promoteRestoreUpload(ctx context.Context, target uploadPromoter, uploadPath, targetPath, backupPath string, overwriteExisting bool) error {
 	if overwriteExisting {
 		backupExists, _, err := target.FileExists(ctx, "files", backupPath)
@@ -969,16 +1051,27 @@ func promoteRestoreUpload(ctx context.Context, target uploadPromoter, uploadPath
 				return err
 			}
 		}
-		if err := target.RenameFile(ctx, "files", targetPath, backupPath); err != nil {
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	swapCtx := context.WithoutCancel(ctx)
+	if overwriteExisting {
+		if err := target.RenameFile(swapCtx, "files", targetPath, backupPath); err != nil {
 			return err
 		}
 	}
-	if err := target.RenameFile(ctx, "files", uploadPath, targetPath); err != nil {
-		_ = target.DeleteFile(ctx, "files", uploadPath)
+	if err := target.RenameFile(swapCtx, "files", uploadPath, targetPath); err != nil {
 		if overwriteExisting {
-			_ = target.RenameFile(ctx, "files", backupPath, targetPath)
+			_ = target.RenameFile(swapCtx, "files", backupPath, targetPath)
+		}
+		if ctx.Err() == nil {
+			_ = target.DeleteFile(ctx, "files", uploadPath)
 		}
 		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	if overwriteExisting {
 		if err := target.DeleteFile(ctx, "files", backupPath); err != nil {

@@ -100,6 +100,9 @@ func (f *fakeRestoreStore) GetRestoreRunTargetConnectionContext(context.Context,
 	f.note("load-target-connection")
 	return nil, f.connectErr
 }
+func (f *fakeRestoreStore) HeartbeatRestoreItemContext(context.Context, db.Lease, string, string) (db.RestoreClaimState, error) {
+	return db.RestoreClaimHeld, nil
+}
 func (f *fakeRestoreStore) FailRestoreItemContext(_ context.Context, lease db.Lease, runID, code string) error {
 	f.note("fail-item")
 	f.failedItem = itemOutcome{called: true, lease: lease, runID: runID, code: code}

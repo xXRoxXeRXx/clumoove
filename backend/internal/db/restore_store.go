@@ -26,7 +26,8 @@ type RestoreStore interface {
 
 	// Item execution. Item mutations carry the claim epoch that fences a lost lease.
 	ClaimNextRestoreItemForWorkerContext(ctx context.Context, workerID string) (*RestoreItem, error)
-	HeartbeatRestoreItemContext(ctx context.Context, lease Lease, runID, workerID string) error
+	HeartbeatRestoreItemContext(ctx context.Context, lease Lease, runID, workerID string) (RestoreClaimState, error)
+	CancelRestoreItemContext(ctx context.Context, lease Lease, runID string) error
 	RecoverStaleRestoreItemsContext(ctx context.Context) (int64, error)
 	SkipBlockedRestoreItemsContext(ctx context.Context) (int64, error)
 	ListRestoreItemBlocksContext(ctx context.Context, itemID, runID string) ([]RestoreItemBlock, error)
@@ -119,8 +120,12 @@ func (s postgresRestoreStore) ClaimNextRestoreItemForWorkerContext(ctx context.C
 	return claimNextRestoreItemForWorkerContext(ctx, s.db, workerID)
 }
 
-func (s postgresRestoreStore) HeartbeatRestoreItemContext(ctx context.Context, lease Lease, runID, workerID string) error {
+func (s postgresRestoreStore) HeartbeatRestoreItemContext(ctx context.Context, lease Lease, runID, workerID string) (RestoreClaimState, error) {
 	return heartbeatRestoreItemContext(ctx, s.db, lease, runID, workerID)
+}
+
+func (s postgresRestoreStore) CancelRestoreItemContext(ctx context.Context, lease Lease, runID string) error {
+	return cancelRestoreItemContext(ctx, s.db, lease, runID)
 }
 
 func (s postgresRestoreStore) RecoverStaleRestoreItemsContext(ctx context.Context) (int64, error) {

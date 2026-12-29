@@ -143,8 +143,11 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 		if err := store.SetRestoreItemTargetPathContext(ctx, stale, runID, "/stale"); err != nil {
 			t.Fatalf("stale set target path: %v", err)
 		}
-		if err := store.HeartbeatRestoreItemContext(ctx, stale, runID, "worker-1"); err != nil {
-			t.Fatalf("stale heartbeat: %v", err)
+		if state, err := store.HeartbeatRestoreItemContext(ctx, stale, runID, "worker-1"); err != nil || state != RestoreClaimLost {
+			t.Fatalf("stale heartbeat = (%v, %v), want a lost claim", state, err)
+		}
+		if state, err := store.HeartbeatRestoreItemContext(ctx, current, runID, "worker-2"); err != nil || state != RestoreClaimHeld {
+			t.Fatalf("current heartbeat = (%v, %v), want a held claim", state, err)
 		}
 		if completed, err := store.CompleteRestoreItemContext(ctx, stale, runID, 10, "HASH_VERIFIED"); err != nil || completed {
 			t.Fatalf("stale complete = (%v, %v), want (false, nil)", completed, err)
@@ -192,6 +195,44 @@ func TestRestoreItemRejectsWritesFromAStaleLeaseAfterReclaim(t *testing.T) {
 		}
 		if err := database.QueryRow(`SELECT status, error_code FROM restore_items WHERE id = $1`, itemID).Scan(&status, &errorCode); err != nil || status != "WARNING" || errorCode.String != "RESTORE_METADATA_INVALID" {
 			t.Fatalf("item after current warn = (%s, %v, %v)", status, errorCode, err)
+		}
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		database := newTestDatabaseWithUser(t)
+		store := NewRestoreStore(database)
+		ctx := context.Background()
+		runID := setupRestoreRunForLeaseTest(t, database)
+		stale, current, itemID := claimAndReclaimRestoreItem(t, ctx, database, store, runID, "cancel.txt", false)
+		if _, err := database.Exec(`UPDATE restore_runs SET status = 'CANCELLING' WHERE id = $1`, runID); err != nil {
+			t.Fatal(err)
+		}
+
+		if state, err := store.HeartbeatRestoreItemContext(ctx, current, runID, "worker-2"); err != nil || state != RestoreClaimCancelling {
+			t.Fatalf("heartbeat of a cancelled run = (%v, %v), want cancelling", state, err)
+		}
+		if err := store.CancelRestoreItemContext(ctx, stale, runID); err != nil {
+			t.Fatalf("stale cancel: %v", err)
+		}
+		if n, err := store.FinalizeCancellingRestoreRunsContext(ctx); err != nil || n != 0 {
+			t.Fatalf("finalize with a running item = (%d, %v), want 0", n, err)
+		}
+		if err := store.CancelRestoreItemContext(ctx, current, runID); err != nil {
+			t.Fatalf("current cancel: %v", err)
+		}
+		// An item that was cancelled directly, as a suspension does, is not lost.
+		if state, err := store.HeartbeatRestoreItemContext(ctx, current, runID, "worker-2"); err != nil || state != RestoreClaimCancelling {
+			t.Fatalf("heartbeat of a cancelled item = (%v, %v), want cancelling", state, err)
+		}
+		if state, err := store.HeartbeatRestoreItemContext(ctx, stale, runID, "worker-1"); err != nil || state != RestoreClaimLost {
+			t.Fatalf("stale heartbeat of a cancelled item = (%v, %v), want a lost claim", state, err)
+		}
+		if n, err := store.FinalizeCancellingRestoreRunsContext(ctx); err != nil || n != 1 {
+			t.Fatalf("finalize after the item stopped = (%d, %v), want 1", n, err)
+		}
+		var itemStatus, runStatus string
+		if err := database.QueryRow(`SELECT i.status, r.status FROM restore_items i JOIN restore_runs r ON r.id = i.restore_run_id WHERE i.id = $1`, itemID).Scan(&itemStatus, &runStatus); err != nil || itemStatus != "CANCELLED" || runStatus != "CANCELLED" {
+			t.Fatalf("item and run = (%s, %s, %v), want both CANCELLED", itemStatus, runStatus, err)
 		}
 	})
 

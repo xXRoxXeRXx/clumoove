@@ -264,7 +264,7 @@ All restore routes are JWT-protected and owner-scoped. An unknown or foreign pre
 | `GET` | `/restore/runs/{runID}` | JWT (own) | Reads one restore run and progress counters. |
 | `GET` | `/restore/runs/{runID}/stream` | JWT (own) | SSE stream for owner-scoped live run progress, including initial event and keepalives. |
 | `GET` | `/restore/runs/{runID}/items` | JWT (own) | Lists immutable run item outcomes. |
-| `POST` | `/restore/runs/{runID}/cancel` | JWT (own) | Requests durable cancellation; already verified target files are not rolled back. |
+| `POST` | `/restore/runs/{runID}/cancel` | JWT (own) | Requests durable cancellation. A file that is being uploaded stops within seconds and its staging file is removed; files already in place are not rolled back. |
 | `DELETE` | `/restore/jobs/{jobID}` | JWT (own) | Deletes a retained terminal restore job. |
 | `GET` | `/restore/runs/{runID}/report` | JWT (own) | Downloads a terminal run CSV report. |
 

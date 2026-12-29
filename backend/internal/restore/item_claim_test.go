@@ -1,0 +1,250 @@
+package restore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"backend/internal/db"
+	"backend/internal/storage"
+)
+
+const (
+	claimTestTarget  = "/restored/file.txt"
+	claimTestStaging = claimTestTarget + ".clumoove-restore-ritem-1-1"
+	claimTestBackup  = claimTestTarget + ".clumoove-restore-backup-ritem-1"
+)
+
+// claimTestProvider is an atomic-rename target whose upload can be held open.
+type claimTestProvider struct {
+	*mockRestoreTarget
+	// beforeRead runs once the upload has created the staging file.
+	beforeRead func(ctx context.Context) error
+	metadata   bool
+}
+
+func (p *claimTestProvider) StreamUpload(ctx context.Context, kind, path string, reader io.Reader, size int64) error {
+	p.files[path] = []byte("partial")
+	if p.beforeRead != nil {
+		if err := p.beforeRead(ctx); err != nil {
+			return err
+		}
+	}
+	return p.mockRestoreTarget.StreamUpload(ctx, kind, path, reader, size)
+}
+
+func (p *claimTestProvider) ApplyMetadata(context.Context, string, string, storage.FileMetadata) error {
+	p.metadata = true
+	return nil
+}
+
+func waitUntilStopped(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+		return errors.New("upload was not stopped")
+	}
+}
+
+// newClaimTest restores a file over an existing one with a fast heartbeat.
+func newClaimTest(t *testing.T) (*Coordinator, *inMemoryBoxRestoreStore, *claimTestProvider) {
+	t.Helper()
+	repoSrv := newBoxRestoreFakeServer("box-repo-token")
+	t.Cleanup(repoSrv.close)
+	target := &claimTestProvider{mockRestoreTarget: newMockRestoreTarget()}
+	target.files[claimTestTarget] = []byte("original")
+	coord, store := newBoxRestoreTestSetupWithTargetFactory(t, repoSrv, nil, []byte("restored"), claimTestTarget, "OVERWRITE", func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+		return target, nil
+	})
+	store.item.SourceMTime = sql.NullTime{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true}
+	coord.itemHeartbeatInterval = 5 * time.Millisecond
+	return coord, store, target
+}
+
+func pollClaimTest(t *testing.T, coord *Coordinator) {
+	t.Helper()
+	if worked, err := coord.PollOnce(context.Background()); err != nil || !worked {
+		t.Fatalf("PollOnce() = (%v, %v), want (true, nil)", worked, err)
+	}
+}
+
+func requireUntouchedTarget(t *testing.T, target *claimTestProvider) {
+	t.Helper()
+	if got := string(target.files[claimTestTarget]); got != "original" {
+		t.Errorf("target file = %q, want the original", got)
+	}
+	if target.metadata {
+		t.Error("metadata was applied to the target")
+	}
+}
+
+func TestRestoreItemStopsWithoutTouchingTheTargetWhenItsClaimIsGone(t *testing.T) {
+	for name, heartbeat := range map[string]func() (db.RestoreClaimState, error){
+		"claim lost":        func() (db.RestoreClaimState, error) { return db.RestoreClaimLost, nil },
+		"renewals all fail": func() (db.RestoreClaimState, error) { return db.RestoreClaimLost, errors.New("database down") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			coord, store, target := newClaimTest(t)
+			coord.itemClaimGrace = 50 * time.Millisecond
+			store.heartbeat = heartbeat
+			target.beforeRead = waitUntilStopped
+
+			pollClaimTest(t, coord)
+
+			requireUntouchedTarget(t, target)
+			if _, ok := target.files[claimTestStaging]; !ok {
+				t.Error("the staging file was removed although another worker may use it")
+			}
+			if store.completed || store.cancelled || store.retriedCode != "" || store.failedCode != "" {
+				t.Errorf("a worker without a claim wrote an outcome: %+v", store)
+			}
+		})
+	}
+}
+
+func TestRestoreItemSurvivesASingleFailedRenewal(t *testing.T) {
+	coord, store, target := newClaimTest(t)
+	var renewals atomic.Int64
+	store.heartbeat = func() (db.RestoreClaimState, error) {
+		if renewals.Add(1) == 1 {
+			return db.RestoreClaimLost, errors.New("database hiccup")
+		}
+		return db.RestoreClaimHeld, nil
+	}
+	target.beforeRead = func(ctx context.Context) error {
+		for renewals.Load() < 3 {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return nil
+	}
+
+	pollClaimTest(t, coord)
+
+	if !store.completed || string(target.files[claimTestTarget]) != "restored" || !target.metadata {
+		t.Fatalf("completed=%v content=%q metadata=%v, want a finished restore", store.completed, target.files[claimTestTarget], target.metadata)
+	}
+}
+
+func TestRestoreItemStopsWhenTheRunIsCancelled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		beforeRead func(context.Context) error
+		size       int64
+	}{
+		"during the upload":               {waitUntilStopped, 0},
+		"before the file is put in place": {nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			coord, store, target := newClaimTest(t)
+			if tc.beforeRead == nil {
+				// Only the check before the promotion can notice the cancellation.
+				coord.itemHeartbeatInterval = time.Hour
+			}
+			if tc.size > 0 {
+				store.item.SizeBytes = tc.size
+			}
+			store.heartbeat = func() (db.RestoreClaimState, error) { return db.RestoreClaimCancelling, nil }
+			target.beforeRead = tc.beforeRead
+
+			pollClaimTest(t, coord)
+
+			requireUntouchedTarget(t, target)
+			if _, ok := target.files[claimTestStaging]; ok {
+				t.Error("the staging file was left behind")
+			}
+			if !store.cancelled || store.completed || store.retriedCode != "" || store.failedCode != "" {
+				t.Errorf("cancelled=%v completed=%v retried=%q failed=%q, want only cancelled", store.cancelled, store.completed, store.retriedCode, store.failedCode)
+			}
+		})
+	}
+}
+
+func TestRestoreItemWithoutAClaimAppliesNoMetadata(t *testing.T) {
+	coord, store, target := newClaimTest(t)
+	store.claimTakenOver = true
+
+	pollClaimTest(t, coord)
+
+	if target.metadata {
+		t.Error("metadata was applied although the item could not be completed")
+	}
+	if store.retriedCode != "" || store.failedCode != "" {
+		t.Errorf("a worker without a claim wrote an outcome: retried=%q failed=%q", store.retriedCode, store.failedCode)
+	}
+}
+
+// losingPromoter loses the claim while the original is moved aside.
+type losingPromoter struct {
+	minimalUploadPromoter
+	lose context.CancelFunc
+}
+
+func (p *losingPromoter) RenameFile(ctx context.Context, kind, from, to string) error {
+	defer p.lose()
+	return p.minimalUploadPromoter.RenameFile(ctx, kind, from, to)
+}
+
+func TestPromoteRestoreUploadFinishesASwapWhenTheClaimIsLost(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	target := &losingPromoter{minimalUploadPromoter{files: map[string]string{"/a": "old", "/a.tmp": "new"}}, cancel}
+
+	if err := promoteRestoreUpload(ctx, target, "/a.tmp", "/a", "/a.bak", true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("promoteRestoreUpload() error = %v, want context.Canceled", err)
+	}
+	if target.files["/a"] != "new" || target.files["/a.bak"] != "old" {
+		t.Fatalf("files = %v, want the new file in place and the backup left to the next claim", target.files)
+	}
+}
+
+func TestPromoteRestoreUploadPutsTheOriginalBackWhenTheClaimIsLost(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	// The staging file is missing, so the second rename fails.
+	target := &losingPromoter{minimalUploadPromoter{files: map[string]string{"/a": "old"}}, cancel}
+
+	if err := promoteRestoreUpload(ctx, target, "/a.tmp", "/a", "/a.bak", true); err == nil {
+		t.Fatal("promoteRestoreUpload() succeeded without a staging file")
+	}
+	if target.files["/a"] != "old" {
+		t.Fatalf("files = %v, want the original back in place", target.files)
+	}
+}
+
+func TestNextClaimRecoversAnInterruptedPromotion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uploadErr error
+		want      string
+	}{
+		"restore succeeds":                       {nil, "restored"},
+		"restore fails and the original is kept": {errors.New("upload failed"), "original"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			coord, store, target := newClaimTest(t)
+			store.item.ClaimEpoch = 2
+			delete(target.files, claimTestTarget)
+			target.files[claimTestBackup] = []byte("original")
+			target.files[claimTestStaging] = []byte("left by the first claim")
+			target.beforeRead = func(context.Context) error {
+				if _, ok := target.files[claimTestStaging]; ok {
+					t.Error("the old staging file was still there during the upload")
+				}
+				return tc.uploadErr
+			}
+
+			pollClaimTest(t, coord)
+
+			if len(target.files) != 1 || string(target.files[claimTestTarget]) != tc.want {
+				t.Errorf("target files = %q, want only %s with %q", target.files, claimTestTarget, tc.want)
+			}
+			if store.completed != (tc.uploadErr == nil) {
+				t.Errorf("completed = %v", store.completed)
+			}
+		})
+	}
+}

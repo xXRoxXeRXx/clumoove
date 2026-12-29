@@ -63,8 +63,11 @@ func (stubStore) FinalizeCancellingRestoreRunsContext(context.Context) (int, err
 func (stubStore) ClaimNextRestoreItemForWorkerContext(context.Context, string) (*db.RestoreItem, error) {
 	panic("unexpected call to Store.ClaimNextRestoreItemForWorkerContext")
 }
-func (stubStore) HeartbeatRestoreItemContext(context.Context, db.Lease, string, string) error {
+func (stubStore) HeartbeatRestoreItemContext(context.Context, db.Lease, string, string) (db.RestoreClaimState, error) {
 	panic("unexpected call to Store.HeartbeatRestoreItemContext")
+}
+func (stubStore) CancelRestoreItemContext(context.Context, db.Lease, string) error {
+	panic("unexpected call to Store.CancelRestoreItemContext")
 }
 func (stubStore) RecoverStaleRestoreItemsContext(context.Context) (int64, error) {
 	panic("unexpected call to Store.RecoverStaleRestoreItemsContext")

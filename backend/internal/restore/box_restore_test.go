@@ -426,6 +426,10 @@ type inMemoryBoxRestoreStore struct {
 	retriedCode     string
 	failedCode      string
 	warnedCode      string
+	cancelled       bool
+	claimTakenOver  bool
+	// heartbeat overrides the answer to a claim renewal.
+	heartbeat func() (db.RestoreClaimState, error)
 }
 
 func (s *inMemoryBoxRestoreStore) RecoverStaleRestoreItemsContext(context.Context) (int64, error) {
@@ -459,7 +463,16 @@ func (s *inMemoryBoxRestoreStore) FinalizeCompletedRestoreRunsContext(context.Co
 func (s *inMemoryBoxRestoreStore) FinalizeCancellingRestoreRunsContext(context.Context) (int, error) {
 	return 0, nil
 }
-func (s *inMemoryBoxRestoreStore) HeartbeatRestoreItemContext(context.Context, db.Lease, string, string) error {
+func (s *inMemoryBoxRestoreStore) HeartbeatRestoreItemContext(context.Context, db.Lease, string, string) (db.RestoreClaimState, error) {
+	if s.heartbeat != nil {
+		return s.heartbeat()
+	}
+	return db.RestoreClaimHeld, nil
+}
+func (s *inMemoryBoxRestoreStore) CancelRestoreItemContext(context.Context, db.Lease, string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelled = true
 	return nil
 }
 func (s *inMemoryBoxRestoreStore) GetRestoreRunTargetConnectionContext(context.Context, string) (*db.RestoreRunTargetConnection, error) {
@@ -477,6 +490,9 @@ func (s *inMemoryBoxRestoreStore) ListRestoreItemBlocksContext(context.Context, 
 func (s *inMemoryBoxRestoreStore) CompleteRestoreItemContext(_ context.Context, _ db.Lease, _ string, sizeBytes int64, verificationKind string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.claimTakenOver {
+		return false, nil
+	}
 	s.completed = true
 	s.completedBytes = sizeBytes
 	s.verification = verificationKind

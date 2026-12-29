@@ -376,6 +376,16 @@ func failRestoreItemContext(ctx context.Context, database *sql.DB, lease Lease, 
 	return err
 }
 
+// cancelRestoreItemContext ends an item whose worker stopped because the run is
+// being cancelled, so that the run can be finalized.
+func cancelRestoreItemContext(ctx context.Context, database *sql.DB, lease Lease, runID string) error {
+	if err := lease.validate(); err != nil {
+		return err
+	}
+	_, err := database.ExecContext(ctx, `UPDATE restore_items SET status = 'CANCELLED', error_code = 'RESTORE_CANCELLED', worker_hash = NULL, claim_deadline = NULL WHERE id = $1 AND restore_run_id = $2 AND status = 'RUNNING' AND claim_epoch = $3`, lease.ID, runID, lease.Epoch)
+	return err
+}
+
 // retryRestoreItemContext applies the restore retry contract atomically. The
 // stored attempt number is incremented for every failed claim. The first three
 // failures are rescheduled after 10s, 30s, and 90s; the fourth is terminal.
@@ -508,12 +518,42 @@ func skipBlockedRestoreItemsContext(ctx context.Context, database *sql.DB) (int6
 	return result.RowsAffected()
 }
 
-func heartbeatRestoreItemContext(ctx context.Context, database *sql.DB, lease Lease, runID, workerID string) error {
+// RestoreClaimState is what a worker learns when it renews a restore item claim.
+type RestoreClaimState int
+
+const (
+	// RestoreClaimLost means that the item is no longer claimed by this worker.
+	RestoreClaimLost RestoreClaimState = iota
+	RestoreClaimHeld
+	// RestoreClaimCancelling means that the restore was cancelled and the worker has
+	// to stop. Nobody else can claim the item, so it may still clean up.
+	RestoreClaimCancelling
+)
+
+func heartbeatRestoreItemContext(ctx context.Context, database *sql.DB, lease Lease, runID, workerID string) (RestoreClaimState, error) {
 	if err := lease.validate(); err != nil {
-		return err
+		return RestoreClaimLost, err
 	}
-	_, err := database.ExecContext(ctx, `UPDATE restore_items SET updated_at = CURRENT_TIMESTAMP, claim_deadline = CURRENT_TIMESTAMP + INTERVAL '2 minutes' WHERE id = $1 AND restore_run_id = $2 AND status = 'RUNNING' AND worker_hash = $3 AND claim_epoch = $4`, lease.ID, runID, nullableStringValue(workerID), lease.Epoch)
-	return err
+	var runStatus string
+	err := database.QueryRowContext(ctx, `UPDATE restore_items SET updated_at = CURRENT_TIMESTAMP, claim_deadline = CURRENT_TIMESTAMP + INTERVAL '2 minutes' WHERE id = $1 AND restore_run_id = $2 AND claim_epoch = $4 AND worker_hash = $3 AND status = 'RUNNING' RETURNING (SELECT r.status FROM restore_runs r WHERE r.id = restore_items.restore_run_id)`, lease.ID, runID, nullableStringValue(workerID), lease.Epoch).Scan(&runStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Suspending the user cancels running items directly.
+		var cancelled bool
+		if err := database.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM restore_items WHERE id = $1 AND restore_run_id = $2 AND claim_epoch = $3 AND status = 'CANCELLED')`, lease.ID, runID, lease.Epoch).Scan(&cancelled); err != nil {
+			return RestoreClaimLost, err
+		}
+		if cancelled {
+			return RestoreClaimCancelling, nil
+		}
+		return RestoreClaimLost, nil
+	}
+	if err != nil {
+		return RestoreClaimLost, err
+	}
+	if runStatus == "CANCELLING" {
+		return RestoreClaimCancelling, nil
+	}
+	return RestoreClaimHeld, nil
 }
 
 func getRestoreRunCredentialSnapshotContext(ctx context.Context, database *sql.DB, runID string) (accessEncrypted string, refreshEncrypted sql.NullString, expiresAt sql.NullTime, err error) {

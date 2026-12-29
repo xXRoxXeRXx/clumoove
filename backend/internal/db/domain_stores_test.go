@@ -157,7 +157,7 @@ func TestRestoreStoreForwardsClaimEpoch(t *testing.T) {
 	database, rec := openRecordingDB(t)
 	store := NewRestoreStore(database)
 
-	if err := store.HeartbeatRestoreItemContext(context.Background(), Lease{ID: "item-1", Epoch: 4}, "run-1", "worker-1"); err != nil {
+	if _, err := store.HeartbeatRestoreItemContext(context.Background(), Lease{ID: "item-1", Epoch: 4}, "run-1", "worker-1"); err != nil {
 		t.Fatalf("HeartbeatRestoreItemContext() error: %v", err)
 	}
 
@@ -416,7 +416,11 @@ func restoreFencedWrites(lease Lease) map[string]func(RestoreStore) error {
 	ctx := context.Background()
 	return map[string]func(RestoreStore) error{
 		"heartbeat": func(s RestoreStore) error {
-			return s.HeartbeatRestoreItemContext(ctx, lease, "run-1", "worker-1")
+			_, err := s.HeartbeatRestoreItemContext(ctx, lease, "run-1", "worker-1")
+			return err
+		},
+		"cancel": func(s RestoreStore) error {
+			return s.CancelRestoreItemContext(ctx, lease, "run-1")
 		},
 		"set item target path": func(s RestoreStore) error {
 			return s.SetRestoreItemTargetPathContext(ctx, lease, "run-1", "/target")

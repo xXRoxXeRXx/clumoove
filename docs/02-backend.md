@@ -266,7 +266,12 @@ the server-computed configuration fingerprint.
 
 Restore item claims carry a worker ID, epoch, and deadline. Item status/path/progress writes fence on
 that epoch, stale claims are reclaimed, and path reservations serialize case-insensitive target names
-across workers. Repository checks similarly persist a maintenance lease plus a per-pack target epoch,
+across workers. The worker renews the two-minute claim every 10 seconds. It stops the upload when the claim is
+lost or could not be renewed for 90 seconds, and then leaves the target alone, including the staging file; only a
+file swap that has already started is finished. Every claim uses its own staging name, and the next claim removes
+old staging files and puts back an original that was moved aside. The
+renewal also reports a cancelled run: the worker then stops the upload, removes the staging file, and ends the item
+as `CANCELLED`. Repository checks similarly persist a maintenance lease plus a per-pack target epoch,
 deadline, and cursor. An expired lease is resumable: copied locator evidence and live pack pins remain
 until the check reaches a terminal state.
 
