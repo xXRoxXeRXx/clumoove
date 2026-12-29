@@ -30,6 +30,7 @@ Run by the worker runtime (`cmd/worker/runtime.go`, `runWorker`) alongside `Proc
   - Indexes `backup_snapshot_items`, transitions to `READY`/`PARTIAL` after pack validation.
   - Prunes oldest snapshots exceeding `retention_count` (1–365) via `backup_maintenance`.
   - Encrypted jobs: stores an encrypted catalog copy at the target (`internal/backup/catalog.go`) before it deletes any pack. A change to what a restore needs from the catalog must also go into `internal/db/backup_catalog.go`. Imported jobs (`imported`) are restore-only: nothing may write to or delete from their target. See `docs/adr/0002-encrypted-catalog-copy.md`.
+  - Polls, claims, locks and opens the target. Workflows live outside it, each with its own store interface: `verification.go` (checks), `catalog.go` (catalog copies, imports), `reclaim.go` (retention, compaction, deletion). Add a store method to the workflow that uses it, not to `Store`.
 - **Restore Coordinator (`restore.Coordinator`)**:
   - Two-phase restore workflow:
     1. **Preview (`POST /api/backup/{id}/snapshots/{snapshotID}/restore/previews`)**: Mandatory read-only preview with conflict counters, fingerprinting, and sample conflict items.
