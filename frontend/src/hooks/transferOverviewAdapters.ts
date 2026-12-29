@@ -29,6 +29,7 @@ export const syncOverviewAdapter: LiveTransferAdapter<SyncJob> = {
   eventName: 'sync_jobs',
   snapshotFailureKey: 'sync.loadFailed',
   streamFailureKey: 'sync.loadFailed',
+  includeNamedStreamErrors: true,
   decodeFrame: decodeTransferFrame,
 };
 

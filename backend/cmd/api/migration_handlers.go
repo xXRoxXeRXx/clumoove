@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -953,88 +951,15 @@ func (api *migrationAPI) handleMigrationStream(w http.ResponseWriter, r *http.Re
 	}
 	defer api.releaseMigrationStream(userID)
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
-	}
-
-	writeEvent := func(payload []byte) error {
-		if _, err := fmt.Fprintf(w, "event: migrations\ndata: %s\n\n", payload); err != nil {
-			return err
-		}
-		flusher.Flush()
-		return nil
-	}
-	writeErrorEvent := func(code APIErrorCode) error {
-		if _, err := fmt.Fprintf(w, "event: error\ndata: %s\n\n", code); err != nil {
-			return err
-		}
-		flusher.Flush()
-		return nil
-	}
-
-	initial, err := api.store.GetMigrationsForUserContext(r.Context(), userID)
-	if err != nil {
-		api.logf(r, "Migration stream initial load error for user %s: %v\n", userID, err)
-		writeErrorEvent(ErrInternalError)
-		return
-	}
-	prev, err := json.Marshal(initial)
-	if err != nil {
-		api.logf(r, "Migration stream initial marshal error for user %s: %v\n", userID, err)
-		writeErrorEvent(ErrInternalError)
-		return
-	}
-	if err := writeEvent(prev); err != nil {
-		api.logf(r, "Migration stream initial write error for user %s: %v\n", userID, err)
-		return
-	}
-
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
-
-	keepaliveTicker := time.NewTicker(20 * time.Second)
-	defer keepaliveTicker.Stop()
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-keepaliveTicker.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-		case <-ticker.C:
-			list, err := api.store.GetMigrationsForUserContext(r.Context(), userID)
-			if err != nil {
-				api.logf(r, "Migration stream reload error for user %s: %v\n", userID, err)
-				return
-			}
-			cur, err := json.Marshal(list)
-			if err != nil {
-				api.logf(r, "Migration stream marshal error for user %s: %v\n", userID, err)
-				return
-			}
-			if !bytes.Equal(cur, prev) {
-				if err := writeEvent(cur); err != nil {
-					api.logf(r, "Migration stream write error for user %s: %v\n", userID, err)
-					return
-				}
-				prev = cur
-			}
-		}
-	}
+	servePollingStream(w, r, api.logf, pollingStream{
+		event:            "migrations",
+		interval:         3 * time.Second,
+		retryFailedLoads: true,
+		load: func(ctx context.Context) (any, bool, error) {
+			list, err := api.store.GetMigrationsForUserContext(ctx, userID)
+			return list, false, err
+		},
+	})
 }
 
 func (api *migrationAPI) handleDeleteMigration(w http.ResponseWriter, r *http.Request) {
@@ -1305,76 +1230,18 @@ func (api *migrationAPI) handleMigrationDetailStream(w http.ResponseWriter, r *h
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
-	}
-
-	writeEvent := func(payload []byte) error {
-		if _, err := fmt.Fprintf(w, "event: migration\ndata: %s\n\n", payload); err != nil {
-			return err
-		}
-		flusher.Flush()
-		return nil
-	}
-	writePayload := func(migration *db.Migration) ([]byte, error) {
-		return json.Marshal(api.migrationDetailPayload(r.Context(), migration))
-	}
-
-	previous, err := writePayload(mig)
-	if err != nil {
-		api.logf(r, "Migration detail stream initial payload error for %s: %v", id, err)
-		return
-	}
-	if err := writeEvent(previous); err != nil {
-		return
-	}
-	if isTerminalMigrationStatus(mig.Status) {
-		return
-	}
-
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-heartbeat.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-		case <-ticker.C:
-			mig, err := api.store.GetMigrationContext(r.Context(), id)
+	load := startingWith(mig, func(ctx context.Context) (*db.Migration, error) {
+		return api.store.GetMigrationContext(ctx, id)
+	})
+	servePollingStream(w, r, api.logf, pollingStream{
+		event:    "migration",
+		interval: time.Second,
+		load: func(ctx context.Context) (any, bool, error) {
+			current, err := load(ctx)
 			if err != nil {
-				return
+				return nil, false, err
 			}
-			current, err := writePayload(mig)
-			if err != nil {
-				api.logf(r, "Migration detail stream payload error for %s: %v", id, err)
-				return
-			}
-			if !bytes.Equal(current, previous) {
-				if err := writeEvent(current); err != nil {
-					return
-				}
-				previous = current
-			}
-			if isTerminalMigrationStatus(mig.Status) {
-				return
-			}
-		}
-	}
+			return api.migrationDetailPayload(ctx, current), isTerminalMigrationStatus(current.Status), nil
+		},
+	})
 }

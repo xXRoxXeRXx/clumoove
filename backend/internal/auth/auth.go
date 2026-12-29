@@ -38,6 +38,9 @@ const (
 	// starting a new session and when rotating an existing refresh token.
 	SessionLifetime = 7 * 24 * time.Hour
 
+	// tokenLeeway tolerates clock skew when token times are validated.
+	tokenLeeway = 30 * time.Second
+
 	// MaxPasswordBytes is bcrypt's maximum accepted password size. Password
 	// validation rejects larger values before they reach bcrypt, so distinct
 	// passphrases cannot be treated as equal after a 72-byte truncation.
@@ -108,7 +111,7 @@ func ValidateToken(tokenStr, secretKey string) (*Claims, error) {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return []byte(secretKey), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer(tokenIssuer), jwt.WithLeeway(30*time.Second))
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer(tokenIssuer), jwt.WithLeeway(tokenLeeway))
 
 	if err != nil {
 		return nil, err

@@ -55,6 +55,7 @@ All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`
 - **Account Lockouts**: 5 failed logins or 5 failed TOTP attempts result in an atomic 15-minute lockout in DB.
 - **Security Headers**: `securityHeadersMiddleware` sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and strict CSP (`default-src 'none'; frame-ancestors 'none'`). HSTS applied over HTTPS.
 - **Server Timeouts**: Read 30 s, Write 60 s, Idle 120 s. Long-running SSE endpoints reset their write deadline using `http.ResponseController`.
+- **Open Streams**: `servePollingStream` repeats the account check (`auth.RecheckSession`) every 15 s and ends the stream when the token expired, `token_version` changed, or the user was suspended.
 
 ## Audit & Logging
 - **Structured Logging (`slog`)**: Emit JSON to stdout. Never log passwords, tokens, request/response bodies, or URL userinfo. File paths are personal metadata and must not appear in normal INFO logs (DEBUG only).

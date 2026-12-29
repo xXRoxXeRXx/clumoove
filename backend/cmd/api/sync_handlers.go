@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -560,80 +558,33 @@ func (api *syncAPI) handleSyncStream(w http.ResponseWriter, r *http.Request) {
 	}
 	defer api.releaseSyncStream(userID)
 
-	// Disable the server write deadline for this long-lived connection.
-	rc := http.NewResponseController(w)
-	if err := rc.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return
-	}
-
-	// 3s poll is a good balance: fast enough to feel live, slow enough to not
-	// hammer the DB. Change-detection skips the flush when nothing changed.
-	ticker := time.NewTicker(api.streamPollInterval)
-	defer ticker.Stop()
-
-	// Periodic comment heartbeat keeps the SSE connection alive behind proxies
-	// that would otherwise GC an idle connection between data frames.
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-
-	// lastJSON tracks the previous payload to avoid flushing identical data
-	// to the client on every tick when nothing has changed.
-	var lastJSON []byte
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-heartbeat.C:
-			fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
-		case <-ticker.C:
-			jobs, err := api.syncs.GetSyncJobsForUserContext(r.Context(), userID)
+	servePollingStream(w, r, api.logf, pollingStream{
+		event: "sync_jobs",
+		// 3s by default: fast enough to feel live, slow enough to not hammer the DB.
+		interval:         api.streamPollInterval,
+		retryFailedLoads: true,
+		load: func(ctx context.Context) (any, bool, error) {
+			jobs, err := api.syncs.GetSyncJobsForUserContext(ctx, userID)
 			if err != nil {
-				continue
+				return nil, false, err
 			}
 			if jobs == nil {
 				jobs = []db.SyncJob{}
 			}
 			for i := range jobs {
 				if jobs[i].Status == "RUNNING" || jobs[i].Status == "INDEXING" {
-					if activeFiles, err := api.syncs.GetActiveSyncTaskPaths(r.Context(), jobs[i].ID); err == nil {
+					if activeFiles, err := api.syncs.GetActiveSyncTaskPaths(ctx, jobs[i].ID); err == nil {
 						jobs[i].ActiveFiles = activeFiles
 					}
 				} else if jobs[i].Status == "VERIFYING" {
-					if verifyingFiles, err := api.syncs.GetVerifyingSyncTaskPaths(r.Context(), jobs[i].ID); err == nil {
+					if verifyingFiles, err := api.syncs.GetVerifyingSyncTaskPaths(ctx, jobs[i].ID); err == nil {
 						jobs[i].ActiveFiles = verifyingFiles
 					}
 				}
 			}
-
-			data, err := json.Marshal(jobs)
-			if err != nil {
-				continue
-			}
-
-			// Only push to client when data actually changed
-			if bytes.Equal(data, lastJSON) {
-				continue
-			}
-			lastJSON = data
-
-			fmt.Fprintf(w, "event: sync_jobs\ndata: %s\n\n", data)
-			flusher.Flush()
-		}
-	}
+			return jobs, false, nil
+		},
+	})
 }
 
 // sanitizeCSVFormula prevents spreadsheet formula injection by prefixing

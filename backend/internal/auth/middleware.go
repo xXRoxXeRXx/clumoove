@@ -120,7 +120,7 @@ func AuthMiddlewareWithAuthStateLookup(secretKey string, lookup AuthStateLookup)
 
 			// Inject full Claims into request context
 			ctx := storage.WithLocalUserScope(context.WithValue(r.Context(), ClaimsKey, claims), claims.UserID)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			next.ServeHTTP(w, r.WithContext(withRecheck(ctx, claims, lookup)))
 		})
 	}
 }

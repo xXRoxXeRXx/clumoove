@@ -197,6 +197,29 @@ describe('useTransferOverview', () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it('shows a sync stream error event until the next frame', async () => {
+    const streams = new Map<string, SseHandlers>();
+    vi.mocked(apiJson).mockResolvedValue(jsonResponse([]));
+    vi.mocked(connectSseLoop).mockImplementation((options) => {
+      streams.set(options.url, options.handlers);
+      return new Promise<void>(() => {});
+    });
+    function ErrorProbe() {
+      const overview = useTransferOverview({ apiUrl: 'https://api.example.test', token: 'token' });
+      return <output>{overview.syncJobs.error}</output>;
+    }
+
+    await act(async () => {
+      root.render(<ErrorProbe />);
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    const stream = [...streams].find(([url]) => url.endsWith('/api/sync/stream'))?.[1];
+    act(() => stream?.onEvent('error', 'INTERNAL_ERROR'));
+    expect(container.textContent).not.toBe('');
+    act(() => stream?.onEvent('sync_jobs', '[]'));
+    expect(container.textContent).toBe('');
+  });
+
   it('suppresses a stale sync snapshot after a newer stream frame', async () => {
     const snapshot = deferred<ReturnType<typeof jsonResponse<SyncJob[]>>>();
     const streams = new Map<string, SseHandlers>();

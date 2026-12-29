@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -470,8 +469,16 @@ func (api *backupAPI) handleRestoreRunStream(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
-	api.serveBackupDetailSSE(w, r, "restore", run, func(ctx context.Context) (any, error) {
+	load := startingWith(run, func(ctx context.Context) (*db.RestoreRun, error) {
 		return api.restores.GetRestoreRunForOwnerContext(ctx, runID, userID)
+	})
+	servePollingStream(w, r, api.logf, pollingStream{
+		event:    "restore",
+		interval: api.detailStreamPollInterval(),
+		load: func(ctx context.Context) (any, bool, error) {
+			current, err := load(ctx)
+			return current, false, err
+		},
 	})
 }
 
@@ -623,77 +630,6 @@ func validateBackupScheduleAndTuning(w http.ResponseWriter, cfg backupScheduleAn
 		return time.Time{}, false
 	}
 	return nextRun, true
-}
-
-func (api *backupAPI) prepareBackupSSE(w http.ResponseWriter, r *http.Request) (http.Flusher, bool) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return nil, false
-	}
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		api.logf(r, "clear sse write deadline failed: %v", err)
-		writeError(w, http.StatusInternalServerError, ErrInternalError)
-		return nil, false
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	return flusher, true
-}
-
-func (api *backupAPI) serveBackupDetailSSE(w http.ResponseWriter, r *http.Request, eventName string, initial any, fetch func(context.Context) (any, error)) {
-	flusher, ok := api.prepareBackupSSE(w, r)
-	if !ok {
-		return
-	}
-	writeEvent := func(value any) ([]byte, error) {
-		payload, err := json.Marshal(value)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, payload); err != nil {
-			return nil, err
-		}
-		flusher.Flush()
-		return payload, nil
-	}
-	previous, err := writeEvent(initial)
-	if err != nil {
-		return
-	}
-	ticker := time.NewTicker(api.detailStreamPollInterval())
-	defer ticker.Stop()
-	keepalive := time.NewTicker(20 * time.Second)
-	defer keepalive.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-keepalive.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-		case <-ticker.C:
-			current, err := fetch(r.Context())
-			if err != nil {
-				return
-			}
-			payload, err := json.Marshal(current)
-			if err != nil {
-				return
-			}
-			if !bytes.Equal(payload, previous) {
-				if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, payload); err != nil {
-					return
-				}
-				flusher.Flush()
-				previous = payload
-			}
-		}
-	}
 }
 
 func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
@@ -1154,8 +1090,16 @@ func (api *backupAPI) handleBackupVerifyStream(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return
 	}
-	api.serveBackupDetailSSE(w, r, "repository-check", check, func(ctx context.Context) (any, error) {
+	load := startingWith(check, func(ctx context.Context) (*db.BackupMaintenance, error) {
 		return api.backups.GetBackupVerifyForOwnerContext(ctx, verifyID, userID)
+	})
+	servePollingStream(w, r, api.logf, pollingStream{
+		event:    "repository-check",
+		interval: api.detailStreamPollInterval(),
+		load: func(ctx context.Context) (any, bool, error) {
+			current, err := load(ctx)
+			return current, false, err
+		},
 	})
 }
 
@@ -1415,51 +1359,16 @@ func (api *backupAPI) handleBackupStream(w http.ResponseWriter, r *http.Request)
 	}
 	defer api.releaseBackupStream(userID)
 
-	flusher, ok := api.prepareBackupSSE(w, r)
-	if !ok {
-		return
-	}
-
-	ticker := time.NewTicker(api.listStreamPollInterval())
-	defer ticker.Stop()
-
-	heartbeat := time.NewTicker(15 * time.Second)
-	defer heartbeat.Stop()
-
-	var lastJSON []byte
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-heartbeat.C:
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-		case <-ticker.C:
-			jobs, err := api.backups.ListBackupJobsForOwnerContext(r.Context(), userID)
-			if err != nil {
-				continue
-			}
+	servePollingStream(w, r, api.logf, pollingStream{
+		event:            "backup_jobs",
+		interval:         api.listStreamPollInterval(),
+		retryFailedLoads: true,
+		load: func(ctx context.Context) (any, bool, error) {
+			jobs, err := api.backups.ListBackupJobsForOwnerContext(ctx, userID)
 			if jobs == nil {
 				jobs = []db.BackupJob{}
 			}
-
-			data, err := json.Marshal(jobs)
-			if err != nil {
-				continue
-			}
-
-			if bytes.Equal(data, lastJSON) {
-				continue
-			}
-
-			if _, err := fmt.Fprintf(w, "event: backup_jobs\ndata: %s\n\n", data); err != nil {
-				return
-			}
-			flusher.Flush()
-			lastJSON = data
-		}
-	}
+			return jobs, false, err
+		},
+	})
 }
