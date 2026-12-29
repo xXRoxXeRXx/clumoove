@@ -165,7 +165,7 @@ func TestOutlookCalendarTransferLogsWarningsAndOverwritesOnConflict(t *testing.T
 		ClaimEpoch:   1,
 	}
 
-	err = proc.executeMigrationTransfer(context.Background(), func() {}, mig, task, source, target, nil)
+	err = proc.executeMigrationTransfer(context.Background(), mig, task, source, target, nil)
 	if err != nil {
 		t.Fatalf("executeMigrationTransfer: %v", err)
 	}

@@ -439,8 +439,8 @@ func (s *inMemoryBoxBackupStore) ClaimNextQueuedBackupRunContext(context.Context
 func (s *inMemoryBoxBackupStore) ClaimNextBackupMaintenanceForWorkerContext(context.Context, string) (*db.BackupMaintenance, error) {
 	return nil, nil
 }
-func (s *inMemoryBoxBackupStore) TouchBackupRunContext(context.Context, string, int, string) error {
-	return nil
+func (s *inMemoryBoxBackupStore) TouchBackupRunContext(context.Context, string, int, string) (bool, error) {
+	return true, nil
 }
 func (s *inMemoryBoxBackupStore) BackupRunActiveContext(context.Context, string, int, string) (bool, error) {
 	return true, nil

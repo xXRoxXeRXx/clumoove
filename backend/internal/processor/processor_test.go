@@ -98,7 +98,7 @@ func TestMigrationProgressReporterStopsWithoutTransfer(t *testing.T) {
 	p := &Processor{workerID: "test-worker"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, stop := p.startMigrationProgressReporter(ctx, cancel, "migration-1", db.Lease{ID: "task-1", Epoch: 1})
+	_, _, stop := p.startMigrationProgressReporter(ctx, "migration-1", db.Lease{ID: "task-1", Epoch: 1})
 
 	done := make(chan struct{})
 	go func() {
@@ -921,7 +921,7 @@ func TestMigrationHelpersAcceptFocusedAdapters(t *testing.T) {
 	var _ syncDirCreator = tgt
 	var _ syncTransferTarget = tgt
 	var _ = func(p *Processor) {
-		_ = p.executeMigrationTransfer(context.Background(), nil, nil, nil, src, tgt, nil)
+		_ = p.executeMigrationTransfer(context.Background(), nil, nil, src, tgt, nil)
 	}
 }
 

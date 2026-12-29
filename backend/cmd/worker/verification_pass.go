@@ -11,11 +11,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"backend/internal/claim"
 	"backend/internal/db"
 	"backend/internal/processor"
 	"backend/internal/providerconn"
 	"backend/internal/sanitize"
 	"backend/internal/storage"
+)
+
+const (
+	// verificationLease matches the lease that the verification claims grant.
+	verificationLease   = 2 * time.Minute
+	verificationRenewal = 15 * time.Second
 )
 
 type verificationPassConfig struct {
@@ -39,7 +46,6 @@ type verificationPassConfig struct {
 	MarkMismatch      func(ctx context.Context, task *db.Task) (bool, error)
 	Release           func(ctx context.Context)
 	RenewLease        func(ctx context.Context) (bool, error)
-	CanWrite          func() bool
 }
 
 type verificationTarget interface {
@@ -82,41 +88,20 @@ func (v *checksumVerifier) runPass(ctx context.Context, cfg verificationPassConf
 		if !stillVerifying {
 			return
 		}
-		stopWatch := make(chan struct{})
-		defer close(stopWatch)
-		go func() {
-			ticker := time.NewTicker(15 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-stopWatch:
-					return
-				case <-passCtx.Done():
-					return
-				case <-ticker.C:
-					stillVerifying, err := cfg.RenewLease(passCtx)
-					if err != nil {
-						workerLogf("verifier", "[VERIFIER] Cannot refresh verification state for %s %s: %v\n", cfg.EntityType, cfg.EntityID, err)
-						continue
-					}
-					if !stillVerifying {
-						workerLogf("verifier", "[VERIFIER] %s %s cancelled because it is no longer VERIFYING.\n", cfg.EntityType, cfg.EntityID)
-						cancelPass()
-						return
-					}
-				}
-			}
-		}()
+		held := claim.Hold(passCtx, claim.Config{
+			Lease:    verificationLease,
+			Interval: verificationRenewal,
+			Renew:    cfg.RenewLease,
+			OnError: func(err error) {
+				workerLogf("verifier", "[VERIFIER] Cannot refresh verification state for %s %s: %v\n", cfg.EntityType, cfg.EntityID, err)
+			},
+		})
+		defer held.Release()
+		passCtx = held.Context()
 	}
 
 	canWrite := func() bool {
-		if passCtx.Err() != nil {
-			return false
-		}
-		if cfg.CanWrite != nil && !cfg.CanWrite() {
-			return false
-		}
-		return true
+		return passCtx.Err() == nil
 	}
 	markVerified := func(task *db.Task, targetHash string) bool {
 		if !canWrite() {
@@ -226,7 +211,7 @@ func (v *checksumVerifier) runPass(ctx context.Context, cfg verificationPassConf
 
 	wg.Wait()
 	if passCtx.Err() != nil {
-		workerLogf("verifier", "[VERIFIER] %s %s verification pass aborted.\n", cfg.EntityType, cfg.EntityID)
+		workerLogf("verifier", "[VERIFIER] %s %s verification pass aborted: %v\n", cfg.EntityType, cfg.EntityID, context.Cause(passCtx))
 		return
 	}
 	_ = cfg.ReconcileProgress()

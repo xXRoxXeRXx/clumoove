@@ -28,7 +28,7 @@ type migrationTarget interface {
 // executeMigrationTransfer owns the destination preparation, provider transfer,
 // integrity bookkeeping for one claimed task. Terminal persistence belongs to
 // the outcome stage.
-func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context.CancelFunc, mig *db.Migration, task *db.Task, sourceClient inspectingTransferSource, targetClient migrationTarget, migrationThrottler *throttle.MigrationThrottler) error {
+func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migration, task *db.Task, sourceClient inspectingTransferSource, targetClient migrationTarget, migrationThrottler *throttle.MigrationThrottler) (err error) {
 	// Update task status to RUNNING in DB.
 	task.Status = "RUNNING"
 	if err := p.tasks.UpdateClaimedTaskStatus(ctx, task); err != nil {
@@ -202,8 +202,10 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 	// Providers without atomic-rename support (e.g. S3, Immich) write the
 	// file to its final name during upload (via withStagedOverwrite), so the
 	// ".tmp" suffix is never applied or leaked into logs/task bookkeeping.
-	progressChan, stopProgress := p.startMigrationProgressReporter(ctx, cancel, mig.ID, task.Lease())
+	held, progressChan, stopProgress := p.startMigrationProgressReporter(ctx, mig.ID, task.Lease())
 	defer stopProgress()
+	defer func() { err = held.Explain(err) }()
+	ctx = held.Context()
 
 	var transferMeta storage.FileMetadata
 	if task.Metadata != nil {
@@ -303,5 +305,8 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, cancel context
 		task.ChecksumVerified = true
 	}
 
+	if err := held.Settle(); err != nil {
+		return err
+	}
 	return p.completeMigrationTask(ctx, mig, task)
 }

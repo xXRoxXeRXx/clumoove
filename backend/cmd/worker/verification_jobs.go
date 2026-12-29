@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"sync/atomic"
 
 	"backend/internal/db"
 	"backend/internal/providerconn"
@@ -22,8 +21,6 @@ func (v *checksumVerifier) verifyMigrationChecksums(ctx context.Context, migrati
 		_ = v.migrations.ReleaseMigrationVerificationLease(context.Background(), migrationID, generation)
 		return
 	}
-	var leaseOwned atomic.Bool
-	leaseOwned.Store(true)
 
 	targetSpec := &providerconn.Spec{
 		Provider:           mig.TargetProvider,
@@ -64,11 +61,8 @@ func (v *checksumVerifier) verifyMigrationChecksums(ctx context.Context, migrati
 			return err
 		},
 		RenewLease: func(ctx context.Context) (bool, error) {
-			owned, err := v.migrations.RenewMigrationVerificationLease(ctx, migrationID, generation)
-			leaseOwned.Store(owned && err == nil)
-			return owned, err
+			return v.migrations.RenewMigrationVerificationLease(ctx, migrationID, generation)
 		},
-		CanWrite: leaseOwned.Load,
 		Release: func(ctx context.Context) {
 			if err := v.migrations.ReleaseMigrationVerificationLease(ctx, migrationID, generation); err != nil {
 				workerLogf("verifier", "[VERIFIER] Cannot release verification lease for migration %s: %v\n", migrationID, err)
@@ -95,8 +89,6 @@ func (v *checksumVerifier) verifySyncJobChecksums(ctx context.Context, syncJobID
 		}
 		return
 	}
-	var leaseOwned atomic.Bool
-	leaseOwned.Store(true)
 
 	targetSpec := &providerconn.Spec{
 		Provider:           job.TargetProvider,
@@ -135,11 +127,8 @@ func (v *checksumVerifier) verifySyncJobChecksums(ctx context.Context, syncJobID
 			return nil
 		},
 		RenewLease: func(ctx context.Context) (bool, error) {
-			owned, err := v.syncs.RenewSyncJobVerificationLease(ctx, syncJobID, job.RunGeneration, verificationGeneration)
-			leaseOwned.Store(owned && err == nil)
-			return owned, err
+			return v.syncs.RenewSyncJobVerificationLease(ctx, syncJobID, job.RunGeneration, verificationGeneration)
 		},
-		CanWrite: leaseOwned.Load,
 		Release: func(ctx context.Context) {
 			if err := v.syncs.ReleaseSyncJobVerificationLease(ctx, syncJobID, verificationGeneration); err != nil {
 				workerLogf("verifier", "[VERIFIER] Cannot release verification lease for sync job %s: %v", syncJobID, err)

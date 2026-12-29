@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"backend/internal/claim"
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/observability"
@@ -142,7 +143,7 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	// its successor), not to this traversal goroutine.
 	var discoveryGeneration int64
 	claimLost := func(err error) bool {
-		if !errors.Is(err, db.ErrMigrationIndexingClaimLost) {
+		if !errors.Is(err, db.ErrMigrationIndexingClaimLost) && !claim.Lost(ctx) {
 			return false
 		}
 		logger.Info("indexing_claim_lost")
@@ -174,35 +175,16 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 		logger.Info("indexing_claim_not_active")
 		return
 	}
-	leaseStop := make(chan struct{})
-	leaseDone := make(chan struct{})
-	defer func() { close(leaseStop); <-leaseDone }()
-	go func() {
-		defer close(leaseDone)
-		ticker := time.NewTicker(leaseRenewal)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-leaseStop:
-				return
-			case <-serverCtx.Done():
-				return
-			case <-ticker.C:
-				heartbeatCtx, heartbeatCancel := context.WithTimeout(context.WithoutCancel(serverCtx), 5*time.Second)
-				owned, err := idx.migrations.RenewMigrationIndexingLease(heartbeatCtx, migID, discoveryGeneration, leaseDuration)
-				heartbeatCancel()
-				if err != nil {
-					logger.Warn("indexing_lease_renew_failed", observability.Error(err))
-					continue
-				}
-				if !owned {
-					logger.Info("indexing_claim_lost")
-					cancel()
-					return
-				}
-			}
-		}
-	}()
+	held := claim.Hold(ctx, claim.Config{
+		Lease:    leaseDuration,
+		Interval: leaseRenewal,
+		Renew: func(renewCtx context.Context) (bool, error) {
+			return idx.migrations.RenewMigrationIndexingLease(renewCtx, migID, discoveryGeneration, leaseDuration)
+		},
+		OnError: func(err error) { logger.Warn("indexing_lease_renew_failed", observability.Error(err)) },
+	})
+	defer held.Release()
+	ctx = held.Context()
 	ctx = storage.WithLocalUserScope(ctx, mig.UserID.String)
 
 	spec := providerconn.Spec{
@@ -429,6 +411,12 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 				ErrorMessage: fmt.Sprintf("resource type contacts not supported by source %s or target %s", mig.SourceProvider, mig.TargetProvider),
 			})
 		}
+	}
+
+	// Without the claim the traversal stopped early and its errors mean nothing.
+	// Recovery starts the indexing again.
+	if claimLost(nil) {
+		return
 	}
 
 	// Persist any per-folder indexing errors that were skipped during traversal.
@@ -874,11 +862,7 @@ func indexingLeaseSettings(timeout time.Duration) (time.Duration, time.Duration)
 	if lease > 20*time.Minute {
 		lease = 20 * time.Minute
 	}
-	renewal := lease / 3
-	if renewal < 30*time.Second {
-		renewal = 30 * time.Second
-	}
-	return lease, renewal
+	return lease, lease / 4
 }
 
 // failMigration marks a migration as FAILED with the given error message.
@@ -888,6 +872,10 @@ func indexingLeaseSettings(timeout time.Duration) (time.Duration, time.Duration)
 func (idx *Indexer) failMigration(ctx context.Context, migID string, generation int64, errMsg string) {
 	safe := sanitize.SanitizeError(errMsg)
 	logger := observability.Logger(ctx)
+	if claim.Lost(ctx) {
+		logger.Info("indexing_claim_lost")
+		return
+	}
 	logger.Error("indexing_failed", slog.String("reason", safe))
 	failed, err := idx.migrations.FailMigrationWhileIndexingClaim(migID, generation, &safe)
 	if err != nil {

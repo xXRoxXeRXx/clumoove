@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"backend/internal/claim"
 	"backend/internal/db"
 	"backend/internal/queue"
 	"backend/internal/sanitize"
@@ -35,11 +36,17 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 		return
 	}
 
-	if errors.Is(procErr, context.Canceled) || ctx.Err() != nil {
-		processorLogf("[Worker %s] Shutdown detected. Requeueing task %s...\n", p.workerID, payload.TaskID)
+	claimLost := errors.Is(procErr, claim.ErrLost)
+	if claimLost || errors.Is(procErr, context.Canceled) || ctx.Err() != nil {
+		// Without the claim this has no effect if another worker already has the task.
+		reason := "Shutdown detected"
+		if claimLost {
+			reason = "Claim lost"
+		}
+		processorLogf("[Worker %s] %s. Requeueing task %s...\n", p.workerID, reason, payload.TaskID)
 		task.Status = "PENDING"
 		if err := p.tasks.UpdateClaimedTaskStatus(ctx, task); err != nil {
-			processorLogf("[Worker %s] Failed to requeue shutdown task %s: %v", p.workerID, task.ID, err)
+			processorLogf("[Worker %s] Failed to requeue task %s: %v", p.workerID, task.ID, err)
 		}
 		return
 	}

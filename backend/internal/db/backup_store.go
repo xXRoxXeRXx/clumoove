@@ -19,7 +19,7 @@ type BackupStore interface {
 	ClaimBackupJobPassContext(ctx context.Context, jobID, trigger string, scheduledLocalKey *string) (BackupPassClaim, error)
 	ClaimNextQueuedBackupRunContext(ctx context.Context) (*BackupJob, *BackupRun, error)
 	RecoverStaleBackupRunsContext(ctx context.Context) (int, error)
-	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) error
+	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
 	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
@@ -113,7 +113,7 @@ func (s postgresBackupStore) RecoverStaleBackupRunsContext(ctx context.Context) 
 	return recoverStaleBackupRunsContext(ctx, s.db)
 }
 
-func (s postgresBackupStore) TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) error {
+func (s postgresBackupStore) TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error) {
 	return touchBackupRunContext(ctx, s.db, jobID, generation, runID)
 }
 

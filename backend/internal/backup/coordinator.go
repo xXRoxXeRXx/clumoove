@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"backend/internal/backuprepo"
+	"backend/internal/claim"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
@@ -27,16 +28,14 @@ import (
 	"backend/internal/storage"
 )
 
-// maintenanceClaimRenewal leaves room for several attempts within the two-minute
-// lease that the store grants.
-const maintenanceClaimRenewal = 30 * time.Second
-
-// maxFailedClaimRenewals ends the work before the lease can run out: the last
-// attempt starts at most 60 seconds after the last successful one and times out
-// 30 seconds later.
-const maxFailedClaimRenewals = 2
-
-var errMaintenanceClaimLost = errors.New("repository maintenance claim lost")
+const (
+	// claimRenewal is how often the claim on a run or a maintenance task is renewed.
+	claimRenewal = 30 * time.Second
+	// maintenanceLease matches the coordinator lease that the store grants.
+	maintenanceLease = 2 * time.Minute
+	// runLease is the silence after which RecoverStaleBackupRunsContext fails a run.
+	runLease = 10 * time.Minute
+)
 
 // SourceProvider is the read-only storage contract required from a backup source.
 type SourceProvider interface {
@@ -106,7 +105,7 @@ type Store interface {
 
 	ClaimNextQueuedBackupRunContext(ctx context.Context) (*db.BackupJob, *db.BackupRun, error)
 	RecoverStaleBackupRunsContext(ctx context.Context) (int, error)
-	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) error
+	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
 	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
@@ -186,8 +185,8 @@ type Coordinator struct {
 	oauthRefresher    *oauth.Refresher
 	// fetchAccount asks an OAuth provider whose account an access token belongs to.
 	fetchAccount func(ctx context.Context, provider, token string) (oauth.Account, error)
-	// maintenanceRenewal is how often a maintenance claim is renewed.
-	maintenanceRenewal time.Duration
+	// claimRenewal is how often the claim on a run or a maintenance task is renewed.
+	claimRenewal time.Duration
 }
 
 // backupRunLogger supplies the stable correlation fields used by every
@@ -278,7 +277,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		oauthLocker:      cfg.OAuthLocker,
 		oauthCredentials: cfg.OAuthCredentials,
 		fetchAccount:     fetchAccount,
-		maintenanceRenewal: maintenanceClaimRenewal,
+		claimRenewal: claimRenewal,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
 			Rotations:     cfg.Rotations,
@@ -318,14 +317,16 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	c.preferMaintenance = true
 	logger := backupRunLogger(ctx, job, run)
 	logger.Info("backup_run_claimed", slog.String("trigger", run.Trigger))
-	unlock, err := c.lockRepository(ctx, job.LockID)
+	held := c.holdRunClaim(ctx, job, run)
+	defer held.Release()
+	unlock, err := c.lockRepository(held.Context(), job.LockID)
 	if err != nil {
-		c.fail(ctx, job, run, "BACKUP_LOCK_UNAVAILABLE", err)
+		c.fail(held.Context(), job, run, "BACKUP_LOCK_UNAVAILABLE", err)
 		return true, nil
 	}
 	defer unlock()
 	logger.Info("backup_run_lock_acquired")
-	c.execute(ctx, job, run)
+	c.execute(held, job, run)
 	return true, nil
 }
 
@@ -338,11 +339,12 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 	logger.Info("backup_maintenance_started")
 	// Work ends when the claim does. The outcome is still written with the
 	// caller's context, and the store drops it if the claim is lost.
-	claimCtx, release := c.holdMaintenanceClaim(ctx, maintenance.Lease())
-	defer release()
+	held := c.holdMaintenanceClaim(ctx, maintenance.Lease(), logger)
+	defer held.Release()
+	claimCtx := held.Context()
 	unlock, err := c.lockRepository(claimCtx, maintenance.LockID)
 	if err != nil {
-		if errors.Is(context.Cause(claimCtx), errMaintenanceClaimLost) {
+		if claim.Lost(claimCtx) {
 			logger.Warn("backup_maintenance_claim_lost")
 			return true, nil
 		}
@@ -354,16 +356,16 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 	}
 	defer unlock()
 	// The task may have been taken over or cancelled while this worker waited.
-	held, err := c.store.RenewBackupMaintenanceContext(ctx, maintenance.Lease())
+	owned, err := c.store.RenewBackupMaintenanceContext(ctx, maintenance.Lease())
 	if err != nil {
 		return true, err
 	}
-	if !held {
+	if !owned {
 		logger.Warn("backup_maintenance_claim_lost")
 		return true, nil
 	}
 	if err := c.executeMaintenance(claimCtx, maintenance); err != nil {
-		if errors.Is(context.Cause(claimCtx), errMaintenanceClaimLost) {
+		if claim.Lost(claimCtx) {
 			logger.Warn("backup_maintenance_claim_lost")
 			return true, nil
 		}
@@ -391,42 +393,32 @@ func (c *Coordinator) pollMaintenance(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// holdMaintenanceClaim renews a claim until release is called. The returned
-// context ends when the claim is lost, or could have run out because renewing it
-// kept failing, so that two workers never process one task.
-func (c *Coordinator) holdMaintenanceClaim(ctx context.Context, lease db.Lease) (claimCtx context.Context, release func()) {
-	claimCtx, cancel := context.WithCancelCause(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(c.maintenanceRenewal)
-		defer ticker.Stop()
-		for failures := 0; ; {
-			select {
-			case <-claimCtx.Done():
-				return
-			case <-ticker.C:
-			}
-			renewCtx, stop := context.WithTimeout(claimCtx, c.maintenanceRenewal)
-			held, err := c.store.RenewBackupMaintenanceContext(renewCtx, lease)
-			stop()
-			switch {
-			case err == nil && held:
-				failures = 0
-				continue
-			case err != nil:
-				if failures++; failures < maxFailedClaimRenewals {
-					continue
-				}
-			}
-			cancel(errMaintenanceClaimLost)
-			return
-		}
-	}()
-	return claimCtx, func() {
-		cancel(nil)
-		<-done
-	}
+func (c *Coordinator) holdMaintenanceClaim(ctx context.Context, lease db.Lease, logger *slog.Logger) *claim.Claim {
+	return claim.Hold(ctx, claim.Config{
+		Lease:    maintenanceLease,
+		Interval: c.claimRenewal,
+		Renew: func(ctx context.Context) (bool, error) {
+			return c.store.RenewBackupMaintenanceContext(ctx, lease)
+		},
+		OnError: func(err error) {
+			logger.Warn("backup_maintenance_renewal_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		},
+	})
+}
+
+// holdRunClaim keeps a run alive. The claim is also lost when the user cancels
+// the run, because that ends it in the database.
+func (c *Coordinator) holdRunClaim(ctx context.Context, job *db.BackupJob, run *db.BackupRun) *claim.Claim {
+	return claim.Hold(ctx, claim.Config{
+		Lease:    runLease,
+		Interval: c.claimRenewal,
+		Renew: func(ctx context.Context) (bool, error) {
+			return c.store.TouchBackupRunContext(ctx, job.ID, run.Generation, run.ID)
+		},
+		OnError: func(err error) {
+			backupRunLogger(ctx, job, run).Warn("backup_run_heartbeat_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		},
+	})
 }
 
 func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.BackupMaintenance) error {
@@ -571,14 +563,8 @@ type runStats struct {
 	totalBytes, processedBytes, deduplicatedBytes                     int64
 }
 
-func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.BackupRun) {
-	heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
-	heartbeatDone := make(chan struct{})
-	go c.heartbeatRun(heartbeatCtx, job, run, heartbeatDone)
-	defer func() {
-		cancelHeartbeat()
-		<-heartbeatDone
-	}()
+func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.BackupRun) {
+	ctx := held.Context()
 	logger := backupRunLogger(ctx, job, run)
 	logger.Info("backup_run_started",
 		slog.String("source_provider", job.SourceProvider),
@@ -673,6 +659,11 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 		c.fail(ctx, job, run, "BACKUP_CATALOG_FAILED", err)
 		return
 	}
+	defer func() {
+		if claim.Lost(ctx) {
+			c.discardDraft(ctx, job, run, snapshotID)
+		}
+	}()
 
 	var previousCatalog map[string]db.BackupSnapshotCatalogItem
 	previousSnapshotID, err := c.store.GetLatestValidBackupSnapshotIDContext(ctx, job.ID)
@@ -797,6 +788,10 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 	if stats.unstableFiles > 0 {
 		snapshotState, runState = "PARTIAL", "PARTIAL"
 	}
+	if err := held.Settle(); err != nil {
+		c.fail(ctx, job, run, "BACKUP_PUBLICATION_FAILED", err)
+		return
+	}
 	published, err := c.store.PublishBackupSnapshotAndFinalizeContext(ctx, job.ID, run.Generation, run.ID, snapshotID, snapshotState, runState, stats.totalFiles, stats.totalDirs, stats.totalBytes, stats.processedFiles, stats.processedBytes, stats.deduplicatedBytes, stats.unstableFiles, stats.failedFiles)
 	if err != nil || !published {
 		if err == nil {
@@ -828,29 +823,16 @@ func (c *Coordinator) runActive(ctx context.Context, job *db.BackupJob, run *db.
 		return false
 	}
 	if !active {
-		logger := backupRunLogger(ctx, job, run)
-		logger.Info("backup_run_no_longer_active")
-		if err := c.store.DiscardBackupSnapshotDraftContext(context.Background(), snapshotID, job.ID, run.ID); err != nil {
-			logger.Warn("backup_snapshot_draft_discard_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-		}
+		backupRunLogger(ctx, job, run).Info("backup_run_no_longer_active")
+		c.discardDraft(ctx, job, run, snapshotID)
 		return false
 	}
 	return true
 }
 
-func (c *Coordinator) heartbeatRun(ctx context.Context, job *db.BackupJob, run *db.BackupRun, done chan<- struct{}) {
-	defer close(done)
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := c.store.TouchBackupRunContext(ctx, job.ID, run.Generation, run.ID); err != nil && ctx.Err() == nil {
-				backupRunLogger(ctx, job, run).Warn("backup_run_heartbeat_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
-			}
-		}
+func (c *Coordinator) discardDraft(ctx context.Context, job *db.BackupJob, run *db.BackupRun, snapshotID string) {
+	if err := c.store.DiscardBackupSnapshotDraftContext(context.Background(), snapshotID, job.ID, run.ID); err != nil {
+		backupRunLogger(ctx, job, run).Warn("backup_snapshot_draft_discard_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 	}
 }
 
@@ -1548,7 +1530,7 @@ func safeRemotePath(value string) error {
 }
 
 func (c *Coordinator) finishOrFail(ctx context.Context, job *db.BackupJob, run *db.BackupRun, state string, err error, stats runStats) {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if !claim.Lost(ctx) && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		logger := backupRunLogger(ctx, job, run)
 		logger.LogAttrs(ctx, slog.LevelInfo, "backup_run_cancelled",
 			slog.String("state", state),
@@ -1566,8 +1548,14 @@ func (c *Coordinator) finishOrFail(ctx context.Context, job *db.BackupJob, run *
 	c.fail(ctx, job, run, failureCodeForState(state), err)
 }
 
+// fail records a failed run. Without the claim it leaves the run alone: either
+// it has already ended, or RecoverStaleBackupRunsContext ends it.
 func (c *Coordinator) fail(ctx context.Context, job *db.BackupJob, run *db.BackupRun, code string, cause error) {
 	logger := backupRunLogger(ctx, job, run)
+	if claim.Lost(ctx) {
+		logger.Warn("backup_run_claim_lost", observability.Error(context.Cause(ctx)))
+		return
+	}
 	attrs := backupFailureAttrs(code, cause)
 	attrs = append(attrs, slog.String("state", run.State))
 	logger.LogAttrs(ctx, slog.LevelError, "backup_run_failed", attrs...)

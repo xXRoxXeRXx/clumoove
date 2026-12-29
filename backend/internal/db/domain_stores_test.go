@@ -135,7 +135,7 @@ func TestBackupStoreDelegatesToBackupPersistence(t *testing.T) {
 	database, rec := openRecordingDB(t)
 	var store BackupStore = NewBackupStore(database)
 
-	if err := store.TouchBackupRunContext(context.Background(), "job-1", 7, "run-1"); err != nil {
+	if _, err := store.TouchBackupRunContext(context.Background(), "job-1", 7, "run-1"); err != nil {
 		t.Fatalf("touchBackupRunContext() error: %v", err)
 	}
 

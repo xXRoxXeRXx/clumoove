@@ -34,7 +34,7 @@ func (h *transferHarness) otherWorker() *Processor {
 }
 
 func (h *transferHarness) runAs(proc *Processor, task *db.Task, payload string) error {
-	return proc.executeMigrationTransfer(context.Background(), func() {}, h.mig, task, &transferTestSource{data: []byte(payload)}, h.tgt, nil)
+	return proc.executeMigrationTransfer(context.Background(), h.mig, task, &transferTestSource{data: []byte(payload)}, h.tgt, nil)
 }
 
 func neighbourTask(h *transferHarness) *db.Task {
@@ -174,7 +174,7 @@ func TestParallelMigrationRenamesKeepEveryFile(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				errs[i] = workers[i%2].executeMigrationTransfer(context.Background(), func() {}, h.mig, task, &transferTestSource{data: payload}, h.tgt, nil)
+				errs[i] = workers[i%2].executeMigrationTransfer(context.Background(), h.mig, task, &transferTestSource{data: payload}, h.tgt, nil)
 			}()
 		}
 		wg.Wait()

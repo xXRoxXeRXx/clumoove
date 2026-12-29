@@ -20,9 +20,11 @@ import (
 	"time"
 
 	"backend/internal/backuprepo"
+	"backend/internal/claim"
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/oauth"
+	"backend/internal/observability"
 	"backend/internal/providerconn"
 	"backend/internal/storage"
 	"backend/internal/targetpath"
@@ -147,8 +149,8 @@ type Coordinator struct {
 	oauthLocker             oauth.TokenLocker
 	oauthCredentials        *oauth.CredentialSource
 	oauthRefresher          *oauth.Refresher
-	itemHeartbeatInterval   time.Duration
-	itemClaimGrace          time.Duration
+	itemClaimRenewal        time.Duration
+	itemLease               time.Duration
 }
 
 // codeKeyUnavailable reports a restore without the keys of its encrypted
@@ -210,8 +212,8 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		restoreTargetFactory:    cfg.RestoreTargetFactory,
 		oauthLocker:             cfg.OAuthLocker,
 		oauthCredentials:        cfg.OAuthCredentials,
-		itemHeartbeatInterval:   itemHeartbeatInterval,
-		itemClaimGrace:          itemClaimGrace,
+		itemClaimRenewal:        itemClaimRenewal,
+		itemLease:               restoreLease,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
 			Rotations:     cfg.Rotations,
@@ -249,12 +251,14 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if preview != nil {
-		previewCtx, cancelPreview := context.WithCancel(ctx)
-		heartbeatDone := make(chan struct{})
-		go c.heartbeatPreview(previewCtx, preview, heartbeatDone, cancelPreview)
-		stats, err := c.previewTarget(previewCtx, preview)
-		cancelPreview()
-		<-heartbeatDone
+		held := c.holdPreviewClaim(ctx, preview)
+		defer held.Release()
+		stats, err := c.previewTarget(held.Context(), preview)
+		if lost := held.Settle(); lost != nil {
+			// The preview runs again when its lease has expired.
+			slog.Default().Warn("restore_preview_claim_lost", slog.String("restore_preview_id", preview.ID), observability.Error(lost))
+			return true, nil
+		}
 		if err != nil {
 			if failErr := c.store.FailRestorePreviewFencedContext(context.Background(), preview.ID, preview.CoordinatorGeneration, c.workerID, "RESTORE_PREVIEW_FAILED"); failErr != nil {
 				return true, fmt.Errorf("count restore preview: %w; persist failure: %v", err, failErr)
@@ -306,7 +310,7 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	if err := c.restoreItem(ctx, item); err != nil {
 		failureCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if errors.Is(err, errItemClaimLost) {
+		if errors.Is(err, claim.ErrLost) {
 			slog.Default().Warn("restore_item_claim_lost", slog.String("restore_item_id", item.ID))
 			return true, nil
 		}
@@ -510,24 +514,17 @@ func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, r
 	return result, nil
 }
 
-func (c *Coordinator) heartbeatPreview(ctx context.Context, preview *db.RestorePreview, done chan<- struct{}, cancel context.CancelFunc) {
-	defer close(done)
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			heartbeatCtx, heartbeatCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			owned, err := c.store.RenewRestorePreviewLeaseContext(heartbeatCtx, preview.ID, preview.CoordinatorGeneration, c.workerID)
-			heartbeatCancel()
-			if err != nil || !owned {
-				cancel()
-				return
-			}
-		}
-	}
+func (c *Coordinator) holdPreviewClaim(ctx context.Context, preview *db.RestorePreview) *claim.Claim {
+	return claim.Hold(ctx, claim.Config{
+		Lease:    restoreLease,
+		Interval: previewClaimRenewal,
+		Renew: func(ctx context.Context) (bool, error) {
+			return c.store.RenewRestorePreviewLeaseContext(ctx, preview.ID, preview.CoordinatorGeneration, c.workerID)
+		},
+		OnError: func(err error) {
+			slog.Default().Warn("restore_preview_renewal_failed", slog.String("restore_preview_id", preview.ID), observability.Error(err))
+		},
+	})
 }
 
 func isPermanentRestoreError(err error) bool {
@@ -603,18 +600,18 @@ func (c *Coordinator) refresher() *oauth.Refresher {
 }
 
 func (c *Coordinator) restoreItem(ctx context.Context, item *db.RestoreItem) error {
-	claim := c.holdItemClaim(ctx, item)
-	defer claim.release()
-	if err := c.transferItem(ctx, claim, item); err != nil {
-		return claim.failure(err)
+	held := c.holdItemClaim(ctx, item)
+	defer held.Release()
+	if err := c.transferItem(ctx, held, item); err != nil {
+		return held.failure(err)
 	}
 	return nil
 }
 
 // transferItem restores one item under its claim. shutdown is the context of the
-// worker; everything up to the promotion runs under claim.work instead.
-func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, item *db.RestoreItem) error {
-	ctx := claim.work
+// worker; everything up to the promotion runs under the context of its claim instead.
+func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, item *db.RestoreItem) error {
+	ctx := held.Context()
 	runTarget, err := c.store.GetRestoreRunTargetConnectionContext(ctx, item.RestoreRunID)
 	if err != nil {
 		return fmt.Errorf("load restore connections: %w", err)
@@ -649,7 +646,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, i
 		return err
 	}
 	ctx = storage.WithLocalUserScope(ctx, repository.UserID)
-	heldCtx := storage.WithLocalUserScope(claim.held, repository.UserID)
+	heldCtx := storage.WithLocalUserScope(held.Held(), repository.UserID)
 	repositoryProvider, err := c.newRepositorySource(ctx, repository.Provider, repository.URL, repository.Username, repository.PasswordEncrypted, encryptedMegaSession{
 		id:        repository.MegaSessionIDEncrypted.String,
 		masterKey: repository.MegaMasterKeyEncrypted.String,
@@ -837,7 +834,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, i
 		if !targetProvider.SupportsAtomicRename() {
 			return
 		}
-		if _ = claim.renew(); heldCtx.Err() != nil {
+		if _ = held.Renew(); heldCtx.Err() != nil {
 			return
 		}
 		cleanupCtx, cancel := context.WithTimeout(heldCtx, stagingCleanupTimeout)
@@ -853,7 +850,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, i
 		return uploadErr
 	}
 	if targetProvider.SupportsAtomicRename() {
-		if err := claim.renew(); err != nil {
+		if err := held.Renew(); err != nil {
 			discardStaging()
 			return err
 		}
@@ -892,7 +889,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, i
 			}
 		}
 	}
-	if err := claim.settle(); err != nil {
+	if err := held.Settle(); err != nil {
 		return err
 	}
 	completed, err := c.store.CompleteRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, item.SizeBytes, verificationKind)
@@ -900,7 +897,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, i
 		return err
 	}
 	if !completed {
-		return errItemClaimLost
+		return claim.ErrLost
 	}
 	return c.applyItemMetadata(ctx, targetProvider, item)
 }

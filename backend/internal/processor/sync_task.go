@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"sync/atomic"
 	"time"
 
+	"backend/internal/claim"
 	"backend/internal/db"
 	"backend/internal/providerconn"
 	"backend/internal/queue"
@@ -322,8 +322,11 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 
 	progressChan := make(chan int64, 10)
 	progressDone := make(chan struct{})
-	var lastByteNano = time.Now().UnixNano()
-	taskStart := time.Now()
+	held := p.holdTaskClaim(ctx, task.ID, func(ctx context.Context) (bool, error) {
+		return p.tasks.HeartbeatSyncTaskClaim(ctx, task.Lease(), task.PassGeneration)
+	})
+	defer func() { err = held.Explain(err) }()
+	ctx = held.Context()
 
 	go func() {
 		defer close(progressDone)
@@ -342,7 +345,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 					return
 				}
 				bufferedBytes += bytes
-				atomic.StoreInt64(&lastByteNano, time.Now().UnixNano())
+				held.bytesMoved()
 			case <-ticker.C:
 				if bufferedBytes > 0 {
 					_ = p.syncs.AddSyncJobLiveBytesForGeneration(ctx, job.ID, task.PassGeneration, bufferedBytes)
@@ -352,43 +355,10 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		}
 	}()
 
-	heartbeatStop := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		consecutiveFailures := 0
-		for {
-			select {
-			case <-heartbeatStop:
-				return
-			case <-ticker.C:
-				stale := time.Since(taskStart) > taskHeartbeatGrace &&
-					time.Now().UnixNano()-atomic.LoadInt64(&lastByteNano) > int64(taskHeartbeatByteStale)
-				if !stale {
-					owned, err := p.tasks.HeartbeatSyncTaskClaim(ctx, task.Lease(), task.PassGeneration)
-					if err == nil && !owned {
-						cancel() // recovery or a new claim fenced this worker off
-						return
-					}
-					if err != nil {
-						consecutiveFailures++
-						processorLogf("[Worker %s] heartbeat error for task %s (failure %d/5): %v", p.workerID, task.ID, consecutiveFailures, err)
-						if consecutiveFailures >= 5 {
-							cancel()
-							return
-						}
-					} else {
-						consecutiveFailures = 0
-					}
-				}
-			}
-		}
-	}()
-
 	defer func() {
 		close(progressChan)
 		<-progressDone
-		close(heartbeatStop)
+		held.Release()
 	}()
 
 	if err := executeSyncTransfer(ctx, syncTransfer{
@@ -402,6 +372,9 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		Throttler:      jobThrottler,
 		Progress:       progressChan,
 	}); err != nil {
+		return err
+	}
+	if err := held.Settle(); err != nil {
 		return err
 	}
 	task.Status = "COMPLETED"
@@ -442,10 +415,11 @@ func (p *Processor) handleSyncTaskFailure(ctx context.Context, payload *queue.Pa
 	}
 
 	isShutdown := errors.Is(procErr, context.Canceled) || ctx.Err() != nil
-	if isShutdown {
+	if isShutdown || errors.Is(procErr, claim.ErrLost) {
+		// Without the claim this has no effect if another worker already has the task.
 		task.Status = "PENDING"
 		if err := p.syncs.UpdateClaimedSyncTaskStatus(ctx, task); err != nil {
-			processorLogf("Error returning cancelled sync task %s to pending: %v", task.ID, err)
+			processorLogf("Error returning interrupted sync task %s to pending: %v", task.ID, err)
 		}
 		return
 	}

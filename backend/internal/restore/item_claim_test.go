@@ -74,7 +74,7 @@ func newClaimTest(t *testing.T) (*Coordinator, *inMemoryBoxRestoreStore, *claimT
 		return target, nil
 	})
 	store.item.SourceMTime = sql.NullTime{Time: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true}
-	coord.itemHeartbeatInterval = 5 * time.Millisecond
+	coord.itemClaimRenewal = 5 * time.Millisecond
 	return coord, store, target
 }
 
@@ -102,7 +102,7 @@ func TestRestoreItemStopsWithoutTouchingTheTargetWhenItsClaimIsGone(t *testing.T
 	} {
 		t.Run(name, func(t *testing.T) {
 			coord, store, target := newClaimTest(t)
-			coord.itemClaimGrace = 50 * time.Millisecond
+			coord.itemLease = 50 * time.Millisecond
 			store.heartbeat = heartbeat
 			target.beforeRead = waitUntilStopped
 
@@ -158,7 +158,7 @@ func TestRestoreItemStopsWhenTheRunIsCancelled(t *testing.T) {
 			coord, store, target := newClaimTest(t)
 			if tc.beforeRead == nil {
 				// Only the check before the promotion can notice the cancellation.
-				coord.itemHeartbeatInterval = time.Hour
+				coord.itemClaimRenewal = time.Hour
 			}
 			if tc.size > 0 {
 				store.item.SizeBytes = tc.size

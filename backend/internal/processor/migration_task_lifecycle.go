@@ -79,7 +79,7 @@ func (p *Processor) processTask(ctx context.Context, payload *queue.Payload, thr
 		return formatPoolConnectError("target", err)
 	}
 
-	return p.executeMigrationTransfer(ctx, cancel, mig, task, sourceClient, targetClient, migrationThrottler)
+	return p.executeMigrationTransfer(ctx, mig, task, sourceClient, targetClient, migrationThrottler)
 }
 
 func formatPoolConnectError(role string, err error) error {

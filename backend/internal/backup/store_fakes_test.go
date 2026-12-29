@@ -27,7 +27,7 @@ func (stubStore) ClaimNextQueuedBackupRunContext(context.Context) (*db.BackupJob
 func (stubStore) RecoverStaleBackupRunsContext(context.Context) (int, error) {
 	panic("unexpected call to Store.RecoverStaleBackupRunsContext")
 }
-func (stubStore) TouchBackupRunContext(context.Context, string, int, string) error {
+func (stubStore) TouchBackupRunContext(context.Context, string, int, string) (bool, error) {
 	panic("unexpected call to Store.TouchBackupRunContext")
 }
 func (stubStore) BackupRunActiveContext(context.Context, string, int, string) (bool, error) {

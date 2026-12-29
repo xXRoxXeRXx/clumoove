@@ -62,6 +62,7 @@ Responsibilities:
 | `internal/auth` | JWT generation/validation (`auth.go`), TOTP helpers, HTTP middleware (`middleware.go`). |
 | `internal/backup` | Backup coordinator, run execution, snapshot publishing, retention management, repository verification. |
 | `internal/backuprepo` | Repository formats v1 (plaintext) and v2 (encrypted): repository marker, pack reader/writer, block encryption, repository key pairs, data keys, and the limit on simultaneous key derivations. |
+| `internal/claim` | Renews a worker's claim on a work item and ends the work when the claim is lost or could soon expire. |
 | `internal/config` | Shared process configuration defaults and environment-resolution helpers. |
 | `internal/crypto` | AES-256-GCM `Encrypt`/`Decrypt` with SHA-256 key derivation. |
 | `internal/db` | PostgreSQL access layer, `InitDB` schema migration, audit log, users, migrations, tasks, schedules, backup jobs/runs/snapshots/blocks/packs, restore previews/jobs/runs, SMTP, indexing errors, admin queries. |
@@ -267,13 +268,21 @@ the server-computed configuration fingerprint.
 Restore item claims carry a worker ID, epoch, and deadline. Item status/path/progress writes fence on
 that epoch, stale claims are reclaimed, and path reservations serialize case-insensitive target names
 across workers. The worker renews the two-minute claim every 10 seconds. It stops the upload when the claim is
-lost or could not be renewed for 90 seconds, and then leaves the target alone, including the staging file; only a
+lost or can no longer be renewed in time, and then leaves the target alone, including the staging file; only a
 file swap that has already started is finished. Every claim uses its own staging name, and the next claim removes
 old staging files and puts back an original that was moved aside. The
 renewal also reports a cancelled run: the worker then stops the upload, removes the staging file, and ends the item
 as `CANCELLED`. Files above 50 MiB use the chunked upload, as in migration and sync, except on Seafile, which would resume partial data of another snapshot. Repository checks similarly persist a maintenance lease plus a per-pack target epoch,
 deadline, and cursor. An expired lease is resumable: copied locator evidence and live pack pins remain
 until the check reaches a terminal state.
+
+All workers renew their claims through `internal/claim`: migration and sync tasks, indexing, verification, backup
+runs, repository maintenance, restore previews, and restore items. A failed renewal is tolerated, but the work stops
+within three quarters of the lease. Its context then ends with `claim.ErrLost`, which tells a lost claim apart from a
+shutdown or a cancellation. A worker without a claim writes no outcome, or only one that is fenced off when another
+worker has the item. Migration and sync tasks pause the renewal while no bytes move, so that a hung transfer can be
+reclaimed. A backup run that lost its claim discards its snapshot draft; if nobody ended the run, recovery fails it
+after ten minutes of silence.
 
 Every repository maintenance task (retention, compaction, deletion, and checks) is claimed with a two-minute
 lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,

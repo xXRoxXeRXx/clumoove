@@ -2,7 +2,6 @@ package processor
 
 import (
 	"context"
-	"sync/atomic"
 	"time"
 
 	"backend/internal/db"
@@ -12,11 +11,16 @@ import (
 // and claim heartbeat active for one transfer. Completion bytes are persisted
 // separately by the terminal-outcome stage, preventing retries from counting
 // the same file twice.
-func (p *Processor) startMigrationProgressReporter(ctx context.Context, cancel context.CancelFunc, migrationID string, lease db.Lease) (chan<- int64, func()) {
+//
+// The transfer must run under the context of the returned claim. The returned
+// function ends the reporter and releases the claim.
+func (p *Processor) startMigrationProgressReporter(ctx context.Context, migrationID string, lease db.Lease) (*taskClaim, chan<- int64, func()) {
 	progressChan := make(chan int64, 10)
 	progressDone := make(chan struct{})
-	lastByteNano := time.Now().UnixNano()
-	taskStart := time.Now()
+	held := p.holdTaskClaim(ctx, lease.ID, func(ctx context.Context) (bool, error) {
+		return p.tasks.HeartbeatTaskClaim(ctx, lease)
+	})
+	ctx = held.Context()
 
 	go func() {
 		defer close(progressDone)
@@ -33,7 +37,7 @@ func (p *Processor) startMigrationProgressReporter(ctx context.Context, cancel c
 					return
 				}
 				bufferedBytes += bytes
-				atomic.StoreInt64(&lastByteNano, time.Now().UnixNano())
+				held.bytesMoved()
 			case <-ticker.C:
 				if bufferedBytes > 0 {
 					_ = p.migrations.AddLiveBytes(ctx, migrationID, bufferedBytes)
@@ -43,42 +47,9 @@ func (p *Processor) startMigrationProgressReporter(ctx context.Context, cancel c
 		}
 	}()
 
-	heartbeatStop := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		consecutiveFailures := 0
-		for {
-			select {
-			case <-heartbeatStop:
-				return
-			case <-ticker.C:
-				stale := time.Since(taskStart) > taskHeartbeatGrace && time.Now().UnixNano()-atomic.LoadInt64(&lastByteNano) > int64(taskHeartbeatByteStale)
-				if stale {
-					continue
-				}
-				owned, err := p.tasks.HeartbeatTaskClaim(ctx, lease)
-				if err == nil && !owned {
-					cancel()
-					return
-				}
-				if err != nil {
-					consecutiveFailures++
-					processorLogf("[Worker %s] heartbeat error for task %s (failure %d/5): %v", p.workerID, lease.ID, consecutiveFailures, err)
-					if consecutiveFailures >= 5 {
-						cancel()
-						return
-					}
-					continue
-				}
-				consecutiveFailures = 0
-			}
-		}
-	}()
-
-	return progressChan, func() {
+	return held, progressChan, func() {
 		close(progressChan)
 		<-progressDone
-		close(heartbeatStop)
+		held.Release()
 	}
 }

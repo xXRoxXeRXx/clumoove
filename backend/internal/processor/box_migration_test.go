@@ -1734,7 +1734,7 @@ func TestMigrationIntoBoxConflictSkipAndRename(t *testing.T) {
 	// 1. SKIP must leave existing Box file untouched and mark task SKIPPED.
 	skipMig := &db.Migration{ID: "mig-skip", SourceProvider: "nextcloud", TargetProvider: "box", TargetDir: "/", ConflictStrategy: "SKIP"}
 	skipTask := &db.Task{ID: "task-skip-1", MigrationID: skipMig.ID, ResourceType: "files", FilePath: "/Docs/report.txt", FileSize: int64(len(newContent)), ClaimEpoch: 1}
-	if err := proc.executeMigrationTransfer(ctx, func() {}, skipMig, skipTask, src, boxTarget, nil); err != nil {
+	if err := proc.executeMigrationTransfer(ctx, skipMig, skipTask, src, boxTarget, nil); err != nil {
 		t.Fatalf("executeMigrationTransfer(SKIP): %v", err)
 	}
 	if skipTask.Status != "SKIPPED" {
@@ -1756,7 +1756,7 @@ func TestMigrationIntoBoxConflictSkipAndRename(t *testing.T) {
 		SourceHash:   sql.NullString{String: wantNewSHA1, Valid: true},
 		ClaimEpoch:   1,
 	}
-	if err := proc.executeMigrationTransfer(ctx, func() {}, renameMig, renameTask, src, boxTarget, nil); err != nil {
+	if err := proc.executeMigrationTransfer(ctx, renameMig, renameTask, src, boxTarget, nil); err != nil {
 		t.Fatalf("executeMigrationTransfer(RENAME): %v", err)
 	}
 	if renameTask.Status != "COMPLETED" || !renameTask.ChecksumVerified {
@@ -1833,7 +1833,7 @@ func TestMigrationIntoBoxChunkedFailureAbortsAndQueueRetrySucceeds(t *testing.T)
 	}
 
 	ctx := context.Background()
-	if err := proc.executeMigrationTransfer(ctx, func() {}, mig, task, src, boxTarget, nil); err == nil {
+	if err := proc.executeMigrationTransfer(ctx, mig, task, src, boxTarget, nil); err == nil {
 		t.Fatal("expected first attempt to fail on part 2")
 	}
 
@@ -1851,7 +1851,7 @@ func TestMigrationIntoBoxChunkedFailureAbortsAndQueueRetrySucceeds(t *testing.T)
 
 	// Queue retry restarts the task from the beginning with persisted ResolvedTargetPath.
 	task.ClaimEpoch = 2
-	if err := proc.executeMigrationTransfer(ctx, func() {}, mig, task, src, boxTarget, nil); err != nil {
+	if err := proc.executeMigrationTransfer(ctx, mig, task, src, boxTarget, nil); err != nil {
 		t.Fatalf("retry executeMigrationTransfer: %v", err)
 	}
 	if task.Status != "COMPLETED" || !task.ChecksumVerified {
@@ -1992,7 +1992,7 @@ func TestMigrationIntoBoxOverwriteSingleAndChunked(t *testing.T) {
 		FilePath: "/Docs/report.txt", FileSize: int64(len(v2Single)),
 		SourceHash: sql.NullString{String: v2SingleSHA1, Valid: true}, ClaimEpoch: 1,
 	}
-	if err := proc.executeMigrationTransfer(ctx, func() {}, mig, failSingleTask, src, boxTarget, nil); err == nil {
+	if err := proc.executeMigrationTransfer(ctx, mig, failSingleTask, src, boxTarget, nil); err == nil {
 		t.Fatal("expected single OVERWRITE failure when Box returns 503")
 	}
 	srv.mu.Lock()
@@ -2008,7 +2008,7 @@ func TestMigrationIntoBoxOverwriteSingleAndChunked(t *testing.T) {
 		FilePath: "/Docs/report.txt", FileSize: int64(len(v2Single)),
 		SourceHash: sql.NullString{String: v2SingleSHA1, Valid: true}, ClaimEpoch: 1,
 	}
-	if err := proc.executeMigrationTransfer(ctx, func() {}, mig, singleTask, src, boxTarget, nil); err != nil {
+	if err := proc.executeMigrationTransfer(ctx, mig, singleTask, src, boxTarget, nil); err != nil {
 		t.Fatalf("executeMigrationTransfer(single OVERWRITE): %v", err)
 	}
 	if singleTask.Status != "COMPLETED" || !singleTask.ChecksumVerified {
@@ -2053,7 +2053,7 @@ func TestMigrationIntoBoxOverwriteSingleAndChunked(t *testing.T) {
 		FilePath: "/Backups/big.bin", FileSize: int64(len(v2Chunked)),
 		SourceHash: sql.NullString{String: v2ChunkedSHA1, Valid: true}, ClaimEpoch: 1,
 	}
-	if err := proc.executeMigrationTransfer(ctx, func() {}, mig, chunkedTask, src, boxTarget, nil); err == nil {
+	if err := proc.executeMigrationTransfer(ctx, mig, chunkedTask, src, boxTarget, nil); err == nil {
 		t.Fatal("expected chunked OVERWRITE failure on part 2")
 	}
 
@@ -2071,7 +2071,7 @@ func TestMigrationIntoBoxOverwriteSingleAndChunked(t *testing.T) {
 	}
 
 	chunkedTask.ClaimEpoch = 2
-	if err := proc.executeMigrationTransfer(ctx, func() {}, mig, chunkedTask, src, boxTarget, nil); err != nil {
+	if err := proc.executeMigrationTransfer(ctx, mig, chunkedTask, src, boxTarget, nil); err != nil {
 		t.Fatalf("retry executeMigrationTransfer(chunked OVERWRITE): %v", err)
 	}
 	if chunkedTask.Status != "COMPLETED" || !chunkedTask.ChecksumVerified {

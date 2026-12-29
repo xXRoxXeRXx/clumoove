@@ -275,7 +275,7 @@ func newTransferHarness(payload []byte, srcProvider, tgtProvider string) *transf
 }
 
 func (h *transferHarness) run() error {
-	return h.proc.executeMigrationTransfer(context.Background(), func() {}, h.mig, h.task, h.src, h.tgt, nil)
+	return h.proc.executeMigrationTransfer(context.Background(), h.mig, h.task, h.src, h.tgt, nil)
 }
 
 func TestExecuteMigrationTransferRecordsWorkerHashesAndCompletesTask(t *testing.T) {

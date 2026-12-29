@@ -98,7 +98,7 @@ func TestWorkerStopsWhenItsMaintenanceClaimIsTakenOver(t *testing.T) {
 	worker := i.worker(target)
 	// Well below the lease of one second set below, but long enough that a slow
 	// computer does not miss two renewals in a row and lose the claim.
-	worker.maintenanceRenewal = 200 * time.Millisecond
+	worker.claimRenewal = 200 * time.Millisecond
 	first := i.startPoll(worker)
 	select {
 	case <-target.reached:
@@ -141,7 +141,7 @@ func TestWorkerSkipsMaintenanceItLostWhileWaitingForTheRepository(t *testing.T) 
 		t.Fatal(err)
 	}
 	worker := i.worker(i.repository)
-	worker.maintenanceRenewal = time.Hour
+	worker.claimRenewal = time.Hour
 	waiting := i.startPoll(worker)
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var blocked bool

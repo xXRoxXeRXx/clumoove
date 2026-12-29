@@ -74,7 +74,7 @@ func TestOutlookContactsMigrationTransfersVCardOverwritesOnConflictAndLogsDroppe
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 
-	if err := h.proc.executeMigrationTransfer(ctx, func() {}, h.mig, h.task, src, h.tgt, nil); err != nil {
+	if err := h.proc.executeMigrationTransfer(ctx, h.mig, h.task, src, h.tgt, nil); err != nil {
 		t.Fatalf("executeMigrationTransfer(contacts): %v", err)
 	}
 

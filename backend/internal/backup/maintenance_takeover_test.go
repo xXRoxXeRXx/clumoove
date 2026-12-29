@@ -41,7 +41,7 @@ func (i *restoreTestInstallation) stalledWorker(target TargetProvider) *Coordina
 		i.t.Fatal(err)
 	}
 	c := mustNewTestCoordinator(i.t, Config{Store: db.NewBackupStore(i.DB), Locker: noopAdvisoryLocker{}, PackReaders: readers, ProviderFactory: targetOnly(target)})
-	c.maintenanceRenewal = time.Hour
+	c.claimRenewal = time.Hour
 	return c
 }
 

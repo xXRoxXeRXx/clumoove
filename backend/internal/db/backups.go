@@ -592,10 +592,15 @@ func recoverStaleBackupRunsContext(ctx context.Context, database *sql.DB) (int, 
 }
 
 // touchBackupRunContext renews an active run's liveness heartbeat. The job and
-// generation predicates prevent an obsolete worker from masking a newer pass.
-func touchBackupRunContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID string) error {
-	_, err := database.ExecContext(ctx, `UPDATE backup_runs r SET updated_at = CURRENT_TIMESTAMP WHERE r.id = $1 AND r.backup_job_id = $2 AND r.generation = $3 AND r.state IN ('SCANNING', 'RUNNING', 'VERIFYING') AND EXISTS (SELECT 1 FROM backup_jobs j WHERE j.id = r.backup_job_id AND j.run_generation = r.generation AND j.status IN ('SCANNING', 'RUNNING', 'VERIFYING'))`, runID, jobID, generation)
-	return err
+// generation predicates prevent an obsolete worker from masking a newer pass. It
+// reports false when the run has ended, for example because it was cancelled.
+func touchBackupRunContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID string) (bool, error) {
+	result, err := database.ExecContext(ctx, `UPDATE backup_runs r SET updated_at = CURRENT_TIMESTAMP WHERE r.id = $1 AND r.backup_job_id = $2 AND r.generation = $3 AND r.state IN ('SCANNING', 'RUNNING', 'VERIFYING') AND EXISTS (SELECT 1 FROM backup_jobs j WHERE j.id = r.backup_job_id AND j.run_generation = r.generation AND j.status IN ('SCANNING', 'RUNNING', 'VERIFYING'))`, runID, jobID, generation)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // backupProfilesSameOAuthAccountContext uses the provider-recorded account ID
