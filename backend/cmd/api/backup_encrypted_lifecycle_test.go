@@ -108,6 +108,10 @@ func (m *memoryStorage) StreamUpload(_ context.Context, _, name string, stream i
 	return nil
 }
 
+func (m *memoryStorage) StreamUploadChunked(ctx context.Context, kind, name string, stream io.Reader, size int64, _ chan<- int64) error {
+	return m.StreamUpload(ctx, kind, name, stream, size)
+}
+
 func (m *memoryStorage) DeleteFile(_ context.Context, _, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

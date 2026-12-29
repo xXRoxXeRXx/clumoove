@@ -42,6 +42,13 @@ func StreamUploadWithOptions(ctx context.Context, client any, resourceType, file
 	return uploader.StreamUploadWithOptions(ctx, resourceType, filePath, stream, size, opts)
 }
 
+// ResumesChunkedUploads reports whether a chunked upload may continue partial
+// data that an earlier upload left at the same path.
+func ResumesChunkedUploads(client any) bool {
+	resumer, ok := client.(ChunkedUploadResumer)
+	return ok && resumer.ResumesChunkedUploads()
+}
+
 // UsesNativeDuplicateDetection reports whether the provider owns duplicate
 // detection, so a filename-based existence preflight would be unsafe.
 func UsesNativeDuplicateDetection(client any) bool {

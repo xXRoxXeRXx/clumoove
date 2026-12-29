@@ -486,6 +486,9 @@ func (*minimalWorkflowRestoreTarget) CreateDirectory(context.Context, string, st
 func (*minimalWorkflowRestoreTarget) RenameFile(context.Context, string, string, string) error {
 	return nil
 }
+func (*minimalWorkflowRestoreTarget) StreamUploadChunked(context.Context, string, string, io.Reader, int64, chan<- int64) error {
+	return nil
+}
 func (*minimalWorkflowRestoreTarget) StreamUpload(context.Context, string, string, io.Reader, int64) error {
 	return nil
 }

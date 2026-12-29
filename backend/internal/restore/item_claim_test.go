@@ -1,16 +1,20 @@
 package restore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"io"
+	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"backend/internal/db"
 	"backend/internal/storage"
+	"backend/internal/throttle"
 )
 
 const (
@@ -24,17 +28,25 @@ type claimTestProvider struct {
 	*mockRestoreTarget
 	// beforeRead runs once the upload has created the staging file.
 	beforeRead func(ctx context.Context) error
+	reader     io.Reader
+	chunked    bool
 	metadata   bool
 }
 
 func (p *claimTestProvider) StreamUpload(ctx context.Context, kind, path string, reader io.Reader, size int64) error {
 	p.files[path] = []byte("partial")
+	p.reader = reader
 	if p.beforeRead != nil {
 		if err := p.beforeRead(ctx); err != nil {
 			return err
 		}
 	}
 	return p.mockRestoreTarget.StreamUpload(ctx, kind, path, reader, size)
+}
+
+func (p *claimTestProvider) StreamUploadChunked(ctx context.Context, kind, path string, reader io.Reader, size int64, _ chan<- int64) error {
+	p.chunked = true
+	return p.StreamUpload(ctx, kind, path, reader, size)
 }
 
 func (p *claimTestProvider) ApplyMetadata(context.Context, string, string, storage.FileMetadata) error {
@@ -139,6 +151,7 @@ func TestRestoreItemStopsWhenTheRunIsCancelled(t *testing.T) {
 		size       int64
 	}{
 		"during the upload":               {waitUntilStopped, 0},
+		"during a chunked upload":         {waitUntilStopped, storage.DefaultChunkedUploadThreshold + 1},
 		"before the file is put in place": {nil, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -246,5 +259,76 @@ func TestNextClaimRecoversAnInterruptedPromotion(t *testing.T) {
 				t.Errorf("completed = %v", store.completed)
 			}
 		})
+	}
+}
+
+type resumingUploader struct{ claimTestProvider }
+
+func (*resumingUploader) ResumesChunkedUploads() bool { return true }
+
+func TestRestoreNeverResumesAPartialUpload(t *testing.T) {
+	target := &resumingUploader{claimTestProvider{mockRestoreTarget: newMockRestoreTarget()}}
+	if err := uploadRestoreFile(context.Background(), target, "/a", strings.NewReader("x"), storage.DefaultChunkedUploadThreshold+1); err != nil {
+		t.Fatal(err)
+	}
+	if target.chunked {
+		t.Error("a target that resumes by path got a chunked upload")
+	}
+	if !storage.ResumesChunkedUploads(&storage.SeafileProvider{}) {
+		t.Error("Seafile must report that it resumes chunked uploads")
+	}
+}
+
+func TestRestoreItemUploadsLargeFilesInThrottledChunks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		size    int64
+		chunked bool
+	}{
+		"at the threshold":    {storage.DefaultChunkedUploadThreshold, false},
+		"above the threshold": {storage.DefaultChunkedUploadThreshold + 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			coord, store, target := newClaimTest(t)
+			store.item.SizeBytes = tc.size
+			target.beforeRead = func(context.Context) error { return errors.New("stop before any data") }
+
+			_ = coord.restoreItem(context.Background(), store.item)
+
+			if target.chunked != tc.chunked {
+				t.Errorf("chunked = %v, want %v", target.chunked, tc.chunked)
+			}
+			if _, ok := target.reader.(*throttle.ThrottledReader); !ok {
+				t.Errorf("upload reader = %T, want the bandwidth-limited reader", target.reader)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestRestoreUploadsToDropboxAboveTheSingleRequestLimitUseASession(t *testing.T) {
+	var calls []string
+	provider := &storage.DropboxProvider{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Path)
+		if req.Body != nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"session_id":"s1"}`)), Request: req}, nil
+	})}}
+
+	// The declared size picks the endpoint, so the content can stay small.
+	if err := uploadRestoreFile(context.Background(), provider, "/a.bin", bytes.NewReader([]byte("content")), 151<<20); err != nil {
+		t.Fatalf("uploadRestoreFile() error = %v", err)
+	}
+	joined := strings.Join(calls, " ")
+	if !strings.Contains(joined, "/2/files/upload_session/start") || !strings.Contains(joined, "/2/files/upload_session/finish") {
+		t.Errorf("requests = %v, want an upload session", calls)
+	}
+	for _, call := range calls {
+		if call == "/2/files/upload" {
+			t.Errorf("requests = %v, want no single-request upload", calls)
+		}
 	}
 }

@@ -34,6 +34,11 @@ type previewTreeReader interface {
 	GetDirectoryListing(ctx context.Context, resourceType, path string) ([]storage.CloudResource, error)
 }
 
+type restoreUploader interface {
+	StreamUpload(ctx context.Context, resourceType, path string, reader io.Reader, size int64) error
+	StreamUploadChunked(ctx context.Context, resourceType, path string, reader io.Reader, size int64, progress chan<- int64) error
+}
+
 type uploadPromoter interface {
 	FileExists(ctx context.Context, resourceType, path string) (bool, int64, error)
 	DeleteFile(ctx context.Context, resourceType, path string) error
@@ -69,7 +74,7 @@ type RestoreTarget interface {
 	previewTreeReader
 	directoryRestorer
 	uploadPromoter
-	StreamUpload(ctx context.Context, resourceType, path string, reader io.Reader, size int64) error
+	restoreUploader
 	SupportsAtomicRename() bool
 	VerificationMode() storage.VerificationMode
 	GetFileHash(ctx context.Context, resourceType, path string) (string, error)
@@ -821,10 +826,10 @@ func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, i
 		}
 		_, uploadErr = storage.StreamUploadWithOptions(ctx, targetProvider, "files", uploadPath, throttledUpload, item.SizeBytes, nil, opts)
 		if errors.Is(uploadErr, storage.ErrCapabilityUnsupported) {
-			uploadErr = targetProvider.StreamUpload(ctx, "files", uploadPath, throttledUpload, item.SizeBytes)
+			uploadErr = uploadRestoreFile(ctx, targetProvider, uploadPath, throttledUpload, item.SizeBytes)
 		}
 	} else {
-		uploadErr = targetProvider.StreamUpload(ctx, "files", uploadPath, throttledUpload, item.SizeBytes)
+		uploadErr = uploadRestoreFile(ctx, targetProvider, uploadPath, throttledUpload, item.SizeBytes)
 	}
 	reader.Close()
 	// Without the claim the target is left alone. The next claim removes the file.
@@ -902,6 +907,16 @@ func (c *Coordinator) transferItem(shutdown context.Context, claim *itemClaim, i
 
 // stagingCleanupTimeout bounds the removal of a staging file after a failure.
 const stagingCleanupTimeout = 15 * time.Second
+
+// uploadRestoreFile uses the chunked upload above the same size as migration and
+// sync, because providers limit the size of a single upload request. Targets that
+// resume by path are excluded: the partial data may come from another snapshot.
+func uploadRestoreFile(ctx context.Context, target restoreUploader, path string, reader io.Reader, size int64) error {
+	if size > storage.DefaultChunkedUploadThreshold && !storage.ResumesChunkedUploads(target) {
+		return target.StreamUploadChunked(ctx, "files", path, reader, size, nil)
+	}
+	return target.StreamUpload(ctx, "files", path, reader, size)
+}
 
 func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *db.RestoreItem) error {
 	if !item.SourceMTime.Valid && len(item.SourceMetadata) == 0 {

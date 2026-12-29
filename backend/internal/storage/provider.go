@@ -291,6 +291,13 @@ type TransferUploader interface {
 	StreamUploadChunkedWithOptions(ctx context.Context, resourceType, filePath string, stream io.Reader, size int64, progressChan chan<- int64, opts UploadOptions) (UploadResult, error)
 }
 
+// ChunkedUploadResumer is an optional capability for providers whose chunked
+// upload continues a partial upload that the server kept for the same path. The
+// caller must know that the partial data comes from the same content.
+type ChunkedUploadResumer interface {
+	ResumesChunkedUploads() bool
+}
+
 // TargetResourceVerifier is an optional capability for providers whose uploaded
 // objects are verified by provider-assigned target resource ID rather than path.
 type TargetResourceVerifier interface {

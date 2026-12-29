@@ -271,7 +271,7 @@ lost or could not be renewed for 90 seconds, and then leaves the target alone, i
 file swap that has already started is finished. Every claim uses its own staging name, and the next claim removes
 old staging files and puts back an original that was moved aside. The
 renewal also reports a cancelled run: the worker then stops the upload, removes the staging file, and ends the item
-as `CANCELLED`. Repository checks similarly persist a maintenance lease plus a per-pack target epoch,
+as `CANCELLED`. Files above 50 MiB use the chunked upload, as in migration and sync, except on Seafile, which would resume partial data of another snapshot. Repository checks similarly persist a maintenance lease plus a per-pack target epoch,
 deadline, and cursor. An expired lease is resumable: copied locator evidence and live pack pins remain
 until the check reaches a terminal state.
 

@@ -837,6 +837,11 @@ func (p *SeafileProvider) StreamUpload(ctx context.Context, resourceType, filePa
 	return nil
 }
 
+var _ ChunkedUploadResumer = (*SeafileProvider)(nil)
+
+// ResumesChunkedUploads is true because the server keeps partial uploads by path.
+func (p *SeafileProvider) ResumesChunkedUploads() bool { return true }
+
 func (p *SeafileProvider) StreamUploadChunked(ctx context.Context, resourceType, filePath string, stream io.Reader, size int64, progressChan chan<- int64) error {
 	if resourceType != "files" {
 		return ErrUnsupportedResourceType
