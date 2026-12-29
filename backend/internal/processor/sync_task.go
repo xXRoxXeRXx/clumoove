@@ -181,7 +181,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 			}
 			task.Status = "SKIPPED"
 			task.ErrorMessage = sql.NullString{String: res.SkipReason, Valid: true}
-			return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 1, 0, 0, 0)
+			return p.finishSyncTask(ctx, task, 1, 0, 0)
 		}
 		mkPath := res.TargetPath
 
@@ -190,7 +190,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		}
 		task.Status = "COMPLETED"
 		task.ChecksumVerified = true
-		return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 1, 0, 0, 0) // count as 1 changed item, 0 bytes
+		return p.finishSyncTask(ctx, task, 1, 0, 0)
 	}
 
 	// Setup clients depending on action
@@ -220,7 +220,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		// Success
 		task.Status = "COMPLETED"
 		task.ChecksumVerified = true
-		return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 0, 1, 0, 0) // filesDelta=1, deletedDelta=1
+		return p.finishSyncTask(ctx, task, 0, 1, 0)
 	}
 
 	if action == "conflict_copy" {
@@ -247,7 +247,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		// Success
 		task.Status = "COMPLETED"
 		task.ChecksumVerified = true
-		return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 1, 0, 0, 0) // filesDelta=1, changedDelta=1
+		return p.finishSyncTask(ctx, task, 1, 0, 0)
 	}
 
 	// Handle upload and download
@@ -304,7 +304,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 	if res.Skipped() {
 		task.Status = "SKIPPED"
 		task.ErrorMessage = sql.NullString{String: res.SkipReason, Valid: true}
-		return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 0, 0, 0, 0)
+		return p.finishSyncTask(ctx, task, 0, 0, 0)
 	}
 	tgtPath = res.TargetPath
 
@@ -405,7 +405,21 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 		return err
 	}
 	task.Status = "COMPLETED"
-	return p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 1, 0, 0, task.FileSize) // filesDelta=1, changedDelta=1, bytesDelta=task.FileSize
+	return p.finishSyncTask(ctx, task, 1, 0, task.FileSize)
+}
+
+// finishSyncTask persists a COMPLETED or SKIPPED task with its progress and
+// clears its connection-loss tracking. Only a completed task proves that the
+// connection works, so only that ends the loss streak of the whole job.
+func (p *Processor) finishSyncTask(ctx context.Context, task *db.Task, changed, deleted int, bytes int64) error {
+	if err := p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, changed, deleted, 0, bytes); err != nil {
+		return err
+	}
+	if task.Status == "COMPLETED" {
+		p.clearConnLoss(task.SyncJobID)
+	}
+	p.clearConnLossTask(task.ID)
+	return nil
 }
 
 // handleSyncTaskFailure registers failure and checks retry count for sync tasks.
