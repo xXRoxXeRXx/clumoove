@@ -97,6 +97,9 @@ type ProviderFactoryFunc func(ctx context.Context, job *db.BackupJob) (SourcePro
 type Store interface {
 	repositoryCheckStore
 	snapshotSampleStore
+	catalogCopyStore
+	catalogImportStore
+	importRemovalStore
 
 	ClaimNextQueuedBackupRunContext(ctx context.Context) (*db.BackupJob, *db.BackupRun, error)
 	RecoverStaleBackupRunsContext(ctx context.Context) (int, error)
@@ -121,15 +124,6 @@ type Store interface {
 	BatchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, snapshotID string, items []db.BatchSnapshotItem) error
 	PublishBackupSnapshotAndFinalizeContext(ctx context.Context, jobID string, generation int, runID, snapshotID, snapshotState, runState string, totalFiles, totalDirs int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, unstableFiles, failedFiles int) (bool, error)
 	ExpireBackupSnapshotsContext(ctx context.Context, jobID string, keep int) error
-
-	GetBackupKeysContext(ctx context.Context, jobID, userID string) (*db.BackupKeys, error)
-	ExportBackupCatalogContext(ctx context.Context, jobID string, emit func(db.BackupCatalogRecord) error) (omittedSnapshots int, err error)
-	GetBackupCatalogCopyContext(ctx context.Context, jobID string) (last db.BackupCatalogCopy, restorable bool, err error)
-	RecordBackupCatalogCopyContext(ctx context.Context, jobID string, stored db.BackupCatalogCopy) error
-	ConfirmBackupCatalogCopiesContext(ctx context.Context, jobID string, privateKey []byte) error
-	GetBackupImportCopiesContext(ctx context.Context, jobID string) (db.BackupImportCopies, error)
-	ImportBackupCatalogContext(ctx context.Context, lease db.Lease, jobID string, next func(*db.BackupCatalogRecord) error) error
-	FailBackupImportContext(ctx context.Context, lease db.Lease, jobID, errorCode string) error
 
 	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
 	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*db.BackupMaintenance, error)
@@ -459,9 +453,14 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 		// change it.
 		switch maintenance.Kind {
 		case "IMPORT":
-			return c.runImport(ctx, maintenance, job)
+			return catalogImport{
+				store:         c.store,
+				encryptionKey: c.encryptionKey,
+				connect:       c.connectTarget,
+				onImported:    func() { c.audit(job, db.AuditBackupImported) },
+			}.run(ctx, maintenance, job)
 		case "DELETE_REPOSITORY":
-			return c.removeImport(ctx, maintenance, job)
+			return importRemoval{store: c.store}.run(ctx, maintenance, job)
 		case "VERIFY":
 		default:
 			return nil
@@ -569,7 +568,7 @@ func (c *Coordinator) applyRetention(ctx context.Context, lease db.Lease, job *d
 	if err := c.store.ExpireBackupSnapshotsContext(ctx, job.ID, job.RetentionCount); err != nil {
 		return err
 	}
-	if err := c.storeCatalogCopy(ctx, job, format, target); err != nil {
+	if err := (catalogCopier{store: c.store}).run(ctx, job, format, target); err != nil {
 		return err
 	}
 	more, err := c.reclaimPacks(ctx, lease, job, target)
@@ -714,7 +713,7 @@ func (c *Coordinator) compactOnePack(ctx context.Context, lease db.Lease, job *d
 		if next != nil {
 			return c.store.EnqueueBackupMaintenanceContext(ctx, job.ID, "COMPACTION")
 		}
-		if err := c.storeCatalogCopy(ctx, job, format, target); err != nil {
+		if err := (catalogCopier{store: c.store}).run(ctx, job, format, target); err != nil {
 			return err
 		}
 	}

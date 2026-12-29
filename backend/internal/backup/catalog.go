@@ -113,14 +113,26 @@ func readCatalogCopyHeader(ctx context.Context, target catalogReadTarget, copyPa
 	return backuprepo.ReadCatalogHeader(reader)
 }
 
-// storeCatalogCopy writes the catalog of an encrypted repository to its target,
-// encrypted with the public key, so that it can be restored without this
-// database. The caller holds the repository lock and calls it before it deletes
-// packs: until the new copy is stored, the last one may still need them.
+// catalogCopyStore is the persistence of storing catalog copies.
+type catalogCopyStore interface {
+	GetBackupCatalogCopyContext(ctx context.Context, jobID string) (last db.BackupCatalogCopy, restorable bool, err error)
+	GetBackupKeysContext(ctx context.Context, jobID, userID string) (*db.BackupKeys, error)
+	ExportBackupCatalogContext(ctx context.Context, jobID string, emit func(db.BackupCatalogRecord) error) (omittedSnapshots int, err error)
+	RecordBackupCatalogCopyContext(ctx context.Context, jobID string, stored db.BackupCatalogCopy) error
+	ConfirmBackupCatalogCopiesContext(ctx context.Context, jobID string, privateKey []byte) error
+}
+
+// catalogCopier keeps the copies of a repository's catalog at its target.
+type catalogCopier struct{ store catalogCopyStore }
+
+// run writes the catalog of an encrypted repository to its target, encrypted
+// with the public key, so that it can be restored without this database. The
+// caller holds the repository lock and calls it before it deletes packs: until
+// the new copy is stored, the last one may still need them.
 //
 // A copy that would equal the last one is not stored again. Otherwise a target
 // that refuses deletions would fill up with every retry.
-func (c *Coordinator) storeCatalogCopy(ctx context.Context, job *db.BackupJob, format backuprepo.Format, target maintenanceTarget) error {
+func (c catalogCopier) run(ctx context.Context, job *db.BackupJob, format backuprepo.Format, target maintenanceTarget) error {
 	if !format.Encrypted() || job.DeletionState == "DELETING" {
 		return nil
 	}
@@ -171,7 +183,7 @@ func (c *Coordinator) storeCatalogCopy(ctx context.Context, job *db.BackupJob, f
 	}
 	stored := db.BackupCatalogCopy{Sequence: sequence, ContentHash: content.Sum(nil), OmittedSnapshots: omitted}
 	if len(existing) > 0 && existing[0].sequence == last.Sequence && bytes.Equal(stored.ContentHash, last.ContentHash) {
-		return c.pruneCatalogCopies(ctx, job, target, existing[1:], 0, privateKey)
+		return c.prune(ctx, job, target, existing[1:], 0, privateKey)
 	}
 	if err := errors.Join(compressed.Close(), encrypted.Close(), buffered.Flush()); err != nil {
 		return fmt.Errorf("write catalog copy: %w", err)
@@ -203,7 +215,7 @@ func (c *Coordinator) storeCatalogCopy(ctx context.Context, job *db.BackupJob, f
 	if omitted > 0 {
 		observability.Logger(ctx).Warn("backup_catalog_copy_incomplete", slog.String("backup_job_id", job.ID), slog.Int("omitted_snapshots", omitted))
 	}
-	return c.pruneCatalogCopies(ctx, job, target, existing, last.Sequence, privateKey)
+	return c.prune(ctx, job, target, existing, last.Sequence, privateKey)
 }
 
 // limitedWriter counts what is written and fails beyond a limit.
@@ -235,14 +247,14 @@ func uploadCatalogCopy(ctx context.Context, target packWriterTarget, remotePath 
 	return nil
 }
 
-// pruneCatalogCopies deletes the copies in old, newest first, except the previous
-// one. That goes as well if it accepts a passphrase that is no longer valid. If
-// previous is 0, the newest usable one counts as the previous one.
+// prune deletes the copies in old, newest first, except the previous one. That
+// goes as well if it accepts a passphrase that is no longer valid. If previous
+// is 0, the newest usable one counts as the previous one.
 //
 // A copy that cannot be deleted does not fail the task: the new copy is stored, and
 // the next task tries again. The job stays marked while one might accept an old
 // passphrase.
-func (c *Coordinator) pruneCatalogCopies(ctx context.Context, job *db.BackupJob, target maintenanceTarget, old []catalogCopy, previous int64, privateKey []byte) error {
+func (c catalogCopier) prune(ctx context.Context, job *db.BackupJob, target maintenanceTarget, old []catalogCopy, previous int64, privateKey []byte) error {
 	var failures []error
 	kept := false
 	for _, candidate := range old {
@@ -284,9 +296,27 @@ func deleteCatalogCopies(ctx context.Context, target catalogDeleterTarget, repos
 	return nil
 }
 
-// runImport fills the catalog of an imported job from a copy at its target. If
-// the newest copy is damaged, it takes the one before.
-func (c *Coordinator) runImport(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob) error {
+// catalogImportStore is the persistence of an import.
+type catalogImportStore interface {
+	GetBackupImportCopiesContext(ctx context.Context, jobID string) (db.BackupImportCopies, error)
+	ImportBackupCatalogContext(ctx context.Context, lease db.Lease, jobID string, next func(*db.BackupCatalogRecord) error) error
+	FailBackupImportContext(ctx context.Context, lease db.Lease, jobID, errorCode string) error
+}
+
+// catalogImport reads the catalog of an existing repository into this
+// installation. The caller holds the maintenance claim and the repository lock.
+type catalogImport struct {
+	store         catalogImportStore
+	encryptionKey string
+	// connect opens the target of the job. The import closes it.
+	connect func(ctx context.Context, job *db.BackupJob) (TargetProvider, error)
+	// onImported is called after the catalog was stored.
+	onImported func()
+}
+
+// run fills the catalog of an imported job from a copy at its target. If the
+// newest copy is damaged, it takes the one before.
+func (c catalogImport) run(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob) error {
 	copies, err := c.store.GetBackupImportCopiesContext(ctx, job.ID)
 	if err != nil || len(copies) == 0 {
 		return err
@@ -299,7 +329,7 @@ func (c *Coordinator) runImport(ctx context.Context, maintenance *db.BackupMaint
 	}
 	code := codeImportDamaged
 	err = func() error {
-		target, err := c.connectTarget(ctx, job)
+		target, err := c.connect(ctx, job)
 		if err != nil {
 			code = "BACKUP_CONNECTION_FAILED"
 			return err
@@ -307,9 +337,9 @@ func (c *Coordinator) runImport(ctx context.Context, maintenance *db.BackupMaint
 		defer target.Close()
 		gone := false
 		for _, candidate := range copies {
-			err = c.importCatalogCopy(ctx, maintenance.Lease(), job, target, candidate)
+			err = c.importCopy(ctx, maintenance.Lease(), job, target, candidate)
 			if err == nil {
-				c.audit(job, db.AuditBackupImported)
+				c.onImported()
 				return nil
 			}
 			if errors.Is(err, db.ErrBackupImportTooLarge) {
@@ -353,7 +383,7 @@ func isUnusableCopy(err error) bool {
 		errors.Is(err, backuprepo.ErrUnsupportedFormat) || backuprepo.IsKeyError(err)
 }
 
-func (c *Coordinator) importCatalogCopy(ctx context.Context, lease db.Lease, job *db.BackupJob, target packVerifierTarget, candidate db.BackupImportCopy) error {
+func (c catalogImport) importCopy(ctx context.Context, lease db.Lease, job *db.BackupJob, target packVerifierTarget, candidate db.BackupImportCopy) error {
 	key, err := crypto.DecryptBytesWithDomain(candidate.KeyEncrypted, c.encryptionKey, crypto.DomainBackupCatalogKey)
 	if err != nil {
 		return fmt.Errorf("%w: open catalog key: %v", backuprepo.ErrInvalidKeyMaterial, err)
@@ -451,9 +481,20 @@ func catalogRecords(content io.Reader) (func(*db.BackupCatalogRecord) error, err
 	}, nil
 }
 
-// removeImport deletes an imported job from this installation. Its repository
-// stays as it is, because another installation may still use it.
-func (c *Coordinator) removeImport(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob) error {
+// importRemovalStore is the persistence of removing an import.
+type importRemovalStore interface {
+	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
+	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
+	RetryBackupMaintenanceContext(ctx context.Context, lease db.Lease, errorCode string) error
+	DeleteBackupJobAfterRepositoryCleanupContext(ctx context.Context, jobID string) (bool, error)
+}
+
+// importRemoval has no access to the target.
+type importRemoval struct{ store importRemovalStore }
+
+// run deletes an imported job from this installation. Its repository stays as it
+// is, because another installation may still use it.
+func (c importRemoval) run(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob) error {
 	const limit = 1000
 	packs, err := c.store.ListBackupPacksForDeletionContext(ctx, job.ID, limit)
 	if err != nil {
