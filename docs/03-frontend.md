@@ -77,7 +77,10 @@ frontend/src/
 │   └── useThemeContext.ts
 ├── hooks/
 │   ├── useAppHistory.ts     # URL/history-backed step state
+│   ├── useBackupVerification.ts # Repository checks of a backup, polled while one is active
 │   ├── usePassphraseRequest.ts # Existing backup passphrase and the errors of checking it
+│   ├── usePolling.ts        # Repeats a request while an operation is active
+│   ├── useSnapshotRestore.ts # Restore dialog, preview, started run and history
 │   └── useTheme.ts
 ├── locales/
 │   ├── de/translation.json  # German strings (incl. errors.* namespace)
@@ -174,7 +177,7 @@ target deterministic.
 | `FileBrowser` | Pick paths/calendars/contacts, conflict strategy, target dir, threads, bandwidth, optional `scheduled_time`; calls `/migration/start`; drops secrets from memory after success. |
 | `BackupOptionsForm` | Edit the schedule (cron, timezone), retention (1–365), and threads of a backup, for new and existing jobs. Its `encryption` slot takes `BackupEncryptionFields` in `FileBrowser` and a fixed note in `EditBackupModal`. |
 | `BackupEncryptionFields` | Encryption settings of a new backup. `FileBrowser` holds the entry, and `buildJobRequest` refuses an incomplete one. |
-| `BackupSnapshotBrowser` | Explore deduplicated point-in-time snapshots, download specific items, trigger metadata/budgeted repository verification, and own the restore-preview workflow and its conflict-analysis UI. |
+| `BackupSnapshotBrowser` | Explore deduplicated point-in-time snapshots, download specific items, trigger metadata/budgeted repository verification, and own the restore-preview workflow and its conflict-analysis UI. State and updates of verification and restore live in `useBackupVerification` and `useSnapshotRestore`. Both poll: the history can hold several active runs, previews have no stream, and each SSE stream would use one of the per-user stream slots. |
 | `Dashboard` | Live progress for a migration via authenticated `/migration/{id}/stream` SSE using `connectSseLoop`; shows files/calendars/contacts stats, pause/resume/cancel, threads/bandwidth controls, a paginated in-app error overview, and CSV report download. |
 | `MigrationsDashboard` | Lists the user's migrations, sync jobs, and backup jobs with status; opens a selected job or starts a new one. |
 | `SyncDashboard` | Live progress and details for synchronization jobs (delta stats, changed/deleted files, pause/resume, threads and bandwidth controls) plus a paginated in-app error overview. |
