@@ -396,7 +396,7 @@ func TestMaintenanceRemovesOnlyUnusedDataKeys(t *testing.T) {
 	b.assertReadable()
 }
 
-func repositoryCheck(mode string, budget int64) db.BackupMaintenance {
+func newRepositoryCheckTask(mode string, budget int64) db.BackupMaintenance {
 	return db.BackupMaintenance{Kind: "VERIFY", VerifyMode: sql.NullString{String: mode, Valid: true}, ByteBudget: sql.NullInt64{Int64: budget, Valid: budget > 0}}
 }
 
@@ -426,7 +426,7 @@ func TestEncryptedRepositoryCheckDetectsDamageWithoutThePassphrase(t *testing.T)
 				b.mustRun()
 				b.store.checkedPack = nil
 
-				b.mustMaintain(repositoryCheck(mode, budget))
+				b.mustMaintain(newRepositoryCheckTask(mode, budget))
 				if len(b.store.damagedPacks) != 0 {
 					t.Fatalf("damaged packs in an intact repository = %v", b.store.damagedPacks)
 				}
@@ -435,7 +435,7 @@ func TestEncryptedRepositoryCheckDetectsDamageWithoutThePassphrase(t *testing.T)
 				}
 
 				test.damage(b.target.files, damaged)
-				b.mustMaintain(repositoryCheck(mode, budget))
+				b.mustMaintain(newRepositoryCheckTask(mode, budget))
 
 				if test.sameSize && mode == db.BackupVerifyMetadata {
 					return
@@ -456,7 +456,7 @@ func TestInterruptedRepositoryCheckMarksNoEncryptedPackAsDamaged(t *testing.T) {
 	path := b.packPaths()[0]
 	b.target.onDownload = func(data []byte) []byte { return data[:len(data)-1] }
 
-	store := b.maintain(repositoryCheck(db.BackupVerifyFull, 0))
+	store := b.maintain(newRepositoryCheckTask(db.BackupVerifyFull, 0))
 
 	if store.retryCode == "" || len(b.store.damagedPacks) != 0 {
 		t.Errorf("check of %s = (%q, damaged %v), want a retry without damage", path, store.retryCode, b.store.damagedPacks)

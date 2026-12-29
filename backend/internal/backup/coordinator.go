@@ -4,7 +4,6 @@ package backup
 import (
 	"bytes"
 	"context"
-	cryptorand "crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"database/sql"
@@ -14,8 +13,6 @@ import (
 	"hash"
 	"io"
 	"log/slog"
-	"math/big"
-	"net"
 	"path"
 	"strings"
 	"time"
@@ -40,8 +37,6 @@ const maintenanceClaimRenewal = 30 * time.Second
 const maxFailedClaimRenewals = 2
 
 var errMaintenanceClaimLost = errors.New("repository maintenance claim lost")
-
-var errVerifyMoreWork = errors.New("repository check has more bounded work")
 
 // SourceProvider is the read-only storage contract required from a backup source.
 type SourceProvider interface {
@@ -97,8 +92,12 @@ type compactionTarget interface {
 // ProviderFactoryFunc constructs the source and target contracts for a backup job run.
 type ProviderFactoryFunc func(ctx context.Context, job *db.BackupJob) (SourceProvider, TargetProvider, error)
 
-// Store is the narrow backup persistence seam required by Coordinator.
+// Store is the backup persistence seam required by Coordinator. Workflows with
+// a store interface of their own are embedded.
 type Store interface {
+	repositoryCheckStore
+	snapshotSampleStore
+
 	ClaimNextQueuedBackupRunContext(ctx context.Context) (*db.BackupJob, *db.BackupRun, error)
 	RecoverStaleBackupRunsContext(ctx context.Context) (int, error)
 	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) error
@@ -134,11 +133,9 @@ type Store interface {
 
 	EnqueueBackupMaintenanceContext(ctx context.Context, jobID, kind string) error
 	ClaimNextBackupMaintenanceForWorkerContext(ctx context.Context, workerID string) (*db.BackupMaintenance, error)
-	IsBackupMaintenanceCancellingContext(ctx context.Context, maintenanceID string) (bool, error)
 	CompleteBackupMaintenanceContext(ctx context.Context, lease db.Lease) error
 	RetryBackupMaintenanceContext(ctx context.Context, lease db.Lease, errorCode string) error
 	RenewBackupMaintenanceContext(ctx context.Context, lease db.Lease) (bool, error)
-	ListBackupSnapshotPacksContext(ctx context.Context, jobID, snapshotID string) ([]db.BackupPack, error)
 	ListBackupPacksForDeletionContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
 	HasBackupPacksContext(ctx context.Context, jobID string) (bool, error)
 	ListBackupReclaimablePacksContext(ctx context.Context, jobID string, limit int) ([]db.BackupPack, error)
@@ -148,17 +145,6 @@ type Store interface {
 	MarkBackupPackDeletePendingContext(ctx context.Context, lease db.Lease, jobID, packID string) (bool, error)
 	MarkBackupPackDeletedContext(ctx context.Context, jobID, packID string) error
 	DeleteUnusedBackupDataKeysContext(ctx context.Context, jobID string) error
-	MarkBackupPacksCheckedContext(ctx context.Context, jobID string, packIDs []string) error
-	MarkBackupPackDamagedContext(ctx context.Context, jobID, packID string) error
-	SnapshotBackupVerifyTargetsContext(ctx context.Context, lease db.Lease, backupJobID string) error
-	ClaimNextBackupVerifyTargetContext(ctx context.Context, maintenanceID, workerID string) (*db.BackupVerifyTarget, error)
-	ReleaseBackupVerifyTargetClaimContext(ctx context.Context, lease db.Lease) error
-	CompleteBackupVerifyTargetContext(ctx context.Context, lease db.Lease, exists bool, expectedSize, actualSize int64) (string, error)
-	MarkBackupVerifyTargetReadContext(ctx context.Context, lease db.Lease, bytes int64) error
-	MarkBackupVerifyTargetDamagedContext(ctx context.Context, lease db.Lease) error
-	AdvanceBackupVerifyCursorContext(ctx context.Context, lease db.Lease, targetID string) error
-	AddBackupVerifyProcessedBytesContext(ctx context.Context, lease db.Lease, bytes int64) error
-	CompleteBackupVerifyContext(ctx context.Context, lease db.Lease) (bool, error)
 }
 
 // AuditStore is the narrow audit-log seam required by Coordinator.
@@ -500,7 +486,7 @@ func (c *Coordinator) executeMaintenance(ctx context.Context, maintenance *db.Ba
 	case "DELETE_REPOSITORY":
 		return c.deleteRepository(ctx, maintenance, job, target)
 	case "VERIFY":
-		return c.verifyRepositoryMetadata(ctx, maintenance, job, format, target)
+		return repositoryCheck{store: c.store, packReaderSlots: c.packReaderSlots, workerID: c.workerID}.run(ctx, maintenance, job.ID, format, target)
 	default:
 		return fmt.Errorf("unsupported backup maintenance %q", maintenance.Kind)
 	}
@@ -528,154 +514,6 @@ func (c *Coordinator) connectTarget(ctx context.Context, job *db.BackupJob) (Tar
 		return nil, errors.New("backup maintenance connection failed")
 	}
 	return target, nil
-}
-
-func (c *Coordinator) verifyRepositoryMetadata(ctx context.Context, maintenance *db.BackupMaintenance, job *db.BackupJob, format backuprepo.Format, target packVerifierTarget) error {
-	if maintenance.VerifyMode.String != db.BackupVerifyMetadata && maintenance.VerifyMode.String != db.BackupVerifyFull && maintenance.VerifyMode.String != db.BackupVerifyBudgeted {
-		return errors.New("invalid repository check mode")
-	}
-	if err := c.store.SnapshotBackupVerifyTargetsContext(ctx, maintenance.Lease(), job.ID); err != nil {
-		return err
-	}
-	const maxVerifyClaimBytes int64 = 512 << 20
-	deadline := time.Now().Add(10 * time.Minute)
-	claimRead := int64(0)
-	totalRead := maintenance.ProcessedBytes
-	for {
-		verifyTarget, err := c.store.ClaimNextBackupVerifyTargetContext(ctx, maintenance.ID, c.workerID)
-		if err != nil {
-			return err
-		}
-		if verifyTarget == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = c.store.ReleaseBackupVerifyTargetClaimContext(ctx, verifyTarget.Lease())
-			return errVerifyMoreWork
-		}
-		cancelling, err := c.store.IsBackupMaintenanceCancellingContext(ctx, maintenance.ID)
-		if err != nil {
-			return err
-		}
-		if cancelling {
-			_ = c.store.ReleaseBackupVerifyTargetClaimContext(ctx, verifyTarget.Lease())
-			return nil
-		}
-		exists, size, err := target.FileExists(ctx, "files", verifyTarget.RemotePath)
-		if err != nil {
-			_ = c.store.ReleaseBackupVerifyTargetClaimContext(context.Background(), verifyTarget.Lease())
-			return err
-		}
-		state := "COMPLETED"
-		if !exists || size != verifyTarget.SizeBytes {
-			state, err = c.store.CompleteBackupVerifyTargetContext(ctx, verifyTarget.Lease(), exists, verifyTarget.SizeBytes, size)
-			if err != nil {
-				return err
-			}
-		} else if maintenance.VerifyMode.String == db.BackupVerifyFull || (maintenance.VerifyMode.String == db.BackupVerifyBudgeted && totalRead < maintenance.ByteBudget.Int64) {
-			if claimRead > 0 && claimRead+verifyTarget.SizeBytes > maxVerifyClaimBytes {
-				_ = c.store.ReleaseBackupVerifyTargetClaimContext(ctx, verifyTarget.Lease())
-				return errVerifyMoreWork
-			}
-			if err := c.packReaderSlots.Acquire(ctx); err != nil {
-				_ = c.store.ReleaseBackupVerifyTargetClaimContext(context.Background(), verifyTarget.Lease())
-				return err
-			}
-			reader, err := target.StreamDownload(ctx, "files", verifyTarget.RemotePath)
-			if err != nil {
-				c.packReaderSlots.Release()
-				_ = c.store.ReleaseBackupVerifyTargetClaimContext(context.Background(), verifyTarget.Lease())
-				// A provider/network failure is retryable maintenance work, not
-				// evidence that an immutable repository pack is damaged.
-				return err
-			}
-			var expected [sha256.Size]byte
-			if len(verifyTarget.SHA256) != sha256.Size {
-				_ = reader.Close()
-				c.packReaderSlots.Release()
-				return errors.New("invalid backup verify pack hash")
-			}
-			copy(expected[:], verifyTarget.SHA256)
-			download := &packDownload{source: reader, hash: sha256.New()}
-			validationErr := func() error {
-				defer reader.Close()
-				_, err := format.ValidatePack(download, expected, nil)
-				return err
-			}()
-			c.packReaderSlots.Release()
-			if validationErr != nil {
-				// A changed length inside an encrypted pack also ends in EOF. The
-				// checksum of a complete download tells it from a lost connection.
-				changed := format.Encrypted() && download.size == verifyTarget.SizeBytes && !bytes.Equal(download.hash.Sum(nil), expected[:])
-				if !changed && isRetryableVerifyReadError(validationErr) {
-					_ = c.store.ReleaseBackupVerifyTargetClaimContext(context.Background(), verifyTarget.Lease())
-					return validationErr
-				}
-				state = "DAMAGED"
-				if err := c.store.MarkBackupVerifyTargetDamagedContext(ctx, verifyTarget.Lease()); err != nil {
-					return err
-				}
-			} else {
-				claimRead += verifyTarget.SizeBytes
-				totalRead += verifyTarget.SizeBytes
-				if err := c.store.AddBackupVerifyProcessedBytesContext(ctx, maintenance.Lease(), verifyTarget.SizeBytes); err != nil {
-					return err
-				}
-				if err := c.store.MarkBackupVerifyTargetReadContext(ctx, verifyTarget.Lease(), verifyTarget.SizeBytes); err != nil {
-					return err
-				}
-				if verifyTarget.PackID.Valid {
-					if err := c.store.MarkBackupPacksCheckedContext(ctx, job.ID, []string{verifyTarget.PackID.String}); err != nil {
-						return err
-					}
-				}
-				state, err = c.store.CompleteBackupVerifyTargetContext(ctx, verifyTarget.Lease(), true, verifyTarget.SizeBytes, size)
-				if err != nil {
-					return err
-				}
-			}
-		} else {
-			state, err = c.store.CompleteBackupVerifyTargetContext(ctx, verifyTarget.Lease(), true, verifyTarget.SizeBytes, size)
-			if err != nil {
-				return err
-			}
-		}
-		if state != "COMPLETED" && verifyTarget.PackID.Valid {
-			if err := c.store.MarkBackupPackDamagedContext(ctx, job.ID, verifyTarget.PackID.String); err != nil {
-				return err
-			}
-		}
-		if err := c.store.AdvanceBackupVerifyCursorContext(ctx, maintenance.Lease(), verifyTarget.ID); err != nil {
-			return err
-		}
-	}
-	completed, err := c.store.CompleteBackupVerifyContext(ctx, maintenance.Lease())
-	if err == nil && !completed {
-		return errVerifyMoreWork
-	}
-	return err
-}
-
-// packDownload records the size and checksum of what was read from a pack.
-type packDownload struct {
-	source io.Reader
-	hash   hash.Hash
-	size   int64
-}
-
-func (d *packDownload) Read(p []byte) (int, error) {
-	n, err := d.source.Read(p)
-	_, _ = d.hash.Write(p[:n])
-	d.size += int64(n)
-	return n, err
-}
-
-func isRetryableVerifyReadError(err error) bool {
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	var networkErr net.Error
-	return errors.As(err, &networkErr)
 }
 
 func deleteRemotePack(ctx context.Context, target packDeleterTarget, pack db.BackupPack) error {
@@ -1233,7 +1071,8 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 	}
 	run.State = "VERIFYING"
 	logger.Info("backup_verification_started")
-	if err := c.verifySnapshotSample(ctx, job, snapshotID, format, target); err != nil {
+	sample := snapshotSampleCheck{store: c.store, onDamage: func() { c.audit(job, db.AuditBackupSnapshotDamaged) }}
+	if err := sample.run(ctx, job.ID, snapshotID, format, target); err != nil {
 		c.fail(ctx, job, run, "BACKUP_VERIFICATION_FAILED", err)
 		return
 	}
@@ -1263,63 +1102,6 @@ func (c *Coordinator) execute(ctx context.Context, job *db.BackupJob, run *db.Ba
 		slog.Int64("deduplicated_bytes", stats.deduplicatedBytes),
 		slog.Int("unstable_files", stats.unstableFiles),
 	)
-}
-
-// verifySnapshotSample checks a cryptographically selected subset of packs
-// before publication. Each selected pack is fully parsed, which validates its
-// framing, pack ID, and every block without requiring range-read support.
-func (c *Coordinator) verifySnapshotSample(ctx context.Context, job *db.BackupJob, snapshotID string, format backuprepo.Format, target packVerifierTarget) error {
-	packs, err := c.store.ListBackupSnapshotPacksContext(ctx, job.ID, snapshotID)
-	if err != nil {
-		return err
-	}
-	const sampleBudget int64 = 64 * 1024 * 1024
-	if len(packs) == 0 {
-		return nil
-	}
-	start, err := cryptorand.Int(cryptorand.Reader, big.NewInt(int64(len(packs))))
-	if err != nil {
-		return fmt.Errorf("choose backup verification sample: %w", err)
-	}
-	remaining := sampleBudget
-	checked := make([]string, 0, len(packs))
-	for step := 0; step < len(packs); step++ {
-		pack := packs[(int(start.Int64())+step)%len(packs)]
-		if pack.SizeBytes > remaining {
-			continue
-		}
-		if len(pack.SHA256) != sha256.Size || pack.State != "READY" {
-			c.markPackDamaged(job, pack.ID)
-			return errors.New("backup pack catalog is invalid")
-		}
-		exists, size, err := target.FileExists(ctx, "files", pack.RemotePath)
-		if err != nil || !exists || size != pack.SizeBytes {
-			c.markPackDamaged(job, pack.ID)
-			return errors.New("backup pack size verification failed")
-		}
-		reader, err := target.StreamDownload(ctx, "files", pack.RemotePath)
-		if err != nil {
-			c.markPackDamaged(job, pack.ID)
-			return err
-		}
-		var expected [sha256.Size]byte
-		copy(expected[:], pack.SHA256)
-		_, validateErr := format.ValidatePack(reader, expected, nil)
-		closeErr := reader.Close()
-		if validateErr != nil || closeErr != nil {
-			c.markPackDamaged(job, pack.ID)
-			if validateErr != nil {
-				return validateErr
-			}
-			return closeErr
-		}
-		checked = append(checked, pack.ID)
-		remaining -= pack.SizeBytes
-		if remaining == 0 {
-			break
-		}
-	}
-	return c.store.MarkBackupPacksCheckedContext(ctx, job.ID, checked)
 }
 
 func (c *Coordinator) runActive(ctx context.Context, job *db.BackupJob, run *db.BackupRun, snapshotID string) bool {
@@ -2092,12 +1874,6 @@ func failureCodeForState(state string) string {
 		return "BACKUP_VERIFICATION_FAILED"
 	default:
 		return "BACKUP_RUN_FAILED"
-	}
-}
-
-func (c *Coordinator) markPackDamaged(job *db.BackupJob, packID string) {
-	if err := c.store.MarkBackupPackDamagedContext(context.Background(), job.ID, packID); err == nil {
-		c.audit(job, db.AuditBackupSnapshotDamaged)
 	}
 }
 
