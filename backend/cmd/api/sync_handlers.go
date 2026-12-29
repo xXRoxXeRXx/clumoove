@@ -718,6 +718,7 @@ type updateSyncScheduleRequest struct {
 }
 
 type updateSyncScopeRequest struct {
+	// SelectedPaths is required. An empty list means the whole source root.
 	SelectedPaths     []string `json:"selected_paths"`
 	TargetDir         string   `json:"target_dir"`
 	ConflictStrategy  string   `json:"conflict_strategy,omitempty"`
@@ -958,8 +959,18 @@ func (api *syncAPI) handleUpdateSyncScope(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if len(req.SelectedPaths) == 0 {
+	// A missing or null list stays an error, so that an incomplete request cannot
+	// widen the scope to the whole root.
+	if req.SelectedPaths == nil {
 		writeValidationError(w, ErrNoSourcePaths)
+		return
+	}
+	if req.Direction != "" && !validSyncDirection(req.Direction) {
+		writeValidationError(w, ErrSyncDirectionInvalid)
+		return
+	}
+	if req.ConflictStrategy != "" && !db.ValidConflictStrategy(req.ConflictStrategy) {
+		writeValidationError(w, ErrConflictStrategyInvalid)
 		return
 	}
 

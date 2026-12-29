@@ -165,7 +165,24 @@ func TestSyncModuleSetupSchedulingScopeAndTuning(t *testing.T) {
 
 	// 3. PUT /api/sync/{id}/scope
 	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-2", `{"selected_paths":["/A"]}`), http.StatusNotFound, ErrSyncNotFound, "scope non-owner")
-	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"selected_paths":[]}`), http.StatusBadRequest, ErrNoSourcePaths, "scope empty paths")
+	if rec := performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"selected_paths":["/Docs"]}`); rec.Code != http.StatusOK {
+		t.Fatalf("scope = %d %s", rec.Code, rec.Body.String())
+	}
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"interval_minutes":30}`), http.StatusBadRequest, ErrNoSourcePaths, "scope without paths")
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"selected_paths":null}`), http.StatusBadRequest, ErrNoSourcePaths, "scope null paths")
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"selected_paths":["/A"],"direction":"sideways"}`), http.StatusBadRequest, ErrSyncDirectionInvalid, "scope invalid direction")
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"selected_paths":["/A"],"conflict_strategy":"INVALID"}`), http.StatusBadRequest, ErrConflictStrategyInvalid, "scope invalid conflict strategy")
+	if got := state.getJob(jobID).selectedPaths; len(got) != 1 || got[0] != "/Docs" {
+		t.Fatalf("rejected scope requests changed selected_paths to %v", got)
+	}
+
+	recRoot := performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"selected_paths":[]}`)
+	if recRoot.Code != http.StatusOK {
+		t.Fatalf("whole-root scope = %d %s", recRoot.Code, recRoot.Body.String())
+	}
+	if got := state.getJob(jobID).selectedPaths; got == nil || len(got) != 0 {
+		t.Fatalf("whole-root selected_paths = %#v, want an empty list", got)
+	}
 
 	recScope := performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-1", `{"selected_paths":["/Photos"],"target_dir":"/Archive","direction":"two_way","conflict_strategy":"RENAME"}`)
 	if recScope.Code != http.StatusOK || !strings.Contains(recScope.Body.String(), `"success":true`) {

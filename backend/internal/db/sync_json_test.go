@@ -51,3 +51,26 @@ func TestSyncJobMarshalJSONProjectsProfileReferences(t *testing.T) {
 		t.Errorf("target_profile_id = %#v, want nil", got)
 	}
 }
+
+func TestSyncJobMarshalJSONAlwaysSendsSelectedPaths(t *testing.T) {
+	for name, tc := range map[string]struct {
+		paths StringArray
+		want  string
+	}{
+		"null is the whole root":  {nil, `[]`},
+		"empty is the whole root": {StringArray{}, `[]`},
+		"selection":               {StringArray{"/docs"}, `["/docs"]`},
+	} {
+		payload, err := json.Marshal(SyncJob{SelectedPaths: tc.paths})
+		if err != nil {
+			t.Fatalf("%s: MarshalJSON() error: %v", name, err)
+		}
+		var decoded map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			t.Fatalf("%s: Unmarshal() error: %v", name, err)
+		}
+		if got := string(decoded["selected_paths"]); got != tc.want {
+			t.Errorf("%s: selected_paths = %s, want %s", name, got, tc.want)
+		}
+	}
+}

@@ -98,6 +98,26 @@ describe('EditSyncModal root scope', () => {
     expect(JSON.parse(String(scheduleCall?.[1]?.body))).toEqual({ interval_minutes: 30 });
   });
 
+  it('rejects an empty selection instead of saving the whole root', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root.render(<EditSyncModal job={job} onClose={vi.fn()} onSuccess={vi.fn()} />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Entire source root (/)"]')?.click();
+    });
+    await act(async () => {
+      Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.includes('Save Changes'))?.click();
+    });
+
+    expect(container.textContent).toContain(i18n.t('fileBrowser.errors.selectOne'));
+    expect(vi.mocked(apiJson).mock.calls.some(([url]) => String(url).includes('/scope'))).toBe(false);
+  });
+
   it('shows only directories in the target destination picker', async () => {
     vi.mocked(apiJson).mockImplementation((url) => {
       if (String(url).includes('/browse?role=target')) {

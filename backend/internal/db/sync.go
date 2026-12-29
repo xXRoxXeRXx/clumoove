@@ -81,12 +81,18 @@ func (s SyncJob) MarshalJSON() ([]byte, error) {
 		NextRunAt            *string     `json:"next_run_at,omitempty"`
 		SourceTokenExpiresAt *string     `json:"source_token_expires_at,omitempty"`
 		TargetTokenExpiresAt *string     `json:"target_token_expires_at,omitempty"`
+		SelectedPaths        []string    `json:"selected_paths"`
 		AllowedActions       []JobAction `json:"allowed_actions"`
 	}{
 		alias:           (*alias)(&s),
 		SourceProfileID: nullStringPtr(s.SourceProfileID),
 		TargetProfileID: nullStringPtr(s.TargetProfileID),
+		SelectedPaths:   s.SelectedPaths,
 		AllowedActions:  AllowedSyncActions(s.Status),
+	}
+	// Always sent, because an empty list means the whole root.
+	if aux.SelectedPaths == nil {
+		aux.SelectedPaths = []string{}
 	}
 	if s.LastRunStatus.Valid {
 		aux.LastRunStatus = s.LastRunStatus.String

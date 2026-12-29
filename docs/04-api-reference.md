@@ -130,7 +130,7 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 | `PUT` | `/sync/{id}/bandwidth` | JWT (own) | Live bandwidth limit (0–1000 Mbps); publishes Redis event. |
 | `GET` | `/sync/{id}/browse` | JWT (own) | Rate-limited browse of stored sync credentials. Query: `role=source|target` (source default), `path` (`/` default), `resource_type=files|calendars|contacts` (`files` default). Logical connection/listing failures use `{ success: false, error_code }`. |
 | `PUT` | `/sync/{id}/schedule` | JWT (own) | Updates the interval. Body: `{ "interval_minutes" }`; allowed values are 5, 15, 30, 60, 360, and 1440. |
-| `PUT` | `/sync/{id}/scope` | JWT (own) | Updates an inactive job's scope. Body: `selected_paths`, optional `target_dir`, `conflict_strategy`, `direction`, and `delete_propagation`; active jobs return `409 SYNC_INVALID_STATE`. |
+| `PUT` | `/sync/{id}/scope` | JWT (own) | Updates an inactive job's scope. Body: `selected_paths` (required; an empty list means the whole source root, a missing or null one returns `400 NO_SOURCE_PATHS`), optional `target_dir`, `conflict_strategy`, `direction`, and `delete_propagation`; active jobs return `409 SYNC_INVALID_STATE`. |
 
 ---
 
