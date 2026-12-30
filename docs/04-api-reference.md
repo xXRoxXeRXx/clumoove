@@ -117,7 +117,7 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 | :----- | :--- | :--------- | :---------- |
 | `GET` | `/sync` | JWT | List the user's sync jobs. |
 | `GET` | `/sync/stream` | JWT | SSE sync-stream for real-time progress. |
-| `POST` | `/sync` | JWT | Create a new sync job (`one_way` / `two_way`). |
+| `POST` | `/sync` | JWT | Create a new sync job. Omitted settings default to `direction` `one_way`, `conflict_strategy` `OVERWRITE`, `interval_minutes` 15, `threads` 8, `bandwidth_limit_mbps` 0 (unlimited), `target_dir` `/`, and the whole source root for `selected_paths`. Any other value must follow the same rules as the edit endpoints below. |
 | `GET` | `/sync/{id}` | JWT (own) | Sync job status + stats. |
 | `POST` | `/sync/{id}/start` | JWT (own) | Manually trigger a sync run. |
 | `POST` | `/sync/{id}/pause` | JWT (own) | Pause a running sync job. |
@@ -126,10 +126,10 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 | `DELETE` | `/sync/{id}` | JWT (own) | Delete sync job + cascading state/tasks. |
 | `GET` | `/sync/{id}/report` | JWT (own) | Download CSV report for sync errors. |
 | `GET` | `/sync/{id}/errors` | JWT (own) | Paginated JSON list of final transfer failures; accepts `limit` (max. 100) and `offset`. |
-| `PUT` | `/sync/{id}/threads` | JWT (own) | Live thread count adjustment. |
+| `PUT` | `/sync/{id}/threads` | JWT (own) | Live thread count (1–16). |
 | `PUT` | `/sync/{id}/bandwidth` | JWT (own) | Live bandwidth limit (0–1000 Mbps); publishes Redis event. |
 | `GET` | `/sync/{id}/browse` | JWT (own) | Rate-limited browse of stored sync credentials. Query: `role=source|target` (source default), `path` (`/` default), `resource_type=files|calendars|contacts` (`files` default). Logical connection/listing failures use `{ success: false, error_code }`. |
-| `PUT` | `/sync/{id}/schedule` | JWT (own) | Updates the interval. Body: `{ "interval_minutes" }`; allowed values are 5, 15, 30, 60, 360, and 1440. |
+| `PUT` | `/sync/{id}/schedule` | JWT (own) | Updates the interval. Body: `{ "interval_minutes" }`; allowed values are 5, 15, 30, 60, 360, and 1440, plus the current interval of a job that was created with another one. Other values return `400 SYNC_INTERVAL_INVALID`. |
 | `PUT` | `/sync/{id}/scope` | JWT (own) | Updates an inactive job's scope. Body: `selected_paths` (required; an empty list means the whole source root, a missing or null one returns `400 NO_SOURCE_PATHS`), optional `target_dir`, `conflict_strategy`, `direction`, and `delete_propagation`; active jobs return `409 SYNC_INVALID_STATE`. |
 
 ---
@@ -404,7 +404,8 @@ Validation rules applied server-side:
 - An Immich target requires `conflict_strategy: "SKIP"`; Immich relies on native duplicate detection and does not support overwrite or rename. Immich can be used only for one-time migrations, not sync jobs or backup/restore operations.
 - MEGA uses its personal Cloud Drive over HTTPS. Accounts requiring MEGA MFA are unsupported. Same-name sibling nodes are rejected as ambiguous rather than selected by path.
 - Per-user cap of `maxActiveMigrations` (10) simultaneous active migrations.
-- `threads` clamped to 1–16; `bandwidth_limit_mbps` clamped to 0–1000.
+- `threads` must be 1–16 (omitted or `0`: 8) and `bandwidth_limit_mbps` 0–1000. Other values return `400 THREADS_OUT_OF_RANGE` or
+  `400 BANDWIDTH_OUT_OF_RANGE`; they are not adjusted.
 - `scheduled_time`, when present, must parse as RFC3339 and be in the future.
 
 ---

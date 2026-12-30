@@ -1,0 +1,225 @@
+package jobrules
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+)
+
+var (
+	now     = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	webdav  = Endpoint{Provider: "webdav"}
+	immich  = Endpoint{Provider: "immich"}
+	dropbox = Endpoint{Provider: "dropbox"}
+)
+
+func assertRule(t *testing.T, got, want error) {
+	t.Helper()
+	if !errors.Is(got, want) {
+		t.Fatalf("error = %v, want %v", got, want)
+	}
+}
+
+func TestSharedLimits(t *testing.T) {
+	for _, tc := range []struct {
+		threads, wantDefaulted int
+		wantCheck, wantCreate  error
+	}{
+		{-1, 0, ErrThreadsOutOfRange, ErrThreadsOutOfRange},
+		{0, 8, ErrThreadsOutOfRange, nil},
+		{1, 1, nil, nil},
+		{16, 16, nil, nil},
+		{17, 0, ErrThreadsOutOfRange, ErrThreadsOutOfRange},
+	} {
+		assertRule(t, CheckThreads(tc.threads), tc.wantCheck)
+		got, err := ThreadsOrDefault(tc.threads)
+		assertRule(t, err, tc.wantCreate)
+		if err == nil && got != tc.wantDefaulted {
+			t.Fatalf("ThreadsOrDefault(%d) = %d, want %d", tc.threads, got, tc.wantDefaulted)
+		}
+	}
+	for limit, want := range map[int]error{-1: ErrBandwidthOutOfRange, 0: nil, 1000: nil, 1001: ErrBandwidthOutOfRange} {
+		assertRule(t, CheckBandwidth(limit), want)
+	}
+}
+
+func TestNewMigration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*Migration)
+		want   error
+	}{
+		"valid":                    {func(*Migration) {}, nil},
+		"unknown provider":         {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
+		"nothing selected":         {func(m *Migration) { m.Paths = nil }, ErrNoSourcePaths},
+		"source without refresh":   {func(m *Migration) { m.Source = dropbox }, ErrRefreshTokenMissing},
+		"target without refresh":   {func(m *Migration) { m.Target = dropbox }, ErrRefreshTokenMissing},
+		"unsupported calendars":    {func(m *Migration) { m.Target = immich; m.Calendars = []string{"c"} }, ErrInvalidResourceType},
+		"unsupported contacts":     {func(m *Migration) { m.Target = immich; m.Contacts = []string{"c"} }, ErrInvalidResourceType},
+		"unknown strategy":         {func(m *Migration) { m.ConflictStrategy = "MERGE" }, ErrConflictStrategyInvalid},
+		"immich target overwrites": {func(m *Migration) { m.Target = immich; m.ConflictStrategy = "OVERWRITE" }, ErrImmichConflictStrategy},
+		"immich source overwrites": {func(m *Migration) { m.Source = immich; m.ConflictStrategy = "OVERWRITE" }, nil},
+		"too many threads":         {func(m *Migration) { m.Threads = 17 }, ErrThreadsOutOfRange},
+		"negative threads":         {func(m *Migration) { m.Threads = -1 }, ErrThreadsOutOfRange},
+		"too much bandwidth":       {func(m *Migration) { m.BandwidthLimitMbps = 1001 }, ErrBandwidthOutOfRange},
+		"malformed start time":     {func(m *Migration) { m.ScheduledTime = "tomorrow" }, ErrInvalidScheduledTime},
+		"past start time":          {func(m *Migration) { m.ScheduledTime = "2026-01-02T03:04:04Z" }, ErrScheduledTimePast},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := Migration{Source: webdav, Target: webdav, Paths: []string{"/a"}}
+			tc.change(&m)
+			_, _, err := NewMigration(m, now)
+			assertRule(t, err, tc.want)
+		})
+	}
+}
+
+func TestNewMigrationDefaultsAndStartTime(t *testing.T) {
+	in := Migration{Source: webdav, Target: webdav, Paths: []string{"/a"}}
+	want := in
+	want.ConflictStrategy, want.TargetDir, want.Threads = "SKIP", "/", 8
+	got, startAt, err := NewMigration(in, now)
+	if err != nil || !startAt.IsZero() || !reflect.DeepEqual(got, want) {
+		t.Fatalf("NewMigration() = %+v, %v, %v; want %+v", got, startAt, err, want)
+	}
+
+	in.ScheduledTime = "2026-01-02T04:00:00Z"
+	if _, startAt, err = NewMigration(in, now); err != nil || !startAt.Equal(time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)) {
+		t.Fatalf("scheduled start = %v, %v", startAt, err)
+	}
+}
+
+func TestNewSync(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*Sync)
+		want   error
+	}{
+		"unknown provider":   {func(s *Sync) { s.Target.Provider = "nope" }, ErrProviderUnsupported},
+		"immich":             {func(s *Sync) { s.Source = immich }, ErrImmichSyncUnsupported},
+		"missing refresh":    {func(s *Sync) { s.Source = dropbox }, ErrRefreshTokenMissing},
+		"with refresh":       {func(s *Sync) { s.Source = Endpoint{Provider: "dropbox", HasRefreshToken: true} }, nil},
+		"unlisted interval":  {func(s *Sync) { s.IntervalMinutes = 90 }, ErrSyncIntervalInvalid},
+		"negative interval":  {func(s *Sync) { s.IntervalMinutes = -5 }, ErrSyncIntervalInvalid},
+		"too many threads":   {func(s *Sync) { s.Threads = 17 }, ErrThreadsOutOfRange},
+		"negative bandwidth": {func(s *Sync) { s.BandwidthLimitMbps = -1 }, ErrBandwidthOutOfRange},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Sync{Source: webdav, Target: webdav}
+			tc.change(&s)
+			_, err := NewSync(s)
+			assertRule(t, err, tc.want)
+		})
+	}
+
+	want := Sync{
+		Source: webdav, Target: webdav,
+		SyncScope:       SyncScope{SelectedPaths: []string{}, TargetDir: "/", Direction: "one_way", ConflictStrategy: "OVERWRITE"},
+		IntervalMinutes: 15, Threads: 8,
+	}
+	if got, err := NewSync(Sync{Source: webdav, Target: webdav}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("defaults = %+v, %v; want %+v", got, err, want)
+	}
+}
+
+// Creating and editing a sync job must agree on every scope and interval.
+func TestSyncCreateAndEditAgree(t *testing.T) {
+	for name, tc := range map[string]struct {
+		scope SyncScope
+		want  error
+	}{
+		"whole root":        {SyncScope{SelectedPaths: []string{}}, nil},
+		"all settings":      {SyncScope{SelectedPaths: []string{"/a"}, TargetDir: "/b", Direction: "two_way", ConflictStrategy: "RENAME"}, nil},
+		"unknown direction": {SyncScope{SelectedPaths: []string{"/a"}, Direction: "sideways"}, ErrSyncDirectionInvalid},
+		"unknown strategy":  {SyncScope{SelectedPaths: []string{"/a"}, ConflictStrategy: "MERGE"}, ErrConflictStrategyInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, createErr := NewSync(Sync{Source: webdav, Target: webdav, SyncScope: tc.scope})
+			assertRule(t, createErr, tc.want)
+			_, editErr := EditSyncScope("webdav", "webdav", tc.scope)
+			assertRule(t, editErr, tc.want)
+		})
+	}
+	for _, minutes := range []int{1, 5, 10, 15, 30, 60, 90, 360, 1440, 2880} {
+		_, createErr := NewSync(Sync{Source: webdav, Target: webdav, IntervalMinutes: minutes})
+		if editErr := CheckSyncInterval(minutes, 15); !errors.Is(createErr, editErr) {
+			t.Fatalf("interval %d: create = %v, edit = %v", minutes, createErr, editErr)
+		}
+	}
+}
+
+func TestEditSync(t *testing.T) {
+	_, err := EditSyncScope("webdav", "webdav", SyncScope{})
+	assertRule(t, err, ErrNoSourcePaths)
+	_, err = EditSyncScope("webdav", "immich", SyncScope{SelectedPaths: []string{}})
+	assertRule(t, err, ErrImmichSyncUnsupported)
+
+	got, err := EditSyncScope("webdav", "webdav", SyncScope{SelectedPaths: []string{}})
+	if want := (SyncScope{SelectedPaths: []string{}, TargetDir: "/"}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("EditSyncScope() = %+v, %v; want %+v", got, err, want)
+	}
+
+	assertRule(t, CheckSyncInterval(90, 90), nil)
+	assertRule(t, CheckSyncInterval(60, 90), nil)
+	assertRule(t, CheckSyncInterval(45, 90), ErrSyncIntervalInvalid)
+	assertRule(t, CheckSyncInterval(0, 0), ErrSyncIntervalInvalid)
+}
+
+func TestNewBackup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*Backup)
+		want   error
+	}{
+		"valid":                  {func(*Backup) {}, nil},
+		"unknown provider":       {func(b *Backup) { b.Source.Provider = "nope" }, ErrProviderUnsupported},
+		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported},
+		"missing refresh":        {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing},
+		"no paths":               {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid},
+		"relative path":          {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid},
+		"parent reference":       {func(b *Backup) { b.SelectedPaths = []string{"/a/../b"} }, ErrBackupPathsInvalid},
+		"backslash":              {func(b *Backup) { b.SelectedPaths = []string{`/a\b`} }, ErrBackupPathsInvalid},
+		"duplicate paths":        {func(b *Backup) { b.SelectedPaths = []string{"/a", "/a/"} }, ErrBackupPathsInvalid},
+		"nested paths":           {func(b *Backup) { b.SelectedPaths = []string{"/a/b", "/a"} }, ErrBackupPathsInvalid},
+		"root and child":         {func(b *Backup) { b.SelectedPaths = []string{"/", "/a"} }, ErrBackupPathsInvalid},
+		"paths with same prefix": {func(b *Backup) { b.SelectedPaths = []string{"/a", "/ab"} }, nil},
+		"no target folder":       {func(b *Backup) { b.TargetDir = "" }, ErrFolderPathInvalid},
+		"target in source":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/docs/x" }, ErrBackupSourceTargetOverlap},
+		"source in target":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap},
+		"other account":          {func(b *Backup) { b.TargetDir = "/docs/x" }, nil},
+		"invalid tuning":         {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := Backup{
+				Source: webdav, Target: webdav, SelectedPaths: []string{"/docs/"}, TargetDir: "/backup/",
+				BackupTuning: BackupTuning{CronExpression: "0 4 * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2},
+			}
+			tc.change(&b)
+			_, _, err := NewBackup(b, now)
+			assertRule(t, err, tc.want)
+		})
+	}
+}
+
+func TestCheckBackupTuning(t *testing.T) {
+	valid := BackupTuning{CronExpression: "0 4 * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2}
+	next, err := CheckBackupTuning(valid, now)
+	if err != nil || !next.Equal(time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)) {
+		t.Fatalf("next run = %v, %v", next, err)
+	}
+	for name, tc := range map[string]struct {
+		change func(*BackupTuning)
+		want   error
+	}{
+		"cron":               {func(b *BackupTuning) { b.CronExpression = "bad" }, ErrBackupCronInvalid},
+		"timezone":           {func(b *BackupTuning) { b.Timezone = "Mars/Base" }, ErrBackupTimezoneInvalid},
+		"no retention":       {func(b *BackupTuning) { b.RetentionCount = 0 }, ErrBackupRetentionInvalid},
+		"too much retention": {func(b *BackupTuning) { b.RetentionCount = 366 }, ErrBackupRetentionInvalid},
+		"no threads":         {func(b *BackupTuning) { b.Threads = 0 }, ErrThreadsOutOfRange},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tuning := valid
+			tc.change(&tuning)
+			_, err := CheckBackupTuning(tuning, now)
+			assertRule(t, err, tc.want)
+		})
+	}
+}

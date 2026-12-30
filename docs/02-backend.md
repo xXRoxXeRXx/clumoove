@@ -70,6 +70,7 @@ Responsibilities:
 | `internal/httpresp` | Shared JSON response envelope and machine-readable API error helpers. |
 | `internal/i18n` | Backend view of the frontend delivery-translation catalog. |
 | `internal/indexer` | BFS indexing of source paths/calendars/contacts → `PENDING` tasks. |
+| `internal/jobrules` | Rules and defaults for creating and editing migration, sync, and backup jobs, without HTTP or database calls. Returns typed errors whose values are the API error codes. |
 | `internal/megasecret` | Encryption and lifecycle helpers for reusable MEGA session material. |
 | `internal/notify` | Validation and delivery for email, Gotify, ntfy, Telegram, and Discord notification channels. |
 | `internal/oauth` | OAuth2 token refresh for Dropbox/Google/OneDrive/HiDrive/Box; `Configure`/`NewDBLoader` installs a DB-backed credential loader with a 30s ciphertext cache; secrets are decrypted only at token-request time. |

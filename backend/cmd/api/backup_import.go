@@ -9,6 +9,7 @@ import (
 	"backend/internal/backup"
 	"backend/internal/backuprepo"
 	"backend/internal/db"
+	"backend/internal/jobrules"
 	"backend/internal/oauth"
 	"backend/internal/storage"
 
@@ -47,7 +48,7 @@ func (api *backupAPI) openBackupImportSource(ctx context.Context, w http.Respons
 		writeValidationError(w, ErrMissingRequiredFields)
 		return nil, false
 	}
-	targetDir, valid := normalizeBackupPath(req.TargetDir)
+	targetDir, valid := jobrules.NormalizePath(req.TargetDir)
 	if !valid {
 		writeValidationError(w, ErrFolderPathInvalid)
 		return nil, false

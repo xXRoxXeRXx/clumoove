@@ -17,6 +17,7 @@ import (
 	"backend/internal/auth"
 	"backend/internal/db"
 	"backend/internal/httpresp"
+	"backend/internal/jobrules"
 	"backend/internal/storage"
 )
 
@@ -101,7 +102,7 @@ const (
 	ErrUnauthorized                              = httpresp.ErrUnauthorized
 	ErrForbidden                    APIErrorCode = "FORBIDDEN"
 	ErrCredentialsInvalid           APIErrorCode = "CREDENTIALS_INVALID"
-	ErrRefreshTokenMissing          APIErrorCode = "REFRESH_TOKEN_MISSING"
+	ErrRefreshTokenMissing                       = APIErrorCode(jobrules.ErrRefreshTokenMissing)
 	ErrRefreshTokenInvalid          APIErrorCode = "REFRESH_TOKEN_INVALID"
 	ErrSessionNotFound              APIErrorCode = "SESSION_NOT_FOUND"
 	ErrRegistrationDisabled         APIErrorCode = "REGISTRATION_DISABLED"
@@ -124,23 +125,23 @@ const (
 	ErrMigrationReindexConflict     APIErrorCode = "MIGRATION_REINDEX_CONFLICT"
 	ErrTooManyActiveMigrations      APIErrorCode = "TOO_MANY_ACTIVE_MIGRATIONS"
 	ErrMigrationNotFound            APIErrorCode = "MIGRATION_NOT_FOUND"
-	ErrThreadsOutOfRange            APIErrorCode = "THREADS_OUT_OF_RANGE"
-	ErrBandwidthOutOfRange          APIErrorCode = "BANDWIDTH_OUT_OF_RANGE"
-	ErrNoSourcePaths                APIErrorCode = "NO_SOURCE_PATHS"
-	ErrConflictStrategyInvalid      APIErrorCode = "CONFLICT_STRATEGY_INVALID"
+	ErrThreadsOutOfRange                         = APIErrorCode(jobrules.ErrThreadsOutOfRange)
+	ErrBandwidthOutOfRange                       = APIErrorCode(jobrules.ErrBandwidthOutOfRange)
+	ErrNoSourcePaths                             = APIErrorCode(jobrules.ErrNoSourcePaths)
+	ErrConflictStrategyInvalid                   = APIErrorCode(jobrules.ErrConflictStrategyInvalid)
 	ErrEncryptionFailed             APIErrorCode = "ENCRYPTION_FAILED"
-	ErrInvalidScheduledTime         APIErrorCode = "INVALID_SCHEDULED_TIME"
-	ErrScheduledTimePast            APIErrorCode = "SCHEDULED_TIME_PAST"
+	ErrInvalidScheduledTime                      = APIErrorCode(jobrules.ErrInvalidScheduledTime)
+	ErrScheduledTimePast                         = APIErrorCode(jobrules.ErrScheduledTimePast)
 	ErrSourceUrlInvalid             APIErrorCode = "SOURCE_URL_INVALID"
 	ErrTargetUrlInvalid             APIErrorCode = "TARGET_URL_INVALID"
 	ErrSourceConnectionFailed       APIErrorCode = "SOURCE_CONNECTION_FAILED"
 	ErrTargetConnectionFailed       APIErrorCode = "TARGET_CONNECTION_FAILED"
 	ErrMegaMFAUnsupported           APIErrorCode = "MEGA_MFA_UNSUPPORTED"
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
-	ErrProviderUnsupported          APIErrorCode = "PROVIDER_UNSUPPORTED"
-	ErrFolderPathInvalid            APIErrorCode = "FOLDER_PATH_INVALID"
+	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
+	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)
 	ErrFolderCreateFailed           APIErrorCode = "FOLDER_CREATE_FAILED"
-	ErrInvalidResourceType          APIErrorCode = "INVALID_RESOURCE_TYPE"
+	ErrInvalidResourceType                       = APIErrorCode(jobrules.ErrInvalidResourceType)
 	ErrOauthProviderMissing         APIErrorCode = "OAUTH_PROVIDER_MISSING"
 	ErrOauthOriginMissing           APIErrorCode = "OAUTH_ORIGIN_MISSING"
 	ErrOauthOriginInvalid           APIErrorCode = "OAUTH_ORIGIN_INVALID"
@@ -157,7 +158,7 @@ const (
 	ErrSharePointLibrariesFailed    APIErrorCode = "SHAREPOINT_LIBRARIES_FAILED"
 	ErrOauthPopupBlocked            APIErrorCode = "OAUTH_POPUP_BLOCKED" // Frontend-emitted OAuth flow outcome.
 	ErrOauthCancelled               APIErrorCode = "OAUTH_CANCELLED"     // Frontend-emitted OAuth flow outcome.
-	ErrSyncDirectionInvalid         APIErrorCode = "SYNC_DIRECTION_INVALID"
+	ErrSyncDirectionInvalid                      = APIErrorCode(jobrules.ErrSyncDirectionInvalid)
 	ErrDisplayNameRequired          APIErrorCode = "DISPLAY_NAME_REQUIRED"
 	ErrPasswordMismatch             APIErrorCode = "PASSWORD_MISMATCH"
 	ErrPasswordTooShort             APIErrorCode = "PASSWORD_TOO_SHORT"
@@ -211,18 +212,18 @@ const (
 	ErrSyncNotOwned        APIErrorCode = "SYNC_NOT_OWNED"
 	ErrSyncAlreadyRunning  APIErrorCode = "SYNC_ALREADY_RUNNING"
 	ErrSyncInvalidState    APIErrorCode = "SYNC_INVALID_STATE"
-	ErrSyncIntervalInvalid APIErrorCode = "SYNC_INTERVAL_INVALID"
+	ErrSyncIntervalInvalid              = APIErrorCode(jobrules.ErrSyncIntervalInvalid)
 
 	// Backup
 	ErrBackupIDMissing           APIErrorCode = "BACKUP_ID_MISSING"
 	ErrBackupNotFound            APIErrorCode = "BACKUP_NOT_FOUND"
 	ErrBackupInvalidState        APIErrorCode = "BACKUP_INVALID_STATE"
-	ErrBackupCronInvalid         APIErrorCode = "BACKUP_CRON_INVALID"
-	ErrBackupTimezoneInvalid     APIErrorCode = "BACKUP_TIMEZONE_INVALID"
-	ErrBackupRetentionInvalid    APIErrorCode = "BACKUP_RETENTION_INVALID"
-	ErrBackupPathsInvalid        APIErrorCode = "BACKUP_PATHS_INVALID"
-	ErrBackupSourceTargetOverlap APIErrorCode = "BACKUP_SOURCE_TARGET_OVERLAP"
-	ErrImmichBackupUnsupported   APIErrorCode = "IMMICH_BACKUP_UNSUPPORTED"
+	ErrBackupCronInvalid                      = APIErrorCode(jobrules.ErrBackupCronInvalid)
+	ErrBackupTimezoneInvalid                  = APIErrorCode(jobrules.ErrBackupTimezoneInvalid)
+	ErrBackupRetentionInvalid                 = APIErrorCode(jobrules.ErrBackupRetentionInvalid)
+	ErrBackupPathsInvalid                     = APIErrorCode(jobrules.ErrBackupPathsInvalid)
+	ErrBackupSourceTargetOverlap              = APIErrorCode(jobrules.ErrBackupSourceTargetOverlap)
+	ErrImmichBackupUnsupported                = APIErrorCode(jobrules.ErrImmichBackupUnsupported)
 	ErrBackupLockUnavailable     APIErrorCode = "BACKUP_LOCK_UNAVAILABLE"
 	ErrBackupFilesUnsupported    APIErrorCode = "BACKUP_FILES_UNSUPPORTED"
 	ErrBackupVerifyInvalid       APIErrorCode = "BACKUP_VERIFY_INVALID"
@@ -293,8 +294,8 @@ const (
 	ErrProfileInvalidProvider APIErrorCode = "PROFILE_INVALID_PROVIDER"
 	ErrProfileURLRequired     APIErrorCode = "PROFILE_URL_REQUIRED"
 	ErrURLContainsCredentials APIErrorCode = "URL_CONTAINS_CREDENTIALS"
-	ErrImmichSyncUnsupported  APIErrorCode = "IMMICH_SYNC_UNSUPPORTED"
-	ErrImmichConflictStrategy APIErrorCode = "IMMICH_CONFLICT_STRATEGY_INVALID"
+	ErrImmichSyncUnsupported               = APIErrorCode(jobrules.ErrImmichSyncUnsupported)
+	ErrImmichConflictStrategy              = APIErrorCode(jobrules.ErrImmichConflictStrategy)
 
 	// Cloud file manager
 	ErrFilesInvalidRef            APIErrorCode = "FILES_INVALID_REF"
@@ -335,6 +336,16 @@ func providerURLErrorCode(err error, fallback APIErrorCode) APIErrorCode {
 
 func writeValidationError(w http.ResponseWriter, code APIErrorCode) {
 	writeError(w, http.StatusBadRequest, code)
+}
+
+// writeJobRuleError reports a rule of internal/jobrules that the request violates.
+func writeJobRuleError(w http.ResponseWriter, err error) {
+	var ruleErr jobrules.Error
+	if !errors.As(err, &ruleErr) {
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	writeValidationError(w, APIErrorCode(ruleErr))
 }
 
 func writeConflictError(w http.ResponseWriter, code APIErrorCode) {

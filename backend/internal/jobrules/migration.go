@@ -1,0 +1,78 @@
+package jobrules
+
+import (
+	"time"
+
+	"backend/internal/storage"
+)
+
+// Migration holds the settings of a new migration.
+type Migration struct {
+	Source, Target     Endpoint
+	Paths              []string
+	Calendars          []string
+	Contacts           []string
+	ConflictStrategy   string
+	TargetDir          string
+	Threads            int
+	BandwidthLimitMbps int
+	// ScheduledTime is an RFC 3339 time, or empty to start immediately.
+	ScheduledTime string
+}
+
+// NewMigration validates a new migration and returns it with defaults applied,
+// together with its parsed start time. The time is zero if the migration starts
+// immediately.
+func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
+	fail := func(err error) (Migration, time.Time, error) { return Migration{}, time.Time{}, err }
+
+	if err := checkProviders(m.Source, m.Target, storage.JobKindMigration, ErrProviderUnsupported); err != nil {
+		return fail(err)
+	}
+	if len(m.Paths) == 0 && len(m.Calendars) == 0 && len(m.Contacts) == 0 {
+		return fail(ErrNoSourcePaths)
+	}
+	if err := checkRefreshTokens(m.Source, m.Target); err != nil {
+		return fail(err)
+	}
+	if len(m.Calendars) > 0 && !supportsResource(m.Source, m.Target, "calendars") {
+		return fail(ErrInvalidResourceType)
+	}
+	if len(m.Contacts) > 0 && !supportsResource(m.Source, m.Target, "contacts") {
+		return fail(ErrInvalidResourceType)
+	}
+
+	var err error
+	if m.ConflictStrategy, err = ConflictStrategyOrDefault(m.ConflictStrategy, "SKIP"); err != nil {
+		return fail(err)
+	}
+	// The strategy controls writes at the target, so a provider with restricted
+	// target strategies stays a valid source with any of them.
+	if !storage.ProviderSupportsTargetConflictStrategy(m.Target.Provider, m.ConflictStrategy) {
+		return fail(ErrImmichConflictStrategy)
+	}
+	m.TargetDir = orDefault(m.TargetDir, defaultTargetDir)
+	if m.Threads, err = ThreadsOrDefault(m.Threads); err != nil {
+		return fail(err)
+	}
+	if err := CheckBandwidth(m.BandwidthLimitMbps); err != nil {
+		return fail(err)
+	}
+
+	if m.ScheduledTime == "" {
+		return m, time.Time{}, nil
+	}
+	startAt, err := time.Parse(time.RFC3339, m.ScheduledTime)
+	if err != nil {
+		return fail(ErrInvalidScheduledTime)
+	}
+	if startAt.Before(now) {
+		return fail(ErrScheduledTimePast)
+	}
+	return m, startAt, nil
+}
+
+func supportsResource(source, target Endpoint, resourceType string) bool {
+	return storage.ProviderSupportsSourceResourceType(source.Provider, resourceType) &&
+		storage.ProviderSupportsTargetResourceType(target.Provider, resourceType)
+}

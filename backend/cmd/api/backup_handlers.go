@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"backend/internal/backup"
 	"backend/internal/backuprepo"
 	"backend/internal/db"
+	"backend/internal/jobrules"
 	"backend/internal/oauth"
 	"backend/internal/restore"
 	"backend/internal/sanitize"
@@ -224,7 +224,7 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		writeValidationError(w, ErrBackupPathsInvalid)
 		return
 	}
-	targetRoot, valid := normalizeBackupPath(req.TargetRoot)
+	targetRoot, valid := jobrules.NormalizePath(req.TargetRoot)
 	if !valid {
 		writeValidationError(w, ErrFolderPathInvalid)
 		return
@@ -261,22 +261,16 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		writeValidationError(w, ErrRestoreRepositoryOverlap)
 		return
 	}
-	if req.ConflictStrategy == "" {
-		req.ConflictStrategy = "RENAME"
-	}
-	if req.ConflictStrategy != "SKIP" && req.ConflictStrategy != "OVERWRITE" && req.ConflictStrategy != "RENAME" {
-		writeValidationError(w, ErrConflictStrategyInvalid)
+	if req.ConflictStrategy, err = jobrules.ConflictStrategyOrDefault(req.ConflictStrategy, "RENAME"); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
-	if req.Threads == 0 {
-		req.Threads = 8
-	}
-	if req.Threads < 1 || req.Threads > 16 {
-		writeValidationError(w, ErrThreadsOutOfRange)
+	if req.Threads, err = jobrules.ThreadsOrDefault(req.Threads); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
-	if req.BandwidthMbps < 0 || req.BandwidthMbps > 1000 {
-		writeValidationError(w, ErrBandwidthOutOfRange)
+	if err := jobrules.CheckBandwidth(req.BandwidthMbps); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 	exists, err := api.backups.BackupSnapshotRestorableContext(r.Context(), backupID, snapshotID)
@@ -607,29 +601,13 @@ func (api *backupAPI) requireOwnedBackupID(w http.ResponseWriter, r *http.Reques
 	return backupID, true
 }
 
-func validateBackupScheduleAndTuning(w http.ResponseWriter, cfg backupScheduleAndTuning) (time.Time, bool) {
-	if err := scheduler.ValidateCronExpression(cfg.CronExpression); err != nil {
-		writeValidationError(w, ErrBackupCronInvalid)
-		return time.Time{}, false
+func (cfg backupScheduleAndTuning) rules() jobrules.BackupTuning {
+	return jobrules.BackupTuning{
+		CronExpression: cfg.CronExpression,
+		Timezone:       cfg.Timezone,
+		RetentionCount: cfg.RetentionCount,
+		Threads:        cfg.Threads,
 	}
-	if _, err := time.LoadLocation(cfg.Timezone); err != nil {
-		writeValidationError(w, ErrBackupTimezoneInvalid)
-		return time.Time{}, false
-	}
-	if cfg.RetentionCount < 1 || cfg.RetentionCount > 365 {
-		writeValidationError(w, ErrBackupRetentionInvalid)
-		return time.Time{}, false
-	}
-	if cfg.Threads < 1 || cfg.Threads > 16 {
-		writeValidationError(w, ErrThreadsOutOfRange)
-		return time.Time{}, false
-	}
-	nextRun, err := scheduler.NextRunInLocation(cfg.CronExpression, cfg.Timezone, time.Now())
-	if err != nil {
-		writeValidationError(w, ErrBackupCronInvalid)
-		return time.Time{}, false
-	}
-	return nextRun, true
 }
 
 func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
@@ -665,13 +643,16 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 	}
 	source, sourcePersisted := sourceSnap.Profile, sourceSnap.Creds
 	target, targetPersisted := targetSnap.Profile, targetSnap.Creds
-	if !storage.IsValidProvider(source.Provider) || !storage.IsValidProvider(target.Provider) ||
-		!storage.ProviderSupportsResourceType(source.Provider, "files") || !storage.ProviderSupportsResourceType(target.Provider, "files") {
-		writeValidationError(w, ErrProviderUnsupported)
-		return
-	}
-	if !storage.ProviderSupportsJob(source.Provider, storage.JobKindBackup) || !storage.ProviderSupportsJob(target.Provider, storage.JobKindBackup) {
-		writeValidationError(w, ErrImmichBackupUnsupported)
+	rules, nextRun, err := jobrules.NewBackup(jobrules.Backup{
+		Source:        jobrules.Endpoint{Provider: source.Provider, HasRefreshToken: sourcePersisted.RefreshTokenEncrypted.Valid},
+		Target:        jobrules.Endpoint{Provider: target.Provider, HasRefreshToken: targetPersisted.RefreshTokenEncrypted.Valid},
+		SameAccount:   backup.SameAccountForOverlap(connectionFromProfile(source), connectionFromProfile(target)),
+		SelectedPaths: req.SelectedPaths,
+		TargetDir:     req.TargetDir,
+		BackupTuning:  req.backupScheduleAndTuning.rules(),
+	}, time.Now())
+	if err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 	if err := storage.ValidateProviderURL(source.Provider, source.URL); err != nil {
@@ -680,29 +661,6 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 	}
 	if err := storage.ValidateProviderURL(target.Provider, target.URL); err != nil {
 		writeValidationError(w, providerURLErrorCode(err, ErrProfileURLRequired))
-		return
-	}
-	if (oauth.IsProvider(source.Provider) && !sourcePersisted.RefreshTokenEncrypted.Valid) ||
-		(oauth.IsProvider(target.Provider) && !targetPersisted.RefreshTokenEncrypted.Valid) {
-		writeValidationError(w, ErrRefreshTokenMissing)
-		return
-	}
-	paths, valid := normalizeBackupPaths(req.SelectedPaths)
-	if !valid {
-		writeValidationError(w, ErrBackupPathsInvalid)
-		return
-	}
-	targetDir, valid := normalizeBackupPath(req.TargetDir)
-	if !valid {
-		writeValidationError(w, ErrFolderPathInvalid)
-		return
-	}
-	if backup.SameAccountForOverlap(connectionFromProfile(source), connectionFromProfile(target)) && anyBackupPathOverlaps(paths, targetDir) {
-		writeValidationError(w, ErrBackupSourceTargetOverlap)
-		return
-	}
-	nextRun, valid := validateBackupScheduleAndTuning(w, req.backupScheduleAndTuning)
-	if !valid {
 		return
 	}
 	repositoryID, err := uuid.NewRandom()
@@ -744,12 +702,12 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 			MegaSessionIDEncrypted: nullableEncrypted(targetPersisted.MegaSessionIDEncrypted),
 			MegaMasterKeyEncrypted: nullableEncrypted(targetPersisted.MegaMasterKeyEncrypted),
 		},
-		SelectedPaths:  db.StringArray(paths),
-		TargetDir:      targetDir,
-		CronExpression: req.CronExpression,
-		Timezone:       req.Timezone,
-		RetentionCount: req.RetentionCount,
-		Threads:        req.Threads,
+		SelectedPaths:  db.StringArray(rules.SelectedPaths),
+		TargetDir:      rules.TargetDir,
+		CronExpression: rules.CronExpression,
+		Timezone:       rules.Timezone,
+		RetentionCount: rules.RetentionCount,
+		Threads:        rules.Threads,
 		RepositoryID:   repositoryID.String(),
 		KeyPair:        keys,
 		NextRun:        nextRun,
@@ -792,19 +750,6 @@ func nullStringValue(value sql.NullString) string {
 	return value.String
 }
 
-func anyBackupPathOverlaps(selected []string, targetDir string) bool {
-	for _, selectedPath := range selected {
-		if backupPathContains(selectedPath, targetDir) || backupPathContains(targetDir, selectedPath) {
-			return true
-		}
-	}
-	return false
-}
-
-func backupPathContains(parent, candidate string) bool {
-	return parent == "/" || candidate == parent || strings.HasPrefix(candidate, parent+"/")
-}
-
 type restoreTargetOverlap int
 
 const (
@@ -817,7 +762,7 @@ const (
 // backup job, falling back to the prefix before /.clumoove-backup/ in
 // RepositoryRoot when TargetDir is unset.
 func resolveBackupTargetDir(job *db.BackupJob) string {
-	if dir, ok := normalizeBackupPath(job.TargetDir); ok {
+	if dir, ok := jobrules.NormalizePath(job.TargetDir); ok {
 		return dir
 	}
 	if idx := strings.Index(job.RepositoryRoot, "/.clumoove-backup/"); idx >= 0 {
@@ -825,7 +770,7 @@ func resolveBackupTargetDir(job *db.BackupJob) string {
 		if prefix == "" {
 			return "/"
 		}
-		if dir, ok := normalizeBackupPath(prefix); ok {
+		if dir, ok := jobrules.NormalizePath(prefix); ok {
 			return dir
 		}
 	}
@@ -872,10 +817,10 @@ func classifyRestoreTargetOverlap(backupTargetDir, targetRoot string, selectedPa
 		return restoreTargetNoOverlap, ""
 	}
 	backupTargetDir, targetRoot = foldTargetPath(backupTargetDir, provider), foldTargetPath(targetRoot, provider)
-	if backupPathContains(backupTargetDir, targetRoot) {
+	if jobrules.PathContains(backupTargetDir, targetRoot) {
 		return restoreTargetOverlaps, ""
 	}
-	if !backupPathContains(targetRoot, backupTargetDir) {
+	if !jobrules.PathContains(targetRoot, backupTargetDir) {
 		return restoreTargetNoOverlap, ""
 	}
 	relTarget := strings.TrimPrefix(strings.TrimPrefix(backupTargetDir, targetRoot), "/")
@@ -1207,49 +1152,6 @@ func (api *backupAPI) handleBackupStateChange(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
-func normalizeBackupPaths(paths []string) ([]string, bool) {
-	if len(paths) == 0 {
-		return nil, false
-	}
-	seen := make(map[string]struct{}, len(paths))
-	normalized := make([]string, 0, len(paths))
-	for _, candidate := range paths {
-		clean, valid := normalizeBackupPath(candidate)
-		if !valid {
-			return nil, false
-		}
-		if _, exists := seen[clean]; exists {
-			return nil, false
-		}
-		seen[clean] = struct{}{}
-		normalized = append(normalized, clean)
-	}
-	for _, candidate := range normalized {
-		for _, other := range normalized {
-			if candidate != other && (candidate == "/" || strings.HasPrefix(other, candidate+"/")) {
-				return nil, false
-			}
-		}
-	}
-	return normalized, true
-}
-
-func normalizeBackupPath(value string) (string, bool) {
-	if value == "" || !strings.HasPrefix(value, "/") || strings.Contains(value, "\\") {
-		return "", false
-	}
-	for _, component := range strings.Split(value, "/") {
-		if component == ".." {
-			return "", false
-		}
-	}
-	clean := path.Clean(value)
-	if clean == "." || !strings.HasPrefix(clean, "/") {
-		return "", false
-	}
-	return clean, true
-}
-
 func normalizeRestoreSnapshotPaths(paths []string) ([]string, bool) {
 	if len(paths) == 0 {
 		return nil, false
@@ -1324,12 +1226,13 @@ func (api *backupAPI) handleUpdateBackup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	nextRun, valid := validateBackupScheduleAndTuning(w, req)
-	if !valid {
+	nextRun, err := jobrules.CheckBackupTuning(req.rules(), time.Now())
+	if err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 
-	err := api.backups.UpdateBackupJobContext(r.Context(), id, userID, req.CronExpression, req.Timezone, req.RetentionCount, req.Threads, &nextRun)
+	err = api.backups.UpdateBackupJobContext(r.Context(), id, userID, req.CronExpression, req.Timezone, req.RetentionCount, req.Threads, &nextRun)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, ErrBackupNotFound)
 		return

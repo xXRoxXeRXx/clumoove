@@ -241,6 +241,8 @@ func TestMigrationModuleConnectBrowseAndStartWorkflows(t *testing.T) {
 	assertAPIResponseError(t, doReq(http.MethodPost, "/api/migration/start", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","paths":["/"],"scheduled_time":"`+pastTime+`"}`), http.StatusBadRequest, ErrScheduledTimePast, "start rejects past scheduled time")
 
 	futureTime := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
+	assertAPIResponseError(t, doReq(http.MethodPost, "/api/migration/start", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","paths":["/"],"threads":17}`), http.StatusBadRequest, ErrThreadsOutOfRange, "start too many threads")
+	assertAPIResponseError(t, doReq(http.MethodPost, "/api/migration/start", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","paths":["/"],"bandwidth_limit_mbps":-1}`), http.StatusBadRequest, ErrBandwidthOutOfRange, "start negative bandwidth")
 	recSched := doReq(http.MethodPost, "/api/migration/start", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","paths":["/docs"],"scheduled_time":"`+futureTime+`"}`)
 	if recSched.Code != http.StatusAccepted {
 		t.Fatalf("scheduled start = %d %s", recSched.Code, recSched.Body.String())

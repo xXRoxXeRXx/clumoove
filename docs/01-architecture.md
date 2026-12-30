@@ -282,6 +282,7 @@ clumoove/
 │       ├── db/              # PostgreSQL access, schema migration, audit log
 │       ├── email/           # SMTP sending
 │       ├── indexer/         # BFS indexing
+│       ├── jobrules/        # rules and defaults for creating and editing jobs
 │       ├── oauth/           # OAuth2 token refresh
 │       ├── processor/       # transfer loop, conflict resolution, inline verification, controls
 │       ├── queue/           # PostgreSQL queue, Redis locks/PubSub

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Card } from "@astryxdesign/core/Card";
 import {
@@ -15,6 +15,8 @@ import {
   bandwidthIndexToValue,
   getBandwidthLabel,
 } from "../utils/bandwidth";
+
+const SYNC_INTERVALS_MINUTES = [5, 15, 30, 60, 360, 1440];
 
 export interface SyncOptionsFormProps {
   effectiveJobType: "migration" | "sync";
@@ -68,6 +70,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
   hideTargetDirConfig = false,
 }) => {
   const { t } = useTranslation();
+  const [initialInterval] = useState(intervalMinutes);
 
   return (
     <div className="space-y-6">
@@ -115,6 +118,10 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
                   }
                   className="ui-select w-full py-2 px-3 text-xs"
                 >
+                  {/* Older jobs can have an interval that is no longer offered. */}
+                  {!SYNC_INTERVALS_MINUTES.includes(initialInterval) && (
+                    <option value={initialInterval}>{initialInterval} {t("sync.minutes")}</option>
+                  )}
                   <option value={5}>5 {t("sync.minutes")}</option>
                   <option value={15}>15 {t("sync.minutes")}</option>
                   <option value={30}>30 {t("sync.minutes")}</option>

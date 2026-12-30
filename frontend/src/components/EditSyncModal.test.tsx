@@ -98,6 +98,25 @@ describe('EditSyncModal root scope', () => {
     expect(JSON.parse(String(scheduleCall?.[1]?.body))).toEqual({ interval_minutes: 30 });
   });
 
+  it('shows and keeps an interval that is no longer offered', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root.render(<EditSyncModal job={{ ...job, interval_minutes: 90 }} onClose={vi.fn()} onSuccess={vi.fn()} />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector<HTMLSelectElement>('select')?.value).toBe('90');
+
+    await act(async () => {
+      Array.from(container.querySelectorAll('button')).find((button) => button.textContent?.includes('Save Changes'))?.click();
+    });
+    const urls = vi.mocked(apiJson).mock.calls.map(([url]) => String(url));
+    expect(urls.some((url) => url.includes('/scope'))).toBe(true);
+    expect(urls.some((url) => url.includes('/schedule'))).toBe(false);
+  });
+
   it('rejects an empty selection instead of saving the whole root', async () => {
     container = document.createElement('div');
     document.body.append(container);

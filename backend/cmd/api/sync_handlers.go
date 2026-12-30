@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"backend/internal/db"
+	"backend/internal/jobrules"
 	"backend/internal/oauth"
 	"backend/internal/providerconn"
 	"backend/internal/queue"
@@ -186,51 +187,22 @@ func (api *syncAPI) handleCreateSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !storage.IsValidProvider(src.Provider) || !storage.IsValidProvider(tgt.Provider) {
-		writeValidationError(w, ErrProviderUnsupported)
+	rules, err := jobrules.NewSync(jobrules.Sync{
+		Source: jobrules.Endpoint{Provider: src.Provider, HasRefreshToken: src.HasRefreshToken},
+		Target: jobrules.Endpoint{Provider: tgt.Provider, HasRefreshToken: tgt.HasRefreshToken},
+		SyncScope: jobrules.SyncScope{
+			SelectedPaths:    req.SelectedPaths,
+			TargetDir:        req.TargetDir,
+			Direction:        req.Direction,
+			ConflictStrategy: req.ConflictStrategy,
+		},
+		IntervalMinutes:    req.IntervalMinutes,
+		Threads:            req.Threads,
+		BandwidthLimitMbps: req.BandwidthLimitMbps,
+	})
+	if err != nil {
+		writeJobRuleError(w, err)
 		return
-	}
-
-	if oauth.IsProvider(src.Provider) && !src.HasRefreshToken {
-		writeValidationError(w, ErrRefreshTokenMissing)
-		return
-	}
-	if oauth.IsProvider(tgt.Provider) && !tgt.HasRefreshToken {
-		writeValidationError(w, ErrRefreshTokenMissing)
-		return
-	}
-	if !storage.ProviderSupportsJob(src.Provider, storage.JobKindSync) || !storage.ProviderSupportsJob(tgt.Provider, storage.JobKindSync) {
-		writeError(w, http.StatusBadRequest, ErrImmichSyncUnsupported)
-		return
-	}
-
-	if req.Direction == "" {
-		req.Direction = "one_way"
-	}
-	if !validSyncDirection(req.Direction) {
-		writeValidationError(w, ErrSyncDirectionInvalid)
-		return
-	}
-	if req.ConflictStrategy == "" {
-		req.ConflictStrategy = "OVERWRITE"
-	}
-	if !db.ValidConflictStrategy(req.ConflictStrategy) {
-		writeError(w, http.StatusBadRequest, ErrConflictStrategyInvalid)
-		return
-	}
-	if req.IntervalMinutes <= 0 {
-		req.IntervalMinutes = 15
-	}
-	if req.Threads <= 0 || req.Threads > 16 {
-		req.Threads = 8
-	}
-	if req.BandwidthLimitMbps < 0 {
-		req.BandwidthLimitMbps = 0
-	} else if req.BandwidthLimitMbps > 1000 {
-		req.BandwidthLimitMbps = 1000
-	}
-	if req.TargetDir == "" {
-		req.TargetDir = "/"
 	}
 
 	// Validate provider URLs for host-based providers upfront
@@ -263,22 +235,22 @@ func (api *syncAPI) handleCreateSync(w http.ResponseWriter, r *http.Request) {
 		TargetMegaMasterKeyEncrypted: tgt.Creds.MegaMasterKeyEncrypted,
 		SourceProvider:               src.Provider,
 		TargetProvider:               tgt.Provider,
-		Direction:                    req.Direction,
-		ConflictStrategy:             req.ConflictStrategy,
+		Direction:                    rules.Direction,
+		ConflictStrategy:             rules.ConflictStrategy,
 		DeletePropagation:            req.DeletePropagation,
-		IntervalMinutes:              req.IntervalMinutes,
-		Threads:                      req.Threads,
-		BandwidthLimitMbps:           req.BandwidthLimitMbps,
+		IntervalMinutes:              rules.IntervalMinutes,
+		Threads:                      rules.Threads,
+		BandwidthLimitMbps:           rules.BandwidthLimitMbps,
 		Status:                       "IDLE",
-		TargetDir:                    req.TargetDir,
-		SelectedPaths:                req.SelectedPaths,
+		TargetDir:                    rules.TargetDir,
+		SelectedPaths:                rules.SelectedPaths,
 	}
 
 	// Create a duration-based linked schedule. Cron's minute field is limited to
 	// 0-59, so values such as a 90-minute interval cannot be represented by a
 	// cron expression. The scheduler reads interval_minutes from this sync job
 	// and advances next_run_at relative to the current time.
-	nextRun := time.Now().Add(time.Duration(req.IntervalMinutes) * time.Minute)
+	nextRun := time.Now().Add(time.Duration(rules.IntervalMinutes) * time.Minute)
 
 	sched := &db.Schedule{
 		UserID:         userID,
@@ -297,14 +269,10 @@ func (api *syncAPI) handleCreateSync(w http.ResponseWriter, r *http.Request) {
 	api.writeAudit(r, db.AuditSyncCreated, jobID, userID, map[string]interface{}{
 		"source_provider": src.Provider,
 		"target_provider": tgt.Provider,
-		"direction":       req.Direction,
+		"direction":       rules.Direction,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]string{"id": jobID})
-}
-
-func validSyncDirection(direction string) bool {
-	return direction == "one_way" || direction == "two_way"
 }
 
 func (api *syncAPI) handleGetSyncStatus(w http.ResponseWriter, r *http.Request) {
@@ -641,8 +609,8 @@ func (api *syncAPI) handleSetSyncThreads(w http.ResponseWriter, r *http.Request)
 	}
 
 	threads := req.Threads
-	if threads < 1 || threads > 16 {
-		writeError(w, http.StatusBadRequest, ErrThreadsOutOfRange)
+	if err := jobrules.CheckThreads(threads); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 
@@ -680,8 +648,8 @@ func (api *syncAPI) handleSetSyncBandwidth(w http.ResponseWriter, r *http.Reques
 	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
 		return
 	}
-	if req.LimitMbps < 0 || req.LimitMbps > 1000 {
-		writeError(w, http.StatusBadRequest, ErrBandwidthOutOfRange)
+	if err := jobrules.CheckBandwidth(req.LimitMbps); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 
@@ -738,7 +706,8 @@ func (api *syncAPI) handleUpdateSyncSchedule(w http.ResponseWriter, r *http.Requ
 	}
 
 	id := r.PathValue("id")
-	if !api.requireSyncOwnership(w, r, id, userID) {
+	job, ok := api.requireOwnedSync(w, r, id, userID)
+	if !ok {
 		return
 	}
 
@@ -747,9 +716,8 @@ func (api *syncAPI) handleUpdateSyncSchedule(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	validIntervals := map[int]bool{5: true, 15: true, 30: true, 60: true, 360: true, 1440: true}
-	if !validIntervals[req.IntervalMinutes] {
-		writeValidationError(w, ErrSyncIntervalInvalid)
+	if err := jobrules.CheckSyncInterval(req.IntervalMinutes, job.IntervalMinutes); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 
@@ -948,37 +916,24 @@ func (api *syncAPI) handleUpdateSyncScope(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// The status guard is enforced by UpdateSyncJobScope under a row lock.
-	if !storage.ProviderSupportsJob(job.SourceProvider, storage.JobKindSync) || !storage.ProviderSupportsJob(job.TargetProvider, storage.JobKindSync) {
-		writeError(w, http.StatusBadRequest, ErrImmichSyncUnsupported)
-		return
-	}
-
 	var req updateSyncScopeRequest
 	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
 		return
 	}
 
-	// A missing or null list stays an error, so that an incomplete request cannot
-	// widen the scope to the whole root.
-	if req.SelectedPaths == nil {
-		writeValidationError(w, ErrNoSourcePaths)
-		return
-	}
-	if req.Direction != "" && !validSyncDirection(req.Direction) {
-		writeValidationError(w, ErrSyncDirectionInvalid)
-		return
-	}
-	if req.ConflictStrategy != "" && !db.ValidConflictStrategy(req.ConflictStrategy) {
-		writeValidationError(w, ErrConflictStrategyInvalid)
+	scope, err := jobrules.EditSyncScope(job.SourceProvider, job.TargetProvider, jobrules.SyncScope{
+		SelectedPaths:    req.SelectedPaths,
+		TargetDir:        req.TargetDir,
+		Direction:        req.Direction,
+		ConflictStrategy: req.ConflictStrategy,
+	})
+	if err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 
-	if req.TargetDir == "" {
-		req.TargetDir = "/"
-	}
-
-	if err := api.syncs.UpdateSyncJobScope(id, req.SelectedPaths, req.TargetDir, req.ConflictStrategy, req.Direction, req.DeletePropagation); err != nil {
+	// The status guard is enforced by UpdateSyncJobScope under a row lock.
+	if err := api.syncs.UpdateSyncJobScope(id, scope.SelectedPaths, scope.TargetDir, scope.ConflictStrategy, scope.Direction, req.DeletePropagation); err != nil {
 		if errors.Is(err, db.ErrSyncInvalidState) {
 			writeError(w, http.StatusConflict, ErrSyncInvalidState)
 			return
@@ -989,8 +944,8 @@ func (api *syncAPI) handleUpdateSyncScope(w http.ResponseWriter, r *http.Request
 	}
 
 	api.writeAudit(r, db.AuditSyncUpdated, id, userID, map[string]any{
-		"selected_paths": req.SelectedPaths,
-		"target_dir":     req.TargetDir,
+		"selected_paths": scope.SelectedPaths,
+		"target_dir":     scope.TargetDir,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})

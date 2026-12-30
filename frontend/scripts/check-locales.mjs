@@ -9,6 +9,7 @@ const localeFiles = [
 const apiErrorCodeFiles = [
   resolve(root, '../backend/cmd/api/response.go'),
   resolve(root, '../backend/internal/httpresp/response.go'),
+  resolve(root, '../backend/internal/jobrules/jobrules.go'),
 ];
 // UNKNOWN is the translation fallback and NETWORK is emitted by the frontend's
 // API client when a request cannot reach the server.
@@ -72,7 +73,7 @@ function shape(value) {
 
 function apiErrorCodes() {
   const codes = new Set();
-  const pattern = /\bAPIErrorCode\s*=\s*"([A-Z][A-Z0-9_]*)"/g;
+  const pattern = /\b(?:APIErrorCode|Error)\s*=\s*"([A-Z][A-Z0-9_]*)"/g;
 
   for (const file of apiErrorCodeFiles) {
     const source = readFileSync(file, 'utf8');

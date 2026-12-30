@@ -12,7 +12,7 @@ import (
 
 	"backend/internal/auth"
 	"backend/internal/db"
-	"backend/internal/oauth"
+	"backend/internal/jobrules"
 	"backend/internal/processor"
 	"backend/internal/queue"
 	"backend/internal/sanitize"
@@ -405,8 +405,8 @@ func (api *migrationAPI) handleSetThreads(w http.ResponseWriter, r *http.Request
 	}
 
 	threads := req.Threads
-	if threads < 1 || threads > 16 {
-		writeError(w, http.StatusBadRequest, ErrThreadsOutOfRange)
+	if err := jobrules.CheckThreads(threads); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 
@@ -431,8 +431,8 @@ func (api *migrationAPI) handleSetBandwidth(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if req.LimitMbps < 0 || req.LimitMbps > 1000 {
-		writeError(w, http.StatusBadRequest, ErrBandwidthOutOfRange)
+	if err := jobrules.CheckBandwidth(req.LimitMbps); err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 
@@ -738,56 +738,23 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !storage.IsValidProvider(src.Provider) || !storage.IsValidProvider(tgt.Provider) ||
-		!storage.ProviderSupportsJob(src.Provider, storage.JobKindMigration) ||
-		!storage.ProviderSupportsJob(tgt.Provider, storage.JobKindMigration) {
-		writeValidationError(w, ErrProviderUnsupported)
+	rules, scheduledAt, err := jobrules.NewMigration(jobrules.Migration{
+		Source:             jobrules.Endpoint{Provider: src.Provider, HasRefreshToken: src.HasRefreshToken},
+		Target:             jobrules.Endpoint{Provider: tgt.Provider, HasRefreshToken: tgt.HasRefreshToken},
+		Paths:              req.Paths,
+		Calendars:          req.Calendars,
+		Contacts:           req.Contacts,
+		ConflictStrategy:   req.ConflictStrategy,
+		TargetDir:          req.TargetDir,
+		Threads:            req.Threads,
+		BandwidthLimitMbps: req.BandwidthLimitMbps,
+		ScheduledTime:      req.ScheduledTime,
+	}, time.Now())
+	if err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
-
-	if len(req.Paths) == 0 && len(req.Calendars) == 0 && len(req.Contacts) == 0 {
-		writeError(w, http.StatusBadRequest, ErrNoSourcePaths)
-		return
-	}
-
-	// Long-running migrations must be able to recover from short-lived OAuth
-	// access tokens. Reject incomplete OAuth credentials up front rather than
-	// allowing a migration that is guaranteed to fail roughly an hour later.
-	if oauth.IsProvider(src.Provider) && !src.HasRefreshToken {
-		writeValidationError(w, ErrRefreshTokenMissing)
-		return
-	}
-	if oauth.IsProvider(tgt.Provider) && !tgt.HasRefreshToken {
-		writeValidationError(w, ErrRefreshTokenMissing)
-		return
-	}
-
-	if len(req.Calendars) > 0 {
-		if !storage.ProviderSupportsSourceResourceType(src.Provider, "calendars") || !storage.ProviderSupportsTargetResourceType(tgt.Provider, "calendars") {
-			writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
-			return
-		}
-	}
-	if len(req.Contacts) > 0 {
-		if !storage.ProviderSupportsSourceResourceType(src.Provider, "contacts") || !storage.ProviderSupportsTargetResourceType(tgt.Provider, "contacts") {
-			writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
-			return
-		}
-	}
-	if req.ConflictStrategy == "" {
-		req.ConflictStrategy = "SKIP"
-	}
-	if !db.ValidConflictStrategy(req.ConflictStrategy) {
-		writeError(w, http.StatusBadRequest, ErrConflictStrategyInvalid)
-		return
-	}
-	// Conflict strategy controls writes at the target; providers with
-	// restricted target strategies remain valid sources with any strategy
-	// supported by the target.
-	if !storage.ProviderSupportsTargetConflictStrategy(tgt.Provider, req.ConflictStrategy) {
-		writeError(w, http.StatusBadRequest, ErrImmichConflictStrategy)
-		return
-	}
+	scheduled := !scheduledAt.IsZero()
 
 	if err := storage.ValidateProviderURL(src.Provider, src.URL); err != nil {
 		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrSourceUrlInvalid))
@@ -796,11 +763,6 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	if err := storage.ValidateProviderURL(tgt.Provider, tgt.URL); err != nil {
 		writeError(w, http.StatusBadRequest, providerURLErrorCode(err, ErrTargetUrlInvalid))
 		return
-	}
-
-	targetDir := req.TargetDir
-	if targetDir == "" {
-		targetDir = "/"
 	}
 
 	userID, authenticated := api.requireUserID(w, r)
@@ -819,33 +781,8 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	threads := req.Threads
-	if threads < 1 {
-		threads = 8
-	} else if threads > 16 {
-		threads = 16
-	}
-
-	bandwidthLimit := req.BandwidthLimitMbps
-	if bandwidthLimit < 0 {
-		bandwidthLimit = 0
-	} else if bandwidthLimit > 1000 {
-		bandwidthLimit = 1000
-	}
-
 	initialStatus := "INDEXING"
-	var scheduledAt time.Time
-	if req.ScheduledTime != "" {
-		var err error
-		scheduledAt, err = time.Parse(time.RFC3339, req.ScheduledTime)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, ErrInvalidScheduledTime)
-			return
-		}
-		if scheduledAt.Before(time.Now()) {
-			writeError(w, http.StatusBadRequest, ErrScheduledTimePast)
-			return
-		}
+	if scheduled {
 		initialStatus = "SCHEDULED"
 	}
 
@@ -870,18 +807,18 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		SourceProvider:               src.Provider,
 		TargetProvider:               tgt.Provider,
 		Status:                       initialStatus,
-		ConflictStrategy:             req.ConflictStrategy,
-		TargetDir:                    targetDir,
-		SelectedPaths:                db.StringArray(req.Paths),
-		SelectedCalendars:            db.StringArray(req.Calendars),
-		SelectedContacts:             db.StringArray(req.Contacts),
-		Threads:                      threads,
-		BandwidthLimitMbps:           bandwidthLimit,
+		ConflictStrategy:             rules.ConflictStrategy,
+		TargetDir:                    rules.TargetDir,
+		SelectedPaths:                db.StringArray(rules.Paths),
+		SelectedCalendars:            db.StringArray(rules.Calendars),
+		SelectedContacts:             db.StringArray(rules.Contacts),
+		Threads:                      rules.Threads,
+		BandwidthLimitMbps:           rules.BandwidthLimitMbps,
 		PickerSessionID:              req.SourcePickerSessionID,
 	}
 
 	var migrationID string
-	if req.ScheduledTime != "" {
+	if scheduled {
 		schedule := &db.Schedule{
 			UserID:    userID,
 			TaskType:  "migration",
@@ -902,10 +839,10 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	api.writeAudit(r, db.AuditMigrationCreated, migrationID, userID, map[string]interface{}{
 		"source_provider": m.SourceProvider,
 		"target_provider": m.TargetProvider,
-		"scheduled":       req.ScheduledTime != "",
+		"scheduled":       scheduled,
 	})
 
-	if req.ScheduledTime != "" {
+	if scheduled {
 		api.infof(r, "Migration %s scheduled for %s", migrationID, scheduledAt.Format(time.RFC3339))
 
 		writeJSON(w, http.StatusAccepted, map[string]interface{}{

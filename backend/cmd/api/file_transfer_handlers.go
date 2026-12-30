@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"backend/internal/db"
+	"backend/internal/jobrules"
 	"backend/internal/storage"
 )
 
@@ -117,12 +118,9 @@ func (api *fileAPI) handleFileTransferCreate(w http.ResponseWriter, r *http.Requ
 		writeValidationError(w, ErrInvalidBody)
 		return
 	}
-	strategy := strings.ToUpper(strings.TrimSpace(req.ConflictStrategy))
-	if strategy == "" {
-		strategy = "SKIP"
-	}
-	if !db.ValidConflictStrategy(strategy) {
-		writeValidationError(w, ErrConflictStrategyInvalid)
+	strategy, err := jobrules.ConflictStrategyOrDefault(strings.ToUpper(strings.TrimSpace(req.ConflictStrategy)), "SKIP")
+	if err != nil {
+		writeJobRuleError(w, err)
 		return
 	}
 	sourceProfileID := r.PathValue("profileID")

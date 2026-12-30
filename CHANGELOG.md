@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Implemented SHA-1 (`SHA1:<hex>`) cryptographic integrity verification, a `50,000,000`-byte (50 MB) single-request vs. chunked upload-session switch, and non-atomic `OVERWRITE` via new-version uploads (`SupportsAtomicRename() == false`).
   - Added ranged pack downloads (`RangeDownloader`), SSRF-checked download redirects with `Authorization` header stripping, filename sanitization (case-insensitive, `/`, `\`, spaces, `.`/`..`, max 255 chars), `.boxnote`/`.boxcanvas`/`web_link` index-time skips, permanent failure on download-blocked (HTTP 403) files, native server-side copy/move/rename/delete, and thumbnail retrieval with `202 Accepted` / `Retry-After` (`429`) handling.
 
+### Changed
+- **Breaking API change**: `POST /api/sync` and `POST /api/migration/start` reject invalid settings with `400` instead of accepting or adjusting them. Omitted settings still get their defaults.
+  - `threads` must be 1–16 and `bandwidth_limit_mbps` 0–1000 (`THREADS_OUT_OF_RANGE`, `BANDWIDTH_OUT_OF_RANGE`).
+  - `interval_minutes` of a new sync job must be 5, 15, 30, 60, 360, or 1440 (`SYNC_INTERVAL_INVALID`). Existing sync jobs with another interval keep it and stay editable.
+
 ### Fixed
 - **Two-Factor Authentication After Replacing `ENCRYPTION_SECRET_KEY`**: Users can sign in and disable 2FA with a backup code although their authenticator app no longer works, and are asked to set it up again. For users without backup codes, the operator can run `/app/api reset-2fa <email>` in the API container.
 - **Sessions and OAuth on CasaOS, TrueNAS and Umbrel**:

@@ -138,6 +138,9 @@ func TestSyncModuleSetupSchedulingScopeAndTuning(t *testing.T) {
 	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPost, "/api/sync", "user-1", `{"source_profile_id":"p-src","target_provider":"immich","target_url":"https://immich.example.test","target_password":"k"}`), http.StatusBadRequest, ErrImmichSyncUnsupported, "create rejects immich")
 	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPost, "/api/sync", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","direction":"sideways"}`), http.StatusBadRequest, ErrSyncDirectionInvalid, "create invalid direction")
 	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPost, "/api/sync", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","conflict_strategy":"INVALID"}`), http.StatusBadRequest, ErrConflictStrategyInvalid, "create invalid conflict strategy")
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPost, "/api/sync", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","interval_minutes":90}`), http.StatusBadRequest, ErrSyncIntervalInvalid, "create unlisted interval")
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPost, "/api/sync", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","threads":17}`), http.StatusBadRequest, ErrThreadsOutOfRange, "create too many threads")
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPost, "/api/sync", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","bandwidth_limit_mbps":1001}`), http.StatusBadRequest, ErrBandwidthOutOfRange, "create too much bandwidth")
 
 	recCreate := performSyncModuleRequest(mux, http.MethodPost, "/api/sync", "user-1", `{"source_profile_id":"p-src","target_profile_id":"p-tgt","selected_paths":["/Docs"],"target_dir":"/Backup","interval_minutes":30}`)
 	if recCreate.Code != http.StatusOK {
@@ -162,6 +165,13 @@ func TestSyncModuleSetupSchedulingScopeAndTuning(t *testing.T) {
 	if rec := state.getJob(jobID); rec == nil || rec.intervalMinutes != 60 {
 		t.Fatalf("persisted interval = %+v, want 60", rec)
 	}
+
+	// A job created with an interval that is no longer offered can keep it.
+	state.setJobInterval(jobID, 90)
+	if rec := performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/schedule", "user-1", `{"interval_minutes":90}`); rec.Code != http.StatusOK {
+		t.Fatalf("keep legacy interval = %d %s", rec.Code, rec.Body.String())
+	}
+	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/schedule", "user-1", `{"interval_minutes":45}`), http.StatusBadRequest, ErrSyncIntervalInvalid, "schedule other unlisted interval")
 
 	// 3. PUT /api/sync/{id}/scope
 	assertAPIResponseError(t, performSyncModuleRequest(mux, http.MethodPut, "/api/sync/"+jobID+"/scope", "user-2", `{"selected_paths":["/A"]}`), http.StatusNotFound, ErrSyncNotFound, "scope non-owner")
@@ -722,6 +732,14 @@ func (s *syncModuleDBState) setJobStatus(id, status string) {
 	defer s.mu.Unlock()
 	if rec := s.jobs[id]; rec != nil {
 		rec.status = status
+	}
+}
+
+func (s *syncModuleDBState) setJobInterval(id string, minutes int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rec := s.jobs[id]; rec != nil {
+		rec.intervalMinutes = minutes
 	}
 }
 
