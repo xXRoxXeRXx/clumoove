@@ -168,6 +168,15 @@ func Plan(sourcePath, targetDir, targetProvider string) string {
 	return path.Clean(relativePath)
 }
 
+// Fold returns the form in which two paths on provider are compared. Paths that
+// differ only in case are the same on providers that ignore case.
+func Fold(targetPath, provider string) string {
+	if sanitize.IsCaseInsensitive(provider) {
+		return strings.ToLower(targetPath)
+	}
+	return targetPath
+}
+
 // RenameCandidate builds the counter-th renamed path using the unified
 // "name (1).ext" scheme (or "name (1)" for directories). Long names are
 // shortened before the counter, so that every candidate stays distinct.

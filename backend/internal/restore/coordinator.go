@@ -356,6 +356,13 @@ func (c *Coordinator) previewTarget(ctx context.Context, preview *db.RestorePrev
 	return c.previewTargetWithItems(ctx, preview, items)
 }
 
+type conflictExample struct {
+	Path    string `json:"path"`
+	Outcome string `json:"outcome"`
+}
+
+// previewTargetWithItems expects the items in the order of the run, as
+// ListRestorePreviewItemsContext returns them.
 func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.RestorePreview, items []db.RestorePreviewItem) (db.RestorePreviewStats, error) {
 	if preview.TargetPasswordEncrypted.String == "" && preview.TargetProvider != "local" {
 		return db.RestorePreviewStats{}, errors.New("restore preview target credential is unavailable")
@@ -373,28 +380,15 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 		return db.RestorePreviewStats{}, errors.New("restore preview target connection failed")
 	}
 
-	expected := make(map[string]db.RestorePreviewItem, len(items))
-	for _, item := range items {
-		resolved, err := previewTargetPath(preview.TargetRoot, item.RelativePath)
-		if err != nil {
-			return db.RestorePreviewStats{}, err
-		}
-		expected[resolved] = item
-	}
 	targetTree, err := enumeratePreviewTargetTree(ctx, target, preview.TargetRoot)
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
+	paths := newPreviewPaths(preview.TargetProvider, preview.TargetRoot, preview.ConflictStrategy, targetTree)
 	stats := db.RestorePreviewStats{}
-	examples := make([]map[string]string, 0, 100)
-	paths := make([]string, 0, len(expected))
-	for targetPath := range expected {
-		paths = append(paths, targetPath)
-	}
-	sort.Strings(paths)
+	examples := make([]conflictExample, 0)
 	metadataSupported := storage.SupportsMetadata(target)
-	for _, targetPath := range paths {
-		item := expected[targetPath]
+	for _, item := range items {
 		if item.IsDir {
 			stats.Directories++
 		} else {
@@ -408,42 +402,42 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 		if !metadataSupported && (item.SourceMTime.Valid || len(item.Metadata) > 0 && string(item.Metadata) != "null") {
 			stats.MetadataWarnings++
 		}
-		resource, exists := targetTree[targetPath]
-		if !exists {
-			continue
+		resolved, err := paths.resolve(ctx, item)
+		if err != nil {
+			return db.RestorePreviewStats{}, err
 		}
 		outcome := ""
-		if item.IsDir && resource.IsDir {
-			stats.MergeableDirectories++
-			continue
+		if resolved.renamed {
+			outcome = "RENAME"
 		}
-		if !item.IsDir && !resource.IsDir {
-			stats.ExistingFiles++
-			if preview.ConflictStrategy == "SKIP" {
-				stats.ExpectedSkips++
+		switch occupant := resolved.occupant; {
+		case occupant == nil:
+			if resolved.skipped { // The target reserves the path.
 				outcome = "SKIP"
 			}
-			if preview.ConflictStrategy == "RENAME" {
-				stats.ExpectedRenames++
-				outcome = "RENAME"
-			}
-		} else {
+		case item.IsDir && occupant.IsDir:
+			stats.MergeableDirectories++
+		case item.IsDir != occupant.IsDir:
 			stats.TypeConflicts++
-			switch preview.ConflictStrategy {
-			case "SKIP":
-				stats.ExpectedSkips++
-				outcome = "TYPE_SKIP"
-			case "RENAME":
-				stats.ExpectedRenames++
-				outcome = "TYPE_RENAME"
-			default:
-				outcome = "TYPE_OVERWRITE"
+			outcome = "TYPE_" + preview.ConflictStrategy
+		default:
+			stats.ExistingFiles++
+			if preview.ConflictStrategy != "OVERWRITE" {
+				outcome = preview.ConflictStrategy
 			}
 		}
-		if outcome != "" && len(examples) < 100 {
-			examples = append(examples, map[string]string{"path": strings.TrimPrefix(targetPath, "/"), "outcome": outcome})
+		switch outcome {
+		case "":
+			continue
+		case "SKIP", "TYPE_SKIP":
+			stats.ExpectedSkips++
+		case "RENAME", "TYPE_RENAME":
+			stats.ExpectedRenames++
 		}
+		examples = append(examples, conflictExample{Path: strings.TrimPrefix(resolved.path, "/"), Outcome: outcome})
 	}
+	sort.SliceStable(examples, func(i, j int) bool { return examples[i].Path < examples[j].Path })
+	examples = examples[:min(len(examples), 100)]
 	encoded, err := json.Marshal(examples)
 	if err != nil {
 		return db.RestorePreviewStats{}, err
@@ -474,8 +468,13 @@ func resolveWithinRoot(root, relative string) (string, error) {
 	return joined, nil
 }
 
+// previewTargetPath returns the path the run plans for an item. A backslash is
+// part of the name there, but the check for paths outside root is stricter.
 func previewTargetPath(root, relative string) (string, error) {
-	return resolveWithinRoot(root, relative)
+	if _, err := resolveWithinRoot(root, relative); err != nil {
+		return "", err
+	}
+	return path.Join("/", root, relative), nil
 }
 
 func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, root string) (map[string]storage.CloudResource, error) {
@@ -724,17 +723,10 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 			return err
 		}
 	}
-	targetRoot, relativePath := splitRestoreTarget(runTarget.TargetRoot, item.TargetPath)
-	res, err := targetpath.Resolve(ctx, targetpath.Request{
-		SourcePath:       relativePath,
-		TargetDir:        targetRoot,
-		TargetProvider:   runTarget.TargetProvider,
-		ConflictStrategy: runTarget.ConflictStrategy,
-		IsDir:            item.IsDir,
-		Target:           targetProvider,
-		Inspector:        targetProvider,
-		Reservations:     itemReservations{coordinator: c, item: item},
-	})
+	pathRequest := restorePathRequest(runTarget.TargetProvider, runTarget.TargetRoot, runTarget.ConflictStrategy, item.TargetPath, item.IsDir)
+	pathRequest.Target, pathRequest.Inspector = targetProvider, targetProvider
+	pathRequest.Reservations = itemReservations{coordinator: c, item: item}
+	res, err := targetpath.Resolve(ctx, pathRequest)
 	if err != nil {
 		if errors.Is(err, targetpath.ErrTypeConflict) {
 			return ErrRestoreTypeConflict

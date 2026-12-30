@@ -260,6 +260,9 @@ func listRestorePreviewItemsContext(ctx context.Context, database *sql.DB, previ
 	return items, rows.Err()
 }
 
+// claimNextRestoreItemForWorkerContext claims items in the order in which
+// listRestorePreviewItemsContext lists them. When two items get the same target
+// name, the first one keeps it, so the preview depends on that order.
 func claimNextRestoreItemForWorkerContext(ctx context.Context, database *sql.DB, workerID string) (*RestoreItem, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
@@ -281,7 +284,7 @@ func claimNextRestoreItemForWorkerContext(ctx context.Context, database *sql.DB,
 			AND parent.snapshot_relative_path <> i.snapshot_relative_path
 			AND starts_with(i.snapshot_relative_path, parent.snapshot_relative_path || '/')
 		)
-		ORDER BY i.is_dir DESC, length(i.snapshot_relative_path), i.created_at FOR UPDATE OF i, r SKIP LOCKED LIMIT 1`).Scan(
+		ORDER BY i.is_dir DESC, length(i.snapshot_relative_path), i.snapshot_relative_path, i.created_at FOR UPDATE OF i, r SKIP LOCKED LIMIT 1`).Scan(
 		&item.ID, &item.RestoreRunID, &item.ParentItemID, &item.SnapshotRelativePath, &item.IsDir, &item.SizeBytes, &item.FileSHA256, &item.SourceMTime, (*[]byte)(&item.SourceMetadata), &item.TargetPath, &item.ResolvedTargetPath, &item.Status, &item.VerificationKind, &item.OutcomeCode, &item.Attempts, &item.NextRetryAt, &item.ClaimEpoch, &item.WorkerHash, &item.ClaimDeadline, &item.ErrorCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

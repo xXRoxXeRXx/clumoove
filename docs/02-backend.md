@@ -265,6 +265,9 @@ The worker notifier (`cmd/worker/notifications.go`) drains durable per-channel n
 
 Restore previews are worker-owned, read-only target-tree enumerations. They persist only aggregate
 conflict statistics and at most 100 sanitized examples, expire after 30 minutes, and are consumed once.
+Preview and run choose target paths with the same `targetpath.Resolve` rules. The preview answers them from one
+listing of the target and keeps path reservations in memory. When two items get the same target name, the
+second one counts as an expected rename, whatever the conflict strategy is.
 A preview may use an owned profile or a direct target connection; every direct password/access token,
 refresh token, and MEGA session is encrypted immediately. Consumption copies those secrets into the
 active `restore_runs` row only. Terminalization clears them atomically with pack-pin release and the

@@ -18,7 +18,6 @@ import (
 	"backend/internal/jobrules"
 	"backend/internal/oauth"
 	"backend/internal/restore"
-	"backend/internal/sanitize"
 	"backend/internal/scheduler"
 	"backend/internal/storage"
 	"backend/internal/targetpath"
@@ -777,22 +776,13 @@ func resolveBackupTargetDir(job *db.BackupJob) string {
 	return ""
 }
 
-// foldTargetPath returns the form in which two paths on provider are compared.
-// Paths that differ only in case are the same on providers that ignore case.
-func foldTargetPath(targetPath, provider string) string {
-	if sanitize.IsCaseInsensitive(provider) {
-		return strings.ToLower(targetPath)
-	}
-	return targetPath
-}
-
 // restoredSnapshotPath returns the folded path, relative to the target root,
 // that the restore worker writes a snapshot path to.
 func restoredSnapshotPath(snapshotPath, provider string) string {
 	if snapshotPath == "" {
 		return ""
 	}
-	return foldTargetPath(targetpath.Plan(snapshotPath, "", provider), provider)
+	return targetpath.Fold(targetpath.Plan(snapshotPath, "", provider), provider)
 }
 
 // snapshotPathSelected reports whether snapshotPath is one of selectedPaths or
@@ -816,7 +806,7 @@ func classifyRestoreTargetOverlap(backupTargetDir, targetRoot string, selectedPa
 	if backupTargetDir == "" {
 		return restoreTargetNoOverlap, ""
 	}
-	backupTargetDir, targetRoot = foldTargetPath(backupTargetDir, provider), foldTargetPath(targetRoot, provider)
+	backupTargetDir, targetRoot = targetpath.Fold(backupTargetDir, provider), targetpath.Fold(targetRoot, provider)
 	if jobrules.PathContains(backupTargetDir, targetRoot) {
 		return restoreTargetOverlaps, ""
 	}
