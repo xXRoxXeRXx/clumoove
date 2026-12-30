@@ -96,16 +96,17 @@ export function syncErrorsUrl(request: SyncRequest): string {
   return url(request, '/errors');
 }
 
-export function browseSyncDirectory(request: SyncRequest & { role: 'source' | 'target'; path: string }): Promise<ApiJsonResult<SyncDirectoryResponse>> {
+export function browseSyncDirectory(request: SyncRequest & { role: 'source' | 'target'; path: string; signal?: AbortSignal }): Promise<ApiJsonResult<SyncDirectoryResponse>> {
   const params = new URLSearchParams({ role: request.role, path: request.path });
-  return apiJson<SyncDirectoryResponse>(`${url(request, '/browse')}?${params}`);
+  return apiJson<SyncDirectoryResponse>(`${url(request, '/browse')}?${params}`, request.signal ? { signal: request.signal } : undefined);
 }
 
-export function createSyncDirectory(request: SyncRequest & { role: 'target'; path: string; name: string }): Promise<ApiJsonResult<SyncMutationResponse>> {
+export function createSyncDirectory(request: SyncRequest & { role: 'target'; path: string; name: string; signal?: AbortSignal }): Promise<ApiJsonResult<SyncMutationResponse>> {
   return apiJson<SyncMutationResponse>(url(request, '/mkdir'), {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify({ role: request.role, path: request.path, name: request.name }),
+    signal: request.signal,
   });
 }
 

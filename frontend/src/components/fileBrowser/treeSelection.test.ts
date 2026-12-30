@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { CloudFile } from '../../types';
 import {
   canExpandNode,
+  completeRootSelection,
   createInitialSelectedPaths,
+  createSavedSelection,
   deriveSelectedPaths,
   deriveSyncSelectedPaths,
   inheritLoadedChildrenSelection,
@@ -137,6 +139,48 @@ describe('treeSelection', () => {
     expect(afterExcludeB['/Docs/Work/a.txt']).toBe(false);
     expect(afterExcludeB['/Docs/Work/b.txt']).toBe(false);
     expect(afterExcludeB['/Docs/Personal']).toBe(true);
+  });
+
+  it('drops the state of entries below a toggled folder that are not loaded', () => {
+    const saved = createSavedSelection(['/Docs', '/Docs/Work/a.txt', '/Docs2/b.txt']);
+    const deselected = resolveHierarchicalSelectionState(saved, '/Docs', {});
+    expect(deriveSelectedPaths(deselected)).toEqual(['/Docs2/b.txt']);
+
+    const reselected = resolveHierarchicalSelectionState({ '/Docs/a.txt': false }, '/Docs', {});
+    const loaded = inheritLoadedChildrenSelection(reselected, '/Docs', [makeFile('/Docs/a.txt', false)], false);
+    expect(loaded['/Docs/a.txt']).toBe(true);
+  });
+
+  it('treats a saved empty list as the whole root and replaces it when an entry is excluded', () => {
+    const rootItems = [makeFile('/Docs', true), makeFile('/Photos', true), vaultFolder];
+    const saved = createSavedSelection([]);
+    expect(deriveSelectedPaths(saved)).toEqual(['/']);
+
+    const loaded = inheritLoadedChildrenSelection(saved, '/', rootItems, false);
+    expect(loaded).toEqual({ '/': true, '/Docs': true, '/Photos': true, '/Personal Vault': false });
+    expect(deriveSelectedPaths(loaded)).toEqual(['/']);
+
+    const excluded = resolveHierarchicalSelectionState(loaded, '/Docs', { '/': rootItems });
+    expect(deriveSelectedPaths(excluded)).toEqual(['/Photos']);
+
+    const whole = resolveHierarchicalSelectionState(excluded, '/', { '/': rootItems });
+    expect(deriveSelectedPaths(whole)).toEqual(['/']);
+    expect(deriveSelectedPaths(resolveHierarchicalSelectionState(whole, '/', { '/': rootItems }))).toEqual([]);
+  });
+
+  it('selects the whole root once all its selectable entries are selected', () => {
+    const rootItems = [makeFile('/Docs', true), makeFile('/Photos', true), vaultFolder];
+    expect(completeRootSelection({ '/Docs': true, '/Photos': true }, rootItems)['/']).toBe(true);
+    expect(completeRootSelection({ '/Docs': true }, rootItems)['/']).toBeUndefined();
+    expect(completeRootSelection({}, [])['/']).toBeUndefined();
+  });
+
+  it('derives the paths of a very large folder without comparing all pairs', () => {
+    const selection = Object.fromEntries(Array.from({ length: 50_000 }, (_, i) => [`/Photos/${i}.jpg`, true]));
+    const startedAt = performance.now();
+    expect(deriveSelectedPaths(selection)).toHaveLength(50_000);
+    // Comparing all pairs takes more than a minute.
+    expect(performance.now() - startedAt).toBeLessThan(3000);
   });
 
   it('dispatches toggle through resolveSelectionToggle based on isImmich', () => {

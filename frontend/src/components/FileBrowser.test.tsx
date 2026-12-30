@@ -391,6 +391,44 @@ describe("FileBrowser hierarchical file selection", () => {
     expect(row("public.txt").getAttribute("aria-selected")).toBe("false");
   });
 
+  it("selects a newly created target folder and reloads its parent", async () => {
+    const created: CloudFile = { ...initialFiles[0], path: "/Backup", name: "Backup" };
+    let exists = false;
+    vi.mocked(apiFetch).mockImplementation((url) => {
+      if (String(url).endsWith("/target/mkdir")) exists = true;
+      return Promise.resolve(jsonResponse({ success: true, items: exists ? [created, publicFile] : [] }));
+    });
+    const click = async (label: string) => {
+      const buttons = Array.from(container.querySelectorAll("button"));
+      await act(async () => {
+        buttons.find((item) => item.textContent?.trim() === label)?.click();
+        await flush();
+      });
+    };
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(<FileBrowser initialFiles={initialFiles} credentials={credentials} onBack={vi.fn()} onStartSuccess={vi.fn()} />);
+      await flush();
+    });
+    await click("Select folder");
+    await click("New folder");
+    const input = container.querySelector('[role="dialog"] input') as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "Backup");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Create");
+    await act(flush);
+
+    const call = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith("/target/mkdir"));
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ path: "/Backup", target_url: credentials.target_url });
+    expect(row("Backup").getAttribute("aria-selected")).toBe("true");
+    expect(row("public.txt")).toBeUndefined();
+  });
+
   it("shows calendars and contacts tabs for onedrive source with outlook scopes only in one-time migration", async () => {
     vi.mocked(apiFetch).mockResolvedValue(jsonResponse({
       success: true,

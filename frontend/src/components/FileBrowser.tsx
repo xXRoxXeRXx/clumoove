@@ -6,7 +6,6 @@ import React, {
   useId,
   useRef,
 } from "react";
-import { Banner } from "@astryxdesign/core/Banner";
 import { Card } from "@astryxdesign/core/Card";
 import {
   ArrowLeftIcon as ArrowLeft,
@@ -14,36 +13,27 @@ import {
   BookOpenIcon as BookOpen,
   CalendarDaysIcon as Calendar,
   CheckIcon as Check,
-  ChevronDownIcon as ChevronDown,
-  ChevronRightIcon as ChevronRight,
-  FileIcon,
   FolderIcon as Folder,
   FolderOpenIcon as FolderOpen,
-  FolderPlusIcon as FolderPlus,
   PlayIcon as Play,
   XMarkIcon as X,
 } from "./icons";
 import type { CloudFile, MigrationConfig } from "../types";
 import { useTranslation } from "react-i18next";
-import { useFormat } from "../utils/format";
 import { useApiError } from "../utils/apiError";
 import { hasOutlookPermissions } from "../utils/oauth";
-import { createMigrationTargetDirectory, browseMigrationSource, browseMigrationTarget } from '../api/migrations';
+import { browseMigrationSource } from '../api/migrations';
 import { buildJobRequest, INCOMPLETE_ENCRYPTION, submitJob } from './fileBrowser/jobWorkflow';
 import { DEFAULT_BACKUP_ENCRYPTION } from '../utils/passphrase';
-import {
-  canExpandNode,
-  createInitialSelectedPaths,
-  deriveSelectedPaths,
-  deriveSyncSelectedPaths,
-  inheritLoadedChildrenSelection,
-  isOneDrivePersonalVault,
-  resolveSelectionToggle,
-} from './fileBrowser/treeSelection';
+import { connectionDirectorySource, sortEntries } from './fileBrowser/directorySource';
+import { SourceTree } from './fileBrowser/SourceTree';
+import { TargetFolderDialog } from './fileBrowser/TargetFolderDialog';
+import { createInitialSelectedPaths, deriveSyncSelectedPaths } from './fileBrowser/treeSelection';
+import { useSourceTree } from './fileBrowser/useSourceTree';
+import { useTargetFolderPicker } from './fileBrowser/useTargetFolderPicker';
 import { logger } from "../utils/logger";
 import { SelectedPathsViewer } from "./SelectedPathsViewer";
 import { Button } from "./Button";
-import { useFocusTrap } from "../hooks/useFocusTrap";
 import { SyncOptionsForm } from "./SyncOptionsForm";
 import { BackupEncryptionFields } from "./BackupEncryptionFields";
 import { BackupOptionsForm } from "./BackupOptionsForm";
@@ -67,167 +57,8 @@ const toLocalInputValue = (date: Date): string => {
   );
 };
 
-// sortEntries returns a new array with folders first, then files, each group
-// sorted alphabetically (case-insensitive). Used for files, calendars and
-// contacts so the selection lists are consistently ordered.
-const sortEntries = (entries: CloudFile[]): CloudFile[] => {
-  return [...entries].sort((a, b) => {
-    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-  });
-};
-
 const isAbortError = (error: unknown) =>
   error instanceof DOMException && error.name === "AbortError";
-
-interface SourceTreeRowProps {
-  file: CloudFile;
-  depth: number;
-  isExpanded: boolean;
-  isSelected: boolean;
-  isLoading: boolean;
-  isPersonalVault: boolean;
-  isFocused: boolean;
-  formattedSize: string;
-  expandLabel: string;
-  collapseLabel: string;
-  selectLabel: string;
-  unavailableLabel: string;
-  treeItemRefs: React.MutableRefObject<Map<string, HTMLDivElement>>;
-  onExpand: (path: string) => void;
-  onSelect: (path: string) => void;
-  onFocus: (path: string) => void;
-  canExpand?: boolean;
-  displayName?: string;
-  description?: string;
-}
-
-const SourceTreeRow = React.memo(function SourceTreeRow({
-  file,
-  depth,
-  isExpanded,
-  isSelected,
-  isLoading,
-  isPersonalVault,
-  isFocused,
-  formattedSize,
-  expandLabel,
-  collapseLabel,
-  selectLabel,
-  unavailableLabel,
-  treeItemRefs,
-  onExpand,
-  onSelect,
-  onFocus,
-  canExpand = true,
-  displayName,
-  description,
-}: SourceTreeRowProps) {
-  const showExpandButton = file.is_dir && canExpand;
-
-  return (
-    <div
-      ref={(element) => {
-        if (element) treeItemRefs.current.set(file.path, element);
-        else treeItemRefs.current.delete(file.path);
-      }}
-      role="treeitem"
-      aria-level={depth + 1}
-      aria-expanded={showExpandButton ? isExpanded : undefined}
-      aria-selected={isSelected}
-      tabIndex={isFocused ? 0 : -1}
-      onFocus={() => onFocus(file.path)}
-      className={`flex items-center gap-3 py-3.5 px-4 border-b border-[var(--color-border-light)] hover:bg-[var(--color-bg-tertiary)] transition-colors duration-150 ${
-        isSelected ? "bg-[var(--color-bg-tertiary)] font-semibold" : ""
-      }`}
-      style={{ paddingLeft: `${depth * 20 + 16}px` }}
-    >
-      {showExpandButton ? (
-        <button
-          type="button"
-          tabIndex={-1}
-          className="w-5 h-5 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors"
-          onClick={() => !isPersonalVault && onExpand(file.path)}
-          disabled={isPersonalVault}
-          aria-label={isExpanded ? collapseLabel : expandLabel}
-        >
-          {isLoading ? (
-            <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--color-text-primary)]" />
-          ) : isExpanded ? (
-            <ChevronDown className="w-4 h-4 stroke-[2]" />
-          ) : (
-            <ChevronRight className="w-4 h-4 stroke-[2]" />
-          )}
-        </button>
-      ) : (
-        <span className="w-5" />
-      )}
-
-      <button
-        type="button"
-        tabIndex={-1}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (!isPersonalVault) onSelect(file.path);
-        }}
-        disabled={isPersonalVault}
-        className="flex items-center justify-center shrink-0"
-        aria-label={isPersonalVault ? unavailableLabel : selectLabel}
-        title={isPersonalVault ? unavailableLabel : undefined}
-      >
-        <span
-          className={`w-4 h-4 border rounded flex items-center justify-center transition-all duration-200 ${
-            isSelected
-              ? "bg-[var(--color-bg-inverse)] text-[var(--color-text-inverse)] border-transparent"
-              : "bg-[var(--color-bg-secondary)] border-[var(--color-border)] hover:border-[var(--color-border)]"
-          }`}
-        >
-          {isSelected && (
-            <Check className="w-3 h-3 text-[var(--color-text-inverse)] stroke-[3.5]" />
-          )}
-        </span>
-      </button>
-
-      <span className="shrink-0">
-        {file.is_dir ? (
-          showExpandButton && isExpanded ? (
-            <FolderOpen className="w-5 h-5 text-[var(--color-text-secondary)]" />
-          ) : (
-            <Folder className="w-5 h-5 text-[var(--color-text-secondary)]" />
-          )
-        ) : (
-          <FileIcon name={file.name} className="w-5 h-5 shrink-0" />
-        )}
-      </span>
-      <div className="flex flex-col flex-grow min-w-0 py-0.5">
-        <span
-          className={`text-[12px] truncate leading-normal ${
-            isPersonalVault
-              ? "text-[var(--color-text-muted)]"
-              : isSelected
-                ? "text-[var(--color-text-primary)] font-bold"
-                : "text-[var(--color-text-primary)]"
-          }`}
-        >
-          {displayName || file.name}
-          {isPersonalVault && (
-            <span className="ml-2 text-[10px]">{unavailableLabel}</span>
-          )}
-        </span>
-        {description && (
-          <span className="text-[11px] text-[var(--color-text-muted)] truncate leading-tight mt-0.5">
-            {description}
-          </span>
-        )}
-      </div>
-      {!file.is_dir && (
-        <span className="ui-badge ui-badge-muted text-[10px] font-bold px-2 py-0.5 rounded">
-          {formattedSize}
-        </span>
-      )}
-    </div>
-  );
-});
 
 export const FileBrowser: React.FC<FileBrowserProps> = ({
   initialFiles,
@@ -236,7 +67,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   onStartSuccess,
 }) => {
   const { t } = useTranslation();
-  const { formatBytes } = useFormat();
   const translateApiError = useApiError();
   const isImmichSource = credentials.source_provider === "immich";
   const isImmichTarget = credentials.target_provider === "immich";
@@ -279,36 +109,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     Record<string, boolean>
   >({});
 
-  const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>(
-    {},
-  );
-  const [directoryContents, setDirectoryContents] = useState<
-    Record<string, CloudFile[]>
-  >(() => ({
-    "/": sortEntries(initialFiles),
-  }));
-  // All files/folders are selected by default. Pre-populate the top-level
-  // entries so the selection checkboxes render checked on first paint.
-  const [selectedPaths, setSelectedPaths] = useState<Record<string, boolean>>(
-    () => createInitialSelectedPaths(initialFiles, isImmichSource),
-  );
-  const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({});
   const [conflictStrategy, setConflictStrategy] = useState("SKIP");
   const [threads, setThreads] = useState<number>(8);
   const [targetDir, setTargetDir] = useState("/");
-  const [isTargetBrowserOpen, setIsTargetBrowserOpen] = useState(false);
-  const [targetExpandedPaths, setTargetExpandedPaths] = useState<
-    Record<string, boolean>
-  >({});
-  const [targetDirectoryContents, setTargetDirectoryContents] = useState<
-    Record<string, CloudFile[]>
-  >({});
-  const [targetLoadingPaths, setTargetLoadingPaths] = useState<
-    Record<string, boolean>
-  >({});
-  const [targetError, setTargetError] = useState<string | null>(null);
-  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
-  const [newFolderName, setNewFolderName] = useState("");
   const [starting, setStarting] = useState(false);
   // A sync is persisted before its first pass is triggered. Keep its ID and
   // configuration for a same-form retry after a failed start. This is
@@ -319,38 +122,34 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     configurationKey: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const targetDialogRef = useRef<HTMLDivElement>(null);
-  const targetCloseButtonRef = useRef<HTMLButtonElement>(null);
-  const targetDialogTitleId = useId();
+  const directorySource = useMemo(() => connectionDirectorySource(credentials), [credentials]);
+  const sourceTree = useSourceTree({
+    source: directorySource,
+    onError: setError,
+    // All entries are selected by default.
+    initialSelection: () => createInitialSelectedPaths(initialFiles, isImmichSource),
+    initialFiles,
+    isImmich: isImmichSource,
+  });
+  const { contents: directoryContents, selection: selectedPaths, selectedPaths: pathsToMigrate } = sourceTree;
+  const targetPicker = useTargetFolderPicker({ source: directorySource, targetDir, onSelect: setTargetDir });
   const sourcePanelId = useId();
   const calendarsPanelId = useId();
   const contactsPanelId = useId();
-  const loadingPathsRef = useRef(loadingPaths);
-  const directoryContentsRef = useRef(directoryContents);
-  const targetLoadingPathsRef = useRef(targetLoadingPaths);
-  const targetDirectoryContentsRef = useRef(targetDirectoryContents);
   const loadingCalendarsRef = useRef(loadingCalendars);
   const calendarsRef = useRef(calendars);
   const loadingContactsRef = useRef(loadingContacts);
   const contactsRef = useRef(contacts);
   const hasFetchedCalendarsRef = useRef(false);
   const hasFetchedContactsRef = useRef(false);
-  const sourceTreeItemRefs = useRef(new Map<string, HTMLDivElement>());
-  const targetTreeItemRefs = useRef(new Map<string, HTMLDivElement>());
   const requestControllersRef = useRef(new Set<AbortController>());
-  const [focusedSourcePath, setFocusedSourcePath] = useState<string | null>(null);
-  const [focusedTargetPath, setFocusedTargetPath] = useState<string | null>(null);
 
   useEffect(() => {
-    loadingPathsRef.current = loadingPaths;
-    directoryContentsRef.current = directoryContents;
-    targetLoadingPathsRef.current = targetLoadingPaths;
-    targetDirectoryContentsRef.current = targetDirectoryContents;
     loadingCalendarsRef.current = loadingCalendars;
     calendarsRef.current = calendars;
     loadingContactsRef.current = loadingContacts;
     contactsRef.current = contacts;
-  }, [loadingPaths, directoryContents, targetLoadingPaths, targetDirectoryContents, loadingCalendars, calendars, loadingContacts, contacts]);
+  }, [loadingCalendars, calendars, loadingContacts, contacts]);
 
   const createRequestController = useCallback(() => {
     const controller = new AbortController();
@@ -393,24 +192,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const [scheduledTime, setScheduledTime] = useState("");
   const [bandwidthLimit, setBandwidthLimit] = useState(0);
 
-  const closeTargetBrowser = useCallback(() => {
-    setIsTargetBrowserOpen(false);
-    setIsCreatingFolder(false);
-    setNewFolderName("");
-  }, []);
-
-  useFocusTrap(
-    targetDialogRef,
-    targetCloseButtonRef,
-    closeTargetBrowser,
-    isTargetBrowserOpen,
-  );
-
-  const pathsToMigrate = useMemo(
-    () => deriveSelectedPaths(selectedPaths),
-    [selectedPaths],
-  );
-
   const syncSelectedPaths = useMemo(() => {
     const rootItems = directoryContents["/"] || sortEntries(initialFiles);
     return deriveSyncSelectedPaths(rootItems, selectedPaths, pathsToMigrate);
@@ -445,156 +226,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const [minScheduledTime] = useState(() =>
     toLocalInputValue(new Date(Date.now() + 60000)),
   );
-
-  const fetchTargetChildren = useCallback(async (folderPath: string, depth = 0, force = false) => {
-    if (!force && targetLoadingPathsRef.current[folderPath]) return;
-    if (!force && targetDirectoryContentsRef.current[folderPath]) return;
-
-    const controller = createRequestController();
-    setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
-    setTargetError(null);
-    try {
-      const result = await browseMigrationTarget({ signal: controller.signal, payload: {
-          target_url: credentials.target_url,
-          target_username: credentials.target_username,
-          target_password: credentials.target_password,
-          target_provider: credentials.target_provider,
-          target_profile_id: credentials.target_profile_id,
-          path: folderPath,
-        } });
-
-      if (controller.signal.aborted) return;
-      if (result.ok === false) {
-        throw new Error(
-          result.errorCode && !result.networkError
-            ? translateApiError(result.errorCode)
-            : t("fileBrowser.errors.loadTarget"),
-        );
-      }
-
-      const data = result.data;
-      if (data.success) {
-        const foldersOnly = sortEntries(
-          (data.files || data.items || []).filter((f: CloudFile) => f.is_dir),
-        );
-        setTargetDirectoryContents((prev) => {
-          const next = { ...prev, [folderPath]: foldersOnly };
-          targetDirectoryContentsRef.current = next;
-          return next;
-        });
-        // Only the first folder level is loaded directly. Deeper levels are
-        // loaded on demand when the user expands a folder.
-        if (depth < 1) {
-          setTargetExpandedPaths((prev) => ({ ...prev, [folderPath]: true }));
-        }
-      } else {
-        setTargetError(
-          data.error_code
-            ? translateApiError(data.error_code)
-            : t("fileBrowser.errors.loadTarget"),
-        );
-      }
-    } catch (err) {
-      if (controller.signal.aborted || isAbortError(err)) return;
-      logger.error("Failed to load target directory", err);
-      setTargetError(
-        err instanceof Error ? err.message : t("fileBrowser.errors.loadTarget"),
-      );
-    } finally {
-      releaseRequestController(controller);
-      if (!controller.signal.aborted) {
-        setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: false }));
-      }
-    }
-  }, [createRequestController, credentials, releaseRequestController, t, translateApiError]);
-
-  const handleCreateTargetFolder = async (parentPath: string) => {
-    const trimmedName = newFolderName.trim();
-    if (!trimmedName) return;
-
-    // Client-side defense-in-depth against path traversal. Strip path
-    // separators and any ".." segments; the backend remains authoritative.
-    const safeName = trimmedName
-      .split("/")
-      .join("")
-      .split("\\")
-      .join("")
-      .split("..")
-      .join("")
-      .trim();
-    if (!safeName) {
-      setTargetError(t("fileBrowser.errors.invalidFolderName"));
-      return;
-    }
-
-    const fullNewPath =
-      parentPath === "/" ? `/${safeName}` : `${parentPath}/${safeName}`;
-
-    const controller = createRequestController();
-    setTargetLoadingPaths((prev) => ({ ...prev, [parentPath]: true }));
-    setTargetError(null);
-    try {
-      const result = await createMigrationTargetDirectory({ signal: controller.signal, payload: {
-          target_url: credentials.target_url,
-          target_username: credentials.target_username,
-          target_password: credentials.target_password,
-          target_provider: credentials.target_provider,
-          target_profile_id: credentials.target_profile_id,
-          path: fullNewPath,
-        } });
-
-      if (controller.signal.aborted) return;
-      if (result.ok === false) {
-        throw new Error(
-          result.errorCode && !result.networkError
-            ? translateApiError(result.errorCode)
-            : t("fileBrowser.errors.createFolder"),
-        );
-      }
-
-      const data = result.data;
-      if (data.success) {
-        setNewFolderName("");
-        setIsCreatingFolder(false);
-
-        setTargetDir(fullNewPath);
-        setTargetExpandedPaths((prev) => ({ ...prev, [parentPath]: true }));
-
-        setTargetDirectoryContents((prev) => {
-          const next = { ...prev };
-          delete next[parentPath];
-          targetDirectoryContentsRef.current = next;
-          return next;
-        });
-        await fetchTargetChildren(parentPath, 0, true);
-      } else {
-        setTargetError(
-          data.error_code
-            ? translateApiError(data.error_code)
-            : t("fileBrowser.errors.createFolder"),
-        );
-      }
-    } catch (err) {
-      if (controller.signal.aborted || isAbortError(err)) return;
-      logger.error("Failed to create target directory", err);
-      setTargetError(
-        err instanceof Error
-          ? err.message
-          : t("fileBrowser.errors.createFolder"),
-      );
-    } finally {
-      releaseRequestController(controller);
-      if (!controller.signal.aborted) {
-        setTargetLoadingPaths((prev) => ({ ...prev, [parentPath]: false }));
-      }
-    }
-  };
-
-  const openTargetBrowser = useCallback(() => {
-    setIsTargetBrowserOpen(true);
-    setTargetExpandedPaths((prev) => ({ ...prev, "/": true }));
-    void fetchTargetChildren("/", 0, true);
-  }, [fetchTargetChildren]);
 
   const fetchCalendars = useCallback(
     async (force?: boolean) => {
@@ -743,267 +374,10 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     }
   };
 
-  const fetchChildren = useCallback(
-    async (folderPath: string, force?: boolean) => {
-      if (isImmichSource && folderPath !== "/Albums") return;
-      if (loadingPathsRef.current[folderPath]) return;
-      if (!force && directoryContentsRef.current[folderPath]) return;
-
-      const controller = createRequestController();
-      setLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
-      try {
-        const result = await browseMigrationSource({ signal: controller.signal, payload: {
-            source_url: credentials.source_url,
-            source_username: credentials.source_username,
-            source_password: credentials.source_password,
-            source_provider: credentials.source_provider,
-            source_profile_id: credentials.source_profile_id,
-            resource_type: "files",
-            path: folderPath,
-          } });
-
-        if (controller.signal.aborted) return;
-        if (result.ok === false) {
-          throw new Error(
-            result.errorCode && !result.networkError
-              ? translateApiError(result.errorCode)
-              : t("fileBrowser.errors.loadDir"),
-          );
-        }
-
-        const data = result.data;
-        if (data.success) {
-          const items = sortEntries(data.items || data.files || []);
-          setDirectoryContents((prev) => ({ ...prev, [folderPath]: items }));
-          setSelectedPaths((prev) =>
-            inheritLoadedChildrenSelection(prev, folderPath, items, isImmichSource),
-          );
-        } else {
-          setError(
-            data.error_code
-              ? translateApiError(data.error_code)
-              : t("fileBrowser.errors.loadDir"),
-          );
-        }
-      } catch (err) {
-        if (controller.signal.aborted || isAbortError(err)) return;
-        logger.error("Failed to load source directory", err);
-        setError(
-          err instanceof Error ? err.message : t("fileBrowser.errors.loadDir"),
-        );
-      } finally {
-        releaseRequestController(controller);
-        if (!controller.signal.aborted) {
-          setLoadingPaths((prev) => ({ ...prev, [folderPath]: false }));
-        }
-      }
-    },
-    [
-      createRequestController,
-      credentials,
-      releaseRequestController,
-      translateApiError,
-      t,
-      isImmichSource,
-    ],
-  );
-
-  const refreshFiles = async () => {
-    setDirectoryContents({});
-    setExpandedPaths({});
-    await fetchChildren("/", true);
-  };
-
-  const toggleExpand = useCallback((folderPath: string) => {
-    setExpandedPaths((prev) => ({ ...prev, [folderPath]: !prev[folderPath] }));
-    void fetchChildren(folderPath);
-  }, [fetchChildren]);
-
-  const toggleSelect = useCallback(
-    (filePath: string) => {
-      setSelectedPaths((prev) =>
-        resolveSelectionToggle(prev, filePath, directoryContentsRef.current, isImmichSource),
-      );
-    },
-    [isImmichSource],
-  );
-
   const deselectAll = () => {
-    setSelectedPaths({});
+    sourceTree.clearSelection();
     setSelectedCalendars({});
     setSelectedContacts({});
-  };
-
-  const sourceVisibleNodes = useMemo(() => {
-    const nodes: Array<{ file: CloudFile; depth: number }> = [];
-    const addChildren = (entries: CloudFile[], depth: number) => {
-      entries.forEach((file) => {
-        nodes.push({ file, depth });
-        if (
-          file.is_dir &&
-          canExpandNode(file, isImmichSource) &&
-          expandedPaths[file.path]
-        ) {
-          addChildren(directoryContents[file.path] || [], depth + 1);
-        }
-      });
-    };
-    addChildren(directoryContents["/"] || [], 0);
-    return nodes;
-  }, [directoryContents, expandedPaths, isImmichSource]);
-
-  const resolvedFocusedSourcePath = focusedSourcePath && sourceVisibleNodes.some(({ file }) => file.path === focusedSourcePath)
-    ? focusedSourcePath
-    : sourceVisibleNodes[0]?.file.path ?? null;
-
-  const focusSourceTreeItem = (path: string) => {
-    setFocusedSourcePath(path);
-    requestAnimationFrame(() => sourceTreeItemRefs.current.get(path)?.focus());
-  };
-
-  const handleSourceTreeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const currentIndex = sourceVisibleNodes.findIndex(({ file }) => file.path === resolvedFocusedSourcePath);
-    if (currentIndex < 0) return;
-    const current = sourceVisibleNodes[currentIndex];
-    const move = (index: number) => focusSourceTreeItem(sourceVisibleNodes[index].file.path);
-
-    switch (event.key) {
-      case "ArrowDown":
-        event.preventDefault();
-        if (currentIndex < sourceVisibleNodes.length - 1) move(currentIndex + 1);
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        if (currentIndex > 0) move(currentIndex - 1);
-        break;
-      case "ArrowRight":
-        event.preventDefault();
-        if (
-          canExpandNode(current.file, isImmichSource) &&
-          !expandedPaths[current.file.path] &&
-          !isOneDrivePersonalVault(current.file)
-        ) {
-          toggleExpand(current.file.path);
-        } else if (
-          current.file.is_dir &&
-          sourceVisibleNodes[currentIndex + 1]?.depth === current.depth + 1
-        ) {
-          move(currentIndex + 1);
-        }
-        break;
-      case "ArrowLeft": {
-        event.preventDefault();
-        if (
-          canExpandNode(current.file, isImmichSource) &&
-          expandedPaths[current.file.path]
-        ) {
-          toggleExpand(current.file.path);
-          break;
-        }
-        for (let index = currentIndex - 1; index >= 0; index -= 1) {
-          if (sourceVisibleNodes[index].depth < current.depth) {
-            move(index);
-            break;
-          }
-        }
-        break;
-      }
-      case "Home":
-        event.preventDefault();
-        move(0);
-        break;
-      case "End":
-        event.preventDefault();
-        move(sourceVisibleNodes.length - 1);
-        break;
-      case "Enter":
-      case " ":
-        event.preventDefault();
-        if (!isOneDrivePersonalVault(current.file)) toggleSelect(current.file.path);
-        break;
-    }
-  };
-
-  const toggleTargetExpand = (folderPath: string) => {
-    const nextExpanded = !targetExpandedPaths[folderPath];
-    setTargetExpandedPaths((prev) => ({ ...prev, [folderPath]: nextExpanded }));
-    if (nextExpanded) void fetchTargetChildren(folderPath);
-  };
-
-  const targetVisibleNodes = useMemo(() => {
-    const nodes: Array<{ path: string; name: string; depth: number }> = [{
-      path: "/",
-      name: t("fileBrowser.mainDir"),
-      depth: 0,
-    }];
-    const addChildren = (entries: CloudFile[], depth: number) => {
-      entries.forEach((file) => {
-        nodes.push({ path: file.path, name: file.name, depth });
-        if (targetExpandedPaths[file.path]) addChildren(targetDirectoryContents[file.path] || [], depth + 1);
-      });
-    };
-    if (targetExpandedPaths["/"]) addChildren(targetDirectoryContents["/"] || [], 1);
-    return nodes;
-  }, [t, targetDirectoryContents, targetExpandedPaths]);
-
-  const resolvedFocusedTargetPath = isTargetBrowserOpen && focusedTargetPath && targetVisibleNodes.some((node) => node.path === focusedTargetPath)
-    ? focusedTargetPath
-    : "/";
-
-  const focusTargetTreeItem = (path: string) => {
-    setFocusedTargetPath(path);
-    requestAnimationFrame(() => targetTreeItemRefs.current.get(path)?.focus());
-  };
-
-  const handleTargetTreeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const currentIndex = targetVisibleNodes.findIndex((node) => node.path === resolvedFocusedTargetPath);
-    if (currentIndex < 0) return;
-    const current = targetVisibleNodes[currentIndex];
-    const move = (index: number) => focusTargetTreeItem(targetVisibleNodes[index].path);
-    const isExpanded = !!targetExpandedPaths[current.path];
-
-    switch (event.key) {
-      case "ArrowDown":
-        event.preventDefault();
-        if (currentIndex < targetVisibleNodes.length - 1) move(currentIndex + 1);
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        if (currentIndex > 0) move(currentIndex - 1);
-        break;
-      case "ArrowRight":
-        event.preventDefault();
-        if (!isExpanded) toggleTargetExpand(current.path);
-        else if (targetVisibleNodes[currentIndex + 1]?.depth === current.depth + 1) move(currentIndex + 1);
-        break;
-      case "ArrowLeft": {
-        event.preventDefault();
-        if (isExpanded) {
-          toggleTargetExpand(current.path);
-          break;
-        }
-        for (let index = currentIndex - 1; index >= 0; index -= 1) {
-          if (targetVisibleNodes[index].depth < current.depth) {
-            move(index);
-            break;
-          }
-        }
-        break;
-      }
-      case "Home":
-        event.preventDefault();
-        move(0);
-        break;
-      case "End":
-        event.preventDefault();
-        move(targetVisibleNodes.length - 1);
-        break;
-      case "Enter":
-      case " ":
-        event.preventDefault();
-        setTargetDir(current.path);
-        break;
-    }
   };
 
   const handleStartMigration = async () => {
@@ -1093,169 +467,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     }
   };
 
-  const renderNode = (file: CloudFile, depth: number = 0) => {
-    const canExpand = canExpandNode(file, isImmichSource);
-    const isExpanded = canExpand && !!expandedPaths[file.path];
-    const isSelected = !!selectedPaths[file.path];
-    const isLoading = !!loadingPaths[file.path];
-    const children = directoryContents[file.path] || [];
-    const isPersonalVault = isOneDrivePersonalVault(file);
-
-    let displayName = file.name;
-    let description: string | undefined;
-
-    if (isImmichSource) {
-      if (file.path === "/Library") {
-        displayName = t("fileBrowser.immichLibrary");
-        description = t("fileBrowser.immichLibrarySubtitle");
-      } else if (file.path === "/Albums") {
-        displayName = t("fileBrowser.immichAlbums");
-        description = t("fileBrowser.immichAlbumsSubtitle");
-      } else if (file.path.startsWith("/Albums/")) {
-        description = t("fileBrowser.immichAlbumSubtitle");
-      }
-    }
-
-    return (
-      <div key={file.path} className="select-none font-sans text-xs">
-        <SourceTreeRow
-          file={file}
-          depth={depth}
-          isExpanded={isExpanded}
-          isSelected={isSelected}
-          isLoading={isLoading}
-          isPersonalVault={isPersonalVault}
-          isFocused={resolvedFocusedSourcePath === file.path}
-          formattedSize={formatBytes(file.size)}
-          expandLabel={t("common.expand", { name: displayName })}
-          collapseLabel={t("common.collapse", { name: displayName })}
-          selectLabel={`${t("common.select")} ${displayName}`}
-          unavailableLabel={t("fileBrowser.personalVaultUnavailable")}
-          treeItemRefs={sourceTreeItemRefs}
-          onExpand={toggleExpand}
-          onSelect={toggleSelect}
-          onFocus={setFocusedSourcePath}
-          canExpand={canExpand}
-          displayName={displayName}
-          description={description}
-        />
-
-        {/* Children (Recursion) */}
-        {file.is_dir && canExpand && isExpanded && children.length > 0 && (
-          <div role="group" className="relative">
-            {/* Visual connector left track */}
-            <div className="absolute left-6.5 top-0 bottom-4.5 border-l border-[var(--color-border)]"></div>
-            {children.map((child) => renderNode(child, depth + 1))}
-          </div>
-        )}
-
-        {file.is_dir && canExpand && isExpanded && children.length === 0 && !isLoading && (
-          <div className="text-[10px] text-[var(--color-text-muted)] italic py-2.5 pl-14">
-            {t("fileBrowser.emptyDir")}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  // Render target directory tree node recursively
-  const renderTargetNode = (file: CloudFile, depth: number = 0) => {
-    const isExpanded = !!targetExpandedPaths[file.path];
-    const isSelected = targetDir === file.path;
-    const isLoading = !!targetLoadingPaths[file.path];
-    const children = targetDirectoryContents[file.path] || [];
-
-    return (
-      <div key={file.path} className="select-none font-sans text-xs">
-        {/* Row */}
-        <div
-          ref={(element) => {
-            if (element) targetTreeItemRefs.current.set(file.path, element);
-            else targetTreeItemRefs.current.delete(file.path);
-          }}
-          role="treeitem"
-          aria-level={depth + 1}
-          aria-expanded={isExpanded}
-          aria-selected={isSelected}
-          tabIndex={resolvedFocusedTargetPath === file.path ? 0 : -1}
-          onFocus={() => setFocusedTargetPath(file.path)}
-          className={`flex items-center gap-2.5 py-2 px-3 border-b border-[var(--color-border-light)] hover:bg-[var(--color-bg-tertiary)] transition-colors duration-150 rounded-md ${
-            isSelected
-              ? "bg-[var(--color-bg-secondary)] font-bold border border-[var(--color-border)] text-[var(--color-text-primary)]"
-              : ""
-          }`}
-          style={{ paddingLeft: `${depth * 16 + 12}px` }}
-        >
-          {/* Collapse/Expand Arrow */}
-          <button
-            type="button"
-            tabIndex={-1}
-            className="w-4 h-4 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleTargetExpand(file.path);
-            }}
-            aria-label={
-              isExpanded
-                ? t("common.collapse", { name: file.name })
-                : t("common.expand", { name: file.name })
-            }
-          >
-            {isLoading ? (
-              <RefreshCw className="w-3 h-3 animate-spin text-[var(--color-text-primary)]" />
-            ) : isExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-          </button>
-
-          {/* Icon */}
-          <span className="text-[var(--color-text-primary)]">
-            {isExpanded ? (
-              <FolderOpen className="w-4 h-4 text-[var(--color-text-secondary)]" />
-            ) : (
-              <Folder className="w-4 h-4 text-[var(--color-text-secondary)]" />
-            )}
-          </span>
-
-          {/* Name */}
-          <button
-            type="button"
-            tabIndex={-1}
-            className={`text-[11.5px] truncate flex-grow leading-normal py-0.5 text-left ${
-              isSelected
-                ? "text-[var(--color-text-primary)]"
-                : "text-[var(--color-text-secondary)]"
-            }`}
-            onClick={() => setTargetDir(file.path)}
-            aria-pressed={isSelected}
-          >
-            {file.name}
-          </button>
-
-          {/* Select Indicator */}
-          {isSelected && (
-            <Check className="w-3.5 h-3.5 text-[var(--color-text-primary)] stroke-[3]" />
-          )}
-        </div>
-
-        {/* Children (Recursion) */}
-        {isExpanded && (
-          <div role="group" className="relative">
-            <div className="absolute left-[20px] top-0 bottom-3 border-l border-[var(--color-border)]"></div>
-            {children.length > 0 ? (
-              children.map((child) => renderTargetNode(child, depth + 1))
-            ) : isLoading ? null : (
-              <div className="text-[10px] text-[var(--color-text-muted)] italic py-2 pl-[42px]">
-                {t("fileBrowser.noSubdirs")}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
   return (
     <div className="w-full max-w-5xl mx-auto py-2 text-left space-y-6">
       {/* Wizard header */}
@@ -1315,7 +526,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             {!isImmichTarget && (
               <button
                 type="button"
-                onClick={openTargetBrowser}
+                onClick={targetPicker.open}
                 className="ui-link text-[10px] font-bold hover:text-[var(--color-text-secondary)] transition-colors cursor-pointer underline flex items-center gap-1"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
@@ -1452,7 +663,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               minScheduledTime={minScheduledTime}
               isImmichTarget={isImmichTarget}
               targetDir={targetDir}
-              openTargetBrowser={openTargetBrowser}
+              openTargetBrowser={targetPicker.open}
               error={error}
             />
           )}
@@ -1535,14 +746,14 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             {(() => {
               const isRefreshing =
                 effectiveActiveTab === "files"
-                  ? !!loadingPaths["/"]
+                  ? !!sourceTree.loading["/"]
                   : effectiveActiveTab === "calendars"
                     ? loadingCalendars
                     : loadingContacts;
 
               const handleRefresh = () => {
                 if (effectiveActiveTab === "files") {
-                  void refreshFiles();
+                  void sourceTree.refresh();
                 } else if (effectiveActiveTab === "calendars") {
                   void fetchCalendars(true);
                 } else {
@@ -1574,19 +785,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           tabIndex={0}
           className="flex-grow overflow-y-auto rounded-lg"
         >
-          {effectiveActiveTab === "files" &&
-            (directoryContents["/"]?.length > 0 ? (
-              <div role="tree" aria-label={t("fileBrowser.files")} onKeyDown={handleSourceTreeKeyDown}>
-                {directoryContents["/"].map((file) => renderNode(file, 0))}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-2">
-                <Folder className="w-10 h-10 text-[var(--color-text-muted)]" />
-                <p className="text-xs italic text-[var(--color-text-muted)]">
-                  {t("fileBrowser.noFiles")}
-                </p>
-              </div>
-            ))}
+          {effectiveActiveTab === "files" && <SourceTree tree={sourceTree} />}
 
           {effectiveActiveTab === "calendars" &&
             (loadingCalendars ? (
@@ -1710,237 +909,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           is unreachable for them — the open button is also guarded by
           !isImmichTarget. This second guard is defense-in-depth: keep it so the
           modal can never render an album/library picker for Immich. */}
-      {isTargetBrowserOpen && !isImmichTarget && (
-        <div className="fixed inset-0 bg-[var(--color-overlay)] z-[var(--layer-dialog)] flex items-center justify-center p-4">
-          <div
-            ref={targetDialogRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={targetDialogTitleId}
-            tabIndex={-1}
-            className="max-w-lg w-full max-h-[85vh] flex flex-col"
-          >
-            <Card padding={0} elevation="high" className="w-full max-h-[85vh] flex flex-col overflow-hidden text-left">
-            {/* Modal Header */}
-            <div className="p-5 border-b border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
-              <div>
-                <h3
-                  id={targetDialogTitleId}
-                  className="font-display font-extrabold text-lg text-[var(--color-text-primary)] tracking-tight"
-                >
-                  {t("fileBrowser.targetSelectTitle")}
-                </h3>
-                <p className="text-xs text-[var(--color-text-muted)] mt-0.5 uppercase tracking-wider">
-                  {t("fileBrowser.targetSelectSubtitle")}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="icon"
-                  size="sm"
-                  onClick={() => void fetchTargetChildren("/", 0, true)}
-                  ariaLabel={t("common.refresh")}
-                >
-                  <RefreshCw className="w-4 h-4" />
-                </Button>
-                <Button
-                  ref={targetCloseButtonRef}
-                  variant="icon"
-                  size="sm"
-                  onClick={closeTargetBrowser}
-                  ariaLabel={t("paths.close")}
-                >
-                  <X className="w-5 h-5" />
-                </Button>
-              </div>
-            </div>
-
-            {/* Modal Content - Directory Tree */}
-            <div className="p-5 flex-grow overflow-y-auto min-h-[300px]">
-              {targetError && (
-                <div className="mb-4" role="alert">
-                  <Banner status="error" title={targetError} />
-                </div>
-              )}
-
-              <div role="tree" aria-label={t("fileBrowser.targetSelectTitle")} onKeyDown={handleTargetTreeKeyDown} className="border border-[var(--color-border)]/60 rounded-lg bg-[var(--color-bg-tertiary)]/30 p-2 overflow-x-auto max-h-[350px]">
-                {/* Root Directory Node */}
-                <div className="select-none font-sans text-xs">
-                  <div
-                    ref={(element) => {
-                      if (element) targetTreeItemRefs.current.set("/", element);
-                      else targetTreeItemRefs.current.delete("/");
-                    }}
-                    role="treeitem"
-                    aria-level={1}
-                    aria-expanded={!!targetExpandedPaths["/"]}
-                    aria-selected={targetDir === "/"}
-                    tabIndex={resolvedFocusedTargetPath === "/" ? 0 : -1}
-                    onFocus={() => setFocusedTargetPath("/")}
-                    className={`flex items-center gap-2.5 py-2 px-3 border border-transparent hover:bg-[var(--color-bg-tertiary)]/50 transition-colors duration-150 rounded-xl ${
-                      targetDir === "/"
-                        ? "bg-[var(--color-bg-secondary)] font-bold border-[var(--color-border)] text-[var(--color-text-primary)]"
-                        : ""
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      className="w-4 h-4 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors cursor-pointer"
-                      onClick={() => {
-                        const isExpanded = !!targetExpandedPaths["/"];
-                        setTargetExpandedPaths((prev) => ({
-                          ...prev,
-                          "/": !isExpanded,
-                        }));
-                        if (!isExpanded) fetchTargetChildren("/");
-                      }}
-                      aria-label={
-                        targetExpandedPaths["/"]
-                          ? t("common.collapse", {
-                              name: t("fileBrowser.mainDir"),
-                            })
-                          : t("common.expand", {
-                              name: t("fileBrowser.mainDir"),
-                            })
-                      }
-                    >
-                      {targetLoadingPaths["/"] ? (
-                        <RefreshCw className="w-3 h-3 animate-spin text-[var(--color-text-primary)]" />
-                      ) : targetExpandedPaths["/"] ? (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                    <span className="text-[var(--color-text-primary)]">
-                      {/* Icon */}
-                      <span className="shrink-0">
-                        {targetExpandedPaths["/"] ? (
-                          <FolderOpen className="w-4 h-4 text-[var(--color-text-secondary)]" />
-                        ) : (
-                          <Folder className="w-4 h-4 text-[var(--color-text-secondary)]" />
-                        )}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      className={`text-[11.5px] truncate flex-grow text-left leading-normal py-0.5 ${
-                        targetDir === "/"
-                          ? "text-[var(--color-text-primary)]"
-                          : "text-[var(--color-text-secondary)]"
-                      }`}
-                      onClick={() => setTargetDir("/")}
-                      aria-pressed={targetDir === "/"}
-                    >
-                      {t("fileBrowser.mainDir")}
-                    </button>
-                    {targetDir === "/" && (
-                      <Check className="w-3.5 h-3.5 text-[var(--color-text-primary)] stroke-[3]" />
-                    )}
-                  </div>
-
-                  {/* Root Children */}
-                  {targetExpandedPaths["/"] && (
-                    <div role="group" className="relative">
-                      {/* Tree visual line */}
-                      <div className="absolute left-[20px] top-0 bottom-3 border-l border-[var(--color-border)]"></div>
-
-                      {targetDirectoryContents["/"] &&
-                      targetDirectoryContents["/"].length > 0 ? (
-                        targetDirectoryContents["/"].map((child) =>
-                          renderTargetNode(child, 1),
-                        )
-                      ) : targetLoadingPaths["/"] ? null : (
-                        <div className="text-[10px] text-[var(--color-text-muted)] italic py-2 pl-[42px] text-left">
-                          {t("fileBrowser.noSubdirs")}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Folder creation form */}
-            {isCreatingFolder && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleCreateTargetFolder(targetDir);
-                }}
-                className="p-4 border-t border-[var(--color-border-light)] bg-[var(--color-bg-tertiary)]/50 flex items-center gap-3 text-left"
-              >
-                <div className="flex-grow space-y-1">
-                  <label className="block text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider">
-                    {t("fileBrowser.mkdirIn", { path: targetDir })}
-                  </label>
-                  <input
-                    type="text"
-                    value={newFolderName}
-                    onChange={(e) => setNewFolderName(e.target.value)}
-                    placeholder={t("fileBrowser.mkdirPlaceholder")}
-                    className="ui-input w-full py-2 px-3 text-xs text-[var(--color-text-primary)]"
-                    autoFocus
-                  />
-                </div>
-                <div className="flex items-end gap-1.5 pt-5">
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    disabled={!newFolderName.trim()}
-                  >
-                    {t("common.create")}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setIsCreatingFolder(false);
-                      setNewFolderName("");
-                    }}
-                  >
-                    {t("common.cancel")}
-                  </Button>
-                </div>
-              </form>
-            )}
-
-            {/* Modal Footer */}
-            <div className="p-4 border-t border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
-              <div className="text-left max-w-[200px] md:max-w-[240px] space-y-0.5">
-                <p className="text-xs text-[var(--color-text-muted)] font-bold uppercase tracking-wider">
-                  {t("fileBrowser.selectionLabel")}
-                </p>
-                <p className="text-[11px] text-[var(--color-text-primary)] truncate font-semibold">
-                  {targetDir}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setIsCreatingFolder(true)}
-                  title={t("fileBrowser.newFolderHint")}
-                >
-                  <FolderPlus className="w-4 h-4" />
-                  <span>{t("fileBrowser.newFolder")}</span>
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={closeTargetBrowser}
-                >
-                  {t("common.select")}
-                </Button>
-              </div>
-            </div>
-            </Card>
-          </div>
-        </div>
-      )}
+      {targetPicker.isOpen && !isImmichTarget && <TargetFolderDialog picker={targetPicker} />}
     </div>
   );
 };

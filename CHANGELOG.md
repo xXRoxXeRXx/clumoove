@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `interval_minutes` of a new sync job must be 5, 15, 30, 60, 360, or 1440 (`SYNC_INTERVAL_INVALID`). Existing sync jobs with another interval keep it and stay editable.
 
 ### Fixed
+- **Sync Edit Dialog**: The dialog now uses the same source tree and target folder picker as the file browser. The children of a selected folder appear selected, a single child can be excluded, and both trees can be used with the keyboard. A newly created target folder is selected.
+- **File Browser**: Refreshing an Immich source no longer empties the tree, and deselecting a folder after a refresh also deselects its entries that are not loaded.
 - **Two-Factor Authentication After Replacing `ENCRYPTION_SECRET_KEY`**: Users can sign in and disable 2FA with a backup code although their authenticator app no longer works, and are asked to set it up again. For users without backup codes, the operator can run `/app/api reset-2fa <email>` in the API container.
 - **Sessions and OAuth on CasaOS, TrueNAS and Umbrel**:
   - Session refresh, logout and OAuth sign-in now accept the API's own origin without `CORS_ALLOWED_ORIGIN`. Other origins are still rejected unless configured.

@@ -1,28 +1,28 @@
-import React, { useState, useEffect, useCallback, useId, useRef } from "react";
-import { Banner } from "@astryxdesign/core/Banner";
+import React, { useState, useEffect, useId, useMemo, useRef } from "react";
 import { Card } from "@astryxdesign/core/Card";
 import {
   ArrowPathIcon as RefreshCw,
   CheckIcon as Check,
-  ChevronDownIcon as ChevronDown,
-  ChevronRightIcon as ChevronRight,
-  FileIcon,
   FolderIcon as Folder,
   FolderOpenIcon as FolderOpen,
-  FolderPlusIcon as FolderPlus,
   XMarkIcon as X,
 } from "./icons";
 import { useTranslation } from "react-i18next";
-import type { CloudFile, SyncJob } from "../types";
+import type { SyncJob } from "../types";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { useApiError } from "../utils/apiError";
-import { useFormat } from "../utils/format";
-import { browseSyncDirectory, createSyncDirectory, updateSyncBandwidth, updateSyncSchedule, updateSyncScope } from '../api/sync';
+import { updateSyncBandwidth, updateSyncSchedule, updateSyncScope } from '../api/sync';
 import { apiErrorMessage } from '../utils/apiClient';
 import { logger } from "../utils/logger";
 import { SelectedPathsViewer } from "./SelectedPathsViewer";
 import { SyncOptionsForm } from "./SyncOptionsForm";
 import { Button } from "./Button";
+import { syncJobDirectorySource } from "./fileBrowser/directorySource";
+import { SourceTree } from "./fileBrowser/SourceTree";
+import { TargetFolderDialog } from "./fileBrowser/TargetFolderDialog";
+import { createSavedSelection } from "./fileBrowser/treeSelection";
+import { useSourceTree } from "./fileBrowser/useSourceTree";
+import { useTargetFolderPicker } from "./fileBrowser/useTargetFolderPicker";
 
 interface EditSyncModalProps {
   job: SyncJob;
@@ -30,44 +30,16 @@ interface EditSyncModalProps {
   onSuccess: (updates: Partial<Pick<SyncJob, "selected_paths" | "target_dir" | "conflict_strategy" | "direction" | "delete_propagation" | "interval_minutes" | "bandwidth_limit_mbps">>, partial: boolean) => void;
 }
 
-const sortEntries = (entries: CloudFile[]): CloudFile[] => {
-  return [...entries].sort((a, b) => {
-    if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-  });
-};
-
 export const EditSyncModal: React.FC<EditSyncModalProps> = ({
   job,
   onClose,
   onSuccess,
 }) => {
   const { t } = useTranslation();
-  const { formatBytes } = useFormat();
   const translateApiError = useApiError();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
-  const targetDialogRef = useRef<HTMLDivElement>(null);
-  const targetCloseButtonRef = useRef<HTMLButtonElement>(null);
-  const targetDialogTitleId = useId();
-
-  // Selected paths state
-  const [selectedPaths, setSelectedPaths] = useState<Record<string, boolean>>(() => {
-    const initial: Record<string, boolean> = {};
-    if (Array.isArray(job.selected_paths)) {
-      job.selected_paths.forEach((p) => {
-        if (p) initial[p] = true;
-      });
-    }
-    return initial;
-  });
-  // An empty selected_paths array represents the whole source root, not an
-  // empty selection. Keep that scope explicit so changing other settings does
-  // not turn it into a list of the entries currently visible in the browser.
-  const [isWholeRootSelected, setIsWholeRootSelected] = useState(
-    () => Array.isArray(job.selected_paths) && job.selected_paths.length === 0,
-  );
 
   // Sync options state
   const [targetDir, setTargetDir] = useState<string>(job.target_dir || "/");
@@ -81,168 +53,31 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Source tree browsing state
-  const [directoryContents, setDirectoryContents] = useState<Record<string, CloudFile[]>>({});
-  const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({ "/": true });
-  const [loadingPaths, setLoadingPaths] = useState<Record<string, boolean>>({});
-  const directoryContentsRef = useRef(directoryContents);
-  const loadingPathsRef = useRef(loadingPaths);
+  const directorySource = useMemo(() => syncJobDirectorySource(job.id), [job.id]);
+  const sourceTree = useSourceTree({
+    source: directorySource,
+    onError: setError,
+    initialSelection: () => createSavedSelection(job.selected_paths),
+    canSelectRoot: true,
+  });
+  const targetPicker = useTargetFolderPicker({ source: directorySource, targetDir, onSelect: setTargetDir });
 
-  useEffect(() => {
-    directoryContentsRef.current = directoryContents;
-    loadingPathsRef.current = loadingPaths;
-  }, [directoryContents, loadingPaths]);
-
-  // Target directory browser state
-  const [isTargetBrowserOpen, setIsTargetBrowserOpen] = useState(false);
-  const [targetExpandedPaths, setTargetExpandedPaths] = useState<Record<string, boolean>>({ "/": true });
-  const [targetDirectoryContents, setTargetDirectoryContents] = useState<Record<string, CloudFile[]>>({});
-  const [targetLoadingPaths, setTargetLoadingPaths] = useState<Record<string, boolean>>({});
-  const [targetError, setTargetError] = useState<string | null>(null);
-  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
-  const [creatingFolder, setCreatingFolder] = useState(false);
-  const [newFolderName, setNewFolderName] = useState("");
-
-  const pathsToMigrate = isWholeRootSelected
-    ? []
-    : Object.keys(selectedPaths).filter((p) => selectedPaths[p]);
-
-  // Fetch directory contents for source
-  const fetchSourceDirectory = useCallback(
-    async (folderPath: string, force?: boolean) => {
-      if (loadingPathsRef.current[folderPath]) return;
-      if (!force && directoryContentsRef.current[folderPath]) return;
-
-      setLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
-      try {
-        const result = await browseSyncDirectory({ syncId: job.id, role: 'source', path: folderPath });
-        if (result.ok === false) {
-          throw new Error(apiErrorMessage(result, translateApiError, t("fileBrowser.errors.loadDir")));
-        }
-        const data = result.data;
-        if (!data.success) {
-          throw new Error(data.error_code ? translateApiError(data.error_code) : t("fileBrowser.errors.loadDir"));
-        }
-        const items = sortEntries(data.items || data.files || []);
-        setDirectoryContents((prev) => ({ ...prev, [folderPath]: items }));
-      } catch (err) {
-        logger.error("Error loading source directory", err);
-        setError(err instanceof Error ? err.message : t("fileBrowser.errors.loadDir"));
-      } finally {
-        setLoadingPaths((prev) => ({ ...prev, [folderPath]: false }));
-      }
-    },
-    [job.id, t, translateApiError]
-  );
-
-  // Fetch directory contents for target
-  const fetchTargetChildren = useCallback(
-    async (folderPath: string) => {
-      setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: true }));
-      setTargetError(null);
-      try {
-        const result = await browseSyncDirectory({ syncId: job.id, role: 'target', path: folderPath });
-        if (result.ok === false) {
-          throw new Error(apiErrorMessage(result, translateApiError, t("fileBrowser.errors.loadTarget")));
-        }
-        const data = result.data;
-        if (!data.success) {
-          throw new Error(data.error_code ? translateApiError(data.error_code) : t("fileBrowser.errors.loadTarget"));
-        }
-        const items = sortEntries(
-          (data.items || data.files || []).filter((file: CloudFile) => file.is_dir),
-        );
-        setTargetDirectoryContents((prev) => ({ ...prev, [folderPath]: items }));
-      } catch (err) {
-        logger.error("Error loading target directory", err);
-        setTargetError(err instanceof Error ? err.message : t("fileBrowser.errors.loadTarget"));
-      } finally {
-        setTargetLoadingPaths((prev) => ({ ...prev, [folderPath]: false }));
-      }
-    },
-    [job.id, t, translateApiError]
-  );
+  // An empty selected_paths array represents the whole source root, not an
+  // empty selection. The root is selected explicitly, so that changing other
+  // settings does not turn it into a list of the entries currently visible.
+  const isWholeRootSelected = !!sourceTree.selection["/"];
+  const pathsToMigrate = isWholeRootSelected ? [] : sourceTree.selectedPaths;
 
   // Load root folder on mount
+  const { load: loadSource } = sourceTree;
   useEffect(() => {
     const timer = setTimeout(() => {
-      void fetchSourceDirectory("/", true);
+      void loadSource("/", true);
     }, 0);
     return () => clearTimeout(timer);
-  }, [fetchSourceDirectory]);
+  }, [loadSource]);
 
-  // Target browser opener
-  const openTargetBrowser = useCallback(() => {
-    setIsTargetBrowserOpen(true);
-    setTargetExpandedPaths((prev) => ({ ...prev, "/": true }));
-    void fetchTargetChildren("/");
-  }, [fetchTargetChildren]);
-
-  const closeTargetBrowser = useCallback(() => {
-    setIsTargetBrowserOpen(false);
-    setIsCreatingFolder(false);
-    setCreatingFolder(false);
-    setNewFolderName("");
-    setTargetError(null);
-  }, []);
-
-  useFocusTrap(dialogRef, closeButtonRef, onClose, !isTargetBrowserOpen);
-  useFocusTrap(targetDialogRef, targetCloseButtonRef, closeTargetBrowser, isTargetBrowserOpen);
-
-  const handleCreateTargetFolder = async (parentPath: string) => {
-    if (!newFolderName.trim() || creatingFolder) return;
-    setCreatingFolder(true);
-    try {
-      const result = await createSyncDirectory({ syncId: job.id, role: 'target', path: parentPath, name: newFolderName.trim() });
-      if (result.ok === false) {
-        throw new Error(apiErrorMessage(result, translateApiError, t("fileBrowser.mkdirFailed")));
-      }
-      if (!result.data?.success) {
-        throw new Error(result.data?.error_code ? translateApiError(result.data.error_code) : t("fileBrowser.mkdirFailed"));
-      }
-      setIsCreatingFolder(false);
-      setNewFolderName("");
-      await fetchTargetChildren(parentPath);
-    } catch (err) {
-      logger.error("Failed to create target directory", err);
-      setTargetError(err instanceof Error ? err.message : t("fileBrowser.mkdirFailed"));
-    } finally {
-      setCreatingFolder(false);
-    }
-  };
-
-  // Toggle path selection
-  const toggleSelect = (filePath: string) => {
-    // Selecting an individual entry intentionally changes the scope from the
-    // root to an explicit list.
-    setIsWholeRootSelected(false);
-    setSelectedPaths((prev) => ({ ...prev, [filePath]: !prev[filePath] }));
-  };
-
-  const deselectAll = () => {
-    setIsWholeRootSelected(false);
-    setSelectedPaths({});
-  };
-
-  const toggleWholeRoot = () => {
-    if (!isWholeRootSelected) setSelectedPaths({});
-    setIsWholeRootSelected((selected) => !selected);
-  };
-
-  // Toggle folder expansion in source tree
-  const toggleExpand = (folderPath: string) => {
-    const isExpanded = !!expandedPaths[folderPath];
-    setExpandedPaths((prev) => ({ ...prev, [folderPath]: !isExpanded }));
-    if (!isExpanded) {
-      void fetchSourceDirectory(folderPath);
-    }
-  };
-
-  const refreshFiles = async () => {
-    setDirectoryContents({});
-    setExpandedPaths({ "/": true });
-    await fetchSourceDirectory("/", true);
-  };
+  useFocusTrap(dialogRef, closeButtonRef, onClose, !targetPicker.isOpen);
 
   // Handle Save
   const handleSave = async () => {
@@ -301,212 +136,6 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
     } finally {
       setSaving(false);
     }
-  };
-
-  // Render tree node 1:1 matching FileBrowser.tsx
-  const renderNode = (file: CloudFile, depth: number = 0) => {
-    const isExpanded = !!expandedPaths[file.path];
-    const isSelected = !!selectedPaths[file.path];
-    const isLoading = !!loadingPaths[file.path];
-    const children = directoryContents[file.path] || [];
-
-    return (
-      <div key={file.path} className="select-none font-sans text-xs">
-        {/* Row */}
-        <div
-          className={`flex items-center gap-3 py-3.5 px-4 border-b border-[var(--color-border-light)] hover:bg-[var(--color-bg-tertiary)] transition-colors duration-150 ${
-            isSelected ? "bg-[var(--color-bg-tertiary)] font-semibold" : ""
-          }`}
-          style={{ paddingLeft: `${depth * 20 + 16}px` }}
-        >
-          {/* Collapse/Expand Arrow */}
-          {file.is_dir ? (
-            <button
-              type="button"
-              className="w-5 h-5 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors"
-              onClick={() => toggleExpand(file.path)}
-              aria-label={
-                isExpanded
-                  ? t("common.collapse", { name: file.name })
-                  : t("common.expand", { name: file.name })
-              }
-            >
-              {isLoading ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--color-text-primary)]" />
-              ) : isExpanded ? (
-                <ChevronDown className="w-4.5 h-4.5 stroke-[2]" />
-              ) : (
-                <ChevronRight className="w-4.5 h-4.5 stroke-[2]" />
-              )}
-            </button>
-          ) : (
-            <span className="w-5" />
-          )}
-
-          {/* Rounded-md Checkbox */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleSelect(file.path);
-            }}
-            className="flex items-center justify-center cursor-pointer"
-            aria-label={`${t("common.select")} ${file.name}`}
-          >
-            <div
-              className={`w-4.5 h-4.5 border rounded flex items-center justify-center transition-all duration-200 ${
-                isSelected
-                  ? "bg-[var(--color-bg-inverse)] text-[var(--color-text-inverse)] border-transparent"
-                  : "bg-[var(--color-bg-secondary)] border-[var(--color-border)] hover:border-[var(--color-border)]"
-              }`}
-            >
-              {isSelected && (
-                <Check className="w-3 h-3 text-[var(--color-text-inverse)] stroke-[3.5]" />
-              )}
-            </div>
-          </button>
-
-          {/* Outline-style Icon */}
-          <span className="shrink-0">
-            {file.is_dir ? (
-              isExpanded ? (
-                <FolderOpen className="w-5 h-5 text-[var(--color-text-secondary)]" />
-              ) : (
-                <Folder className="w-5 h-5 text-[var(--color-text-secondary)]" />
-              )
-            ) : (
-              <FileIcon name={file.name} className="w-5 h-5 shrink-0" />
-            )}
-          </span>
-
-          {/* Name & Size */}
-          <span
-            className={`text-[12px] truncate flex-grow leading-normal py-0.5 ${
-              isSelected ? "text-[var(--color-text-primary)] font-bold" : "text-[var(--color-text-primary)]"
-            }`}
-          >
-            {file.name}
-          </span>
-
-          {!file.is_dir && (
-            <span className="ui-badge ui-badge-muted text-[10px] font-bold px-2 py-0.5 rounded">
-              {formatBytes(file.size)}
-            </span>
-          )}
-        </div>
-
-        {/* Children (Recursion) */}
-        {file.is_dir && isExpanded && children.length > 0 && (
-          <div className="relative">
-            {/* Visual connector left track */}
-            <div className="absolute left-6.5 top-0 bottom-4.5 border-l border-[var(--color-border)]"></div>
-            {children.map((child) => renderNode(child, depth + 1))}
-          </div>
-        )}
-
-        {file.is_dir && isExpanded && children.length === 0 && !isLoading && (
-          <div className="text-[10px] text-[var(--color-text-muted)] italic py-2.5 pl-14 text-left">
-            {t("fileBrowser.emptyDir")}
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const toggleTargetExpand = useCallback(
-    (folderPath: string) => {
-      const nextExpanded = !targetExpandedPaths[folderPath];
-      setTargetExpandedPaths((prev) => ({ ...prev, [folderPath]: nextExpanded }));
-      if (nextExpanded) void fetchTargetChildren(folderPath);
-    },
-    [fetchTargetChildren, targetExpandedPaths],
-  );
-
-  // Render target directory tree node 1:1 matching FileBrowser.tsx
-  const renderTargetNode = (file: CloudFile, depth: number = 0) => {
-    const isExpanded = !!targetExpandedPaths[file.path];
-    const isSelected = targetDir === file.path;
-    const isLoading = !!targetLoadingPaths[file.path];
-    const children = targetDirectoryContents[file.path] || [];
-
-    return (
-      <div key={file.path} className="select-none font-sans text-xs">
-        {/* Row */}
-        <div
-          className={`flex items-center gap-2.5 py-2 px-3 border-b border-[var(--color-border-light)] hover:bg-[var(--color-bg-tertiary)] transition-colors duration-150 rounded-md ${
-            isSelected
-              ? "bg-[var(--color-bg-secondary)] font-bold border border-[var(--color-border)] text-[var(--color-text-primary)]"
-              : ""
-          }`}
-          style={{ paddingLeft: `${depth * 16 + 12}px` }}
-        >
-          {/* Collapse/Expand Arrow */}
-          <button
-            type="button"
-            className="w-4 h-4 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleTargetExpand(file.path);
-            }}
-            aria-label={
-              isExpanded
-                ? t("common.collapse", { name: file.name })
-                : t("common.expand", { name: file.name })
-            }
-          >
-            {isLoading ? (
-              <RefreshCw className="w-3 h-3 animate-spin text-[var(--color-text-primary)]" />
-            ) : isExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-          </button>
-
-          {/* Icon */}
-          <span className="text-[var(--color-text-primary)]">
-            {isExpanded ? (
-              <FolderOpen className="w-4 h-4 text-[var(--color-text-secondary)]" />
-            ) : (
-              <Folder className="w-4 h-4 text-[var(--color-text-secondary)]" />
-            )}
-          </span>
-
-          {/* Name */}
-          <button
-            type="button"
-            className={`text-[11.5px] truncate flex-grow leading-normal py-0.5 text-left ${
-              isSelected
-                ? "text-[var(--color-text-primary)]"
-                : "text-[var(--color-text-secondary)]"
-            }`}
-            onClick={() => setTargetDir(file.path)}
-            aria-pressed={isSelected}
-          >
-            {file.name}
-          </button>
-
-          {/* Select Indicator */}
-          {isSelected && (
-            <Check className="w-3.5 h-3.5 text-[var(--color-text-primary)] stroke-[3]" />
-          )}
-        </div>
-
-        {/* Children (Recursion) */}
-        {isExpanded && (
-          <div className="relative">
-            <div className="absolute left-[20px] top-0 bottom-3 border-l border-[var(--color-border)]"></div>
-            {children.length > 0 ? (
-              children.map((child) => renderTargetNode(child, depth + 1))
-            ) : isLoading ? null : (
-              <div className="text-[10px] text-[var(--color-text-muted)] italic py-2 pl-[42px] text-left">
-                {t("fileBrowser.noSubdirs")}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
   };
 
   return (
@@ -581,7 +210,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
               {job.target_provider !== "immich" && (
                 <button
                   type="button"
-                  onClick={openTargetBrowser}
+                  onClick={targetPicker.open}
                   className="ui-link text-[10px] font-bold hover:text-[var(--color-text-secondary)] transition-colors cursor-pointer underline flex items-center gap-1"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
@@ -623,209 +252,14 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
           setBandwidthLimit={setBandwidthLimit}
           isImmichTarget={job.target_provider === "immich"}
           targetDir={targetDir}
-          openTargetBrowser={openTargetBrowser}
+          openTargetBrowser={targetPicker.open}
           error={error}
           hideTargetDirConfig
         />
 
-        {/* Target Directory Browser Modal 1:1 matching FileBrowser.tsx */}
-        {isTargetBrowserOpen && job.target_provider !== "immich" && (
-          <div className="fixed inset-0 bg-[var(--color-overlay)] z-[var(--layer-dialog)] flex items-center justify-center p-4">
-            <div
-              ref={targetDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby={targetDialogTitleId}
-              tabIndex={-1}
-              className="max-w-lg w-full max-h-[85vh] flex flex-col"
-            >
-              <Card padding={0} elevation="high" className="w-full max-h-[85vh] flex flex-col overflow-hidden text-left">
-              {/* Modal Header */}
-              <div className="p-5 border-b border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
-                <div>
-                  <h3
-                    id={targetDialogTitleId}
-                    className="font-display font-extrabold text-lg text-[var(--color-text-primary)] tracking-tight"
-                  >
-                    {t("fileBrowser.targetSelectTitle")}
-                  </h3>
-                  <p className="text-xs text-[var(--color-text-muted)] mt-0.5 uppercase tracking-wider">
-                    {t("fileBrowser.targetSelectSubtitle")}
-                  </p>
-                </div>
-                <Button
-                  ref={targetCloseButtonRef}
-                  variant="icon"
-                  size="sm"
-                  onClick={closeTargetBrowser}
-                  ariaLabel={t("paths.close")}
-                >
-                  <X className="w-5 h-5" />
-                </Button>
-              </div>
+        {targetPicker.isOpen && job.target_provider !== "immich" && <TargetFolderDialog picker={targetPicker} />}
 
-              {/* Modal Content - Directory Tree */}
-              <div className="p-5 flex-grow overflow-y-auto min-h-[300px]">
-                {targetError && (
-                  <div className="mb-4" role="alert">
-                    <Banner status="error" title={targetError} />
-                  </div>
-                )}
-
-                <div className="border border-[var(--color-border)]/60 rounded-lg bg-[var(--color-bg-tertiary)]/30 p-2 overflow-x-auto max-h-[350px]">
-                  {/* Root Directory Node */}
-                  <div className="select-none font-sans text-xs">
-                    <div
-                      className={`flex items-center gap-2.5 py-2 px-3 border border-transparent hover:bg-[var(--color-bg-tertiary)]/50 transition-colors duration-150 rounded-xl ${
-                        targetDir === "/"
-                          ? "bg-[var(--color-bg-secondary)] font-bold border-[var(--color-border)] text-[var(--color-text-primary)]"
-                          : ""
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        className="w-4 h-4 flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] transition-colors cursor-pointer"
-                        onClick={() => toggleTargetExpand("/")}
-                        aria-label={
-                          targetExpandedPaths["/"]
-                            ? t("common.collapse", { name: t("fileBrowser.mainDir") })
-                            : t("common.expand", { name: t("fileBrowser.mainDir") })
-                        }
-                      >
-                        {targetLoadingPaths["/"] ? (
-                          <RefreshCw className="w-3 h-3 animate-spin text-[var(--color-text-primary)]" />
-                        ) : targetExpandedPaths["/"] ? (
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        ) : (
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                      <span className="text-[var(--color-text-primary)]">
-                        {targetExpandedPaths["/"] ? (
-                          <FolderOpen className="w-4 h-4 text-[var(--color-text-secondary)]" />
-                        ) : (
-                          <Folder className="w-4 h-4 text-[var(--color-text-secondary)]" />
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        className={`text-[11.5px] truncate flex-grow text-left leading-normal py-0.5 ${
-                          targetDir === "/"
-                            ? "text-[var(--color-text-primary)]"
-                            : "text-[var(--color-text-secondary)]"
-                        }`}
-                        onClick={() => setTargetDir("/")}
-                        aria-pressed={targetDir === "/"}
-                      >
-                        {t("fileBrowser.mainDir")}
-                      </button>
-                      {targetDir === "/" && (
-                        <Check className="w-3.5 h-3.5 text-[var(--color-text-primary)] stroke-[3]" />
-                      )}
-                    </div>
-
-                    {/* Root Children */}
-                    {targetExpandedPaths["/"] && (
-                      <div className="relative">
-                        <div className="absolute left-[20px] top-0 bottom-3 border-l border-[var(--color-border)]"></div>
-                        {targetDirectoryContents["/"] &&
-                        targetDirectoryContents["/"].length > 0 ? (
-                          targetDirectoryContents["/"].map((child) =>
-                            renderTargetNode(child, 1),
-                          )
-                        ) : targetLoadingPaths["/"] ? null : (
-                          <div className="text-[10px] text-[var(--color-text-muted)] italic py-2 pl-[42px] text-left">
-                            {t("fileBrowser.noSubdirs")}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Folder creation form */}
-              {isCreatingFolder && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleCreateTargetFolder(targetDir);
-                  }}
-                  className="p-4 border-t border-[var(--color-border-light)] bg-[var(--color-bg-tertiary)]/50 flex items-center gap-3 text-left"
-                >
-                  <div className="flex-grow space-y-1">
-                    <label htmlFor="target-folder-name" className="block text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider">
-                      {t("fileBrowser.mkdirIn", { path: targetDir })}
-                    </label>
-                    <input
-                      id="target-folder-name"
-                      type="text"
-                      value={newFolderName}
-                      onChange={(e) => setNewFolderName(e.target.value)}
-                      placeholder={t("fileBrowser.mkdirPlaceholder")}
-                      className="ui-input w-full py-2 px-3 text-xs text-[var(--color-text-primary)]"
-                      autoFocus
-                    />
-                  </div>
-                  <div className="flex items-end gap-1.5 pt-5">
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      size="sm"
-                      loading={creatingFolder}
-                      disabled={!newFolderName.trim() || creatingFolder}
-                    >
-                      {t("common.create")}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setIsCreatingFolder(false);
-                        setNewFolderName("");
-                      }}
-                    >
-                      {t("common.cancel")}
-                    </Button>
-                  </div>
-                </form>
-              )}
-
-              {/* Modal Footer */}
-              <div className="p-4 border-t border-[var(--color-border-light)] flex items-center justify-between bg-[var(--color-bg-tertiary)]/50">
-                <div className="text-left max-w-[200px] md:max-w-[240px] space-y-0.5">
-                  <p className="text-xs text-[var(--color-text-muted)] font-bold uppercase tracking-wider">
-                    {t("fileBrowser.selectionLabel")}
-                  </p>
-                  <p className="text-[11px] text-[var(--color-text-primary)] truncate font-semibold">
-                    {targetDir}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setIsCreatingFolder(true)}
-                    title={t("fileBrowser.newFolderHint")}
-                  >
-                    <FolderPlus className="w-4 h-4" />
-                    <span>{t("fileBrowser.newFolder")}</span>
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={closeTargetBrowser}
-                  >
-                    {t("common.select")}
-                  </Button>
-                </div>
-              </div>
-              </Card>
-            </div>
-          </div>
-        )}
-
-        {/* Source File Tree Card 1:1 matching FileBrowser.tsx */}
+        {/* Source File Tree Card */}
         <Card padding={5}>
           <div className="flex flex-col">
           {/* Header Bar */}
@@ -840,7 +274,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={deselectAll}
+                onClick={sourceTree.clearSelection}
                 title={t("common.deselectAll")}
               >
                 <X className="w-4 h-4" />
@@ -850,10 +284,10 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
               <Button
                 variant="icon"
                 size="sm"
-                onClick={refreshFiles}
+                onClick={() => void sourceTree.refresh()}
                 ariaLabel={t("common.refresh")}
               >
-                <RefreshCw className={`w-4 h-4 ${loadingPaths["/"] ? "animate-spin" : ""}`} />
+                <RefreshCw className={`w-4 h-4 ${sourceTree.loading["/"] ? "animate-spin" : ""}`} />
               </Button>
             </div>
           </div>
@@ -868,7 +302,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
                 <span className="w-5" />
                 <button
                   type="button"
-                  onClick={toggleWholeRoot}
+                  onClick={() => sourceTree.toggleSelect("/")}
                   className="flex items-center justify-center cursor-pointer"
                   aria-label={t("sync.wholeRoot")}
                   aria-pressed={isWholeRootSelected}
@@ -896,16 +330,7 @@ export const EditSyncModal: React.FC<EditSyncModalProps> = ({
                 </div>
               </div>
             </div>
-            {directoryContents["/"]?.length > 0 ? (
-              directoryContents["/"].map((file) => renderNode(file, 0))
-            ) : (
-              <div className="flex flex-col items-center justify-center py-24 text-[var(--color-text-muted)] gap-2">
-                <Folder className="w-10 h-10 text-[var(--color-text-muted)]" />
-                <p className="text-xs italic text-[var(--color-text-muted)]">
-                  {t("fileBrowser.noFiles")}
-                </p>
-              </div>
-            )}
+            <SourceTree tree={sourceTree} />
           </div>
           </div>
         </Card>

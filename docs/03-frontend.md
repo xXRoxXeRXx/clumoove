@@ -54,6 +54,7 @@ frontend/src/
 │   ├── Dashboard.tsx        # Live migration progress (SSE)
 │   ├── EditBackupModal.tsx  # Edit backup schedule and retention settings
 │   ├── EditSyncModal.tsx    # Browse and edit a sync job's scope and schedule
+│   ├── fileBrowser/         # Source tree and target folder picker of FileBrowser and EditSyncModal, job requests
 │   ├── FileManager/         # Profile-bound file manager and preview/upload controls
 │   ├── MigrationsDashboard.tsx # History list of the user's migrations, syncs, and backups
 │   ├── SyncDashboard.tsx    # Live sync progress and delta stats
@@ -175,6 +176,7 @@ target deterministic.
 | `AuthForm` | Login, registration, TOTP code entry, password reset request. |
 | `ConnectForm` | Choose source/target provider + credentials; supports saved connection profiles; calls `/migration/connect`; on success hands config + listed files to the next step. |
 | `FileBrowser` | Pick paths/calendars/contacts, conflict strategy, target dir, threads, bandwidth, optional `scheduled_time`; calls `/migration/start`; drops secrets from memory after success. |
+| `fileBrowser/` | Source tree (`useSourceTree`, `SourceTree`) and target folder picker (`useTargetFolderPicker`, `TargetFolderDialog`) shared by `FileBrowser` and `EditSyncModal`. Each screen passes a `DirectorySource`: the connections of a new job or an existing sync job. The selection rules are in `treeSelection.ts`. |
 | `BackupOptionsForm` | Edit the schedule (cron, timezone), retention (1–365), and threads of a backup, for new and existing jobs. Its `encryption` slot takes `BackupEncryptionFields` in `FileBrowser` and a fixed note in `EditBackupModal`. |
 | `BackupEncryptionFields` | Encryption settings of a new backup. `FileBrowser` holds the entry, and `buildJobRequest` refuses an incomplete one. |
 | `BackupSnapshotBrowser` | Explore deduplicated point-in-time snapshots, download specific items, trigger metadata/budgeted repository verification, and own the restore-preview workflow and its conflict-analysis UI. State and updates of verification and restore live in `useBackupVerification` and `useSnapshotRestore`. Both poll: the history can hold several active runs, previews have no stream, and each SSE stream would use one of the per-user stream slots. |
