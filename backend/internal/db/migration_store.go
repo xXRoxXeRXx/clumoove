@@ -105,7 +105,7 @@ type MigrationStore interface {
 	FailMigrationWhileIndexingClaim(id string, generation int64, errMsg *string) (bool, error)
 
 	// Task processing and verification.
-	PauseMigrationForConnectionLoss(id string) (bool, error)
+	PauseMigrationForConnectionLoss(ctx context.Context, id string) (bool, error)
 	RecoverConnectionLostMigration(id string) (recovered, needsDiscovery bool, err error)
 	MaybeRetryFailedMigrationTasks(ctx context.Context, id string) (bool, error)
 	AddLiveBytes(ctx context.Context, id string, bytesDelta int64) error
@@ -316,8 +316,8 @@ func (s postgresMigrationStore) FailMigrationWhileIndexingClaim(id string, gener
 	return failMigrationWhileIndexingClaim(s.db, id, generation, errMsg)
 }
 
-func (s postgresMigrationStore) PauseMigrationForConnectionLoss(id string) (bool, error) {
-	return pauseMigrationForConnectionLoss(s.db, id)
+func (s postgresMigrationStore) PauseMigrationForConnectionLoss(ctx context.Context, id string) (bool, error) {
+	return pauseMigrationForConnectionLoss(ctx, s.db, id)
 }
 
 func (s postgresMigrationStore) RecoverConnectionLostMigration(id string) (bool, bool, error) {

@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"backend/internal/db"
@@ -126,13 +127,13 @@ type pauseFailMigrations struct{ stubMigrationStore }
 func (pauseFailMigrations) GetMigration(id string) (*db.Migration, error) {
 	return &db.Migration{ID: id, Status: "RUNNING"}, nil
 }
-func (pauseFailMigrations) PauseMigrationForConnectionLoss(string) (bool, error) {
+func (pauseFailMigrations) PauseMigrationForConnectionLoss(context.Context, string) (bool, error) {
 	return false, errors.New("database is down")
 }
 
 type pauseFailSyncs struct{ failureFakeSyncs }
 
-func (*pauseFailSyncs) UpdateSyncJobStatusForGeneration(string, int, string, *string) error {
+func (*pauseFailSyncs) UpdateSyncJobStatusForGeneration(context.Context, string, int, string, *string) error {
 	return errors.New("database is down")
 }
 
@@ -167,7 +168,7 @@ func TestFailedPauseIsLoggedAndTriedAgain(t *testing.T) {
 			}
 			for range 2 {
 				logged.Reset()
-				tt.fail()
+				synctest.Test(t, func(*testing.T) { tt.fail() })
 				if want := "Failed to pause " + tt.name + " " + tt.jobID; !strings.Contains(logged.String(), want) {
 					t.Fatalf("log = %q, want it to contain %q", logged.String(), want)
 				}

@@ -23,7 +23,7 @@ func (stubMigrationStore) GetMigrationOwnerID(string) (string, error) {
 	panic("unexpected call to MigrationStore.GetMigrationOwnerID")
 }
 
-func (stubMigrationStore) PauseMigrationForConnectionLoss(string) (bool, error) {
+func (stubMigrationStore) PauseMigrationForConnectionLoss(context.Context, string) (bool, error) {
 	panic("unexpected call to MigrationStore.PauseMigrationForConnectionLoss")
 }
 
@@ -53,7 +53,7 @@ type stubTaskStore struct{}
 
 var _ TaskStore = (*stubTaskStore)(nil)
 
-func (stubTaskStore) GetTask(string) (*db.Task, error) {
+func (stubTaskStore) GetTask(context.Context, string) (*db.Task, error) {
 	panic("unexpected call to TaskStore.GetTask")
 }
 
@@ -99,7 +99,7 @@ func (stubSyncStore) GetSyncJob(string) (*db.SyncJob, error) {
 	panic("unexpected call to SyncStore.GetSyncJob")
 }
 
-func (stubSyncStore) UpdateSyncJobStatusForGeneration(string, int, string, *string) error {
+func (stubSyncStore) UpdateSyncJobStatusForGeneration(context.Context, string, int, string, *string) error {
 	panic("unexpected call to SyncStore.UpdateSyncJobStatusForGeneration")
 }
 

@@ -38,7 +38,7 @@ func (f *failureFakeSyncs) UpdateSyncTaskStatusAndIncrementProgress(_ context.Co
 	return nil
 }
 
-func (f *failureFakeSyncs) UpdateSyncJobStatusForGeneration(_ string, generation int, status string, errMsg *string) error {
+func (f *failureFakeSyncs) UpdateSyncJobStatusForGeneration(_ context.Context, _ string, generation int, status string, errMsg *string) error {
 	msg := ""
 	if errMsg != nil {
 		msg = "+msg"
@@ -62,9 +62,17 @@ type failureFakeTasks struct {
 	task *db.Task
 }
 
-func (f *failureFakeTasks) GetTask(string) (*db.Task, error) {
+func (f *failureFakeTasks) GetTask(context.Context, string) (*db.Task, error) {
 	t := *f.task
 	return &t, nil
+}
+
+func (*failureFakeTasks) HeartbeatTaskClaim(context.Context, db.Lease) (bool, error) {
+	return true, nil
+}
+
+func (*failureFakeTasks) HeartbeatSyncTaskClaim(context.Context, db.Lease, int) (bool, error) {
+	return true, nil
 }
 
 func syncFailureProcessor(syncs *failureFakeSyncs, task *db.Task) *Processor {
@@ -86,7 +94,7 @@ func syncFailurePayload() *queue.Payload {
 }
 
 func newSyncFailureTask() *db.Task {
-	return &db.Task{ID: "task-1", SyncJobID: "sync-1", PassGeneration: 3}
+	return &db.Task{ID: "task-1", SyncJobID: "sync-1", PassGeneration: 3, Status: "RUNNING", ClaimEpoch: 4}
 }
 
 func newSyncFailureJob(status string) *db.SyncJob {

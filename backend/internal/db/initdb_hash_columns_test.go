@@ -40,7 +40,7 @@ func TestInitDBFreshSchemaSupportsTaskHashRuntimeQueries(t *testing.T) {
 	if _, err := createMigrationTaskWhileIndexing(initializedDB, migrationTask); err != nil {
 		t.Fatalf("insert indexed task: %v", err)
 	}
-	if _, err := getTask(initializedDB, migrationTask.ID); err != nil {
+	if _, err := getTask(t.Context(), initializedDB, migrationTask.ID); err != nil {
 		t.Fatalf("getTask(): %v", err)
 	}
 	if _, err := initializedDB.Exec(`UPDATE tasks SET status = 'COMPLETED', target_hash = 'SHA256:target' WHERE id = $1`, migrationTask.ID); err != nil {

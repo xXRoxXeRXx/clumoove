@@ -96,6 +96,24 @@ func IsUniqueViolation(err error) bool {
 	return false
 }
 
+// CanRetryWrite reports whether a failed statement can succeed when it is sent
+// again. It cannot if the row is gone or no longer matches (sql.ErrNoRows), if the
+// lease is invalid, or if PostgreSQL rejected the data or the statement itself.
+// Everything else, such as a lost connection or a timeout, may be an outage.
+func CanRetryWrite(err error) bool {
+	if err == nil || errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrInvalidLease) {
+		return false
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		switch pqErr.Code.Class() {
+		case "22", "23", "42": // data exception, constraint violation, syntax or access rule
+			return false
+		}
+	}
+	return true
+}
+
 func dbHostFromConnStr(connStr string) string {
 	if strings.HasPrefix(connStr, "postgres://") || strings.HasPrefix(connStr, "postgresql://") {
 		if u, err := url.Parse(connStr); err == nil {

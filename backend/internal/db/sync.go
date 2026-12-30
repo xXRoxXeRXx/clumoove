@@ -356,12 +356,12 @@ func failSyncJobIfActive(ctx context.Context, database *sql.DB, id string, errMs
 
 // updateSyncJobStatusForGeneration prevents a late worker from changing a
 // successor pass's lifecycle state.
-func updateSyncJobStatusForGeneration(db *sql.DB, id string, generation int, status string, errMsg *string) error {
+func updateSyncJobStatusForGeneration(ctx context.Context, db *sql.DB, id string, generation int, status string, errMsg *string) error {
 	var errVal sql.NullString
 	if errMsg != nil {
 		errVal = sql.NullString{String: *errMsg, Valid: true}
 	}
-	_, err := db.Exec(`UPDATE sync_jobs SET status = $1, verification_lease_until = CASE WHEN $1 = 'VERIFYING' THEN verification_lease_until ELSE NULL END, error_message = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3 AND run_generation = $4`, status, errVal, id, generation)
+	_, err := db.ExecContext(ctx, `UPDATE sync_jobs SET status = $1, verification_lease_until = CASE WHEN $1 = 'VERIFYING' THEN verification_lease_until ELSE NULL END, error_message = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3 AND run_generation = $4`, status, errVal, id, generation)
 	return err
 }
 

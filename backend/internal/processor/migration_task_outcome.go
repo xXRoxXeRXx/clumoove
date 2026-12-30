@@ -16,20 +16,20 @@ import (
 // handleTaskFailure owns all terminal and retry outcomes for a claimed
 // migration task. Transfer execution returns an error; this stage applies the
 // decision of taskFailures to the durable task and migration state while
-// preserving the claim-epoch fence.
+// preserving the claim-epoch fence. An outage of the database is waited out, see
+// outcomeRecorder.
 func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payload, procErr error) {
-	task, err := p.tasks.GetTask(payload.TaskID)
-	if err != nil {
-		processorLogf("Error fetching task on failure handler: %v\n", err)
+	outcome := newOutcomeRecorder()
+	task, ok := p.loadFailedTask(ctx, outcome, payload)
+	if !ok {
 		return
 	}
-	task.ClaimEpoch = payload.ClaimEpoch
 
 	mig, migErr := p.migrations.GetMigration(payload.MigrationID)
 	if migErr == nil && mig.Status == "CANCELLED" {
 		processorLogf("[Worker %s] Task %s aborted (Migration cancelled).\n", p.workerID, payload.TaskID)
 		task.Status = "CANCELLED"
-		if err := p.tasks.UpdateClaimedTaskStatus(ctx, task); err != nil {
+		if err := p.recordMigrationTask(ctx, outcome, task); err != nil {
 			processorLogf("[Worker %s] Failed to mark cancelled task %s: %v", p.workerID, task.ID, err)
 		}
 		return
@@ -42,11 +42,7 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 		if claimLost {
 			reason = "Claim lost"
 		}
-		processorLogf("[Worker %s] %s. Requeueing task %s...\n", p.workerID, reason, payload.TaskID)
-		task.Status = "PENDING"
-		if err := p.tasks.UpdateClaimedTaskStatus(ctx, task); err != nil {
-			processorLogf("[Worker %s] Failed to requeue task %s: %v", p.workerID, task.ID, err)
-		}
+		p.requeueMigrationTask(ctx, outcome, task, reason)
 		return
 	}
 
@@ -63,24 +59,35 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 
 	switch decision.Action {
 	case actionRetryTask:
-		p.retryMigrationTask(ctx, task, decision.RetryAfter)
+		p.retryMigrationTask(ctx, outcome, task, decision.RetryAfter)
 	case actionRefreshToken:
 		if _, err := p.tokenRefresher().ForceRefreshMigrationToken(ctx, mig, decision.RefreshRole); err != nil {
 			processorLogf("[Worker %s] OAuth 401 recovery refresh failed for task %s (migration %s, %s): %v\n", p.workerID, task.ID, payload.MigrationID, decision.RefreshRole, err)
-			p.failMigrationForAuthentication(ctx, payload, task)
+			switch {
+			case ctx.Err() != nil:
+				task.Attempts--
+				task.ErrorMessage = sql.NullString{}
+				p.requeueMigrationTask(ctx, outcome, task, "Shutdown detected")
+			case refreshFailedInDatabase(err):
+				p.retryMigrationTask(ctx, outcome, task, decision.RetryAfter)
+			default:
+				p.failMigrationForAuthentication(ctx, outcome, payload, task)
+			}
 			return
 		}
 		processorLogf("[Worker %s] OAuth 401 for task %s (migration %s, %s) — refreshed token\n", p.workerID, task.ID, payload.MigrationID, decision.RefreshRole)
 		task.ErrorMessage = sql.NullString{String: refreshedTokenMessage, Valid: true}
-		p.retryMigrationTask(ctx, task, decision.RetryAfter)
+		p.retryMigrationTask(ctx, outcome, task, decision.RetryAfter)
 	case actionPauseJob:
-		p.pauseMigrationForConnectionLoss(ctx, payload, task)
+		p.pauseMigrationForConnectionLoss(ctx, outcome, payload, task)
 	case actionFailJob:
-		p.failMigrationForAuthentication(ctx, payload, task)
+		p.failMigrationForAuthentication(ctx, outcome, payload, task)
 	case actionFailTask:
 		task.Status = "FAILED"
 		task.NextRetryAt = sql.NullTime{}
-		if err := p.migrations.UpdateMigrationTaskAndProgress(ctx, task, 1, 0, 0, 1, 0); err != nil {
+		if err := outcome.record(ctx, func(ctx context.Context) error {
+			return p.migrations.UpdateMigrationTaskAndProgress(ctx, task, 1, 0, 0, 1, 0)
+		}); err != nil {
 			processorLogf("[Worker %s] Failed to record terminal failure for task %s: %v", p.workerID, task.ID, err)
 		}
 		if migErr == nil {
@@ -90,10 +97,25 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 	}
 }
 
-func (p *Processor) retryMigrationTask(ctx context.Context, task *db.Task, after time.Duration) {
+func (p *Processor) recordMigrationTask(ctx context.Context, outcome *outcomeRecorder, task *db.Task) error {
+	return outcome.record(ctx, func(ctx context.Context) error {
+		return p.tasks.UpdateClaimedTaskStatus(ctx, task)
+	})
+}
+
+// requeueMigrationTask releases an interrupted task without a failed attempt.
+func (p *Processor) requeueMigrationTask(ctx context.Context, outcome *outcomeRecorder, task *db.Task, reason string) {
+	processorLogf("[Worker %s] %s. Requeueing task %s...\n", p.workerID, reason, task.ID)
+	task.Status = "PENDING"
+	if err := p.recordMigrationTask(ctx, outcome, task); err != nil {
+		processorLogf("[Worker %s] Failed to requeue task %s: %v", p.workerID, task.ID, err)
+	}
+}
+
+func (p *Processor) retryMigrationTask(ctx context.Context, outcome *outcomeRecorder, task *db.Task, after time.Duration) {
 	task.Status = "FAILED"
 	task.NextRetryAt = sql.NullTime{Time: time.Now().Add(after), Valid: true}
-	if err := p.tasks.UpdateClaimedTaskStatus(ctx, task); err != nil {
+	if err := p.recordMigrationTask(ctx, outcome, task); err != nil {
 		processorLogf("[Worker %s] Failed to record retry state for task %s: %v", p.workerID, task.ID, err)
 		return
 	}
@@ -104,8 +126,22 @@ func (p *Processor) retryMigrationTask(ctx context.Context, task *db.Task, after
 // paused. Unlike a sync pass, a migration may have been cancelled or paused by
 // the user in the meantime, and then its task must not be touched. If the
 // migration is still active, orphan recovery requeues the task.
-func (p *Processor) pauseMigrationForConnectionLoss(ctx context.Context, payload *queue.Payload, task *db.Task) {
-	paused, err := p.migrations.PauseMigrationForConnectionLoss(payload.MigrationID)
+func (p *Processor) pauseMigrationForConnectionLoss(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task) {
+	var paused bool
+	err := outcome.recordForJob(ctx, func(ctx context.Context) (bool, error) {
+		return p.tasks.HeartbeatTaskClaim(ctx, task.Lease())
+	}, func(ctx context.Context, retry bool) (err error) {
+		paused, err = p.migrations.PauseMigrationForConnectionLoss(ctx, payload.MigrationID)
+		if err == nil && !paused && retry {
+			// The attempt before may have paused it, although its answer was lost.
+			mig, loadErr := p.migrations.GetMigration(payload.MigrationID)
+			if loadErr != nil {
+				return loadErr
+			}
+			paused = mig.Status == "PAUSED_CONNECTION_LOSS"
+		}
+		return err
+	})
 	if err != nil {
 		processorLogf("[Worker %s] Failed to pause migration %s after connection loss: %v", p.workerID, payload.MigrationID, err)
 		return
@@ -116,16 +152,20 @@ func (p *Processor) pauseMigrationForConnectionLoss(ctx context.Context, payload
 	}
 	p.failures.jobStopped(payload.MigrationID, task.ID)
 	task.Status = "PENDING"
-	if err := p.tasks.UpdateClaimedTaskStatus(ctx, task); err != nil {
+	if err := p.recordMigrationTask(ctx, outcome, task); err != nil {
 		processorLogf("[Worker %s] Failed to requeue task %s after pausing migration: %v", p.workerID, task.ID, err)
 	}
 }
 
 // failMigrationForAuthentication fails the migration together with its task and
 // all open tasks in one transaction.
-func (p *Processor) failMigrationForAuthentication(ctx context.Context, payload *queue.Payload, task *db.Task) {
+func (p *Processor) failMigrationForAuthentication(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task) {
 	processorLogf("[Worker %s] Auth error detected for task %s (migration %s) — stopping migration immediately\n", p.workerID, task.ID, payload.MigrationID)
-	finalized, err := p.migrations.FailMigrationForAuthentication(ctx, task, "Authentication failed — please check your credentials and start a new migration")
+	var finalized bool
+	err := outcome.record(ctx, func(ctx context.Context) (err error) {
+		finalized, err = p.migrations.FailMigrationForAuthentication(ctx, task, "Authentication failed — please check your credentials and start a new migration")
+		return err
+	})
 	p.failures.jobStopped(payload.MigrationID, task.ID)
 	if err != nil {
 		processorLogf("[Worker %s] atomically finalizing auth failure for migration %s: %v\n", p.workerID, payload.MigrationID, err)

@@ -100,7 +100,7 @@ func TestALostClaimIsNotCountedAsAFailedAttempt(t *testing.T) {
 		t.Errorf("sync task = %+v, want no attempt and the claim epoch of the payload", syncs.claimed[0])
 	}
 
-	tasks := &lostClaimTasks{failureFakeTasks: failureFakeTasks{task: &db.Task{ID: "task-1"}}}
+	tasks := &lostClaimTasks{failureFakeTasks: failureFakeTasks{task: &db.Task{ID: "task-1", Status: "RUNNING", ClaimEpoch: 7}}}
 	p := mustNewTestProcessor(t, Config{Tasks: tasks, Migrations: lostClaimMigrations{}})
 	p.handleTaskFailure(t.Context(), claimPayload(), claim.ErrLost)
 	if len(tasks.written) != 1 || tasks.written[0].Status != "PENDING" || tasks.written[0].Attempts != 0 || tasks.written[0].ClaimEpoch != 7 {

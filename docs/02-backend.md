@@ -293,6 +293,11 @@ worker has the item. Migration and sync tasks pause the renewal while no bytes m
 reclaimed. A backup run that lost its claim discards its snapshot draft; if nobody ended the run, recovery fails it
 after ten minutes of silence.
 
+If the database is unreachable when a migration or sync task fails, the worker thread waits and tries to record the
+outcome for up to five minutes (`processor/task_outcome_retry.go`). The task is thus released within seconds after the
+database is back, instead of by orphan recovery after ten minutes. The retries are fenced by the claim epoch. A shutdown
+ends them after one last attempt of at most three seconds, and errors that a repetition cannot fix are not retried.
+
 Every repository maintenance task (retention, compaction, deletion, and checks) is claimed with a two-minute
 lease that its worker renews every 30 seconds, also while it waits for the repository lock. When a worker dies,
 another one takes the task over and resumes from the catalog. The claim generation fences off the previous owner,

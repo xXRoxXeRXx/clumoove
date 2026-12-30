@@ -128,7 +128,7 @@ func createTask(db *sql.DB, t *Task) (string, error) {
 	return t.ID, nil
 }
 
-func getTask(db *sql.DB, id string) (*Task, error) {
+func getTask(ctx context.Context, db *sql.DB, id string) (*Task, error) {
 	query := `
 		SELECT id, COALESCE(migration_id::text, ''), COALESCE(sync_job_id::text, ''), COALESCE(prerequisite_task_id::text, ''), resource_type, file_path, COALESCE(resolved_target_path, ''), file_size, status,
 		       attempts, error_message, next_retry_at, worker_hash, claim_epoch, pass_generation, source_hash, target_hash,
@@ -136,7 +136,7 @@ func getTask(db *sql.DB, id string) (*Task, error) {
 		FROM tasks WHERE id = $1
 	`
 	var t Task
-	err := db.QueryRow(query, id).Scan(
+	err := db.QueryRowContext(ctx, query, id).Scan(
 		&t.ID, &t.MigrationID, &t.SyncJobID, &t.PrerequisiteTaskID, &t.ResourceType, &t.FilePath, &t.ResolvedTargetPath, &t.FileSize, &t.Status,
 		&t.Attempts, &t.ErrorMessage, &t.NextRetryAt, &t.WorkerHash, &t.ClaimEpoch, &t.PassGeneration, &t.SourceHash, &t.TargetHash,
 		&t.ChecksumVerified, &t.Metadata, &t.CreatedAt, &t.UpdatedAt,

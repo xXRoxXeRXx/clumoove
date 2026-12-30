@@ -55,7 +55,7 @@ func (p *Processor) claimMigrationTask(ctx context.Context, payload *queue.Paylo
 		return ctx, nil, false, fmt.Errorf("migration is in state %s, task skipped for now", mig.Status)
 	}
 
-	task, err := p.tasks.GetTask(payload.TaskID)
+	task, err := p.tasks.GetTask(ctx, payload.TaskID)
 	if err != nil {
 		return ctx, nil, false, fmt.Errorf("failed to fetch task: %w", err)
 	}

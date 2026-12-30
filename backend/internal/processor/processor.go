@@ -30,7 +30,7 @@ type activeTaskInfo struct {
 type MigrationStore interface {
 	GetMigration(id string) (*db.Migration, error)
 	GetMigrationOwnerID(id string) (string, error)
-	PauseMigrationForConnectionLoss(id string) (bool, error)
+	PauseMigrationForConnectionLoss(ctx context.Context, id string) (bool, error)
 	AddLiveBytes(ctx context.Context, id string, bytesDelta int64) error
 	ResetLiveBytes(ctx context.Context, id string) error
 	ReconcileMigrationProgress(id string) error
@@ -40,7 +40,7 @@ type MigrationStore interface {
 
 // TaskStore is the narrow task persistence seam required by Processor.
 type TaskStore interface {
-	GetTask(id string) (*db.Task, error)
+	GetTask(ctx context.Context, id string) (*db.Task, error)
 	UpdateClaimedTaskStatus(ctx context.Context, t *db.Task) error
 	TransitionClaimedTask(ctx context.Context, lease db.Lease, status string) error
 	UpdateClaimedTaskResolvedTargetPath(ctx context.Context, lease db.Lease, targetPath string) error
@@ -54,7 +54,7 @@ type TaskStore interface {
 // SyncStore is the narrow sync-job persistence seam required by Processor.
 type SyncStore interface {
 	GetSyncJob(id string) (*db.SyncJob, error)
-	UpdateSyncJobStatusForGeneration(id string, generation int, status string, errMsg *string) error
+	UpdateSyncJobStatusForGeneration(ctx context.Context, id string, generation int, status string, errMsg *string) error
 	AddSyncJobLiveBytesForGeneration(ctx context.Context, id string, generation int, bytesDelta int64) error
 	IncrementSyncJobProgressForGeneration(ctx context.Context, id string, generation, filesDelta, changedDelta, deletedDelta, failedDelta int, bytesDelta int64) error
 	UpdateClaimedSyncTaskStatus(ctx context.Context, t *db.Task) error

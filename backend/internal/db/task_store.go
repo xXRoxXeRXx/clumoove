@@ -21,7 +21,7 @@ import (
 // caller must stop instead of committing stale results. The unfenced
 // UpdateTaskStatus is only for callers that own the task by other means.
 type TaskStore interface {
-	GetTask(id string) (*Task, error)
+	GetTask(ctx context.Context, id string) (*Task, error)
 	UpdateTaskStatus(t *Task) error
 	UpdateClaimedTaskStatus(ctx context.Context, t *Task) error
 	TransitionClaimedTask(ctx context.Context, lease Lease, status string) error
@@ -128,8 +128,8 @@ func NewTaskStore(database *sql.DB) TaskStore {
 	return postgresTaskStore{db: database}
 }
 
-func (s postgresTaskStore) GetTask(id string) (*Task, error) {
-	return getTask(s.db, id)
+func (s postgresTaskStore) GetTask(ctx context.Context, id string) (*Task, error) {
+	return getTask(ctx, s.db, id)
 }
 
 func (s postgresTaskStore) UpdateTaskStatus(t *Task) error {

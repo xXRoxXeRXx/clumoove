@@ -38,7 +38,7 @@ type SyncStore interface {
 	// a run or verification generation are fenced by it, so a superseded pass
 	// cannot write progress or status into its successor; claimed task writes
 	// are fenced by the dequeue claim epoch carried on the task.
-	UpdateSyncJobStatusForGeneration(id string, generation int, status string, errMsg *string) error
+	UpdateSyncJobStatusForGeneration(ctx context.Context, id string, generation int, status string, errMsg *string) error
 	RecoverConnectionLostSyncJob(ctx context.Context, id string) (bool, error)
 	ReconcileSyncJobProgress(syncJobID string, generation int) error
 
@@ -178,8 +178,8 @@ func (s postgresSyncStore) BulkCreateSyncTasks(ctx context.Context, tasks []*Tas
 	return bulkCreateSyncTasks(ctx, s.db, tasks)
 }
 
-func (s postgresSyncStore) UpdateSyncJobStatusForGeneration(id string, generation int, status string, errMsg *string) error {
-	return updateSyncJobStatusForGeneration(s.db, id, generation, status, errMsg)
+func (s postgresSyncStore) UpdateSyncJobStatusForGeneration(ctx context.Context, id string, generation int, status string, errMsg *string) error {
+	return updateSyncJobStatusForGeneration(ctx, s.db, id, generation, status, errMsg)
 }
 
 func (s postgresSyncStore) RecoverConnectionLostSyncJob(ctx context.Context, id string) (bool, error) {

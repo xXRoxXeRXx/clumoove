@@ -29,7 +29,7 @@ type claimFakeTasks struct {
 	leases      []db.Lease
 }
 
-func (f *claimFakeTasks) GetTask(string) (*db.Task, error) { return f.task, f.getErr }
+func (f *claimFakeTasks) GetTask(context.Context, string) (*db.Task, error) { return f.task, f.getErr }
 
 func (f *claimFakeTasks) TransitionClaimedTask(_ context.Context, lease db.Lease, status string) error {
 	f.transitions = append(f.transitions, status)

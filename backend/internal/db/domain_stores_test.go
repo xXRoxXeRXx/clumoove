@@ -834,7 +834,7 @@ func TestSyncStoreWorkerCallsKeepTheirGenerationFences(t *testing.T) {
 		var store SyncStore = NewSyncStore(database)
 
 		msg := "auth failed"
-		if err := store.UpdateSyncJobStatusForGeneration("sync-1", 3, "FAILED", &msg); err != nil {
+		if err := store.UpdateSyncJobStatusForGeneration(t.Context(), "sync-1", 3, "FAILED", &msg); err != nil {
 			t.Fatalf("UpdateSyncJobStatusForGeneration() error: %v", err)
 		}
 		requireSingleStatement(t, rec, "WHERE id = $3 AND run_generation = $4", "FAILED", sql.NullString{String: msg, Valid: true}.String, "sync-1", int64(3))

@@ -367,8 +367,8 @@ func listAllMigrationsContext(ctx context.Context, database *sql.DB, p Migration
 // pauseMigrationForConnectionLoss transitions only an active migration. A
 // worker can observe a network failure after a user has cancelled the job, so
 // this guard must be part of the update rather than a preceding read.
-func pauseMigrationForConnectionLoss(db *sql.DB, id string) (bool, error) {
-	result, err := db.Exec(`
+func pauseMigrationForConnectionLoss(ctx context.Context, db *sql.DB, id string) (bool, error) {
+	result, err := db.ExecContext(ctx, `
 		UPDATE migrations
 		SET status = 'PAUSED_CONNECTION_LOSS', indexing_lease_until = NULL, error_message = NULL, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1 AND status IN ('RUNNING', 'INDEXING')

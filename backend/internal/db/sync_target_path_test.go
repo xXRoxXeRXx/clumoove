@@ -50,7 +50,7 @@ func TestSyncTargetPathsRoundTrip(t *testing.T) {
 	if err := bulkCreateSyncTasks(context.Background(), database, tasks); err != nil {
 		t.Fatal(err)
 	}
-	mapped, err := getTask(database, testID("mapped"))
+	mapped, err := getTask(t.Context(), database, testID("mapped"))
 	if err != nil || mapped.ResolvedTargetPath != "/backup/a_b" || mapped.ErrorMessage.Valid {
 		t.Fatalf("mapped task = %+v, %v", mapped, err)
 	}
