@@ -228,8 +228,8 @@ $$ language 'plpgsql'`)
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS users (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-				email VARCHAR(255) UNIQUE NOT NULL,
-				password_hash VARCHAR(255) NOT NULL,
+				email TEXT UNIQUE NOT NULL,
+				password_hash TEXT NOT NULL,
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 				updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 			)`)
@@ -237,17 +237,17 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (users): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name VARCHAR(255) NOT NULL DEFAULT ''`)
+			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT ''`)
 			if err != nil {
 				log.Printf("Failed schema migration (display_name): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS language VARCHAR(8) NOT NULL DEFAULT 'en'`)
+			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en'`)
 			if err != nil {
 				log.Printf("Failed schema migration (user language): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(32) NOT NULL DEFAULT 'USER'`)
+			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'USER'`)
 			if err != nil {
 				log.Printf("Failed schema migration (role): %v\n", err)
 			}
@@ -267,7 +267,7 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (avatar): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_mime VARCHAR(64)`)
+			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_mime TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (avatar_mime): %v\n", err)
 			}
@@ -329,13 +329,13 @@ $$ language 'plpgsql'`)
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS instance_smtp_settings (
 				id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-				smtp_host VARCHAR(255) NOT NULL,
+				smtp_host TEXT NOT NULL,
 				smtp_port INT NOT NULL DEFAULT 587,
-				smtp_username VARCHAR(255) NOT NULL DEFAULT '',
-				smtp_password_encrypted TEXT NOT NULL DEFAULT '',
-				smtp_from_email VARCHAR(255) NOT NULL DEFAULT '',
-				smtp_from_name VARCHAR(255) NOT NULL DEFAULT '',
-				smtp_encryption VARCHAR(16) NOT NULL DEFAULT 'tls' CHECK (smtp_encryption IN ('tls', 'starttls')),
+				smtp_username TEXT NOT NULL,
+				smtp_password_encrypted TEXT NOT NULL,
+				smtp_from_email TEXT NOT NULL,
+				smtp_from_name TEXT NOT NULL DEFAULT '',
+				smtp_encryption TEXT NOT NULL DEFAULT 'tls' CHECK (smtp_encryption IN ('tls', 'starttls')),
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 				updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 			)`)
@@ -367,7 +367,7 @@ $$ language 'plpgsql'`)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS refresh_tokens (
-				token_hash VARCHAR(64) PRIMARY KEY,
+				token_hash TEXT PRIMARY KEY,
 				id UUID NOT NULL DEFAULT gen_random_uuid(),
 				user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 				user_agent TEXT NOT NULL DEFAULT '',
@@ -388,7 +388,7 @@ $$ language 'plpgsql'`)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS password_reset_tokens (
-				token_hash VARCHAR(64) PRIMARY KEY,
+				token_hash TEXT PRIMARY KEY,
 				user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 				expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
 				used BOOLEAN NOT NULL DEFAULT FALSE,
@@ -399,9 +399,9 @@ $$ language 'plpgsql'`)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS email_change_tokens (
-				token_hash VARCHAR(64) PRIMARY KEY,
+				token_hash TEXT PRIMARY KEY,
 				user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-				new_email VARCHAR(255) NOT NULL,
+				new_email TEXT NOT NULL,
 				expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
 				used BOOLEAN NOT NULL DEFAULT FALSE,
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -422,9 +422,9 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS audit_log (
 				id BIGSERIAL PRIMARY KEY,
 				user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-				action VARCHAR(64) NOT NULL,
-				target VARCHAR(255) NOT NULL DEFAULT '',
-				ip VARCHAR(64) NOT NULL DEFAULT '',
+				action TEXT NOT NULL,
+				target TEXT NOT NULL DEFAULT '',
+				ip TEXT NOT NULL DEFAULT '',
 				details JSONB,
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 			)`)
@@ -451,18 +451,18 @@ $$ language 'plpgsql'`)
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS migrations (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-				user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-				source_url VARCHAR(512),
-				source_username VARCHAR(255),
-				source_password_encrypted TEXT,
-				source_provider VARCHAR(64) NOT NULL DEFAULT 'nextcloud',
-				target_url VARCHAR(512),
-				target_username VARCHAR(255),
-				target_password_encrypted TEXT,
-				target_provider VARCHAR(64) NOT NULL DEFAULT 'nextcloud',
-				target_dir VARCHAR(512) NOT NULL DEFAULT '/',
-				status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
-				conflict_strategy VARCHAR(32) NOT NULL DEFAULT 'SKIP' CONSTRAINT chk_migrations_conflict_strategy CHECK (conflict_strategy IN ('SKIP', 'OVERWRITE', 'RENAME')),
+				user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				source_url TEXT NOT NULL DEFAULT '',
+				source_username TEXT NOT NULL DEFAULT '',
+				source_password_encrypted TEXT NOT NULL DEFAULT '',
+				source_provider TEXT NOT NULL DEFAULT 'nextcloud',
+				target_url TEXT NOT NULL,
+				target_username TEXT NOT NULL,
+				target_password_encrypted TEXT NOT NULL,
+				target_provider TEXT NOT NULL DEFAULT 'nextcloud',
+				target_dir TEXT NOT NULL DEFAULT '/',
+				status TEXT NOT NULL DEFAULT 'PENDING',
+				conflict_strategy TEXT NOT NULL DEFAULT 'SKIP' CONSTRAINT chk_migrations_conflict_strategy CHECK (conflict_strategy IN ('SKIP', 'OVERWRITE', 'RENAME')),
 				total_files INT NOT NULL DEFAULT 0,
 				total_bytes BIGINT NOT NULL DEFAULT 0,
 				processed_files INT NOT NULL DEFAULT 0,
@@ -592,9 +592,9 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS schedules (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 				user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-				task_type VARCHAR(32) NOT NULL DEFAULT 'migration',
+				task_type TEXT NOT NULL,
 				task_id UUID NOT NULL,
-				cron_expression VARCHAR(64),
+				cron_expression TEXT,
 				run_at TIMESTAMP WITH TIME ZONE,
 				next_run_at TIMESTAMP WITH TIME ZONE,
 				is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -640,14 +640,14 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS connection_profiles (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 				user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-				name VARCHAR(255) NOT NULL,
-				provider VARCHAR(64) NOT NULL,
-				url VARCHAR(512) NOT NULL DEFAULT '',
-				username VARCHAR(255) NOT NULL DEFAULT '',
+				name TEXT NOT NULL,
+				provider TEXT NOT NULL,
+				url TEXT NOT NULL DEFAULT '',
+				username TEXT NOT NULL DEFAULT '',
 				password_encrypted TEXT NOT NULL DEFAULT '',
 				refresh_token_encrypted TEXT NOT NULL DEFAULT '',
 				token_expires_at TIMESTAMP WITH TIME ZONE,
-				oauth_user VARCHAR(255) NOT NULL DEFAULT '',
+				oauth_user TEXT NOT NULL DEFAULT '',
 				oauth_scopes TEXT NOT NULL DEFAULT '',
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 				updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -831,14 +831,14 @@ $$ language 'plpgsql'`)
 				migration_id UUID REFERENCES migrations(id) ON DELETE CASCADE,
 				file_path TEXT NOT NULL,
 				resolved_target_path TEXT,
-				file_size BIGINT NOT NULL DEFAULT 0,
+				file_size BIGINT NOT NULL,
 				source_hash TEXT,
 				target_hash TEXT,
-				status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+				status TEXT NOT NULL DEFAULT 'PENDING',
 				attempts INT NOT NULL DEFAULT 0,
 				error_message TEXT,
 				next_retry_at TIMESTAMP WITH TIME ZONE,
-				worker_hash VARCHAR(64),
+				worker_hash TEXT,
 				prerequisite_task_id UUID REFERENCES tasks(id),
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 				updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -847,7 +847,7 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (tasks): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resource_type VARCHAR(32) NOT NULL DEFAULT 'files'`)
+			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resource_type TEXT NOT NULL DEFAULT 'files'`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks resource_type): %v\n", err)
 			}
@@ -935,7 +935,7 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS indexing_errors (
 				id BIGSERIAL PRIMARY KEY,
 				migration_id UUID NOT NULL REFERENCES migrations(id) ON DELETE CASCADE,
-				resource_type VARCHAR(32) NOT NULL DEFAULT 'files',
+				resource_type TEXT NOT NULL DEFAULT 'files',
 				path TEXT NOT NULL,
 				error_message TEXT NOT NULL DEFAULT '',
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -961,8 +961,8 @@ $$ language 'plpgsql'`)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS settings (
-				key VARCHAR(128) PRIMARY KEY,
-				value TEXT NOT NULL DEFAULT '',
+				key TEXT PRIMARY KEY,
+				value TEXT NOT NULL,
 				updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 			)`)
 			if err != nil {
@@ -1051,8 +1051,7 @@ $$ language 'plpgsql'`)
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 				kind TEXT NOT NULL, migration_id UUID REFERENCES migrations(id) ON DELETE CASCADE, run_generation INT NOT NULL DEFAULT 0,
 				sync_job_id UUID REFERENCES sync_jobs(id) ON DELETE CASCADE, run_at TIMESTAMP WITH TIME ZONE NOT NULL, payload JSONB NOT NULL,
-				created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-				UNIQUE (sync_job_id, run_at))`)
+				created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP)`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_events): %v\n", err)
 			}
@@ -1298,7 +1297,7 @@ $$ language 'plpgsql'`)
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_job_id, generation)
 			); CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING'); CREATE INDEX IF NOT EXISTS idx_restore_runs_claim ON restore_runs(created_at) WHERE status = 'QUEUED';
 			CREATE TABLE IF NOT EXISTS restore_items (
-				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, parent_item_id UUID, snapshot_relative_path TEXT NOT NULL, is_dir BOOLEAN NOT NULL, size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0), file_sha256 BYTEA CHECK (file_sha256 IS NULL OR octet_length(file_sha256) = 32), source_mtime TIMESTAMP WITH TIME ZONE, source_metadata JSONB, target_path TEXT NOT NULL, resolved_target_path TEXT, status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','RUNNING','COMPLETED','SKIPPED','WARNING','FAILED','CANCELLED')), verification_kind TEXT CHECK (verification_kind IS NULL OR verification_kind IN ('HASH_VERIFIED','SIZE_VERIFIED')), outcome_code TEXT, attempts INT NOT NULL DEFAULT 0 CHECK (attempts >= 0), next_retry_at TIMESTAMP WITH TIME ZONE, error_code TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_run_id, snapshot_relative_path), UNIQUE (restore_run_id, id), FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE
+				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, parent_item_id UUID, snapshot_relative_path TEXT NOT NULL, is_dir BOOLEAN NOT NULL, size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0), file_sha256 BYTEA CHECK (file_sha256 IS NULL OR octet_length(file_sha256) = 32), source_mtime TIMESTAMP WITH TIME ZONE, source_metadata JSONB, target_path TEXT NOT NULL, resolved_target_path TEXT, status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','RUNNING','COMPLETED','SKIPPED','WARNING','FAILED','CANCELLED')), verification_kind TEXT CHECK (verification_kind IS NULL OR verification_kind IN ('HASH_VERIFIED','SIZE_VERIFIED')), outcome_code TEXT, attempts INT NOT NULL DEFAULT 0 CHECK (attempts >= 0), next_retry_at TIMESTAMP WITH TIME ZONE, error_code TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_run_id, snapshot_relative_path), CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id), CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE
 			); ALTER TABLE restore_items ADD COLUMN IF NOT EXISTS parent_item_id UUID, ADD COLUMN IF NOT EXISTS resolved_target_path TEXT, ADD COLUMN IF NOT EXISTS outcome_code TEXT, ADD COLUMN IF NOT EXISTS source_mtime TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS source_metadata JSONB, ADD COLUMN IF NOT EXISTS verification_kind TEXT, ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMP WITH TIME ZONE; CREATE INDEX IF NOT EXISTS idx_restore_items_run_status ON restore_items(restore_run_id, status, created_at); CREATE INDEX IF NOT EXISTS idx_restore_items_retry ON restore_items(next_retry_at) WHERE status = 'PENDING' AND next_retry_at IS NOT NULL;
 			CREATE TABLE IF NOT EXISTS restore_item_blocks (restore_item_id UUID NOT NULL REFERENCES restore_items(id) ON DELETE CASCADE, ordinal INT NOT NULL CHECK (ordinal >= 0), pack_remote_path TEXT NOT NULL, pack_sha256 BYTEA NOT NULL CHECK (octet_length(pack_sha256) = 32), pack_size_bytes BIGINT NOT NULL CHECK (pack_size_bytes > 0), payload_offset BIGINT NOT NULL CHECK (payload_offset >= 0), payload_length INT NOT NULL CHECK (payload_length BETWEEN 1 AND 4194304), block_sha256 BYTEA NOT NULL CHECK (octet_length(block_sha256) = 32), plaintext_size INT NOT NULL CHECK (plaintext_size BETWEEN 1 AND 4194304), PRIMARY KEY (restore_item_id, ordinal));
 			CREATE TABLE IF NOT EXISTS restore_pack_pins (restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, backup_pack_id UUID NOT NULL REFERENCES backup_packs(id) ON DELETE RESTRICT, PRIMARY KEY (restore_run_id, backup_pack_id))`)
@@ -1333,9 +1332,20 @@ $$ language 'plpgsql'`)
 				ALTER TABLE restore_jobs ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT '';
 				ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS threads INT NOT NULL DEFAULT 8, ADD COLUMN IF NOT EXISTS bandwidth_mbps INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT;
 				ALTER TABLE restore_items ADD COLUMN IF NOT EXISTS parent_item_id UUID, ADD COLUMN IF NOT EXISTS resolved_target_path TEXT, ADD COLUMN IF NOT EXISTS outcome_code TEXT, ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS worker_hash TEXT, ADD COLUMN IF NOT EXISTS claim_deadline TIMESTAMP WITH TIME ZONE;
-				ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_run_id_uniq, DROP CONSTRAINT IF EXISTS fk_restore_items_parent;
-				ALTER TABLE restore_items ADD CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id);
-				ALTER TABLE restore_items ADD CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE;
+				DO $$
+				BEGIN
+					-- Older databases have both constraints twice: once under a generated name.
+					-- The foreign keys go first because they depend on a unique constraint.
+					IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'restore_items'::regclass AND conname IN ('restore_items_restore_run_id_id_key', 'restore_items_restore_run_id_parent_item_id_fkey'))
+						OR (SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'restore_items'::regclass AND conname IN ('restore_items_run_id_uniq', 'fk_restore_items_parent')) < 2 THEN
+						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS fk_restore_items_parent;
+						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_restore_run_id_parent_item_id_fkey;
+						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_restore_run_id_id_key;
+						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_run_id_uniq;
+						ALTER TABLE restore_items ADD CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id);
+						ALTER TABLE restore_items ADD CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE;
+					END IF;
+				END $$;
 				CREATE TABLE IF NOT EXISTS restore_path_reservations (restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, canonical_path TEXT NOT NULL, restore_item_id UUID NOT NULL REFERENCES restore_items(id) ON DELETE CASCADE, PRIMARY KEY (restore_run_id, canonical_path), UNIQUE (restore_run_id, restore_item_id));
 				ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS restore_run_id UUID REFERENCES restore_runs(id) ON DELETE CASCADE;
 				ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS backup_run_id UUID REFERENCES backup_runs(id) ON DELETE CASCADE;
@@ -1388,6 +1398,10 @@ $$ language 'plpgsql'`)
 			`)
 			if err != nil {
 				log.Printf("Failed schema migration (oauth_token_rotations): %v\n", err)
+			}
+
+			if err = alignLegacySchema(db); err != nil {
+				log.Printf("Failed schema migration (align with schema.sql): %v\n", err)
 			}
 
 			if schemaErr != nil {

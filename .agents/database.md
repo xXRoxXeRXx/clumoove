@@ -4,6 +4,7 @@
 - **Dual-Update Contract**:
   - Every schema change must be added to [db/schema.sql](../db/schema.sql) for clean installs.
   - The same change must also be added as an idempotent `CREATE TABLE IF NOT EXISTS` or `ALTER TABLE … ADD COLUMN IF NOT EXISTS` statement inside `InitDB()` in [backend/internal/db/db.go](../backend/internal/db/db.go) for automatic startup migrations.
+  - `TestSchemaSQLAndInitDBCreateTheSameSchema` compares both results in PostgreSQL. A changed type, default or constraint also needs an upgrade step for existing databases, because `IF NOT EXISTS` skips them (see `schema_align.go`).
 - **Parameterized SQL**: All database operations must use parameterized placeholders (`$1`, `$2`, …). Never format or concatenate untrusted inputs into SQL strings.
 
 ## Domain Stores

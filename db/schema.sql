@@ -170,7 +170,7 @@ CREATE OR REPLACE TRIGGER update_tasks_updated_at
 CREATE TABLE IF NOT EXISTS schedules (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    task_type TEXT NOT NULL CHECK (task_type IN ('migration', 'sync', 'backup')),
+    task_type TEXT NOT NULL CONSTRAINT chk_schedules_task_type CHECK (task_type IN ('migration', 'sync', 'backup')),
     task_id UUID NOT NULL,
     cron_expression TEXT,
     run_at TIMESTAMP WITH TIME ZONE,
@@ -840,8 +840,8 @@ CREATE TABLE IF NOT EXISTS restore_items (
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (restore_run_id, snapshot_relative_path),
-    UNIQUE (restore_run_id, id),
-    FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE
+    CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id),
+    CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_restore_items_run_status ON restore_items(restore_run_id, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_restore_items_retry ON restore_items(next_retry_at) WHERE status = 'PENDING' AND next_retry_at IS NOT NULL;

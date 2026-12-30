@@ -21,10 +21,10 @@ func TestInitDBFreshSchemaSupportsTaskHashRuntimeQueries(t *testing.T) {
 
 	ctx := context.Background()
 	var userID, migrationID, syncJobID string
-	if err := initializedDB.QueryRow(`INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id`, "initdb@example.test", "hash").Scan(&userID); err != nil {
+	if err := initializedDB.QueryRow(`INSERT INTO users (email, password_hash, display_name) VALUES ($1, $2, 'Test') RETURNING id`, "initdb@example.test", "hash").Scan(&userID); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if err := initializedDB.QueryRow(`INSERT INTO migrations (user_id, status) VALUES ($1, 'INDEXING') RETURNING id`, userID).Scan(&migrationID); err != nil {
+	if err := initializedDB.QueryRow(`INSERT INTO migrations (user_id, status, target_url, target_username, target_password_encrypted) VALUES ($1, 'INDEXING', 'https://target.example.test', 'target', 'encrypted') RETURNING id`, userID).Scan(&migrationID); err != nil {
 		t.Fatalf("create migration: %v", err)
 	}
 

@@ -106,8 +106,8 @@ File-scoped commands referenced in `AGENTS.md`:
 
 ### Database
 - All schema changes go into `db/schema.sql` **and** as an inline `CREATE/ALTER` statement in
-  `InitDB()` for automatic startup migration. CI checks that each canonical column appears in the
-  corresponding table's `CREATE` or `ALTER` DDL in `InitDB()`.
+  `InitDB()` for automatic startup migration. CI creates a database from each of them and
+  fails when types, defaults, constraints, indexes or triggers differ.
 - All queries use **parameterized statements** (`$1`, `$2`, …) — never string-interpolate user input
   into SQL.
 
