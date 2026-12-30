@@ -21,6 +21,12 @@ Migration and sync job rows have nullable `source_profile_id` and `target_profil
 > `InitDB()` for automatic migration on startup. `TestSchemaSQLAndInitDBCreateTheSameSchema` compares both
 > results in PostgreSQL (types, defaults, constraints, indexes, triggers) and fails when they differ.
 
+`InitDB()` also runs while other processes use the database, so a start on an up-to-date schema must not lock
+any table. `ALTER TABLE`, `CREATE INDEX` and `CREATE TRIGGER` lock theirs even when `IF NOT EXISTS` finds
+nothing to do. Use the helpers in `backend/internal/db/schema_steps.go` (`execIfMissing`, `replaceConstraint`,
+`dropConstraints`, …): they check the catalog first and change one table per transaction.
+`TestInitDBTakesNoLocksWhenUpToDate` fails for a step that locks a table on every start.
+
 Databases that an older `InitDB()` created alone had shorter `VARCHAR` columns and lacked some checks and
 `updated_at` triggers. `alignLegacySchema()` (`backend/internal/db/schema_align.go`) brings them to the state
 of `db/schema.sql` on startup.

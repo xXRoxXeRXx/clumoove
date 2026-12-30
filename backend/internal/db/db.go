@@ -255,92 +255,92 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (users): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT ''`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT ''`)
 			if err != nil {
 				log.Printf("Failed schema migration (display_name): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en'`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en'`)
 			if err != nil {
 				log.Printf("Failed schema migration (user language): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'USER'`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'USER'`)
 			if err != nil {
 				log.Printf("Failed schema migration (role): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE`)
 			if err != nil {
 				log.Printf("Failed schema migration (active): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE`)
 			if err != nil {
 				log.Printf("Failed schema migration (must_change_password): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar BYTEA`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar BYTEA`)
 			if err != nil {
 				log.Printf("Failed schema migration (avatar): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_mime TEXT`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_mime TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (avatar_mime): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE`)
 			if err != nil {
 				log.Printf("Failed schema migration (totp_enabled): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc TEXT`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (totp_secret_enc): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_backup_codes JSONB`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_backup_codes JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (totp_backup_codes): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_failed_attempts INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_failed_attempts INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (totp_failed_attempts): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_locked_until TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_locked_until TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (totp_locked_until): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_used_step BIGINT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (totp_last_used_step): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version BIGINT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version BIGINT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (token_version): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS login_failed_attempts INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS login_failed_attempts INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (login_failed_attempts): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS login_locked_until TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS login_locked_until TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (login_locked_until): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (last_login_at): %v\n", err)
 			}
 
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_users_last_login_at ON users(last_login_at)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_users_last_login_at ON users(last_login_at)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_users_last_login_at): %v\n", err)
 			}
@@ -360,8 +360,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (instance_smtp_settings): %v\n", err)
 			}
-			_, err = db.Exec(`DROP TRIGGER IF EXISTS update_instance_smtp_settings_updated_at ON instance_smtp_settings;
-				CREATE TRIGGER update_instance_smtp_settings_updated_at BEFORE UPDATE ON instance_smtp_settings FOR EACH ROW EXECUTE FUNCTION update_updated_at_column()`)
+			err = createUpdatedAtTriggers(db, "instance_smtp_settings")
 			if err != nil {
 				log.Printf("Failed schema migration (instance_smtp_settings trigger): %v\n", err)
 			}
@@ -378,8 +377,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (instance_oauth_providers): %v\n", err)
 			}
-			_, err = db.Exec(`DROP TRIGGER IF EXISTS update_instance_oauth_providers_updated_at ON instance_oauth_providers;
-				CREATE TRIGGER update_instance_oauth_providers_updated_at BEFORE UPDATE ON instance_oauth_providers FOR EACH ROW EXECUTE FUNCTION update_updated_at_column()`)
+			err = createUpdatedAtTriggers(db, "instance_oauth_providers")
 			if err != nil {
 				log.Printf("Failed schema migration (instance_oauth_providers trigger): %v\n", err)
 			}
@@ -395,14 +393,28 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (refresh_tokens): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid();
-				ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT '';
-				UPDATE refresh_tokens SET id = gen_random_uuid() WHERE id IS NULL;
-				ALTER TABLE refresh_tokens ALTER COLUMN id SET NOT NULL;
-				CREATE UNIQUE INDEX IF NOT EXISTS idx_refresh_tokens_id ON refresh_tokens(id);
-				CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_expires_at ON refresh_tokens(user_id, expires_at DESC)`)
+			err = execIfMissing(db,
+				`ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS id UUID DEFAULT gen_random_uuid()`,
+				`ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT ''`,
+			)
 			if err != nil {
-				log.Printf("Failed schema migration (refresh_tokens session metadata): %v\n", err)
+				log.Printf("Failed schema migration (refresh_tokens session columns): %v\n", err)
+			}
+			_, err = db.Exec(`DO $$ BEGIN
+				IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'refresh_tokens'::regclass AND attname = 'id' AND NOT attnotnull) THEN
+					UPDATE refresh_tokens SET id = gen_random_uuid() WHERE id IS NULL;
+					ALTER TABLE refresh_tokens ALTER COLUMN id SET NOT NULL;
+				END IF;
+			END $$`)
+			if err != nil {
+				log.Printf("Failed schema migration (refresh_tokens id): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_refresh_tokens_id ON refresh_tokens(id)`,
+				`CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user_expires_at ON refresh_tokens(user_id, expires_at DESC)`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (refresh_tokens indexes): %v\n", err)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS password_reset_tokens (
@@ -429,10 +441,12 @@ $$ language 'plpgsql'`)
 			}
 			// Requests from before the new address had to be verified keep a NULL
 			// new_token_hash and can no longer be confirmed.
-			_, err = db.Exec(`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_token_hash TEXT;
-				ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS current_confirmed BOOLEAN NOT NULL DEFAULT FALSE;
-				ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_confirmed BOOLEAN NOT NULL DEFAULT FALSE;
-				CREATE UNIQUE INDEX IF NOT EXISTS idx_email_change_tokens_new_token_hash ON email_change_tokens(new_token_hash)`)
+			err = execIfMissing(db,
+				`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_token_hash TEXT`,
+				`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS current_confirmed BOOLEAN NOT NULL DEFAULT FALSE`,
+				`ALTER TABLE email_change_tokens ADD COLUMN IF NOT EXISTS new_confirmed BOOLEAN NOT NULL DEFAULT FALSE`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_email_change_tokens_new_token_hash ON email_change_tokens(new_token_hash)`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (email_change_tokens new address confirmation): %v\n", err)
 			}
@@ -450,19 +464,19 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (audit_log): %v\n", err)
 			}
 
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_audit_log_created ON audit_log(created_at DESC)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_audit_log_created): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_audit_log_action): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_audit_log_user_id ON audit_log(user_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_audit_log_user_id ON audit_log(user_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_audit_log_user_id): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE audit_log ALTER COLUMN target SET DEFAULT '', ALTER COLUMN ip SET DEFAULT ''`)
+			err = setEmptyDefaults(db, "audit_log", "target", "ip")
 			if err != nil {
 				log.Printf("Failed schema migration (audit_log column defaults): %v\n", err)
 			}
@@ -499,7 +513,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ALTER COLUMN source_url SET DEFAULT '', ALTER COLUMN source_username SET DEFAULT '', ALTER COLUMN source_password_encrypted SET DEFAULT ''`)
+			err = setEmptyDefaults(db, "migrations", "source_url", "source_username", "source_password_encrypted")
 			if err != nil {
 				log.Printf("Failed schema migration (migrations column defaults): %v\n", err)
 			}
@@ -521,73 +535,73 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (migration conflict strategy constraint): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_refresh_token_encrypted TEXT`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_refresh_token_encrypted TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (source_refresh_token_encrypted): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_token_expires_at TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_token_expires_at TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (source_token_expires_at): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (target_refresh_token_encrypted): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (target_token_expires_at): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS source_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS source_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations MEGA sessions): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS picker_session_id TEXT`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS picker_session_id TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (picker_session_id): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS indexing_lease_until TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS indexing_lease_until TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations indexing lease): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_migrations_indexing_lease ON migrations(indexing_lease_until) WHERE status = 'INDEXING'`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_migrations_indexing_lease ON migrations(indexing_lease_until) WHERE status = 'INDEXING'`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_migrations_indexing_lease): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_paths JSONB`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_paths JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (selected_paths): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_calendars JSONB`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_calendars JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (selected_calendars): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_contacts JSONB`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_contacts JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (selected_contacts): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verification_generation INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verification_generation INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations verification_generation): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verification_lease_until TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verification_lease_until TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations verification_lease_until): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verified_files INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verified_files INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations verified_files): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS failed_retry_done BOOLEAN NOT NULL DEFAULT FALSE`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS failed_retry_done BOOLEAN NOT NULL DEFAULT FALSE`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations failed_retry_done): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS discovery_complete BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS discovery_generation BIGINT NOT NULL DEFAULT 1`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS discovery_complete BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS discovery_generation BIGINT NOT NULL DEFAULT 1`)
 			if err != nil {
 				log.Printf("Failed schema migration (migration discovery state): %v\n", err)
 			}
@@ -598,11 +612,11 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (legacy discovery completion): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_migrations_status ON migrations(status)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_migrations_status ON migrations(status)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_migrations_status): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_migrations_user_id ON migrations(user_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_migrations_user_id ON migrations(user_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_migrations_user_id): %v\n", err)
 			}
@@ -642,15 +656,15 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed data migration (clear sync cron expressions): %v\n", err)
 			}
 
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_schedules_next_run ON schedules(next_run_at) WHERE is_active = TRUE`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_schedules_next_run ON schedules(next_run_at) WHERE is_active = TRUE`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_schedules_next_run): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_schedules_user_id ON schedules(user_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_schedules_user_id ON schedules(user_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_schedules_user_id): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_schedules_task ON schedules(task_type, task_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_schedules_task ON schedules(task_type, task_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_schedules_task): %v\n", err)
 			}
@@ -675,7 +689,7 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (connection_profiles): %v\n", err)
 			}
 
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_conn_profiles_user ON connection_profiles(user_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_conn_profiles_user ON connection_profiles(user_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_conn_profiles_user): %v\n", err)
 				releaseLock()
@@ -688,30 +702,30 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (drop idx_connection_profiles_user): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE connection_profiles ALTER COLUMN url SET DEFAULT '', ALTER COLUMN username SET DEFAULT '', ALTER COLUMN password_encrypted SET DEFAULT '', ALTER COLUMN refresh_token_encrypted SET DEFAULT ''`)
+			err = setEmptyDefaults(db, "connection_profiles", "url", "username", "password_encrypted", "refresh_token_encrypted")
 			if err != nil {
 				log.Printf("Failed schema migration (connection_profiles column defaults): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE connection_profiles ADD COLUMN IF NOT EXISTS mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS mega_master_key_encrypted TEXT`)
+			err = execIfMissing(db, `ALTER TABLE connection_profiles ADD COLUMN IF NOT EXISTS mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS mega_master_key_encrypted TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (connection_profiles MEGA sessions): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE connection_profiles ADD COLUMN IF NOT EXISTS oauth_scopes TEXT NOT NULL DEFAULT ''`)
+			err = execIfMissing(db, `ALTER TABLE connection_profiles ADD COLUMN IF NOT EXISTS oauth_scopes TEXT NOT NULL DEFAULT ''`)
 			if err != nil {
 				log.Printf("Failed schema migration (connection_profiles oauth_scopes): %v\n", err)
 			}
 			// connection_profiles is initialized after migrations. Keep these foreign
 			// keys here so fresh bootstraps and legacy upgrades both see the referenced
 			// table before the constraints are added.
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS source_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL`)
 			if err != nil {
 				log.Printf("Failed schema migration (migration profile references): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_migrations_source_profile_id ON migrations(source_profile_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_migrations_source_profile_id ON migrations(source_profile_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_migrations_source_profile_id): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_migrations_target_profile_id ON migrations(target_profile_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_migrations_target_profile_id ON migrations(target_profile_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_migrations_target_profile_id): %v\n", err)
 			}
@@ -767,48 +781,48 @@ $$ language 'plpgsql'`)
 				db.Close()
 				return nil, fmt.Errorf("schema migration sync_jobs: %w", err)
 			}
-			_, err = db.Exec(`ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS verified_files INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS verified_files INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (sync_jobs verified_files): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS bandwidth_limit_mbps INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS bandwidth_limit_mbps INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (sync_jobs bandwidth_limit_mbps): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS run_generation INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS run_generation INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (sync_jobs run_generation): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS verification_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS verification_lease_until TIMESTAMP WITH TIME ZONE`)
+			err = execIfMissing(db, `ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS verification_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS verification_lease_until TIMESTAMP WITH TIME ZONE`)
 			if err != nil {
 				log.Printf("Failed schema migration (sync_jobs verification lease): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS source_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS source_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT`)
+			err = execIfMissing(db, `ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS source_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS source_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (sync_jobs MEGA sessions): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS source_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL`)
+			err = execIfMissing(db, `ALTER TABLE sync_jobs ADD COLUMN IF NOT EXISTS source_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL`)
 			if err != nil {
 				log.Printf("Failed schema migration (sync job profile references): %v\n", err)
 			}
 
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_sync_jobs_user_id ON sync_jobs(user_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_sync_jobs_user_id ON sync_jobs(user_id)`)
 			if err != nil {
 				releaseLock()
 				db.Close()
 				return nil, fmt.Errorf("schema migration idx_sync_jobs_user_id: %w", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_sync_jobs_status ON sync_jobs(status)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_sync_jobs_status ON sync_jobs(status)`)
 			if err != nil {
 				releaseLock()
 				db.Close()
 				return nil, fmt.Errorf("schema migration idx_sync_jobs_status: %w", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_sync_jobs_source_profile_id ON sync_jobs(source_profile_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_sync_jobs_source_profile_id ON sync_jobs(source_profile_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_sync_jobs_source_profile_id): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_sync_jobs_target_profile_id ON sync_jobs(target_profile_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_sync_jobs_target_profile_id ON sync_jobs(target_profile_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_sync_jobs_target_profile_id): %v\n", err)
 			}
@@ -831,13 +845,13 @@ $$ language 'plpgsql'`)
 				db.Close()
 				return nil, fmt.Errorf("schema migration sync_state: %w", err)
 			}
-			_, err = db.Exec(`ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS target_path TEXT`)
+			err = execIfMissing(db, `ALTER TABLE sync_state ADD COLUMN IF NOT EXISTS target_path TEXT`)
 			if err != nil {
 				releaseLock()
 				db.Close()
 				return nil, fmt.Errorf("schema migration sync_state target_path: %w", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_sync_state_job ON sync_state(sync_job_id, side)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_sync_state_job ON sync_state(sync_job_id, side)`)
 			if err != nil {
 				releaseLock()
 				db.Close()
@@ -865,72 +879,72 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (tasks): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resource_type TEXT NOT NULL DEFAULT 'files'`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resource_type TEXT NOT NULL DEFAULT 'files'`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks resource_type): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS source_hash TEXT, ADD COLUMN IF NOT EXISTS target_hash TEXT`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS source_hash TEXT, ADD COLUMN IF NOT EXISTS target_hash TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks hashes): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS metadata JSONB`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS metadata JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks metadata): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resolved_target_path TEXT`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resolved_target_path TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks resolved_target_path): %v\\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS sync_job_id UUID REFERENCES sync_jobs(id) ON DELETE CASCADE`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS sync_job_id UUID REFERENCES sync_jobs(id) ON DELETE CASCADE`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks sync_job_id): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS checksum_verified BOOLEAN NOT NULL DEFAULT FALSE`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS checksum_verified BOOLEAN NOT NULL DEFAULT FALSE`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks checksum_verified): %v\n", err)
 			}
 
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks claim_epoch): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pass_generation INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS pass_generation INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks pass_generation): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS prerequisite_task_id UUID REFERENCES tasks(id)`)
+			err = execIfMissing(db, `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS prerequisite_task_id UUID REFERENCES tasks(id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (tasks prerequisite_task_id): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_migration_id ON tasks(migration_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_migration_id ON tasks(migration_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_migration_id): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_status): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_migration_status ON tasks(migration_id, status)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_migration_status ON tasks(migration_id, status)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_migration_status): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_retry ON tasks(status, next_retry_at) WHERE status = 'FAILED' AND next_retry_at IS NOT NULL`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_retry ON tasks(status, next_retry_at) WHERE status = 'FAILED' AND next_retry_at IS NOT NULL`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_retry): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_pending ON tasks(status, created_at) WHERE status = 'PENDING'`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_pending ON tasks(status, created_at) WHERE status = 'PENDING'`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_pending): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_migration_verifying ON tasks(migration_id, updated_at) WHERE status = 'COMPLETED' AND checksum_verified = FALSE`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_migration_verifying ON tasks(migration_id, updated_at) WHERE status = 'COMPLETED' AND checksum_verified = FALSE`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_migration_verifying): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_sync_verifying ON tasks(sync_job_id, pass_generation, updated_at) WHERE status = 'COMPLETED' AND checksum_verified = FALSE`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_sync_verifying ON tasks(sync_job_id, pass_generation, updated_at) WHERE status = 'COMPLETED' AND checksum_verified = FALSE`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_sync_verifying): %v\n", err)
 			}
@@ -941,9 +955,10 @@ $$ language 'plpgsql'`)
 					path_hash BYTEA NOT NULL CHECK (octet_length(path_hash) = 32),
 					task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
 					PRIMARY KEY (migration_id, path_hash)
-				);
-				CREATE INDEX IF NOT EXISTS idx_migration_path_reservations_task ON migration_path_reservations(task_id);
-			`)
+				)`)
+			if err == nil {
+				err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_migration_path_reservations_task ON migration_path_reservations(task_id)`)
+			}
 			if err != nil {
 				releaseLock()
 				db.Close()
@@ -973,7 +988,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (indexing_errors id type migration): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_indexing_errors_migration_id ON indexing_errors(migration_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_indexing_errors_migration_id ON indexing_errors(migration_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_indexing_errors_migration_id): %v\n", err)
 			}
@@ -1009,11 +1024,11 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (drop idx_tasks_sync_status): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_sync_gen_status ON tasks(sync_job_id, pass_generation, status)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_sync_gen_status ON tasks(sync_job_id, pass_generation, status)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_sync_gen_status): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_tasks_prerequisite_pending ON tasks(prerequisite_task_id) WHERE status = 'PENDING' AND prerequisite_task_id IS NOT NULL`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_prerequisite_pending ON tasks(prerequisite_task_id) WHERE status = 'PENDING' AND prerequisite_task_id IS NOT NULL`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_prerequisite_pending): %v\n", err)
 			}
@@ -1048,7 +1063,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_channels): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_notification_channels_user ON notification_channels(user_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_notification_channels_user ON notification_channels(user_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_notification_channels_user): %v\n", err)
 			}
@@ -1073,15 +1088,15 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_events): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE migrations ADD COLUMN IF NOT EXISTS notification_generation INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS notification_generation INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations notification_generation): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS run_generation INT NOT NULL DEFAULT 0`)
+			err = execIfMissing(db, `ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS run_generation INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_events run_generation): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE notification_events DROP CONSTRAINT IF EXISTS notification_events_migration_id_key`)
+			err = dropConstraints(db, "notification_events", "notification_events_migration_id_key")
 			if err != nil {
 				log.Printf("Failed schema migration (notification_events old migration uniqueness): %v\n", err)
 			}
@@ -1092,11 +1107,11 @@ $$ language 'plpgsql'`)
 			// Partial unique indexes replace the old table-level UNIQUE (sync_job_id, run_at).
 			// NULL != NULL in SQL unique constraints, so the table constraint was toothless
 			// for migration-kind rows where sync_job_id IS NULL. Partial indexes are precise.
-			_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_migration_uniq ON notification_events(migration_id, run_generation) WHERE migration_id IS NOT NULL`)
+			err = execIfMissing(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_migration_uniq ON notification_events(migration_id, run_generation) WHERE migration_id IS NOT NULL`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_events migration uniqueness): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_sync_uniq ON notification_events(sync_job_id, run_at) WHERE sync_job_id IS NOT NULL`)
+			err = execIfMissing(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_sync_uniq ON notification_events(sync_job_id, run_at) WHERE sync_job_id IS NOT NULL`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_events sync uniqueness): %v\n", err)
 			}
@@ -1110,7 +1125,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (notification_deliveries): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_notification_deliveries_pending ON notification_deliveries(state, next_retry_at)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_notification_deliveries_pending ON notification_deliveries(state, next_retry_at)`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_notification_deliveries_pending): %v\n", err)
 			}
@@ -1132,25 +1147,39 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (backup_jobs): %v\n", err)
 			}
 			// Jobs created before the column existed hold v1 repositories.
-			_, err = db.Exec(`ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1)`)
+			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs.format_version): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS catalog_copy_sequence BIGINT NOT NULL DEFAULT 0 CHECK (catalog_copy_sequence >= 0), ADD COLUMN IF NOT EXISTS catalog_copied_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS imported BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS import_copies JSONB, ADD COLUMN IF NOT EXISTS catalog_copy_hash BYTEA, ADD COLUMN IF NOT EXISTS catalog_copy_omitted INT NOT NULL DEFAULT 0 CHECK (catalog_copy_omitted >= 0), ADD COLUMN IF NOT EXISTS catalog_copy_outdated_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS import_size BIGINT NOT NULL DEFAULT 0 CHECK (import_size >= 0); ALTER TABLE backup_jobs DROP CONSTRAINT IF EXISTS backup_jobs_status_check, ADD CONSTRAINT backup_jobs_status_check CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED'))`)
+			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS catalog_copy_sequence BIGINT NOT NULL DEFAULT 0 CHECK (catalog_copy_sequence >= 0), ADD COLUMN IF NOT EXISTS catalog_copied_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS imported BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS import_copies JSONB, ADD COLUMN IF NOT EXISTS catalog_copy_hash BYTEA, ADD COLUMN IF NOT EXISTS catalog_copy_omitted INT NOT NULL DEFAULT 0 CHECK (catalog_copy_omitted >= 0), ADD COLUMN IF NOT EXISTS catalog_copy_outdated_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS import_size BIGINT NOT NULL DEFAULT 0 CHECK (import_size >= 0)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs catalog copies): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS source_account_id TEXT, ADD COLUMN IF NOT EXISTS target_account_id TEXT`)
+			err = replaceConstraint(db, "backup_jobs", "backup_jobs_status_check", "'IMPORT_FAILED'", `CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED'))`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs.status): %v\n", err)
+			}
+			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS source_account_id TEXT, ADD COLUMN IF NOT EXISTS target_account_id TEXT`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs account IDs): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_jobs_user_created ON backup_jobs(user_id, created_at DESC); CREATE INDEX IF NOT EXISTS idx_backup_jobs_status ON backup_jobs(status)`)
+			err = execIfMissing(db,
+				`CREATE INDEX IF NOT EXISTS idx_backup_jobs_user_created ON backup_jobs(user_id, created_at DESC)`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_jobs_status ON backup_jobs(status)`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs indexes): %v\n", err)
 			}
 			// One job writes to a repository. Every user can import it once besides, no
 			// matter whether that job is on this installation.
-			_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_repository ON backup_jobs(repository_id) WHERE NOT imported; CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_imported_repository ON backup_jobs(user_id, repository_id) WHERE imported; ALTER TABLE backup_jobs DROP CONSTRAINT IF EXISTS backup_jobs_repository_id_key`)
+			err = execIfMissing(db,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_repository ON backup_jobs(repository_id) WHERE NOT imported`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_jobs_imported_repository ON backup_jobs(user_id, repository_id) WHERE imported`,
+			)
+			// The old rule stays until both indexes exist.
+			if err == nil {
+				err = dropConstraints(db, "backup_jobs", "backup_jobs_repository_id_key")
+			}
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs repository uniqueness): %v\n", err)
 			}
@@ -1165,7 +1194,11 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_runs): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_runs_scheduled_local_key ON backup_runs(backup_job_id, scheduled_local_key) WHERE scheduled_local_key IS NOT NULL; CREATE INDEX IF NOT EXISTS idx_backup_runs_queued ON backup_runs(created_at) WHERE state = 'QUEUED'; CREATE INDEX IF NOT EXISTS idx_backup_runs_job_created ON backup_runs(backup_job_id, created_at DESC)`)
+			err = execIfMissing(db,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_runs_scheduled_local_key ON backup_runs(backup_job_id, scheduled_local_key) WHERE scheduled_local_key IS NOT NULL`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_runs_queued ON backup_runs(created_at) WHERE state = 'QUEUED'`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_runs_job_created ON backup_runs(backup_job_id, created_at DESC)`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_runs indexes): %v\n", err)
 			}
@@ -1179,7 +1212,10 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_snapshots): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_snapshots_job_created ON backup_snapshots(backup_job_id, created_at DESC); CREATE INDEX IF NOT EXISTS idx_backup_snapshots_visible ON backup_snapshots(backup_job_id, created_at DESC) WHERE state IN ('READY','PARTIAL','DAMAGED')`)
+			err = execIfMissing(db,
+				`CREATE INDEX IF NOT EXISTS idx_backup_snapshots_job_created ON backup_snapshots(backup_job_id, created_at DESC)`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_snapshots_visible ON backup_snapshots(backup_job_id, created_at DESC) WHERE state IN ('READY','PARTIAL','DAMAGED')`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_snapshots indexes): %v\n", err)
 			}
@@ -1192,7 +1228,10 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_packs): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state); CREATE INDEX IF NOT EXISTS idx_backup_packs_delete_pending ON backup_packs(backup_job_id) WHERE state = 'DELETE_PENDING'`)
+			err = execIfMissing(db,
+				`CREATE INDEX IF NOT EXISTS idx_backup_packs_job_state ON backup_packs(backup_job_id, state)`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_packs_delete_pending ON backup_packs(backup_job_id) WHERE state = 'DELETE_PENDING'`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_packs index): %v\n", err)
 			}
@@ -1205,55 +1244,79 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (backup_blocks): %v\n", err)
 			}
 			// v1 payloads match plaintext, but future compressed formats may not.
-			_, err = db.Exec(`ALTER TABLE backup_blocks DROP CONSTRAINT IF EXISTS backup_blocks_check`)
+			err = dropConstraints(db, "backup_blocks", "backup_blocks_check")
 			if err != nil {
 				log.Printf("Failed schema migration (backup_blocks payload constraint): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_blocks_job_pack ON backup_blocks(backup_job_id, backup_pack_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_backup_blocks_job_pack ON backup_blocks(backup_job_id, backup_pack_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_blocks index): %v\n", err)
 			}
 			// Encrypted repositories (format v2). Constraints are added only once,
 			// so a restart does not scan the block catalog again. The trigger on
 			// backup_runs fails the claim of a worker from before encrypted backups,
-			// which would upload plaintext. It belongs to this statement so that no
-			// encrypted job can be created without it.
-			_, err = db.Exec(`
-				ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS encryption_public_key BYTEA, ADD COLUMN IF NOT EXISTS encrypted_private_key BYTEA, ADD COLUMN IF NOT EXISTS private_key_salt BYTEA, ADD COLUMN IF NOT EXISTS private_key_kdf_time INT CHECK (private_key_kdf_time > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_memory_kib INT CHECK (private_key_kdf_memory_kib > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_threads INT CHECK (private_key_kdf_threads BETWEEN 1 AND 255);
-				CREATE TABLE IF NOT EXISTS backup_data_keys (
-					id UUID NOT NULL, backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, backup_run_id UUID REFERENCES backup_runs(id) ON DELETE SET NULL, wrapped_key BYTEA NOT NULL, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-					UNIQUE (backup_job_id, id)
-				);
-				-- An import has the same key IDs as the job that made them.
-				ALTER TABLE backup_data_keys DROP CONSTRAINT IF EXISTS backup_data_keys_pkey, ALTER COLUMN id SET NOT NULL;
-				CREATE INDEX IF NOT EXISTS idx_backup_data_keys_run ON backup_data_keys(backup_run_id);
-				ALTER TABLE backup_runs ADD COLUMN IF NOT EXISTS format_checked BOOLEAN NOT NULL DEFAULT FALSE;
-				CREATE OR REPLACE FUNCTION require_backup_format_check() RETURNS TRIGGER AS $$
+			// which would upload plaintext. It comes before the columns for the keys so
+			// that no encrypted job can be created without it. Each step runs only if
+			// the one before succeeded: without the column the trigger would fail the
+			// claims of every worker.
+			err = execIfMissing(db, `ALTER TABLE backup_runs ADD COLUMN IF NOT EXISTS format_checked BOOLEAN NOT NULL DEFAULT FALSE`)
+			if err == nil {
+				_, err = db.Exec(`CREATE OR REPLACE FUNCTION require_backup_format_check() RETURNS TRIGGER AS $$
 				BEGIN
 					IF NOT NEW.format_checked AND EXISTS (SELECT 1 FROM backup_jobs j WHERE j.id = NEW.backup_job_id AND j.format_version > 1) THEN
 						RAISE EXCEPTION 'this worker version cannot run encrypted backups; upgrade it';
 					END IF;
 					RETURN NEW;
 				END;
-				$$ LANGUAGE plpgsql;
-				DROP TRIGGER IF EXISTS require_backup_runs_format_check ON backup_runs;
-				CREATE TRIGGER require_backup_runs_format_check BEFORE UPDATE OF state ON backup_runs FOR EACH ROW WHEN (OLD.state = 'QUEUED' AND NEW.state = 'SCANNING') EXECUTE FUNCTION require_backup_format_check();
-				ALTER TABLE backup_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID;
-				CREATE INDEX IF NOT EXISTS idx_backup_blocks_data_key ON backup_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
-				DO $$
-				BEGIN
-					IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'backup_jobs'::regclass AND conname = 'chk_backup_jobs_encryption_keys') THEN
-						ALTER TABLE backup_jobs ADD CONSTRAINT chk_backup_jobs_encryption_keys CHECK (num_nonnulls(encryption_public_key, encrypted_private_key, private_key_salt, private_key_kdf_time, private_key_kdf_memory_kib, private_key_kdf_threads) = CASE WHEN format_version = 1 THEN 0 ELSE 6 END);
-					END IF;
-					IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'backup_blocks'::regclass AND conname = 'chk_backup_blocks_payload_length') THEN
-						ALTER TABLE backup_blocks DROP CONSTRAINT IF EXISTS backup_blocks_payload_length_check,
-							ADD CONSTRAINT chk_backup_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
-							ADD CONSTRAINT chk_backup_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL)),
-							ADD CONSTRAINT fk_backup_blocks_data_key FOREIGN KEY (backup_job_id, data_key_id) REFERENCES backup_data_keys(backup_job_id, id);
-					END IF;
-				END $$`)
+				$$ LANGUAGE plpgsql`)
+			}
+			if err == nil {
+				err = createTrigger(db, "backup_runs", "require_backup_runs_format_check", `CREATE TRIGGER require_backup_runs_format_check BEFORE UPDATE OF state ON backup_runs FOR EACH ROW WHEN (OLD.state = 'QUEUED' AND NEW.state = 'SCANNING') EXECUTE FUNCTION require_backup_format_check()`)
+			}
+			if err == nil {
+				err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS encryption_public_key BYTEA, ADD COLUMN IF NOT EXISTS encrypted_private_key BYTEA, ADD COLUMN IF NOT EXISTS private_key_salt BYTEA, ADD COLUMN IF NOT EXISTS private_key_kdf_time INT CHECK (private_key_kdf_time > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_memory_kib INT CHECK (private_key_kdf_memory_kib > 0), ADD COLUMN IF NOT EXISTS private_key_kdf_threads INT CHECK (private_key_kdf_threads BETWEEN 1 AND 255)`)
+			}
 			if err != nil {
-				log.Printf("Failed schema migration (backup encryption): %v\n", err)
+				log.Printf("Failed schema migration (backup format check and encryption keys): %v\n", err)
+			}
+			_, err = db.Exec(`DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'backup_jobs'::regclass AND conname = 'chk_backup_jobs_encryption_keys') THEN
+					ALTER TABLE backup_jobs ADD CONSTRAINT chk_backup_jobs_encryption_keys CHECK (num_nonnulls(encryption_public_key, encrypted_private_key, private_key_salt, private_key_kdf_time, private_key_kdf_memory_kib, private_key_kdf_threads) = CASE WHEN format_version = 1 THEN 0 ELSE 6 END);
+				END IF;
+			END $$`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs encryption keys constraint): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_data_keys (
+				id UUID NOT NULL, backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, backup_run_id UUID REFERENCES backup_runs(id) ON DELETE SET NULL, wrapped_key BYTEA NOT NULL, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				UNIQUE (backup_job_id, id)
+			)`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_data_keys): %v\n", err)
+			}
+			// An import has the same key IDs as the job that made them.
+			err = dropConstraints(db, "backup_data_keys", "backup_data_keys_pkey")
+			if err != nil {
+				log.Printf("Failed schema migration (backup_data_keys primary key): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`CREATE INDEX IF NOT EXISTS idx_backup_data_keys_run ON backup_data_keys(backup_run_id)`,
+				`ALTER TABLE backup_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_blocks_data_key ON backup_blocks(data_key_id) WHERE data_key_id IS NOT NULL`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (backup encryption references): %v\n", err)
+			}
+			_, err = db.Exec(`DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'backup_blocks'::regclass AND conname = 'chk_backup_blocks_payload_length') THEN
+					ALTER TABLE backup_blocks DROP CONSTRAINT IF EXISTS backup_blocks_payload_length_check,
+						ADD CONSTRAINT chk_backup_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
+						ADD CONSTRAINT chk_backup_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL)),
+						ADD CONSTRAINT fk_backup_blocks_data_key FOREIGN KEY (backup_job_id, data_key_id) REFERENCES backup_data_keys(backup_job_id, id);
+				END IF;
+			END $$`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_blocks encryption constraints): %v\n", err)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_snapshot_items (
@@ -1263,7 +1326,7 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_snapshot_items): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_snapshot ON backup_snapshot_items(backup_snapshot_id, relative_path)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_snapshot ON backup_snapshot_items(backup_snapshot_id, relative_path)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_snapshot_items index): %v\n", err)
 			}
@@ -1276,12 +1339,13 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (backup_snapshot_item_blocks): %v\n", err)
 			}
 			// A content-addressed block may occur at several offsets within the
-			// same file. Ordinal is the only uniqueness requirement here.
-			_, err = db.Exec(`ALTER TABLE backup_snapshot_item_blocks DROP CONSTRAINT IF EXISTS backup_snapshot_item_blocks_backup_snapshot_item_id_backup_block_id_key`)
+			// same file. Ordinal is the only uniqueness requirement here. This is the
+			// name that PostgreSQL generated and shortened for the old constraint.
+			err = dropConstraints(db, "backup_snapshot_item_blocks", "backup_snapshot_item_blocks_backup_snapshot_item_id_backup__key")
 			if err != nil {
 				log.Printf("Failed schema migration (backup snapshot repeated blocks): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_snapshot_item_blocks_block ON backup_snapshot_item_blocks(backup_block_id)`)
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_backup_snapshot_item_blocks_block ON backup_snapshot_item_blocks(backup_block_id)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_snapshot_item_blocks index): %v\n", err)
 			}
@@ -1292,130 +1356,220 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_maintenance): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE backup_maintenance DROP CONSTRAINT IF EXISTS backup_maintenance_kind_check, ADD CONSTRAINT backup_maintenance_kind_check CHECK (kind IN ('RETENTION','COMPACTION','DELETE_REPOSITORY','VERIFY','IMPORT'))`)
+			err = replaceConstraint(db, "backup_maintenance", "backup_maintenance_kind_check", "'IMPORT'", `CHECK (kind IN ('RETENTION','COMPACTION','DELETE_REPOSITORY','VERIFY','IMPORT'))`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_maintenance.kind): %v\n", err)
 			}
-			_, err = db.Exec(`ALTER TABLE backup_maintenance ADD COLUMN IF NOT EXISTS verify_mode TEXT, ADD COLUMN IF NOT EXISTS processed_bytes BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS total_packs INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS checked_packs INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS missing_packs INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS damaged_packs INT NOT NULL DEFAULT 0; ALTER TABLE backup_maintenance DROP CONSTRAINT IF EXISTS backup_maintenance_state_check, DROP CONSTRAINT IF EXISTS chk_backup_maintenance_state, DROP CONSTRAINT IF EXISTS chk_backup_maintenance_verify_mode; ALTER TABLE backup_maintenance ADD CONSTRAINT backup_maintenance_state_check CHECK (state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING','CANCELLED','COMPLETED','FAILED')), ADD CONSTRAINT chk_backup_maintenance_verify_mode CHECK ((kind = 'VERIFY' AND ((verify_mode IN ('METADATA','FULL') AND byte_budget IS NULL) OR (verify_mode = 'BUDGETED' AND byte_budget BETWEEN 67108864 AND 1099511627776))) OR (kind <> 'VERIFY' AND verify_mode IS NULL)); CREATE TABLE IF NOT EXISTS backup_verify_targets (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), backup_maintenance_id UUID NOT NULL REFERENCES backup_maintenance(id) ON DELETE CASCADE, backup_pack_id UUID CONSTRAINT fk_backup_verify_targets_live_pack REFERENCES backup_packs(id) ON DELETE RESTRICT, pack_remote_path TEXT NOT NULL, pack_sha256 BYTEA NOT NULL CHECK (octet_length(pack_sha256) = 32), pack_size_bytes BIGINT NOT NULL CHECK (pack_size_bytes > 0), state TEXT NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','RUNNING','COMPLETED','MISSING','DAMAGED','FAILED','CANCELLED')), bytes_read BIGINT NOT NULL DEFAULT 0 CHECK (bytes_read >= 0), error_code TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (backup_maintenance_id, pack_remote_path)); ALTER TABLE backup_verify_targets DROP CONSTRAINT IF EXISTS backup_verify_targets_backup_pack_id_fkey, DROP CONSTRAINT IF EXISTS fk_backup_verify_targets_live_pack; ALTER TABLE backup_verify_targets ADD CONSTRAINT fk_backup_verify_targets_live_pack FOREIGN KEY (backup_pack_id) REFERENCES backup_packs(id) ON DELETE RESTRICT; CREATE INDEX IF NOT EXISTS idx_backup_verify_targets_claim ON backup_verify_targets(backup_maintenance_id, state)`)
+			err = execIfMissing(db, `ALTER TABLE backup_maintenance ADD COLUMN IF NOT EXISTS verify_mode TEXT, ADD COLUMN IF NOT EXISTS processed_bytes BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS total_packs INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS checked_packs INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS missing_packs INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS damaged_packs INT NOT NULL DEFAULT 0`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_maintenance verification): %v\n", err)
+			}
+
+			err = replaceConstraint(db, "backup_maintenance", "backup_maintenance_state_check", "'CANCELLING'", `CHECK (state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING','CANCELLED','COMPLETED','FAILED'))`, "chk_backup_maintenance_state")
+			if err != nil {
+				log.Printf("Failed schema migration (backup_maintenance.state): %v\n", err)
+			}
+			err = replaceConstraint(db, "backup_maintenance", "chk_backup_maintenance_verify_mode", "'BUDGETED'", `CHECK ((kind = 'VERIFY' AND ((verify_mode IN ('METADATA','FULL') AND byte_budget IS NULL) OR (verify_mode = 'BUDGETED' AND byte_budget BETWEEN 67108864 AND 1099511627776))) OR (kind <> 'VERIFY' AND verify_mode IS NULL))`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_maintenance.verify_mode): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_verify_targets (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), backup_maintenance_id UUID NOT NULL REFERENCES backup_maintenance(id) ON DELETE CASCADE, backup_pack_id UUID CONSTRAINT fk_backup_verify_targets_live_pack REFERENCES backup_packs(id) ON DELETE RESTRICT, pack_remote_path TEXT NOT NULL, pack_sha256 BYTEA NOT NULL CHECK (octet_length(pack_sha256) = 32), pack_size_bytes BIGINT NOT NULL CHECK (pack_size_bytes > 0), state TEXT NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','RUNNING','COMPLETED','MISSING','DAMAGED','FAILED','CANCELLED')), bytes_read BIGINT NOT NULL DEFAULT 0 CHECK (bytes_read >= 0), error_code TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (backup_maintenance_id, pack_remote_path))`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup verify targets): %v\n", err)
 			}
-			_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_backup_maintenance_pending ON backup_maintenance(next_retry_at, created_at) WHERE state IN ('PENDING','RETRY_WAIT') AND kind <> 'VERIFY'; CREATE INDEX IF NOT EXISTS idx_backup_maintenance_job ON backup_maintenance(backup_job_id, created_at DESC); CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_maintenance_active_verify ON backup_maintenance(backup_job_id) WHERE kind = 'VERIFY' AND state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING')`)
+
+			err = replaceConstraint(db, "backup_verify_targets", "fk_backup_verify_targets_live_pack", "ON DELETE RESTRICT", `FOREIGN KEY (backup_pack_id) REFERENCES backup_packs(id) ON DELETE RESTRICT`, "backup_verify_targets_backup_pack_id_fkey")
+			if err != nil {
+				log.Printf("Failed schema migration (backup_verify_targets pack reference): %v\n", err)
+			}
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_backup_verify_targets_claim ON backup_verify_targets(backup_maintenance_id, state)`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_verify_targets index): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`CREATE INDEX IF NOT EXISTS idx_backup_maintenance_pending ON backup_maintenance(next_retry_at, created_at) WHERE state IN ('PENDING','RETRY_WAIT') AND kind <> 'VERIFY'`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_maintenance_job ON backup_maintenance(backup_job_id, created_at DESC)`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_maintenance_active_verify ON backup_maintenance(backup_job_id) WHERE kind = 'VERIFY' AND state IN ('PENDING','RUNNING','RETRY_WAIT','CANCELLING')`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_maintenance indexes): %v\n", err)
 			}
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_previews (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, backup_snapshot_id UUID NOT NULL REFERENCES backup_snapshots(id) ON DELETE CASCADE, target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL,
 				selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_provider TEXT NOT NULL, target_root TEXT NOT NULL, conflict_strategy TEXT NOT NULL DEFAULT 'RENAME' CHECK (conflict_strategy IN ('SKIP','OVERWRITE','RENAME')), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16), bandwidth_mbps INT NOT NULL DEFAULT 0 CHECK (bandwidth_mbps BETWEEN 0 AND 1000), config_fingerprint BYTEA NOT NULL CHECK (octet_length(config_fingerprint) = 32), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','RUNNING','READY','FAILED','EXPIRED','CONSUMED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), error_code TEXT, ready_at TIMESTAMP WITH TIME ZONE, expires_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-			); CREATE INDEX IF NOT EXISTS idx_restore_previews_claim ON restore_previews(created_at) WHERE status = 'QUEUED'; CREATE INDEX IF NOT EXISTS idx_restore_previews_owner ON restore_previews(user_id, created_at DESC);
-			CREATE TABLE IF NOT EXISTS restore_jobs (
-				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, backup_job_id UUID REFERENCES backup_jobs(id) ON DELETE SET NULL, backup_snapshot_id UUID REFERENCES backup_snapshots(id) ON DELETE SET NULL, source_backup_ref UUID NOT NULL, source_snapshot_ref UUID NOT NULL, target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_provider TEXT NOT NULL, target_root TEXT NOT NULL, conflict_strategy TEXT NOT NULL CHECK (conflict_strategy IN ('SKIP','OVERWRITE','RENAME')), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16), bandwidth_mbps INT NOT NULL DEFAULT 0 CHECK (bandwidth_mbps BETWEEN 0 AND 1000), config_fingerprint BYTEA NOT NULL CHECK (octet_length(config_fingerprint) = 32), created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
-			); ALTER TABLE restore_jobs ADD COLUMN IF NOT EXISTS config_fingerprint BYTEA; CREATE INDEX IF NOT EXISTS idx_restore_jobs_owner ON restore_jobs(user_id, created_at DESC);
-			CREATE TABLE IF NOT EXISTS restore_runs (
-				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_job_id, generation)
-			); CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING'); CREATE INDEX IF NOT EXISTS idx_restore_runs_claim ON restore_runs(created_at) WHERE status = 'QUEUED';
-			CREATE TABLE IF NOT EXISTS restore_items (
-				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, parent_item_id UUID, snapshot_relative_path TEXT NOT NULL, is_dir BOOLEAN NOT NULL, size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0), file_sha256 BYTEA CHECK (file_sha256 IS NULL OR octet_length(file_sha256) = 32), source_mtime TIMESTAMP WITH TIME ZONE, source_metadata JSONB, target_path TEXT NOT NULL, resolved_target_path TEXT, status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','RUNNING','COMPLETED','SKIPPED','WARNING','FAILED','CANCELLED')), verification_kind TEXT CHECK (verification_kind IS NULL OR verification_kind IN ('HASH_VERIFIED','SIZE_VERIFIED')), outcome_code TEXT, attempts INT NOT NULL DEFAULT 0 CHECK (attempts >= 0), next_retry_at TIMESTAMP WITH TIME ZONE, error_code TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_run_id, snapshot_relative_path), CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id), CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE
-			); ALTER TABLE restore_items ADD COLUMN IF NOT EXISTS parent_item_id UUID, ADD COLUMN IF NOT EXISTS resolved_target_path TEXT, ADD COLUMN IF NOT EXISTS outcome_code TEXT, ADD COLUMN IF NOT EXISTS source_mtime TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS source_metadata JSONB, ADD COLUMN IF NOT EXISTS verification_kind TEXT, ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMP WITH TIME ZONE; CREATE INDEX IF NOT EXISTS idx_restore_items_run_status ON restore_items(restore_run_id, status, created_at); CREATE INDEX IF NOT EXISTS idx_restore_items_retry ON restore_items(next_retry_at) WHERE status = 'PENDING' AND next_retry_at IS NOT NULL;
-			CREATE TABLE IF NOT EXISTS restore_item_blocks (restore_item_id UUID NOT NULL REFERENCES restore_items(id) ON DELETE CASCADE, ordinal INT NOT NULL CHECK (ordinal >= 0), pack_remote_path TEXT NOT NULL, pack_sha256 BYTEA NOT NULL CHECK (octet_length(pack_sha256) = 32), pack_size_bytes BIGINT NOT NULL CHECK (pack_size_bytes > 0), payload_offset BIGINT NOT NULL CHECK (payload_offset >= 0), payload_length INT NOT NULL CHECK (payload_length BETWEEN 1 AND 4194304), block_sha256 BYTEA NOT NULL CHECK (octet_length(block_sha256) = 32), plaintext_size INT NOT NULL CHECK (plaintext_size BETWEEN 1 AND 4194304), PRIMARY KEY (restore_item_id, ordinal));
-			CREATE TABLE IF NOT EXISTS restore_pack_pins (restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, backup_pack_id UUID NOT NULL REFERENCES backup_packs(id) ON DELETE RESTRICT, PRIMARY KEY (restore_run_id, backup_pack_id))`)
+			)`)
 			if err != nil {
-				log.Printf("Failed schema migration (restore): %v\n", err)
+				log.Printf("Failed schema migration (restore_previews): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`CREATE INDEX IF NOT EXISTS idx_restore_previews_claim ON restore_previews(created_at) WHERE status = 'QUEUED'`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_previews_owner ON restore_previews(user_id, created_at DESC)`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_previews columns and indexes): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_jobs (
+				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, backup_job_id UUID REFERENCES backup_jobs(id) ON DELETE SET NULL, backup_snapshot_id UUID REFERENCES backup_snapshots(id) ON DELETE SET NULL, source_backup_ref UUID NOT NULL, source_snapshot_ref UUID NOT NULL, target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_provider TEXT NOT NULL, target_root TEXT NOT NULL, conflict_strategy TEXT NOT NULL CHECK (conflict_strategy IN ('SKIP','OVERWRITE','RENAME')), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16), bandwidth_mbps INT NOT NULL DEFAULT 0 CHECK (bandwidth_mbps BETWEEN 0 AND 1000), config_fingerprint BYTEA NOT NULL CHECK (octet_length(config_fingerprint) = 32), created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+			)`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_jobs): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`ALTER TABLE restore_jobs ADD COLUMN IF NOT EXISTS config_fingerprint BYTEA`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_jobs_owner ON restore_jobs(user_id, created_at DESC)`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_jobs columns and indexes): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_runs (
+				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_job_id, generation)
+			)`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_runs): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_runs_claim ON restore_runs(created_at) WHERE status = 'QUEUED'`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_runs columns and indexes): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_items (
+				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, parent_item_id UUID, snapshot_relative_path TEXT NOT NULL, is_dir BOOLEAN NOT NULL, size_bytes BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0), file_sha256 BYTEA CHECK (file_sha256 IS NULL OR octet_length(file_sha256) = 32), source_mtime TIMESTAMP WITH TIME ZONE, source_metadata JSONB, target_path TEXT NOT NULL, resolved_target_path TEXT, status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','RUNNING','COMPLETED','SKIPPED','WARNING','FAILED','CANCELLED')), verification_kind TEXT CHECK (verification_kind IS NULL OR verification_kind IN ('HASH_VERIFIED','SIZE_VERIFIED')), outcome_code TEXT, attempts INT NOT NULL DEFAULT 0 CHECK (attempts >= 0), next_retry_at TIMESTAMP WITH TIME ZONE, error_code TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_run_id, snapshot_relative_path), CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id), CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE
+			)`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_items): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`ALTER TABLE restore_items ADD COLUMN IF NOT EXISTS parent_item_id UUID, ADD COLUMN IF NOT EXISTS resolved_target_path TEXT, ADD COLUMN IF NOT EXISTS outcome_code TEXT, ADD COLUMN IF NOT EXISTS source_mtime TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS source_metadata JSONB, ADD COLUMN IF NOT EXISTS verification_kind TEXT, ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMP WITH TIME ZONE`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_items_run_status ON restore_items(restore_run_id, status, created_at)`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_items_retry ON restore_items(next_retry_at) WHERE status = 'PENDING' AND next_retry_at IS NOT NULL`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_items columns and indexes): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_item_blocks (restore_item_id UUID NOT NULL REFERENCES restore_items(id) ON DELETE CASCADE, ordinal INT NOT NULL CHECK (ordinal >= 0), pack_remote_path TEXT NOT NULL, pack_sha256 BYTEA NOT NULL CHECK (octet_length(pack_sha256) = 32), pack_size_bytes BIGINT NOT NULL CHECK (pack_size_bytes > 0), payload_offset BIGINT NOT NULL CHECK (payload_offset >= 0), payload_length INT NOT NULL CHECK (payload_length BETWEEN 1 AND 4194304), block_sha256 BYTEA NOT NULL CHECK (octet_length(block_sha256) = 32), plaintext_size INT NOT NULL CHECK (plaintext_size BETWEEN 1 AND 4194304), PRIMARY KEY (restore_item_id, ordinal))`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_item_blocks): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_pack_pins (restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, backup_pack_id UUID NOT NULL REFERENCES backup_packs(id) ON DELETE RESTRICT, PRIMARY KEY (restore_run_id, backup_pack_id))`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_pack_pins): %v\n", err)
 			}
 			// The restore plan copies the encrypted block's identity and key reference,
 			// and the run holds the data keys it needs until it ends.
-			_, err = db.Exec(`
-				ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS data_keys_encrypted JSONB;
-				ALTER TABLE restore_item_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID;
-				CREATE INDEX IF NOT EXISTS idx_restore_item_blocks_data_key ON restore_item_blocks(data_key_id) WHERE data_key_id IS NOT NULL;
-				DO $$
-				BEGIN
-					IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'restore_item_blocks'::regclass AND conname = 'chk_restore_item_blocks_payload_length') THEN
-						ALTER TABLE restore_item_blocks DROP CONSTRAINT IF EXISTS restore_item_blocks_payload_length_check,
-							ADD CONSTRAINT chk_restore_item_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
-							ADD CONSTRAINT chk_restore_item_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL));
-					END IF;
-				END $$`)
+			err = execIfMissing(db,
+				`ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS data_keys_encrypted JSONB`,
+				`ALTER TABLE restore_item_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_item_blocks_data_key ON restore_item_blocks(data_key_id) WHERE data_key_id IS NOT NULL`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (restore encryption): %v\n", err)
 			}
+			_, err = db.Exec(`DO $$ BEGIN
+				IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'restore_item_blocks'::regclass AND conname = 'chk_restore_item_blocks_payload_length') THEN
+					ALTER TABLE restore_item_blocks DROP CONSTRAINT IF EXISTS restore_item_blocks_payload_length_check,
+						ADD CONSTRAINT chk_restore_item_blocks_payload_length CHECK (payload_length BETWEEN 1 AND 4194332),
+						ADD CONSTRAINT chk_restore_item_blocks_encryption CHECK ((pack_block_id IS NULL) = (data_key_id IS NULL));
+				END IF;
+			END $$`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_item_blocks encryption constraints): %v\n", err)
+			}
 			// Release-2 additions are kept as idempotent upgrade DDL so an active
 			// installation retains its restore history and pack pins.
-			_, err = db.Exec(`
-				ALTER TABLE backup_maintenance ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT;
-				ALTER TABLE backup_verify_targets ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS claim_deadline TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT, ADD COLUMN IF NOT EXISTS cursor JSONB NOT NULL DEFAULT '{}'::jsonb;
-				ALTER TABLE restore_previews ADD COLUMN IF NOT EXISTS retry_restore_job_id UUID, ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS total_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS existing_file_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS mergeable_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS type_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS unavailable_items INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_skips INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_renames INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS metadata_warnings INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS conflict_examples JSONB NOT NULL DEFAULT '[]'::jsonb, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT;
-				ALTER TABLE restore_previews DROP CONSTRAINT IF EXISTS fk_restore_previews_retry_job;
-				ALTER TABLE restore_previews ADD CONSTRAINT fk_restore_previews_retry_job FOREIGN KEY (retry_restore_job_id) REFERENCES restore_jobs(id) ON DELETE SET NULL;
-				ALTER TABLE restore_jobs ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT '';
-				ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS threads INT NOT NULL DEFAULT 8, ADD COLUMN IF NOT EXISTS bandwidth_mbps INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT;
-				ALTER TABLE restore_items ADD COLUMN IF NOT EXISTS parent_item_id UUID, ADD COLUMN IF NOT EXISTS resolved_target_path TEXT, ADD COLUMN IF NOT EXISTS outcome_code TEXT, ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS worker_hash TEXT, ADD COLUMN IF NOT EXISTS claim_deadline TIMESTAMP WITH TIME ZONE;
-				DO $$
-				BEGIN
-					-- Older databases have both constraints twice: once under a generated name.
-					-- The foreign keys go first because they depend on a unique constraint.
-					IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'restore_items'::regclass AND conname IN ('restore_items_restore_run_id_id_key', 'restore_items_restore_run_id_parent_item_id_fkey'))
-						OR (SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'restore_items'::regclass AND conname IN ('restore_items_run_id_uniq', 'fk_restore_items_parent')) < 2 THEN
-						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS fk_restore_items_parent;
-						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_restore_run_id_parent_item_id_fkey;
-						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_restore_run_id_id_key;
-						ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_run_id_uniq;
-						ALTER TABLE restore_items ADD CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id);
-						ALTER TABLE restore_items ADD CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE;
-					END IF;
-				END $$;
-				CREATE TABLE IF NOT EXISTS restore_path_reservations (restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, canonical_path TEXT NOT NULL, restore_item_id UUID NOT NULL REFERENCES restore_items(id) ON DELETE CASCADE, PRIMARY KEY (restore_run_id, canonical_path), UNIQUE (restore_run_id, restore_item_id));
-				ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS restore_run_id UUID REFERENCES restore_runs(id) ON DELETE CASCADE;
-				ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS backup_run_id UUID REFERENCES backup_runs(id) ON DELETE CASCADE;
-				ALTER TABLE notification_events DROP CONSTRAINT IF EXISTS notification_events_kind_check, DROP CONSTRAINT IF EXISTS notification_events_check, DROP CONSTRAINT IF EXISTS chk_notification_events_kind, DROP CONSTRAINT IF EXISTS chk_notification_events_parent;
-				ALTER TABLE notification_events ADD CONSTRAINT chk_notification_events_kind CHECK (kind IN ('migration','sync','restore','backup'));
-				ALTER TABLE notification_events ADD CONSTRAINT chk_notification_events_parent CHECK (num_nonnulls(migration_id, sync_job_id, restore_run_id, backup_run_id) = 1 AND ((kind = 'migration' AND migration_id IS NOT NULL) OR (kind = 'sync' AND sync_job_id IS NOT NULL) OR (kind = 'restore' AND restore_run_id IS NOT NULL) OR (kind = 'backup' AND backup_run_id IS NOT NULL)));
-				CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_restore_uniq ON notification_events(restore_run_id) WHERE restore_run_id IS NOT NULL;
-			`)
+			err = execIfMissing(db,
+				`ALTER TABLE backup_maintenance ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT`,
+				`ALTER TABLE backup_verify_targets ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS claim_deadline TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT, ADD COLUMN IF NOT EXISTS cursor JSONB NOT NULL DEFAULT '{}'::jsonb`,
+				`ALTER TABLE restore_previews ADD COLUMN IF NOT EXISTS retry_restore_job_id UUID, ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS total_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS existing_file_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS mergeable_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS type_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS unavailable_items INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_skips INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_renames INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS metadata_warnings INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS conflict_examples JSONB NOT NULL DEFAULT '[]'::jsonb, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT`,
+				`ALTER TABLE restore_jobs ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS threads INT NOT NULL DEFAULT 8, ADD COLUMN IF NOT EXISTS bandwidth_mbps INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT`,
+				`ALTER TABLE restore_items ADD COLUMN IF NOT EXISTS parent_item_id UUID, ADD COLUMN IF NOT EXISTS resolved_target_path TEXT, ADD COLUMN IF NOT EXISTS outcome_code TEXT, ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS worker_hash TEXT, ADD COLUMN IF NOT EXISTS claim_deadline TIMESTAMP WITH TIME ZONE`,
+			)
 			if err != nil {
 				log.Printf("Failed schema migration (restore fencing): %v\n", err)
 			}
+			err = replaceConstraint(db, "restore_previews", "fk_restore_previews_retry_job", "ON DELETE SET NULL", `FOREIGN KEY (retry_restore_job_id) REFERENCES restore_jobs(id) ON DELETE SET NULL`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_previews retry reference): %v\n", err)
+			}
+			_, err = db.Exec(`DO $$
+			BEGIN
+				-- Older databases have both constraints twice: once under a generated name.
+				-- The foreign keys go first because they depend on a unique constraint.
+				IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'restore_items'::regclass AND conname IN ('restore_items_restore_run_id_id_key', 'restore_items_restore_run_id_parent_item_id_fkey'))
+					OR (SELECT COUNT(*) FROM pg_constraint WHERE conrelid = 'restore_items'::regclass AND conname IN ('restore_items_run_id_uniq', 'fk_restore_items_parent')) < 2 THEN
+					ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS fk_restore_items_parent;
+					ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_restore_run_id_parent_item_id_fkey;
+					ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_restore_run_id_id_key;
+					ALTER TABLE restore_items DROP CONSTRAINT IF EXISTS restore_items_run_id_uniq;
+					ALTER TABLE restore_items ADD CONSTRAINT restore_items_run_id_uniq UNIQUE (restore_run_id, id);
+					ALTER TABLE restore_items ADD CONSTRAINT fk_restore_items_parent FOREIGN KEY (restore_run_id, parent_item_id) REFERENCES restore_items(restore_run_id, id) ON DELETE CASCADE;
+				END IF;
+			END $$`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_items constraints): %v\n", err)
+			}
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_path_reservations (restore_run_id UUID NOT NULL REFERENCES restore_runs(id) ON DELETE CASCADE, canonical_path TEXT NOT NULL, restore_item_id UUID NOT NULL REFERENCES restore_items(id) ON DELETE CASCADE, PRIMARY KEY (restore_run_id, canonical_path), UNIQUE (restore_run_id, restore_item_id))`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_path_reservations): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS restore_run_id UUID REFERENCES restore_runs(id) ON DELETE CASCADE`,
+				`ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS backup_run_id UUID REFERENCES backup_runs(id) ON DELETE CASCADE`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (notification_events restore and backup references): %v\n", err)
+			}
 
-			_, err = db.Exec(`DROP TRIGGER IF EXISTS update_backup_jobs_updated_at ON backup_jobs; CREATE TRIGGER update_backup_jobs_updated_at BEFORE UPDATE ON backup_jobs FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_backup_runs_updated_at ON backup_runs; CREATE TRIGGER update_backup_runs_updated_at BEFORE UPDATE ON backup_runs FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_backup_snapshots_updated_at ON backup_snapshots; CREATE TRIGGER update_backup_snapshots_updated_at BEFORE UPDATE ON backup_snapshots FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_backup_packs_updated_at ON backup_packs; CREATE TRIGGER update_backup_packs_updated_at BEFORE UPDATE ON backup_packs FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_backup_blocks_updated_at ON backup_blocks; CREATE TRIGGER update_backup_blocks_updated_at BEFORE UPDATE ON backup_blocks FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_backup_snapshot_items_updated_at ON backup_snapshot_items; CREATE TRIGGER update_backup_snapshot_items_updated_at BEFORE UPDATE ON backup_snapshot_items FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_backup_maintenance_updated_at ON backup_maintenance; CREATE TRIGGER update_backup_maintenance_updated_at BEFORE UPDATE ON backup_maintenance FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_restore_previews_updated_at ON restore_previews; CREATE TRIGGER update_restore_previews_updated_at BEFORE UPDATE ON restore_previews FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_restore_jobs_updated_at ON restore_jobs; CREATE TRIGGER update_restore_jobs_updated_at BEFORE UPDATE ON restore_jobs FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_restore_runs_updated_at ON restore_runs; CREATE TRIGGER update_restore_runs_updated_at BEFORE UPDATE ON restore_runs FOR EACH ROW EXECUTE FUNCTION update_updated_at_column(); DROP TRIGGER IF EXISTS update_restore_items_updated_at ON restore_items; CREATE TRIGGER update_restore_items_updated_at BEFORE UPDATE ON restore_items FOR EACH ROW EXECUTE FUNCTION update_updated_at_column()`)
+			err = replaceConstraint(db, "notification_events", "chk_notification_events_kind", "'backup'", `CHECK (kind IN ('migration','sync','restore','backup'))`, "notification_events_kind_check")
+			if err != nil {
+				log.Printf("Failed schema migration (notification_events.kind): %v\n", err)
+			}
+			err = replaceConstraint(db, "notification_events", "chk_notification_events_parent", "backup_run_id", `CHECK (num_nonnulls(migration_id, sync_job_id, restore_run_id, backup_run_id) = 1 AND ((kind = 'migration' AND migration_id IS NOT NULL) OR (kind = 'sync' AND sync_job_id IS NOT NULL) OR (kind = 'restore' AND restore_run_id IS NOT NULL) OR (kind = 'backup' AND backup_run_id IS NOT NULL)))`, "notification_events_check")
+			if err != nil {
+				log.Printf("Failed schema migration (notification_events parent): %v\n", err)
+			}
+			err = execIfMissing(db,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_restore_uniq ON notification_events(restore_run_id) WHERE restore_run_id IS NOT NULL`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_backup_uniq ON notification_events(backup_run_id) WHERE backup_run_id IS NOT NULL`,
+			)
+			if err != nil {
+				log.Printf("Failed schema migration (notification_events restore and backup uniqueness): %v\n", err)
+			}
+
+			err = createUpdatedAtTriggers(db, "backup_jobs", "backup_runs", "backup_snapshots", "backup_packs", "backup_blocks", "backup_snapshot_items",
+				"backup_maintenance", "restore_previews", "restore_jobs", "restore_runs", "restore_items")
 			if err != nil {
 				log.Printf("Failed schema migration (backup triggers): %v\n", err)
 			}
 			// notification_deliveries has an updated_at column: add the trigger that was
 			// missing from the original schema so every UPDATE reflects actual modification time.
-			_, err = db.Exec(`DROP TRIGGER IF EXISTS update_notification_deliveries_updated_at ON notification_deliveries;
-				CREATE TRIGGER update_notification_deliveries_updated_at BEFORE UPDATE ON notification_deliveries FOR EACH ROW EXECUTE FUNCTION update_updated_at_column()`)
+			err = createUpdatedAtTriggers(db, "notification_deliveries")
 			if err != nil {
 				log.Printf("Failed schema migration (notification_deliveries trigger): %v\n", err)
 			}
 
-			_, err = db.Exec(`
-				ALTER TABLE notification_events ADD COLUMN IF NOT EXISTS backup_run_id UUID REFERENCES backup_runs(id) ON DELETE CASCADE;
-				ALTER TABLE notification_events DROP CONSTRAINT IF EXISTS notification_events_kind_check, DROP CONSTRAINT IF EXISTS notification_events_check, DROP CONSTRAINT IF EXISTS chk_notification_events_kind, DROP CONSTRAINT IF EXISTS chk_notification_events_parent;
-				ALTER TABLE notification_events ADD CONSTRAINT chk_notification_events_kind CHECK (kind IN ('migration','sync','restore','backup'));
-				ALTER TABLE notification_events ADD CONSTRAINT chk_notification_events_parent CHECK (num_nonnulls(migration_id, sync_job_id, restore_run_id, backup_run_id) = 1 AND ((kind = 'migration' AND migration_id IS NOT NULL) OR (kind = 'sync' AND sync_job_id IS NOT NULL) OR (kind = 'restore' AND restore_run_id IS NOT NULL) OR (kind = 'backup' AND backup_run_id IS NOT NULL)));
-				CREATE UNIQUE INDEX IF NOT EXISTS idx_notification_events_backup_uniq ON notification_events(backup_run_id) WHERE backup_run_id IS NOT NULL;
-			`)
-			if err != nil {
-				log.Printf("Failed schema migration (notification_events backup): %v\n", err)
-			}
-
-			_, err = db.Exec(`
-				CREATE TABLE IF NOT EXISTS oauth_token_rotations (
-					user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-					provider TEXT NOT NULL,
-					token_hash TEXT NOT NULL,
-					rotated_token_hash TEXT NOT NULL,
-					rotated_refresh_token_encrypted TEXT NOT NULL,
-					created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-					updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
-					PRIMARY KEY (user_id, provider, token_hash)
-				);
-				CREATE INDEX IF NOT EXISTS idx_oauth_token_rotations_updated_at ON oauth_token_rotations(updated_at);
-				DROP TRIGGER IF EXISTS update_oauth_token_rotations_updated_at ON oauth_token_rotations;
-				CREATE TRIGGER update_oauth_token_rotations_updated_at BEFORE UPDATE ON oauth_token_rotations FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-			`)
+			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS oauth_token_rotations (
+				user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+				provider TEXT NOT NULL,
+				token_hash TEXT NOT NULL,
+				rotated_token_hash TEXT NOT NULL,
+				rotated_refresh_token_encrypted TEXT NOT NULL,
+				created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				PRIMARY KEY (user_id, provider, token_hash)
+			)`)
 			if err != nil {
 				log.Printf("Failed schema migration (oauth_token_rotations): %v\n", err)
+			}
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_oauth_token_rotations_updated_at ON oauth_token_rotations(updated_at)`)
+			if err != nil {
+				log.Printf("Failed schema migration (oauth_token_rotations index): %v\n", err)
+			}
+			err = createUpdatedAtTriggers(db, "oauth_token_rotations")
+			if err != nil {
+				log.Printf("Failed schema migration (oauth_token_rotations trigger): %v\n", err)
 			}
 
 			if err = alignLegacySchema(db); err != nil {

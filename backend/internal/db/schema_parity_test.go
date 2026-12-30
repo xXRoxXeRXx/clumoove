@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"backend/internal/dbtest"
 )
@@ -212,11 +211,17 @@ func TestInitDBKeepsLegacyMigrationWithoutOwner(t *testing.T) {
 	}
 }
 
-// A process that starts on an aligned database must not wait for the locks of
+// A process that starts on an up-to-date database must not wait for the locks of
 // processes that are already running.
-func TestAlignLegacySchemaTakesNoLocksWhenAligned(t *testing.T) {
+func TestInitDBTakesNoLocksWhenUpToDate(t *testing.T) {
 	t.Parallel()
-	database := initTestDatabase(t, dbtest.New(t))
+	dsn := dbtest.New(t)
+	database := initTestDatabase(t, dsn)
+	// Applies to the connections of the next start. InitDB then fails and logs
+	// every step that waits for a lock.
+	if _, err := database.Exec(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET lock_timeout = 1000', current_database()); END $$`); err != nil {
+		t.Fatal(err)
+	}
 	running, err := database.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -231,18 +236,117 @@ func TestAlignLegacySchemaTakesNoLocksWhenAligned(t *testing.T) {
 		END $$`); err != nil {
 		t.Fatal(err)
 	}
-	starting := make(chan error, 1)
-	go func() { starting <- alignLegacySchema(database) }()
-	select {
-	case err := <-starting:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(15 * time.Second):
-		_ = running.Rollback()
-		<-starting
-		t.Fatal("alignLegacySchema waits for a table lock although nothing has to change")
+	restarted, err := InitDB(dsn, DefaultMaxConns)
+	if err != nil {
+		t.Fatalf("a step locks a table although nothing has to change: %v", err)
 	}
+	_ = restarted.Close()
+}
+
+// The upgrade of a database with outdated objects on several tables must not hold
+// one of them while it waits for another.
+func TestInitDBLocksOneTableAtATime(t *testing.T) {
+	t.Parallel()
+	dsn := dbtest.New(t)
+	outdated := initTestDatabase(t, dsn)
+	canonical := readSchema(t, outdated)
+	if _, err := outdated.Exec(`
+		ALTER TABLE backup_maintenance DROP COLUMN worker_hash,
+			DROP CONSTRAINT backup_maintenance_kind_check, ADD CONSTRAINT backup_maintenance_kind_check CHECK (kind IN ('RETENTION','COMPACTION','DELETE_REPOSITORY','VERIFY'));
+		ALTER TABLE backup_verify_targets DROP COLUMN worker_hash, DROP CONSTRAINT fk_backup_verify_targets_live_pack,
+			ADD CONSTRAINT backup_verify_targets_backup_pack_id_fkey FOREIGN KEY (backup_pack_id) REFERENCES backup_packs(id);
+		ALTER TABLE restore_previews DROP COLUMN worker_hash, DROP CONSTRAINT fk_restore_previews_retry_job;
+		ALTER TABLE restore_jobs DROP COLUMN target_url;
+		ALTER TABLE restore_runs DROP COLUMN worker_hash;
+		ALTER TABLE restore_items DROP COLUMN worker_hash;
+		ALTER TABLE audit_log ALTER COLUMN target DROP DEFAULT;
+		ALTER TABLE refresh_tokens ALTER COLUMN id DROP NOT NULL;
+		ALTER TABLE backup_snapshot_item_blocks ADD UNIQUE (backup_snapshot_item_id, backup_block_id);
+		ALTER TABLE notification_events DROP CONSTRAINT chk_notification_events_kind, DROP CONSTRAINT chk_notification_events_parent,
+			ADD CONSTRAINT chk_notification_events_kind CHECK (kind IN ('migration','sync','restore')),
+			ADD CONSTRAINT chk_notification_events_parent CHECK (num_nonnulls(migration_id, sync_job_id, restore_run_id) = 1);
+		DROP TRIGGER update_backup_jobs_updated_at ON backup_jobs;
+		DROP TRIGGER require_backup_runs_format_check ON backup_runs`); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := outdated.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Rollback()
+	if _, err := worker.Exec(`SET LOCAL lock_timeout = '5s'; LOCK TABLE notification_events IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	upgrade := make(chan error, 1)
+	go func() {
+		database, err := InitDB(dsn, DefaultMaxConns)
+		if err == nil {
+			_ = database.Close()
+		}
+		upgrade <- err
+	}()
+	waitForLockWaiters(t, outdated, 1)
+	for _, table := range []string{"users", "backup_jobs", "backup_runs", "backup_packs", "backup_maintenance", "backup_verify_targets", "restore_previews", "restore_jobs", "restore_runs", "restore_items"} {
+		if _, err := worker.Exec(`LOCK TABLE ` + table + ` IN ROW EXCLUSIVE MODE`); err != nil {
+			t.Errorf("the waiting upgrade blocks %s: %v", table, err)
+			break
+		}
+	}
+	if err := worker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-upgrade; err != nil {
+		t.Fatal(err)
+	}
+	compareSchemas(t, canonical, readSchema(t, outdated), "upgraded InitDB")
+}
+
+// A failed step must not take away a rule whose replacement is missing, nor leave
+// a trigger that breaks the processes that are still running.
+func TestInitDBFailedStepKeepsOldRules(t *testing.T) {
+	t.Parallel()
+	dsn := dbtest.New(t)
+	database := initTestDatabase(t, dsn)
+	canonical := readSchema(t, database)
+	// The event trigger makes the replacements fail.
+	if _, err := database.Exec(`
+		DROP INDEX idx_backup_jobs_repository;
+		ALTER TABLE backup_jobs ADD CONSTRAINT backup_jobs_repository_id_key UNIQUE (repository_id);
+		ALTER TABLE backup_verify_targets RENAME CONSTRAINT fk_backup_verify_targets_live_pack TO backup_verify_targets_backup_pack_id_fkey;
+		ALTER TABLE notification_events RENAME CONSTRAINT chk_notification_events_kind TO notification_events_kind_check;
+		DROP TRIGGER require_backup_runs_format_check ON backup_runs;
+		ALTER TABLE backup_runs DROP COLUMN format_checked;
+		CREATE FUNCTION fail_upgrade() RETURNS event_trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_query() ~ 'idx_backup_jobs_repository|ADD COLUMN IF NOT EXISTS format_checked|ADD CONSTRAINT (fk_backup_verify_targets_live_pack|chk_notification_events_kind)' THEN
+				RAISE EXCEPTION 'injected failure';
+			END IF;
+		END $$;
+		CREATE EVENT TRIGGER fail_upgrade ON ddl_command_end EXECUTE FUNCTION fail_upgrade()`); err != nil {
+		t.Fatal(err)
+	}
+	if failed, err := InitDB(dsn, DefaultMaxConns); err == nil {
+		_ = failed.Close()
+		t.Fatal("InitDB succeeded although steps failed")
+	}
+	schema := readSchema(t, database)
+	for _, name := range []string{
+		"constraint backup_jobs.backup_jobs_repository_id_key",
+		"constraint backup_verify_targets.backup_verify_targets_backup_pack_id_fkey",
+		"constraint notification_events.notification_events_kind_check",
+	} {
+		if _, ok := schema[name]; !ok {
+			t.Errorf("%s was dropped although its replacement failed", name)
+		}
+	}
+	if _, ok := schema["trigger backup_runs.require_backup_runs_format_check"]; ok {
+		t.Error("the format check trigger exists without the column it reads")
+	}
+
+	if _, err := database.Exec(`DROP EVENT TRIGGER fail_upgrade; DROP FUNCTION fail_upgrade()`); err != nil {
+		t.Fatal(err)
+	}
+	compareSchemas(t, canonical, readSchema(t, initTestDatabase(t, dsn)), "InitDB after a failed upgrade")
 }
 
 // While the upgrade waits for one table it must not keep another one locked: a
