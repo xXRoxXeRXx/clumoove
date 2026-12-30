@@ -82,12 +82,12 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 	// 1. Fetch Sync Job
 	job, err := p.syncs.GetSyncJob(payload.SyncJobID)
 	if err != nil {
-		return fmt.Errorf("failed to fetch sync job: %w", err)
+		return fmt.Errorf("failed to fetch sync job: %w", markDatabaseError(err))
 	}
 	ctx = storage.WithLocalUserScope(ctx, job.UserID)
 	task, err := p.tasks.GetTask(ctx, payload.TaskID)
 	if err != nil {
-		return fmt.Errorf("failed to fetch task: %w", err)
+		return fmt.Errorf("failed to fetch task: %w", markDatabaseError(err))
 	}
 	task.ClaimEpoch = payload.ClaimEpoch
 	if task.SyncJobID != payload.SyncJobID || task.PassGeneration != job.RunGeneration {
@@ -387,7 +387,7 @@ func (p *Processor) processSyncTask(ctx context.Context, payload *queue.Payload,
 // connection works, so only that ends the loss streak of the whole job.
 func (p *Processor) finishSyncTask(ctx context.Context, task *db.Task, changed, deleted int, bytes int64) error {
 	if err := p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, changed, deleted, 0, bytes); err != nil {
-		return err
+		return markDatabaseError(err)
 	}
 	if task.Status == "COMPLETED" {
 		p.failures.taskSucceeded(task.SyncJobID, task.ID)
@@ -433,6 +433,11 @@ func (p *Processor) handleSyncTaskFailure(ctx context.Context, payload *queue.Pa
 		failure.SourceProvider, failure.TargetProvider = job.SourceProvider, job.TargetProvider
 	}
 	decision := p.failures.decide(failure)
+	if decision.DatabaseOutage {
+		processorLogf("[Worker %s] Database outage interrupted task %s: %v", p.workerID, task.ID, procErr)
+		task.Attempts--
+		task.ErrorMessage = sql.NullString{String: databaseOutageMessage, Valid: true}
+	}
 	if decision.ConnectionLost {
 		processorLogf("[Worker %s] Connection loss detected on sync task %s (job %s): %v\n", p.workerID, task.ID, payload.SyncJobID, procErr)
 	}

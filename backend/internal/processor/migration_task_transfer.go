@@ -34,7 +34,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 	task.Status = "RUNNING"
 	if err := p.tasks.UpdateClaimedTaskStatus(ctx, task); err != nil {
 		processorLogf("[Worker %s] Failed to mark task %s RUNNING: %v", p.workerID, task.ID, err)
-		return fmt.Errorf("failed to mark task running: %w", err)
+		return fmt.Errorf("failed to mark task running: %w", markDatabaseError(err))
 	}
 
 	var moveDeleter fileDeleter
@@ -193,7 +193,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 		// source while reusing this chosen target, and deferred verification must
 		// not apply TargetDir a second time.
 		if err := p.tasks.UpdateClaimedTaskResolvedTargetPath(ctx, task.Lease(), targetPath); err != nil {
-			return fmt.Errorf("persist resolved target path: %w", err)
+			return fmt.Errorf("persist resolved target path: %w", markDatabaseError(err))
 		}
 		task.ResolvedTargetPath = targetPath
 	}
@@ -262,7 +262,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 		}
 		task.Metadata = metadata
 		if err := p.tasks.UpdateClaimedTaskMetadata(ctx, task.Lease(), task.Metadata); err != nil {
-			return fmt.Errorf("persist %s target asset ID: %w", mig.TargetProvider, err)
+			return fmt.Errorf("persist %s target asset ID: %w", mig.TargetProvider, markDatabaseError(err))
 		}
 	}
 

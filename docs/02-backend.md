@@ -250,7 +250,11 @@ token, pause the job, or fail, and counts consecutive connection losses. `handle
 `handleSyncTaskFailure` apply the decision to their own job states.
 
 - **Shutdown** (`context.Canceled`) → requeue `PENDING`.
-- **Connection loss** (network errors) → retry with backoff. After three consecutive losses of the job or
+- **Outage of our own database** → retry with backoff. The attempt does not count unless the task met more
+  than five outages in a row. The job is not paused, and healthy pooled provider connections are kept. Store errors are marked with `markDatabaseError` where the
+  processor calls its stores, because a lost connection looks the same for PostgreSQL and a provider. Other
+  database errors use the transient schedule below.
+- **Connection loss** (network errors of a provider) → retry with backoff. After three consecutive losses of the job or
   the task, the job is set to `PAUSED_CONNECTION_LOSS` and the task to `PENDING`. A completed task resets
   the counters.
 - **Auth error** (`storage.ErrAuth` or known Google strings) → the token of the rejected OAuth side is

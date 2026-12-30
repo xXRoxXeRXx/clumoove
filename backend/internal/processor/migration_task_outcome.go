@@ -53,6 +53,11 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 		failure.SourceProvider, failure.TargetProvider = mig.SourceProvider, mig.TargetProvider
 	}
 	decision := p.failures.decide(failure)
+	if decision.DatabaseOutage {
+		processorLogf("[Worker %s] Database outage interrupted task %s: %v", p.workerID, task.ID, procErr)
+		task.Attempts--
+		task.ErrorMessage = sql.NullString{String: databaseOutageMessage, Valid: true}
+	}
 	if decision.ConnectionLost {
 		processorLogf("[Worker %s] Connection loss detected on task %s (migration %s): %v\n", p.workerID, task.ID, payload.MigrationID, procErr)
 	}
@@ -208,7 +213,7 @@ func (p *Processor) finishMigrationTask(ctx context.Context, migration *db.Migra
 		task.ChecksumVerified = true
 	}
 	if err := p.migrations.UpdateMigrationTaskAndProgress(ctx, task, 1, bytes, 0, 0, 0); err != nil {
-		return err
+		return markDatabaseError(err)
 	}
 	p.failures.taskSucceeded(migration.ID, task.ID)
 	return nil
@@ -226,7 +231,7 @@ func (p *Processor) skipMigrationTaskWithBytes(ctx context.Context, task *db.Tas
 	task.Status = "SKIPPED"
 	task.ErrorMessage = sql.NullString{String: sanitize.SanitizeError(reason), Valid: true}
 	if err := p.migrations.UpdateMigrationTaskAndProgress(ctx, task, 1, bytes, skipped, 0, skippedBytes); err != nil {
-		return err
+		return markDatabaseError(err)
 	}
 	p.failures.taskEnded(task.ID)
 	return nil

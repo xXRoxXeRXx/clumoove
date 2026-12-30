@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,7 +20,7 @@ import (
 	"github.com/lib/pq"
 )
 
-var errDatabaseDown = errors.New("dial tcp: connection refused")
+var errDatabaseDown = &net.OpError{Op: "dial", Err: errors.New("connection refused")}
 
 // outageDB is one task row behind a database that can be unreachable. Its writes
 // are fenced like the real ones.

@@ -53,7 +53,7 @@ func (c *targetClaims) Reserve(ctx context.Context, targetPath string) (bool, er
 func (c *targetClaims) reserve(ctx context.Context, targetPath string) (bool, error) {
 	reserved, err := c.proc.tasks.ReserveClaimedTaskTargetPath(ctx, c.lease, targetLockKey(targetPath, c.provider))
 	if err != nil {
-		return false, fmt.Errorf("reserve target path: %w", err)
+		return false, fmt.Errorf("reserve target path: %w", markDatabaseError(err))
 	}
 	return reserved, nil
 }

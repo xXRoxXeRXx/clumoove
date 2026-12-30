@@ -659,6 +659,13 @@ func overwriteBackupPath(targetPath, taskID string) string {
 }
 
 func shouldInvalidateProviderPool(err error) bool {
+	var interrupted *interruptedWork
+	if errors.As(err, &interrupted) {
+		return shouldInvalidateProviderPool(interrupted.work)
+	}
+	if isDatabaseError(err) {
+		return false
+	}
 	if isNetworkError(err) || errors.Is(err, storage.ErrAuth) {
 		return true
 	}

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/storage"
 )
@@ -25,6 +26,11 @@ const connLossEscalationThreshold = 3
 // would be retried forever, because every other successful task resets the
 // losses of the job.
 const maxConnLossTaskAttempts = 3
+
+// maxUncountedOutages caps how many database outages in a row a task may meet
+// without using up an attempt. Each one can repeat a whole transfer, so a database
+// that keeps failing for one task must not retry it forever.
+const maxUncountedOutages = 5
 
 // refreshedTokenMessage is stored on a task that waits for its retry with a
 // refreshed OAuth token.
@@ -65,6 +71,9 @@ type failureDecision struct {
 	RefreshRole string
 	// ConnectionLost tells that the action follows from a connection loss.
 	ConnectionLost bool
+	// DatabaseOutage tells that our own database was not available. The attempt
+	// does not count, because the task did nothing wrong.
+	DatabaseOutage bool
 }
 
 // taskFailures decides what happens after a failed migration or sync task. It
@@ -76,20 +85,28 @@ type taskFailures struct {
 	// jobLosses and taskLosses count separately, so that a single flaky task does
 	// not pause its job at once, and failures for other reasons do not count.
 	jobLosses, taskLosses map[string]int
+	// taskOutages counts the database outages that a task met since it last ended.
+	taskOutages map[string]int
 }
 
 // decide returns what to do after a failure and counts a connection loss. The
 // counters survive actionPauseJob until the caller confirms it with jobStopped,
 // so the next loss tries again if the job could not be paused.
 func (t *taskFailures) decide(f taskFailure) failureDecision {
-	if isNetworkError(f.Err) {
+	fromDatabase := isDatabaseError(f.Err)
+	if fromDatabase && db.IsOutage(f.Err) {
+		if outages := t.recordOutage(f.TaskID); outages <= maxUncountedOutages {
+			return failureDecision{Action: actionRetryTask, RetryAfter: retryBackoff(outages), DatabaseOutage: true}
+		}
+	}
+	if !fromDatabase && isNetworkError(f.Err) {
 		jobLosses, taskLosses := t.recordConnectionLoss(f.JobID, f.TaskID)
 		if jobLosses >= connLossEscalationThreshold || taskLosses >= maxConnLossTaskAttempts {
 			return failureDecision{Action: actionPauseJob, ConnectionLost: true}
 		}
 		return failureDecision{Action: actionRetryTask, RetryAfter: retryBackoff(taskLosses), ConnectionLost: true}
 	}
-	if isAuthError(f.Err) {
+	if !fromDatabase && isAuthError(f.Err) {
 		if f.SourceProvider == "" && f.TargetProvider == "" {
 			// Without the job it is unknown whether a token refresh would help. Never
 			// fail the whole job for that; the next attempt loads it again.
@@ -119,6 +136,16 @@ func (t *taskFailures) recordConnectionLoss(jobID, taskID string) (jobLosses, ta
 	return t.jobLosses[jobID], t.taskLosses[taskID]
 }
 
+func (t *taskFailures) recordOutage(taskID string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.taskOutages == nil {
+		t.taskOutages = map[string]int{}
+	}
+	t.taskOutages[taskID]++
+	return t.taskOutages[taskID]
+}
+
 // taskSucceeded ends the loss streak of the task and of its job.
 func (t *taskFailures) taskSucceeded(jobID, taskID string) { t.reset(jobID, taskID) }
 
@@ -130,6 +157,7 @@ func (t *taskFailures) reset(jobID, taskID string) {
 	defer t.mu.Unlock()
 	delete(t.jobLosses, jobID)
 	delete(t.taskLosses, taskID)
+	delete(t.taskOutages, taskID)
 }
 
 // taskEnded forgets a task that was skipped or failed for good. That does not
@@ -138,6 +166,7 @@ func (t *taskFailures) taskEnded(taskID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.taskLosses, taskID)
+	delete(t.taskOutages, taskID)
 }
 
 // retryBackoff returns the exponential-backoff delay for the given 1-based attempt,
@@ -219,6 +248,8 @@ func isPermanentTransferError(err error) bool {
 	return false
 }
 
+// isNetworkError reports whether a connection was lost. It cannot tell to whom, so
+// check isDatabaseError first.
 func isNetworkError(err error) bool {
 	if err == nil {
 		return false

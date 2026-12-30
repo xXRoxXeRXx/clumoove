@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -112,6 +113,31 @@ func CanRetryWrite(err error) bool {
 		}
 	}
 	return true
+}
+
+// IsOutage reports whether err of a database call means that PostgreSQL could not
+// be reached or could not serve anyone, for example during a restart. Unlike
+// CanRetryWrite it is false in case of doubt, so that callers can wait for the
+// end of an outage without repeating an error that belongs to one row forever.
+func IsOutage(err error) bool {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		switch pqErr.Code {
+		case "57P01", "57P02", "57P03", // shutdown, crash, starting up
+			"25006", // read-only during a failover
+			"53300": // too many connections
+			return true
+		case "08P01": // protocol violation, caused by the statement
+			return false
+		}
+		return pqErr.Code.Class() == "08" // connection exception
+	}
+	var netErr net.Error // includes context.DeadlineExceeded
+	return errors.As(err, &netErr) ||
+		errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func dbHostFromConnStr(connStr string) string {

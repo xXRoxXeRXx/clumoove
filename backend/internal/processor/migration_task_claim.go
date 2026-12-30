@@ -23,7 +23,7 @@ type claimedMigrationTask struct {
 func (p *Processor) claimMigrationTask(ctx context.Context, payload *queue.Payload) (context.Context, *claimedMigrationTask, bool, error) {
 	mig, err := p.migrations.GetMigration(payload.MigrationID)
 	if err != nil {
-		return ctx, nil, false, fmt.Errorf("failed to fetch migration: %w", err)
+		return ctx, nil, false, fmt.Errorf("failed to fetch migration: %w", markDatabaseError(err))
 	}
 	throttler, _ := p.throttlers.LoadOrStore(payload.MigrationID, throttle.NewMigrationThrottler(mig.BandwidthLimitMbps))
 	migrationThrottler := throttler.(*throttle.MigrationThrottler)
@@ -57,7 +57,7 @@ func (p *Processor) claimMigrationTask(ctx context.Context, payload *queue.Paylo
 
 	task, err := p.tasks.GetTask(ctx, payload.TaskID)
 	if err != nil {
-		return ctx, nil, false, fmt.Errorf("failed to fetch task: %w", err)
+		return ctx, nil, false, fmt.Errorf("failed to fetch task: %w", markDatabaseError(err))
 	}
 	task.ClaimEpoch = payload.ClaimEpoch
 	return ctx, &claimedMigrationTask{migration: mig, task: task, throttler: migrationThrottler}, false, nil
