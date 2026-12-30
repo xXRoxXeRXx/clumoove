@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -132,3 +133,43 @@ func TestDownloadAndUploadUseIndependentLimiters(t *testing.T) {
 		t.Fatalf("upload read returned %d bytes, want %d", n, 64*1024)
 	}
 }
+
+func TestMinDuration(t *testing.T) {
+	for _, tc := range []struct {
+		mbps  int
+		bytes int64
+		want  time.Duration
+	}{
+		{0, 1 << 40, 0},
+		{8, 0, 0},
+		{8, 10 << 20, 10 * time.Second},
+		{1, 1 << 62, 365 * 24 * time.Hour},
+	} {
+		if got := NewMigrationThrottler(tc.mbps).MinDuration(tc.bytes); got != tc.want {
+			t.Errorf("MinDuration(%d) at %d Mbps = %v, want %v", tc.bytes, tc.mbps, got, tc.want)
+		}
+	}
+	if got := (&MigrationThrottler{}).MinDuration(1); got != 0 {
+		t.Errorf("zero value = %v, want 0", got)
+	}
+}
+
+func TestThrottledReaderReachesItsLimitWithShortReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size = 4 << 20
+		mt := NewMigrationThrottler(8) // 1 MiB per second, with one second in advance
+		short := &shortReader{bytes.NewReader(make([]byte, size))}
+		started := time.Now()
+		if _, err := io.ReadAll(NewThrottledReader(context.Background(), short, mt)); err != nil {
+			t.Fatal(err)
+		}
+		if got := time.Since(started); got < 2900*time.Millisecond || got > 3500*time.Millisecond {
+			t.Errorf("reading 4 MiB took %v, want about 3s", got)
+		}
+	})
+}
+
+// shortReader returns little data per read, like a network connection.
+type shortReader struct{ r io.Reader }
+
+func (s *shortReader) Read(p []byte) (int, error) { return s.r.Read(p[:min(len(p), 16*1024)]) }

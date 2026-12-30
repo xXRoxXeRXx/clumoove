@@ -83,6 +83,7 @@ Responsibilities:
 | `internal/sync` | API-owned, generation-fenced sync-pass coordinator: scans both sides, computes deltas, enqueues tasks, waits for workers, and commits `sync_state`. |
 | `internal/throttle` | Per-migration bandwidth `MigrationThrottler` and throttled readers. |
 | `internal/totp2fa` | TOTP secret generation, code verification. |
+| `internal/transfer` | Moves one file from a source to a target for migration, sync, and restore: upload choice, staging, promotion, timeout, size verification. |
 
 ---
 
@@ -456,6 +457,8 @@ applies to all imports of a user together. If a catalog is larger, the copy leav
 ### Restore Engine (`internal/restore`)
 - `restore.Coordinator` executes two-phase restore operations.
 - Preview phase: read-only evaluation of target tree conflicts (matching size/mtime, type collisions, directory merges).
+- Restored files go through `transfer.Run`, with the file rebuilt from backup blocks (`restore/source.go`) as the source. The end of that stream confirms the SHA-256 of the file, so a wrong file never replaces one at a target that uses staging.
+- If a failed promotion cannot be undone, the original stays next to the target as `<name>.clumoove-restore-backup-<item>`. The worker logs `restore_original_not_put_back` with that suffix, and with the full path at `LOG_LEVEL=DEBUG`. The next attempt puts the file back.
 - Execution phase: reads required blocks from packs (via HTTP Range requests or bounded `MAX_RESTORE_PACK_READERS` buffers), decrypts v2 blocks one by one, checks the block and file hashes, recreates file hierarchies, and sets original modification timestamps.
 
 ---

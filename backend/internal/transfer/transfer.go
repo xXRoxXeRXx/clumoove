@@ -1,8 +1,13 @@
-package processor
+// Package transfer moves one file from a source to a target. Migration, sync and
+// restore share it, so that upload choice, staging, promotion, timeouts and size
+// verification behave the same everywhere. It knows nothing about tasks, claims
+// or the database.
+package transfer
 
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"hash"
@@ -13,7 +18,8 @@ import (
 	"backend/internal/throttle"
 )
 
-type transferSource interface {
+// Source opens the content of the file. It is called once per transfer.
+type Source interface {
 	StreamDownload(ctx context.Context, resourceType, path string) (io.ReadCloser, error)
 }
 
@@ -22,7 +28,8 @@ type uploadTarget interface {
 	StreamUploadChunked(ctx context.Context, resourceType, path string, reader io.Reader, size int64, progress chan<- int64) error
 }
 
-type transferTarget interface {
+// Target is what every upload needs from the target provider.
+type Target interface {
 	uploadTarget
 	storage.FileExister
 }
@@ -36,38 +43,17 @@ type MetadataPolicy struct {
 	Timeout time.Duration
 	// FailOn reports whether an ApplyMetadata error fails the transfer. A nil
 	// FailOn never fails it. Errors that do not fail the transfer are returned
-	// in transferResult.MetadataErr so the caller decides whether to log them.
+	// in Result.MetadataErr so the caller decides whether to log them.
 	FailOn func(error) bool
 }
 
-// failMetadataOnAuth fails a transfer only when the target rejected credentials.
-func failMetadataOnAuth(err error) bool { return errors.Is(err, storage.ErrAuth) }
-
-// Per-caller metadata policies. Migrations never fail a task over metadata and
-// bound no call by time; sync bounds each call and fails only on ErrAuth.
-// Restore reports every outcome as a typed warning and does not use these.
-var (
-	migrationMetadataPolicy = MetadataPolicy{}
-	syncMetadataPolicy      = MetadataPolicy{Timeout: 15 * time.Second, FailOn: failMetadataOnAuth}
-)
-
-// logNonFatalMetadataError keeps a metadata failure that did not fail the
-// transfer visible to operators. Platforms that cannot store the metadata are
-// expected and stay quiet.
-func logNonFatalMetadataError(taskID, targetProvider string, err error) {
-	if err == nil || errors.Is(err, storage.ErrUnsupportedOnPlatform) {
-		return
-	}
-	processorLogf("Warning: metadata propagation failed for task %s (target provider %s): %v", taskID, targetProvider, err)
-}
-
-// transferRequest contains the provider-facing part of a file transfer. It is
+// Request contains the provider-facing part of a file transfer. It is
 // intentionally independent of task persistence and queue lifecycle so it can
 // be exercised with focused stream/existence adapters.
-type transferRequest struct {
+type Request struct {
 	Context          context.Context
-	Source           transferSource
-	Target           transferTarget
+	Source           Source
+	Target           Target
 	SourceProvider   string
 	TargetProvider   string
 	ResourceType     string
@@ -79,7 +65,21 @@ type transferRequest struct {
 	FileSize         int64
 	SourceHash       string
 	Throttler        *throttle.MigrationThrottler
-	Progress         chan<- int64
+	// SourceThrottled is set by a source that applies the download limit itself.
+	SourceThrottled bool
+	// SourceBytes is set by a source that has to read a part of its data before it
+	// can pass anything on. The timeout then allows for reading that many bytes in
+	// addition to the upload, because the two alternate instead of overlapping.
+	SourceBytes int64
+	// Clock, if set, lets the source wait without using up the timeout.
+	Clock *Clock
+	// NeverResume avoids chunked uploads that continue partial data left at the
+	// target path, for sources whose content may differ between attempts.
+	NeverResume bool
+	// FinishContext, if set, replaces Context once the upload is complete, for
+	// callers that want to finish a file that is already uploaded.
+	FinishContext context.Context
+	Progress      chan<- int64
 	// Finalize runs after the complete source stream has been uploaded and
 	// before the destination is size-verified (for example, to promote an
 	// overwrite temporary object).
@@ -96,39 +96,9 @@ type transferRequest struct {
 	Metadata *MetadataPolicy
 }
 
-type stagedOverwriteTarget interface {
-	atomicRenameChecker
-	overwritePromoter
-}
-
-// withStagedOverwrite configures req to upload to a ".tmp" staging path and
-// atomically promote it to finalPath when replacingTarget is true and the
-// target supports atomic rename. Otherwise uploads target finalPath directly
-// with no staging or promotion hooks.
-func withStagedOverwrite(req transferRequest, target stagedOverwriteTarget, finalPath, taskID string, replacingTarget bool) transferRequest {
-	req.VerificationPath = finalPath
-	if !useTempThenRename(target, replacingTarget) {
-		req.TargetPath = finalPath
-		return req
-	}
-	uploadPath := finalPath + ".tmp"
-	req.TargetPath = uploadPath
-	req.AbortUpload = func(abortCtx context.Context) {
-		cleanupStagingUpload(abortCtx, target, req.ResourceType, uploadPath)
-	}
-	req.Finalize = func(finalizeCtx context.Context) error {
-		backupPath := overwriteBackupPath(finalPath, taskID)
-		if err := promoteOverwrite(finalizeCtx, target, req.ResourceType, finalPath, uploadPath, backupPath); err != nil {
-			return fmt.Errorf("failed to promote temporary upload to target path: %w", err)
-		}
-		return nil
-	}
-	return req
-}
-
-// transferResult retains hashers that are complete when runTransferCore
+// Result retains hashers that are complete when Run
 // returns. Callers must read Sum before writing to either hasher again.
-type transferResult struct {
+type Result struct {
 	SourceAlgorithm string
 	SourceHasher    hash.Hash
 	TargetAlgorithm string
@@ -143,10 +113,10 @@ type transferResult struct {
 	ConversionWarnings []string
 }
 
-// transferSourceHasher picks the hash streamed over the source bytes and the
+// sourceHasherFor picks the hash streamed over the source bytes and the
 // expected value to check it against. The provider's catalogue registration
 // decides which algorithm is fixed and whether its listed hash is trusted.
-func transferSourceHasher(provider, sourceHash string) (string, string, hash.Hash) {
+func sourceHasherFor(provider, sourceHash string) (string, string, hash.Hash) {
 	algo, expected := "SHA1", ""
 	hasher, _ := storage.NewListedSourceHasher(algo)
 	if sourceHash != "" && !storage.IgnoresListedSourceHash(provider) {
@@ -161,24 +131,27 @@ func transferSourceHasher(provider, sourceHash string) (string, string, hash.Has
 	return algo, expected, hasher
 }
 
-// transferTargetHasher returns the target provider's declared native hash.
-func transferTargetHasher(provider string) (string, hash.Hash) {
+// targetHasherFor returns the target provider's declared native hash.
+func targetHasherFor(provider string) (string, hash.Hash) {
 	native := storage.NativeHashFor(provider)
 	return native.Algorithm, native.New()
 }
 
-func streamUploadWithOptions(ctx context.Context, target uploadTarget, resourceType, targetPath string, reader io.Reader, fileSize int64, progress chan<- int64, opts storage.UploadOptions) (storage.UploadResult, error) {
+func upload(ctx context.Context, target uploadTarget, resourceType, targetPath string, reader io.Reader, fileSize int64, progress chan<- int64, opts storage.UploadOptions, neverResume bool) (storage.UploadResult, error) {
 	if resourceType != "files" {
 		if uploader, ok := target.(storage.RecordUploader); ok {
 			warnings, err := uploader.UploadRecord(ctx, resourceType, targetPath, reader)
 			return storage.UploadResult{ConversionWarnings: warnings}, err
 		}
 	}
+	if neverResume && storage.ResumesChunkedUploads(target) {
+		return storage.UploadResult{}, target.StreamUpload(ctx, resourceType, targetPath, reader, fileSize)
+	}
 	result, err := storage.StreamUploadWithOptions(ctx, target, resourceType, targetPath, reader, fileSize, progress, opts)
 	if !errors.Is(err, storage.ErrCapabilityUnsupported) {
 		return result, err
 	}
-	if fileSize > chunkedUploadThreshold {
+	if fileSize > storage.DefaultChunkedUploadThreshold {
 		return storage.UploadResult{}, target.StreamUploadChunked(ctx, resourceType, targetPath, reader, fileSize, progress)
 	}
 	return storage.UploadResult{}, target.StreamUpload(ctx, resourceType, targetPath, reader, fileSize)
@@ -201,16 +174,54 @@ func bufferRecord(stream io.Reader) (io.Reader, int64, error) {
 	return bytes.NewReader(record), int64(len(record)), nil
 }
 
-func runTransferCore(req transferRequest) (transferResult, error) {
-	if req.Context == nil || req.Source == nil || req.Target == nil {
-		return transferResult{}, fmt.Errorf("transfer core requires context and providers")
+// The timeout of a transfer: every 50 MiB add one minute, up to timeoutMax. The
+// download and the upload get the same one, so that neither ends before the other.
+const (
+	timeoutBase     = 5 * time.Minute
+	timeoutPerChunk = 1 * time.Minute
+	timeoutMax      = 12 * time.Hour
+)
+
+func timeout(size int64) time.Duration {
+	if size <= 0 {
+		return timeoutBase
 	}
-	deadline := transferTimeout(req.FileSize)
-	downloadCtx, cancelDownload := context.WithTimeout(req.Context, deadline)
+	return min(timeoutBase+time.Duration(size/storage.DefaultChunkedUploadThreshold)*timeoutPerChunk, timeoutMax)
+}
+
+// transferDeadline adds the time that a bandwidth limit makes unavoidable, which
+// would otherwise end the transfer of every large file under a low limit.
+func transferDeadline(req Request) time.Duration {
+	size := req.FileSize + req.SourceBytes
+	limit := timeout(size)
+	if req.Throttler != nil {
+		limit += req.Throttler.MinDuration(size)
+	}
+	return limit
+}
+
+// Run transfers one file: it streams the source to the target while hashing it,
+// checks that the source was complete, finalizes the upload, verifies the size at
+// the target and applies metadata.
+func Run(req Request) (Result, error) {
+	if req.Context == nil || req.Source == nil || req.Target == nil {
+		return Result{}, fmt.Errorf("transfer requires context and providers")
+	}
+	deadline := transferDeadline(req)
+	withTimeout := context.WithTimeout
+	if req.Clock != nil {
+		// One context for both directions, as they share the clock.
+		ctx, cancel := req.Clock.start(req.Context, deadline)
+		defer cancel()
+		withTimeout = func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+			return ctx, func() {}
+		}
+	}
+	downloadCtx, cancelDownload := withTimeout(req.Context, deadline)
 	defer cancelDownload()
 	stream, err := req.Source.StreamDownload(downloadCtx, req.ResourceType, req.SourcePath)
 	if err != nil {
-		return transferResult{}, fmt.Errorf("failed to download from source: %w", err)
+		return Result{}, fmt.Errorf("failed to download from source: %w", err)
 	}
 	defer stream.Close()
 	var conversionWarnings []string
@@ -218,8 +229,8 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 		conversionWarnings = wp.ConversionWarnings()
 	}
 
-	sourceAlgo, expectedHash, sourceHasher := transferSourceHasher(req.SourceProvider, req.SourceHash)
-	targetAlgo, targetHasher := transferTargetHasher(req.TargetProvider)
+	sourceAlgo, expectedHash, sourceHasher := sourceHasherFor(req.SourceProvider, req.SourceHash)
+	targetAlgo, targetHasher := targetHasherFor(req.TargetProvider)
 	var hashWriter io.Writer = sourceHasher
 	if sourceAlgo == targetAlgo {
 		targetHasher = nil
@@ -228,46 +239,49 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 	}
 
 	var downloadReader io.Reader = stream
-	if req.Throttler != nil {
+	if req.Throttler != nil && !req.SourceThrottled {
 		downloadReader = throttle.NewThrottledReader(downloadCtx, downloadReader, req.Throttler)
 	}
 	if req.ResourceType != "files" {
 		downloadReader, req.FileSize, err = bufferRecord(downloadReader)
 		if err != nil {
-			return transferResult{}, fmt.Errorf("failed to download from source: %w", err)
+			return Result{}, fmt.Errorf("failed to download from source: %w", err)
 		}
 	}
 	reader := storage.NewExactSizeReader(downloadReader, req.FileSize)
 	hashingReader := io.TeeReader(reader, hashWriter)
-	uploadCtx, cancelUpload := context.WithTimeout(req.Context, deadline)
+	uploadCtx, cancelUpload := withTimeout(req.Context, deadline)
 	defer cancelUpload()
 	uploadOpts := req.UploadOptions
 	if expectedHash != "" && uploadOpts.Checksum == "" {
 		uploadOpts.Checksum = fmt.Sprintf("%s:%s", sourceAlgo, expectedHash)
 	}
 	uploadReader := io.Reader(hashingReader)
-	if req.FileSize <= chunkedUploadThreshold {
-		uploadReader = &ProgressReader{Reader: hashingReader, ProgressChan: req.Progress}
+	if req.FileSize <= storage.DefaultChunkedUploadThreshold {
+		uploadReader = &storage.ProgressReader{Reader: hashingReader, ProgressChan: req.Progress}
 	}
 	if req.Throttler != nil {
 		uploadReader = throttle.NewUploadThrottledReader(uploadCtx, uploadReader, req.Throttler)
 	}
-	uploadResult, err := streamUploadWithOptions(uploadCtx, req.Target, req.ResourceType, req.TargetPath, uploadReader, req.FileSize, req.Progress, uploadOpts)
+	uploadResult, err := upload(uploadCtx, req.Target, req.ResourceType, req.TargetPath, uploadReader, req.FileSize, req.Progress, uploadOpts, req.NeverResume)
 	if err != nil {
 		if req.AbortUpload != nil {
 			req.AbortUpload(req.Context)
 		}
-		return transferResult{}, fmt.Errorf("upload to target failed: %w", err)
+		return Result{}, fmt.Errorf("upload to target failed: %w", explainTimeout(uploadCtx, err))
 	}
 	if err := reader.Verify(); err != nil {
 		if req.AbortUpload != nil {
 			req.AbortUpload(req.Context)
 		}
-		return transferResult{}, err
+		return Result{}, explainTimeout(uploadCtx, err)
+	}
+	if req.FinishContext != nil {
+		req.Context = req.FinishContext
 	}
 	if req.Finalize != nil {
 		if err := req.Finalize(req.Context); err != nil {
-			return transferResult{}, err
+			return Result{}, err
 		}
 	}
 	if req.ResourceType == "files" {
@@ -281,17 +295,17 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 		}
 		exists, size, err := storage.VerifyTargetSizeByResourceID(req.Context, req.Target, req.ResourceType, verificationPath, targetResourceID)
 		if err != nil {
-			return transferResult{}, fmt.Errorf("failed to verify target size: %w", err)
+			return Result{}, fmt.Errorf("failed to verify target size: %w", err)
 		}
 		if !exists || !storage.TargetSizeMatches(req.TargetProvider, verificationPath, size, req.FileSize) {
-			return transferResult{}, fmt.Errorf("target size mismatch: got %d bytes, expected %d", size, req.FileSize)
+			return Result{}, fmt.Errorf("target size mismatch: got %d bytes, expected %d", size, req.FileSize)
 		}
 	}
-	metadataFatal, metadataErr := applyTransferMetadata(req)
+	metadataFatal, metadataErr := applyMetadata(req)
 	if metadataFatal {
-		return transferResult{}, metadataErr
+		return Result{}, metadataErr
 	}
-	return transferResult{
+	return Result{
 		SourceAlgorithm:    sourceAlgo,
 		SourceHasher:       sourceHasher,
 		TargetAlgorithm:    targetAlgo,
@@ -302,9 +316,9 @@ func runTransferCore(req transferRequest) (transferResult, error) {
 	}, nil
 }
 
-// applyTransferMetadata applies the request's metadata under its policy. It
+// applyMetadata applies the request's metadata under its policy. It
 // reports whether the policy makes a failure fatal, with the application error.
-func applyTransferMetadata(req transferRequest) (fatal bool, err error) {
+func applyMetadata(req Request) (fatal bool, err error) {
 	if req.Metadata == nil {
 		return false, nil
 	}
@@ -332,10 +346,18 @@ func applyTransferMetadata(req transferRequest) (fatal bool, err error) {
 // WorkerHash is the stream hash recorded on a task. When the source and target
 // algorithms differ it is the hash of the bytes written to the target, which
 // the verifier promotes when it matches the target provider's native algorithm.
-func (r transferResult) WorkerHash() string {
+func (r Result) WorkerHash() string {
 	algorithm, hasher := r.SourceAlgorithm, r.SourceHasher
 	if r.TargetHasher != nil {
 		algorithm, hasher = r.TargetAlgorithm, r.TargetHasher
 	}
-	return fmt.Sprintf("%s:%s", algorithm, formatWorkerHashValue(algorithm, hasher))
+	return fmt.Sprintf("%s:%s", algorithm, formatHash(algorithm, hasher))
+}
+
+func formatHash(algo string, hasher hash.Hash) string {
+	sum := hasher.Sum(nil)
+	if algo == "QUICKXOR" {
+		return base64.StdEncoding.EncodeToString(sum)
+	}
+	return fmt.Sprintf("%x", sum)
 }

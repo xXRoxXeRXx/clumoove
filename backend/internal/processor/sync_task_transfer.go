@@ -7,6 +7,7 @@ import (
 	"backend/internal/db"
 	"backend/internal/storage"
 	"backend/internal/throttle"
+	"backend/internal/transfer"
 )
 
 // syncTransfer is the provider-facing input for one sync upload/download task.
@@ -23,7 +24,7 @@ type syncTransfer struct {
 }
 
 // executeSyncTransfer copies one file for a sync task through the shared
-// transfer core and records the stream hashes on the task. Task lifecycle
+// transfer package and records the stream hashes on the task. Task lifecycle
 // persistence stays with the caller.
 //
 // Deliberate differences from the former inline implementation: the source
@@ -41,7 +42,7 @@ func executeSyncTransfer(ctx context.Context, tr syncTransfer) error {
 
 	// Sync updates may replace an existing destination; stage via ".tmp" only
 	// when the target provider supports atomic rename.
-	req := withStagedOverwrite(transferRequest{
+	req := withStagedOverwrite(transfer.Request{
 		Context:        ctx,
 		Source:         tr.Source,
 		Target:         tgtClient,
@@ -56,19 +57,19 @@ func executeSyncTransfer(ctx context.Context, tr syncTransfer) error {
 		Progress:       tr.Progress,
 		Metadata:       &syncMetadataPolicy,
 	}, tgtClient, tgtPath, task.ID, true)
-	transfer, err := runTransferCore(req)
+	result, err := transfer.Run(req)
 	if err != nil {
 		return err
 	}
 
-	workerHash := transfer.WorkerHash()
-	logNonFatalMetadataError(task.ID, tr.TargetProvider, transfer.MetadataErr)
+	workerHash := result.WorkerHash()
+	logNonFatalMetadataError(task.ID, tr.TargetProvider, result.MetadataErr)
 	task.WorkerHash = sql.NullString{String: workerHash, Valid: true}
 	task.TargetHash = sql.NullString{String: workerHash, Valid: true}
 	if task.ResourceType != "files" || task.IsDirectory() {
 		task.ChecksumVerified = true
 	} else if tgtClient.VerificationMode() == storage.VerificationSizeOnly {
-		// Size was already verified by the transfer core.
+		// Size was already verified by transfer.Run.
 		task.ChecksumVerified = true
 	} else if tgtClient.VerificationMode() == storage.VerificationCryptographicHash {
 		tryInlineHashVerify(ctx, task, tgtClient, task.ResourceType, tgtPath, "")

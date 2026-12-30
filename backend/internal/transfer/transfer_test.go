@@ -1,20 +1,30 @@
-package processor
+package transfer
 
 import (
 	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"backend/internal/storage"
+	"backend/internal/throttle"
 )
+
+type fakeProvider struct {
+	atomicRename bool
+}
+
+func (f *fakeProvider) DeleteFile(context.Context, string, string) error { return nil }
+func (f *fakeProvider) SupportsAtomicRename() bool                       { return f.atomicRename }
 
 type memoryTransferProvider struct {
 	fakeProvider
@@ -83,28 +93,12 @@ func (p *memoryTransferProvider) RenameFile(_ context.Context, _, oldPath, newPa
 	return nil
 }
 
-// typedMemoryTransferProvider adds storage.TransferUploader on top of
-// memoryTransferProvider, recording UploadOptions for typed upload assertions.
-type typedMemoryTransferProvider struct {
-	memoryTransferProvider
-	uploadOpts []storage.UploadOptions
-}
-
-func (p *typedMemoryTransferProvider) StreamUploadWithOptions(ctx context.Context, kind, filePath string, stream io.Reader, size int64, opts storage.UploadOptions) (storage.UploadResult, error) {
-	p.uploadOpts = append(p.uploadOpts, opts)
-	return storage.UploadResult{}, p.StreamUpload(ctx, kind, filePath, stream, size)
-}
-
-func (p *typedMemoryTransferProvider) StreamUploadChunkedWithOptions(ctx context.Context, kind, filePath string, stream io.Reader, size int64, _ chan<- int64, opts storage.UploadOptions) (storage.UploadResult, error) {
-	return p.StreamUploadWithOptions(ctx, kind, filePath, stream, size, opts)
-}
-
-func TestRunTransferCoreStreamsHashesAndVerifiesPromotedPath(t *testing.T) {
+func TestRunStreamsHashesAndVerifiesPromotedPath(t *testing.T) {
 	data := []byte("transfer core mock vector")
 	source := &memoryTransferProvider{download: data}
 	target := &memoryTransferProvider{files: make(map[string][]byte)}
 	finalized := false
-	result, err := runTransferCore(transferRequest{
+	result, err := Run(Request{
 		Context:          context.Background(),
 		Source:           source,
 		Target:           target,
@@ -123,7 +117,7 @@ func TestRunTransferCoreStreamsHashesAndVerifiesPromotedPath(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("runTransferCore() error = %v", err)
+		t.Fatalf("Run() error = %v", err)
 	}
 	if !finalized || !bytes.Equal(target.files["/target"], data) {
 		t.Fatal("transfer did not upload and finalize the expected bytes")
@@ -138,10 +132,10 @@ func TestRunTransferCoreStreamsHashesAndVerifiesPromotedPath(t *testing.T) {
 	}
 }
 
-func TestRunTransferCoreRejectsTruncatedDownload(t *testing.T) {
+func TestRunRejectsTruncatedDownload(t *testing.T) {
 	source := &memoryTransferProvider{download: []byte("short")}
 	target := &memoryTransferProvider{files: make(map[string][]byte)}
-	_, err := runTransferCore(transferRequest{
+	_, err := Run(Request{
 		Context:      context.Background(),
 		Source:       source,
 		Target:       target,
@@ -151,28 +145,28 @@ func TestRunTransferCoreRejectsTruncatedDownload(t *testing.T) {
 		FileSize:     6,
 	})
 	if err == nil {
-		t.Fatal("runTransferCore() accepted a truncated source stream")
+		t.Fatal("Run() accepted a truncated source stream")
 	}
 }
 
 func TestTransferHashersUseMD5ForKoofr(t *testing.T) {
-	algorithm, expected, sourceHasher := transferSourceHasher("koofr", "MD5:ABCDEF")
+	algorithm, expected, sourceHasher := sourceHasherFor("koofr", "MD5:ABCDEF")
 	if algorithm != "MD5" || expected != "abcdef" {
-		t.Fatalf("transferSourceHasher(koofr) = (%q, %q), want MD5 and normalized hash", algorithm, expected)
+		t.Fatalf("sourceHasherFor(koofr) = (%q, %q), want MD5 and normalized hash", algorithm, expected)
 	}
 	if got := fmt.Sprintf("%T", sourceHasher); !strings.Contains(got, "md5") {
 		t.Fatalf("source hasher type = %s, want MD5", got)
 	}
 
-	targetAlgorithm, targetHasher := transferTargetHasher("koofr")
+	targetAlgorithm, targetHasher := targetHasherFor("koofr")
 	if targetAlgorithm != "MD5" || !strings.Contains(fmt.Sprintf("%T", targetHasher), "md5") {
-		t.Fatalf("transferTargetHasher(koofr) = (%q, %T), want MD5", targetAlgorithm, targetHasher)
+		t.Fatalf("targetHasherFor(koofr) = (%q, %T), want MD5", targetAlgorithm, targetHasher)
 	}
 }
 
 func TestTransferHashersHandleKoofrMixedAlgorithms(t *testing.T) {
-	sourceAlgorithm, _, sourceHasher := transferSourceHasher("koofr", "MD5:abcdef")
-	targetAlgorithm, targetHasher := transferTargetHasher("nextcloud")
+	sourceAlgorithm, _, sourceHasher := sourceHasherFor("koofr", "MD5:abcdef")
+	targetAlgorithm, targetHasher := targetHasherFor("nextcloud")
 	if sourceAlgorithm != "MD5" || targetAlgorithm != "SHA1" {
 		t.Fatalf("koofr -> nextcloud algorithms = %s -> %s", sourceAlgorithm, targetAlgorithm)
 	}
@@ -180,8 +174,8 @@ func TestTransferHashersHandleKoofrMixedAlgorithms(t *testing.T) {
 		t.Fatalf("koofr -> nextcloud hashers = %T -> %T", sourceHasher, targetHasher)
 	}
 
-	sourceAlgorithm, _, sourceHasher = transferSourceHasher("nextcloud", "")
-	targetAlgorithm, targetHasher = transferTargetHasher("koofr")
+	sourceAlgorithm, _, sourceHasher = sourceHasherFor("nextcloud", "")
+	targetAlgorithm, targetHasher = targetHasherFor("koofr")
 	if sourceAlgorithm != "SHA1" || targetAlgorithm != "MD5" {
 		t.Fatalf("nextcloud -> koofr algorithms = %s -> %s", sourceAlgorithm, targetAlgorithm)
 	}
@@ -220,9 +214,9 @@ func TestTransferSourceHasherRules(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			algo, expected, hasher := transferSourceHasher(tc.provider, tc.listedHash)
+			algo, expected, hasher := sourceHasherFor(tc.provider, tc.listedHash)
 			if algo != tc.wantAlgo || expected != tc.wantExpected {
-				t.Fatalf("transferSourceHasher(%q, %q) = (%q, %q), want (%q, %q)", tc.provider, tc.listedHash, algo, expected, tc.wantAlgo, tc.wantExpected)
+				t.Fatalf("sourceHasherFor(%q, %q) = (%q, %q), want (%q, %q)", tc.provider, tc.listedHash, algo, expected, tc.wantAlgo, tc.wantExpected)
 			}
 			if got := fmt.Sprintf("%T", hasher); !strings.Contains(got, tc.wantHasher) {
 				t.Fatalf("hasher type = %s, want %q", got, tc.wantHasher)
@@ -247,17 +241,17 @@ func TestTransferTargetHasherRules(t *testing.T) {
 		"":          {"SHA1", "sha1"},
 	}
 	for provider, want := range cases {
-		algo, hasher := transferTargetHasher(provider)
+		algo, hasher := targetHasherFor(provider)
 		if algo != want.algo || !strings.Contains(fmt.Sprintf("%T", hasher), want.hasher) {
-			t.Errorf("transferTargetHasher(%q) = (%q, %T), want (%q, %s)", provider, algo, hasher, want.algo, want.hasher)
+			t.Errorf("targetHasherFor(%q) = (%q, %T), want (%q, %s)", provider, algo, hasher, want.algo, want.hasher)
 		}
 	}
 }
 
-var _ transferSource = (*memoryTransferProvider)(nil)
-var _ transferTarget = (*memoryTransferProvider)(nil)
-var _ transferSource = (storage.StorageProvider)(nil)
-var _ transferTarget = (storage.StorageProvider)(nil)
+var _ Source = (*memoryTransferProvider)(nil)
+var _ Target = (*memoryTransferProvider)(nil)
+var _ Source = (storage.StorageProvider)(nil)
+var _ Target = (storage.StorageProvider)(nil)
 
 type streamOnlyTransferSource struct {
 	data []byte
@@ -288,12 +282,12 @@ func (t *uploadOnlyTransferTarget) FileExists(_ context.Context, _, filePath str
 	return ok, int64(len(data)), nil
 }
 
-func TestRunTransferCoreAcceptsMinimalSourceAndTarget(t *testing.T) {
+func TestRunAcceptsMinimalSourceAndTarget(t *testing.T) {
 	data := []byte("narrow transfer core contract")
 	source := &streamOnlyTransferSource{data: data}
 	target := &uploadOnlyTransferTarget{files: make(map[string][]byte)}
 
-	_, err := runTransferCore(transferRequest{
+	_, err := Run(Request{
 		Context:      context.Background(),
 		Source:       source,
 		Target:       target,
@@ -303,7 +297,7 @@ func TestRunTransferCoreAcceptsMinimalSourceAndTarget(t *testing.T) {
 		FileSize:     int64(len(data)),
 	})
 	if err != nil {
-		t.Fatalf("runTransferCore() error = %v", err)
+		t.Fatalf("Run() error = %v", err)
 	}
 	if !bytes.Equal(target.files["/target"], data) {
 		t.Fatalf("uploaded bytes = %q, want %q", target.files["/target"], data)
@@ -351,13 +345,13 @@ func (t *typedUploadTarget) GetFileHashByResourceID(context.Context, string, str
 	return "", storage.ErrChecksumNotAvailable
 }
 
-func TestRunTransferCoreForwardsTypedUploadOptionsAndVerifiesByReceiptID(t *testing.T) {
+func TestRunForwardsTypedUploadOptionsAndVerifiesByReceiptID(t *testing.T) {
 	data := []byte("typed transfer payload")
 	modified := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
 	source := &streamOnlyTransferSource{data: data}
 	target := &typedUploadTarget{receiptID: "immich-asset-42"}
 
-	result, err := runTransferCore(transferRequest{
+	result, err := Run(Request{
 		Context:        context.Background(),
 		Source:         source,
 		Target:         target,
@@ -376,7 +370,7 @@ func TestRunTransferCoreForwardsTypedUploadOptionsAndVerifiesByReceiptID(t *test
 		},
 	})
 	if err != nil {
-		t.Fatalf("runTransferCore() error = %v", err)
+		t.Fatalf("Run() error = %v", err)
 	}
 	if !target.gotOpts.Metadata.ModifiedTime.Equal(modified) || target.gotOpts.Metadata.CustomProps["immich_filename"] != "photo.jpg" {
 		t.Fatalf("forwarded metadata = %#v", target.gotOpts.Metadata)
@@ -395,117 +389,6 @@ func TestRunTransferCoreForwardsTypedUploadOptionsAndVerifiesByReceiptID(t *test
 	}
 }
 
-// metadataCall records one ApplyMetadata invocation.
-type metadataCall struct {
-	path         string
-	meta         storage.FileMetadata
-	finalPresent bool
-	hasDeadline  bool
-}
-
-// metadataRecorder is the shared ApplyMetadata fake for migration and sync tests.
-type metadataRecorder struct {
-	err   error
-	calls []metadataCall
-}
-
-func (r *metadataRecorder) record(ctx context.Context, files map[string][]byte, filePath string, meta storage.FileMetadata) error {
-	_, present := files[filePath]
-	_, deadline := ctx.Deadline()
-	r.calls = append(r.calls, metadataCall{path: filePath, meta: meta, finalPresent: present, hasDeadline: deadline})
-	return r.err
-}
-
-type metadataTransferTarget struct {
-	memoryTransferProvider
-	metadataRecorder
-}
-
-func (t *metadataTransferTarget) ApplyMetadata(ctx context.Context, _, filePath string, meta storage.FileMetadata) error {
-	return t.record(ctx, t.files, filePath, meta)
-}
-
-// TestRunTransferCoreAppliesMetadataToFinalPathUnderPolicy runs the real
-// per-caller policies, so one table covers the migration and sync paths.
-func TestRunTransferCoreAppliesMetadataToFinalPathUnderPolicy(t *testing.T) {
-	data := []byte("metadata policy")
-	modified := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	withTime := storage.FileMetadata{ModifiedTime: modified}
-	authErr := fmt.Errorf("denied: %w", storage.ErrAuth)
-	otherErr := errors.New("props rejected")
-	cases := []struct {
-		name         string
-		policy       *MetadataPolicy
-		meta         storage.FileMetadata
-		applyErr     error
-		wantCalls    int
-		wantFatalErr error // returned by runTransferCore
-		wantMetaErr  error // reported in transferResult.MetadataErr
-		wantDeadline bool
-	}{
-		{name: "nil policy never applies", meta: withTime},
-		{name: "empty metadata is skipped", policy: &migrationMetadataPolicy},
-		{name: "migration applies without a deadline", policy: &migrationMetadataPolicy, meta: withTime, wantCalls: 1},
-		{name: "description alone is applied", policy: &migrationMetadataPolicy, meta: storage.FileMetadata{Description: "note"}, wantCalls: 1},
-		{name: "migration never fails on auth", policy: &migrationMetadataPolicy, meta: withTime, applyErr: authErr, wantCalls: 1, wantMetaErr: authErr},
-		{name: "migration reports other failures", policy: &migrationMetadataPolicy, meta: withTime, applyErr: otherErr, wantCalls: 1, wantMetaErr: otherErr},
-		{name: "migration reports unsupported platform", policy: &migrationMetadataPolicy, meta: withTime, applyErr: storage.ErrUnsupportedOnPlatform, wantCalls: 1, wantMetaErr: storage.ErrUnsupportedOnPlatform},
-		{name: "sync succeeds under a deadline", policy: &syncMetadataPolicy, meta: withTime, wantCalls: 1, wantDeadline: true},
-		{name: "sync fails on auth", policy: &syncMetadataPolicy, meta: withTime, applyErr: authErr, wantCalls: 1, wantFatalErr: authErr, wantDeadline: true},
-		{name: "sync ignores other failures", policy: &syncMetadataPolicy, meta: withTime, applyErr: otherErr, wantCalls: 1, wantMetaErr: otherErr, wantDeadline: true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			target := &metadataTransferTarget{memoryTransferProvider: memoryTransferProvider{files: map[string][]byte{}}}
-			target.err = c.applyErr
-			req := transferRequest{
-				Context:          context.Background(),
-				Source:           &streamOnlyTransferSource{data: data},
-				Target:           target,
-				ResourceType:     "files",
-				SourcePath:       "/source",
-				TargetPath:       "/target.tmp",
-				VerificationPath: "/target",
-				FileSize:         int64(len(data)),
-				UploadOptions:    storage.UploadOptions{Metadata: c.meta},
-				Metadata:         c.policy,
-				// Promote the staging object so the final path exists when metadata runs.
-				Finalize: func(context.Context) error {
-					target.files["/target"] = target.files["/target.tmp"]
-					delete(target.files, "/target.tmp")
-					return nil
-				},
-			}
-			result, err := runTransferCore(req)
-			if c.wantFatalErr != nil {
-				if !errors.Is(err, c.wantFatalErr) {
-					t.Fatalf("error = %v, want %v", err, c.wantFatalErr)
-				}
-			} else if err != nil {
-				t.Fatalf("runTransferCore() error = %v", err)
-			}
-			if len(target.calls) != c.wantCalls {
-				t.Fatalf("ApplyMetadata calls = %v, want %d", target.calls, c.wantCalls)
-			}
-			if c.wantCalls > 0 {
-				call := target.calls[0]
-				if call.path != "/target" || !call.finalPresent {
-					t.Fatalf("metadata applied to %q (final present=%v), want the promoted /target", call.path, call.finalPresent)
-				}
-				if !call.meta.ModifiedTime.Equal(c.meta.ModifiedTime) || call.meta.Description != c.meta.Description {
-					t.Fatalf("applied metadata = %+v, want %+v", call.meta, c.meta)
-				}
-				if call.hasDeadline != c.wantDeadline {
-					t.Fatalf("metadata context has deadline = %v, want %v", call.hasDeadline, c.wantDeadline)
-				}
-			}
-			if c.wantFatalErr == nil && !errors.Is(result.MetadataErr, c.wantMetaErr) {
-				t.Fatalf("MetadataErr = %v, want %v", result.MetadataErr, c.wantMetaErr)
-			}
-		})
-	}
-}
-
 func TestTransferResultWorkerHashPrefersTargetStream(t *testing.T) {
 	data := []byte("worker hash")
 	for _, c := range []struct {
@@ -516,7 +399,7 @@ func TestTransferResultWorkerHashPrefersTargetStream(t *testing.T) {
 		{"different algorithm uses the target stream", "nextcloud", "google", fmt.Sprintf("MD5:%x", md5.Sum(data))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			result, err := runTransferCore(transferRequest{
+			result, err := Run(Request{
 				Context:        context.Background(),
 				Source:         &streamOnlyTransferSource{data: data},
 				Target:         &uploadOnlyTransferTarget{files: map[string][]byte{}},
@@ -528,7 +411,7 @@ func TestTransferResultWorkerHashPrefersTargetStream(t *testing.T) {
 				FileSize:       int64(len(data)),
 			})
 			if err != nil {
-				t.Fatalf("runTransferCore() error = %v", err)
+				t.Fatalf("Run() error = %v", err)
 			}
 			if got := result.WorkerHash(); got != c.want {
 				t.Fatalf("WorkerHash() = %q, want %q", got, c.want)
@@ -536,7 +419,7 @@ func TestTransferResultWorkerHashPrefersTargetStream(t *testing.T) {
 		})
 	}
 }
-func TestRunTransferCoreAbortsStagingOnlyBeforeFinalize(t *testing.T) {
+func TestRunAbortsStagingOnlyBeforeFinalize(t *testing.T) {
 	data := []byte("abort hook")
 	cases := []struct {
 		name      string
@@ -552,7 +435,7 @@ func TestRunTransferCoreAbortsStagingOnlyBeforeFinalize(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			target := &memoryTransferProvider{files: map[string][]byte{}}
 			aborted := false
-			_, _ = runTransferCore(transferRequest{
+			_, _ = Run(Request{
 				Context:      context.Background(),
 				Source:       &streamOnlyTransferSource{data: data},
 				Target:       target,
@@ -570,12 +453,12 @@ func TestRunTransferCoreAbortsStagingOnlyBeforeFinalize(t *testing.T) {
 	}
 }
 
-func TestRunTransferCoreAcceptsRecordsEditedAfterIndexing(t *testing.T) {
+func TestRunAcceptsRecordsEditedAfterIndexing(t *testing.T) {
 	for _, resourceType := range []string{"calendars", "contacts"} {
 		for _, indexedSize := range []int64{0, 5, 500} {
 			data := []byte("record edited after indexing")
 			target := &memoryTransferProvider{files: make(map[string][]byte)}
-			_, err := runTransferCore(transferRequest{
+			_, err := Run(Request{
 				Context:      context.Background(),
 				Source:       &memoryTransferProvider{download: data},
 				Target:       target,
@@ -591,7 +474,7 @@ func TestRunTransferCoreAcceptsRecordsEditedAfterIndexing(t *testing.T) {
 	}
 }
 
-func TestRunTransferCoreToleratesOfficeRewritesOnlyOnSharePoint(t *testing.T) {
+func TestRunToleratesOfficeRewritesOnlyOnSharePoint(t *testing.T) {
 	for _, tc := range []struct {
 		provider, path string
 		data           string
@@ -602,7 +485,7 @@ func TestRunTransferCoreToleratesOfficeRewritesOnlyOnSharePoint(t *testing.T) {
 		{"sharepoint", "/notes.txt", "plain", true},
 		{"onedrive", "/Budget.xlsx", "office", true},
 	} {
-		_, err := runTransferCore(transferRequest{
+		_, err := Run(Request{
 			Context:        context.Background(),
 			Source:         &memoryTransferProvider{download: []byte(tc.data)},
 			Target:         &memoryTransferProvider{files: make(map[string][]byte), storeShort: true},
@@ -625,8 +508,8 @@ func (p *recordTarget) UploadRecord(_ context.Context, _, _ string, stream io.Re
 	return []string{"dropped by target"}, err
 }
 
-func TestRunTransferCoreReportsRecordPartsDroppedByTarget(t *testing.T) {
-	result, err := runTransferCore(transferRequest{
+func TestRunReportsRecordPartsDroppedByTarget(t *testing.T) {
+	result, err := Run(Request{
 		Context:      context.Background(),
 		Source:       &memoryTransferProvider{download: []byte("event")},
 		Target:       &recordTarget{},
@@ -636,5 +519,213 @@ func TestRunTransferCoreReportsRecordPartsDroppedByTarget(t *testing.T) {
 	})
 	if err != nil || len(result.ConversionWarnings) != 1 || result.ConversionWarnings[0] != "dropped by target" {
 		t.Fatalf("warnings = %q, err = %v", result.ConversionWarnings, err)
+	}
+}
+
+func TestTransferTimeout(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	cases := []struct {
+		name     string
+		fileSize int64
+		want     time.Duration
+	}{
+		{"zero", 0, timeoutBase},
+		{"negative", -1, timeoutBase},
+		{"tiny", 1024, timeoutBase},
+		{"just below 50MiB", 50*mb - 1, timeoutBase},
+		{"exactly 50MiB", 50 * mb, timeoutBase + 1*time.Minute},
+		{"150MiB", 150 * mb, timeoutBase + 3*time.Minute},
+		{"huge uncapped", 11 * 1024 * mb, timeoutBase + 1024*time.Minute},
+		{"capped at max", int64(1) << 62, timeoutMax},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := timeout(c.fileSize)
+			if c.fileSize > 0 && c.fileSize < (1<<62) {
+				// For in-range sizes verify the computed value directly.
+				want := timeoutBase + time.Duration(c.fileSize/storage.DefaultChunkedUploadThreshold)*timeoutPerChunk
+				if want > timeoutMax {
+					want = timeoutMax
+				}
+				if got != want {
+					t.Fatalf("timeout(%d) = %v, want %v", c.fileSize, got, want)
+				}
+				return
+			}
+			if got != c.want {
+				t.Fatalf("timeout(%d) = %v, want %v", c.fileSize, got, c.want)
+			}
+		})
+	}
+}
+
+func TestTransferTimeoutDeterministic(t *testing.T) {
+	// Download and upload phases must share one deadline for a given size.
+	for _, sz := range []int64{0, 50 * 1024 * 1024, 500 * 1024 * 1024, (int64(1) << 40)} {
+		if a, b := timeout(sz), timeout(sz); a != b {
+			t.Fatalf("timeout not deterministic for size %d: %v != %v", sz, a, b)
+		}
+	}
+}
+
+func TestFormatHashUsesQuickXorBase64(t *testing.T) {
+	h := storage.NewQuickXorHasher()
+	_, _ = h.Write([]byte("quickxor"))
+	if got, want := formatHash("QUICKXOR", h), base64.StdEncoding.EncodeToString(h.Sum(nil)); got != want {
+		t.Fatalf("formatHash() = %q, want %q", got, want)
+	}
+}
+
+// legacyUploadTarget implements only the untyped upload methods, so it is
+// neither a storage.TransferUploader nor a storage.MetadataApplier.
+type legacyUploadTarget struct {
+	calls []string
+}
+
+func (t *legacyUploadTarget) StreamUpload(context.Context, string, string, io.Reader, int64) error {
+	t.calls = append(t.calls, "plain")
+	return nil
+}
+
+func (t *legacyUploadTarget) StreamUploadChunked(context.Context, string, string, io.Reader, int64, chan<- int64) error {
+	t.calls = append(t.calls, "chunked")
+	return nil
+}
+
+// typedChunkRecorder is a storage.TransferUploader that records which typed
+// variant ran.
+type typedChunkRecorder struct {
+	legacyUploadTarget
+	opts storage.UploadOptions
+}
+
+func (t *typedChunkRecorder) StreamUploadWithOptions(_ context.Context, _, _ string, _ io.Reader, _ int64, opts storage.UploadOptions) (storage.UploadResult, error) {
+	t.calls = append(t.calls, "typed-plain")
+	t.opts = opts
+	return storage.UploadResult{Receipt: storage.UploadReceipt{TargetResourceID: "id"}}, nil
+}
+
+func (t *typedChunkRecorder) StreamUploadChunkedWithOptions(_ context.Context, _, _ string, _ io.Reader, _ int64, _ chan<- int64, opts storage.UploadOptions) (storage.UploadResult, error) {
+	t.calls = append(t.calls, "typed-chunked")
+	t.opts = opts
+	return storage.UploadResult{Receipt: storage.UploadReceipt{TargetResourceID: "id"}}, nil
+}
+
+func TestUploadFallsBackToUntypedUploadsBySize(t *testing.T) {
+	cases := []struct {
+		name string
+		size int64
+		want string
+	}{
+		{"at the threshold uses the plain upload", storage.DefaultChunkedUploadThreshold, "plain"},
+		{"above the threshold uses the chunked upload", storage.DefaultChunkedUploadThreshold + 1, "chunked"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			target := &legacyUploadTarget{}
+			result, err := upload(context.Background(), target, "files", "/a.bin", strings.NewReader(""), c.size, nil, storage.UploadOptions{Overwrite: true}, false)
+			if err != nil {
+				t.Fatalf("upload() error = %v", err)
+			}
+			if len(target.calls) != 1 || target.calls[0] != c.want {
+				t.Fatalf("calls = %v, want [%s]", target.calls, c.want)
+			}
+			if result.Receipt.TargetResourceID != "" {
+				t.Fatalf("untyped upload returned receipt %q, want none", result.Receipt.TargetResourceID)
+			}
+		})
+	}
+}
+
+func TestUploadPrefersTypedUploadsBySize(t *testing.T) {
+	cases := []struct {
+		name string
+		size int64
+		want string
+	}{
+		{"at the threshold", storage.DefaultChunkedUploadThreshold, "typed-plain"},
+		{"above the threshold", storage.DefaultChunkedUploadThreshold + 1, "typed-chunked"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			target := &typedChunkRecorder{}
+			result, err := upload(context.Background(), target, "files", "/a.bin", strings.NewReader(""), c.size, nil, storage.UploadOptions{Overwrite: true}, false)
+			if err != nil {
+				t.Fatalf("upload() error = %v", err)
+			}
+			if len(target.calls) != 1 || target.calls[0] != c.want {
+				t.Fatalf("calls = %v, want [%s] and no untyped upload", target.calls, c.want)
+			}
+			if !target.opts.Overwrite || result.Receipt.TargetResourceID != "id" {
+				t.Fatalf("typed upload got opts %+v, receipt %q", target.opts, result.Receipt.TargetResourceID)
+			}
+		})
+	}
+}
+
+type resumingTarget struct{ legacyUploadTarget }
+
+func (*resumingTarget) ResumesChunkedUploads() bool { return true }
+
+func TestUploadNeverResumesPartialDataWhenAsked(t *testing.T) {
+	for neverResume, want := range map[bool]string{true: "plain", false: "chunked"} {
+		target := &resumingTarget{}
+		if _, err := upload(context.Background(), target, "files", "/a", strings.NewReader("x"), storage.DefaultChunkedUploadThreshold+1, nil, storage.UploadOptions{}, neverResume); err != nil {
+			t.Fatal(err)
+		}
+		if len(target.calls) != 1 || target.calls[0] != want {
+			t.Errorf("neverResume=%v: calls = %v, want [%s]", neverResume, target.calls, want)
+		}
+	}
+	if !storage.ResumesChunkedUploads(&storage.SeafileProvider{}) {
+		t.Error("Seafile must report that it resumes chunked uploads")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestUploadToDropboxAboveTheSingleRequestLimitUsesASession(t *testing.T) {
+	var calls []string
+	provider := &storage.DropboxProvider{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Path)
+		if req.Body != nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"session_id":"s1"}`)), Request: req}, nil
+	})}}
+
+	// The declared size picks the endpoint, so the content can stay small.
+	if _, err := upload(context.Background(), provider, "files", "/a.bin", strings.NewReader("content"), 151<<20, nil, storage.UploadOptions{}, true); err != nil {
+		t.Fatalf("upload() error = %v", err)
+	}
+	joined := strings.Join(calls, " ")
+	if !strings.Contains(joined, "/2/files/upload_session/start") || !strings.Contains(joined, "/2/files/upload_session/finish") {
+		t.Errorf("requests = %v, want an upload session", calls)
+	}
+	for _, call := range calls {
+		if call == "/2/files/upload" {
+			t.Errorf("requests = %v, want no single-request upload", calls)
+		}
+	}
+}
+
+func TestTransferDeadlineAllowsForSlowSources(t *testing.T) {
+	const size = 1 << 30
+	plain := timeout(size)
+	if got := transferDeadline(Request{FileSize: size, Throttler: throttle.NewMigrationThrottler(0)}); got != plain {
+		t.Errorf("without a limit = %v, want %v", got, plain)
+	}
+	// 1 GiB takes 8192 seconds at 1 Mbps.
+	if got, want := transferDeadline(Request{FileSize: size, Throttler: throttle.NewMigrationThrottler(1)}), plain+8192*time.Second; got != want {
+		t.Errorf("at 1 Mbps = %v, want %v", got, want)
+	}
+	if got, want := transferDeadline(Request{FileSize: 1, SourceBytes: size}), plain; got != want {
+		t.Errorf("small file from a large source = %v, want %v", got, want)
+	}
+	// Reading and uploading alternate, so both need their time.
+	if got, want := transferDeadline(Request{FileSize: size, SourceBytes: size, Throttler: throttle.NewMigrationThrottler(1)}), timeout(2*size)+2*8192*time.Second; got != want {
+		t.Errorf("source and upload at 1 Mbps = %v, want %v", got, want)
 	}
 }

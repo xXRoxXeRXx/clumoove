@@ -3,12 +3,9 @@ package processor
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
-	"io"
 	"net"
 	"path"
 	"strings"
@@ -23,14 +20,6 @@ import (
 	"backend/internal/targetpath"
 	"backend/internal/throttle"
 )
-
-func formatWorkerHashValue(algo string, hasher hash.Hash) string {
-	sum := hasher.Sum(nil)
-	if algo == "QUICKXOR" {
-		return base64.StdEncoding.EncodeToString(sum)
-	}
-	return fmt.Sprintf("%x", sum)
-}
 
 type activeTaskInfo struct {
 	migrationID    string
@@ -523,34 +512,6 @@ var taskHeartbeatGrace = 10 * time.Minute
 // watchdog to reclaim a genuinely hung transfer.
 var taskHeartbeatByteStale = 2 * time.Minute
 
-// chunkedUploadThreshold is the file size (50 MiB) above which transfers use
-// chunked upload. Kept as a single source of truth so the download/upload
-// timeout policy below stays in sync with the chunking decision.
-const chunkedUploadThreshold int64 = storage.DefaultChunkedUploadThreshold
-
-// transferTimeoutBase / transferTimeoutPerChunk scale the per-request timeout by
-// file size: every 50 MiB of content adds one minute, capped at 12h. Applied
-// identically to the download and upload phases so neither side times out before
-// the other for a given file size.
-const (
-	transferTimeoutBase     = 5 * time.Minute
-	transferTimeoutPerChunk = 1 * time.Minute
-	transferTimeoutMax      = 12 * time.Hour
-)
-
-// transferTimeout returns a file-size-scaled transfer timeout. It is deterministic
-// (no clock dependency) so the download and upload phases use the same deadline.
-func transferTimeout(fileSize int64) time.Duration {
-	if fileSize <= 0 {
-		return transferTimeoutBase
-	}
-	timeout := transferTimeoutBase + time.Duration(fileSize/chunkedUploadThreshold)*transferTimeoutPerChunk
-	if timeout > transferTimeoutMax {
-		return transferTimeoutMax
-	}
-	return timeout
-}
-
 // retryBackoff returns the exponential-backoff delay for the given 1-based attempt,
 // using the standard 10×3^(attempt-1) schedule (10s, 30s, 90s), capped at 90s.
 // Centralising the schedule keeps the connection-loss and normal-failure retry
@@ -746,12 +707,6 @@ type fileRenamer interface {
 	RenameFile(ctx context.Context, resourceType, oldPath, newPath string) error
 }
 
-type overwritePromoter interface {
-	storage.FileExister
-	fileDeleter
-	fileRenamer
-}
-
 // useTempThenRename reports whether the processor should use the
 // "upload to <path>.tmp then atomically rename" overwrite pattern for the
 // given target. It is only safe when (a) an overwrite/retry actually requires
@@ -772,67 +727,6 @@ func overwriteBackupPath(targetPath, taskID string) string {
 		taskID = taskID[:8]
 	}
 	return fmt.Sprintf("%s.bak-%s", targetPath, taskID)
-}
-
-func cleanupStagingUpload(ctx context.Context, target fileDeleter, resourceType, uploadPath string) {
-	if err := target.DeleteFile(ctx, resourceType, uploadPath); err != nil {
-		processorLogf("Warning: failed to clean up staging upload %s: %v", uploadPath, err)
-	}
-}
-
-// promoteOverwrite replaces targetPath with uploadPath without deleting the
-// previous target until the replacement is in place. Providers that return
-// SupportsAtomicRename use a same-provider rename for each move; if promoting
-// the temporary upload fails, the original is moved back immediately. A backup
-// is intentionally left in place when its cleanup fails so a transient error
-// can never turn into data loss.
-func promoteOverwrite(ctx context.Context, target overwritePromoter, resourceType, targetPath, uploadPath, backupPath string) error {
-	exists, _, err := target.FileExists(ctx, resourceType, targetPath)
-	if err != nil {
-		return fmt.Errorf("failed to check target before overwrite promotion: %w", err)
-	}
-
-	originalBackedUp := false
-	if exists {
-		backupExists, _, err := target.FileExists(ctx, resourceType, backupPath)
-		if err != nil {
-			return fmt.Errorf("failed to check overwrite backup path: %w", err)
-		}
-		if backupExists {
-			// A backup with this task's stable identifier is an artifact from an
-			// earlier attempt. The live target is still present, so remove that
-			// older recovery copy before preserving the current target again.
-			if err := target.DeleteFile(ctx, resourceType, backupPath); err != nil {
-				return fmt.Errorf("recovery backup already exists at %q and cleanup failed: %w", backupPath, err)
-			}
-		}
-		if err := target.RenameFile(ctx, resourceType, targetPath, backupPath); err != nil {
-			return fmt.Errorf("failed to preserve existing target before overwrite promotion: %w", err)
-		}
-		originalBackedUp = true
-	}
-
-	if err := target.RenameFile(ctx, resourceType, uploadPath, targetPath); err != nil {
-		cleanupStagingUpload(ctx, target, resourceType, uploadPath)
-		if originalBackedUp {
-			if rollbackErr := target.RenameFile(ctx, resourceType, backupPath, targetPath); rollbackErr != nil {
-				return fmt.Errorf("failed to promote temporary upload: %w; failed to restore preserved target from %q: %v", err, backupPath, rollbackErr)
-			}
-			return fmt.Errorf("failed to promote temporary upload; preserved target restored: %w", err)
-		}
-		return fmt.Errorf("failed to promote temporary upload: %w", err)
-	}
-
-	if originalBackedUp {
-		if err := target.DeleteFile(ctx, resourceType, backupPath); err != nil {
-			// The new target is confirmed in place and the old target remains
-			// recoverable at backupPath. Surface the failure rather than silently
-			// accepting an unexpected retained copy.
-			return fmt.Errorf("overwrite promoted target but failed to remove preserved backup %q: %w", backupPath, err)
-		}
-	}
-
-	return nil
 }
 
 // oauthAuthFailureRole identifies which OAuth side rejected the transfer. The
@@ -858,25 +752,6 @@ func oauthAuthFailureRoleForProviders(sourceProvider, targetProvider, errText st
 	default:
 		return ""
 	}
-}
-
-// ProgressReader wraps io.Reader to notify bytes read
-type ProgressReader struct {
-	Reader       io.Reader
-	ProgressChan chan<- int64
-}
-
-func (pr *ProgressReader) Read(p []byte) (int, error) {
-	n, err := pr.Reader.Read(p)
-	if n > 0 && pr.ProgressChan != nil {
-		select {
-		case pr.ProgressChan <- int64(n):
-		default:
-			// Live progress is approximate; never let a slow database update stall
-			// the source stream or upload.
-		}
-	}
-	return n, err
 }
 
 // isPermanentTransferError centralizes provider errors which cannot succeed on

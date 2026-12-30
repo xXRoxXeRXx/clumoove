@@ -28,6 +28,7 @@ import (
 	"backend/internal/queue"
 	"backend/internal/storage"
 	"backend/internal/throttle"
+	"backend/internal/transfer"
 )
 
 type boxSHA1TargetProvider struct {
@@ -207,7 +208,7 @@ func TestBoxMigrationToSHA1TargetEndToEnd(t *testing.T) {
 	}
 
 	target := newBoxSHA1TargetProvider()
-	transfer, err := runTransferCore(transferRequest{
+	result, err := transfer.Run(transfer.Request{
 		Context:          ctx,
 		Source:           boxSrc,
 		Target:           target,
@@ -224,10 +225,10 @@ func TestBoxMigrationToSHA1TargetEndToEnd(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("runTransferCore(box -> target): %v", err)
+		t.Fatalf("transfer.Run(box -> target): %v", err)
 	}
-	if transfer.SourceAlgorithm != "SHA1" || transfer.WorkerHash() != wantSHA1 {
-		t.Fatalf("transfer result = (%s, %s), want (SHA1, %s)", transfer.SourceAlgorithm, transfer.WorkerHash(), wantSHA1)
+	if result.SourceAlgorithm != "SHA1" || result.WorkerHash() != wantSHA1 {
+		t.Fatalf("transfer result = (%s, %s), want (SHA1, %s)", result.SourceAlgorithm, result.WorkerHash(), wantSHA1)
 	}
 	if !bytes.Equal(target.files["/migrated/Finance/ledger.csv"], payload) {
 		t.Fatalf("target bytes mismatch: got %q, want %q", target.files["/migrated/Finance/ledger.csv"], payload)
@@ -240,9 +241,9 @@ func TestBoxMigrationToSHA1TargetEndToEnd(t *testing.T) {
 		ResourceType: "files",
 		FilePath:     listed[0].Path,
 		SourceHash:   sql.NullString{String: listed[0].Hash, Valid: true},
-		WorkerHash:   sql.NullString{String: transfer.WorkerHash(), Valid: true},
+		WorkerHash:   sql.NullString{String: result.WorkerHash(), Valid: true},
 	}
-	if !tryInlineHashVerify(ctx, task, target, "files", "/migrated/Finance/ledger.csv", transfer.UploadReceipt.TargetResourceID) {
+	if !tryInlineHashVerify(ctx, task, target, "files", "/migrated/Finance/ledger.csv", result.UploadReceipt.TargetResourceID) {
 		t.Fatal("tryInlineHashVerify() = false, want true for matching SHA-1")
 	}
 	if !task.ChecksumVerified || task.TargetHash.String != wantSHA1 {
@@ -253,7 +254,7 @@ func TestBoxMigrationToSHA1TargetEndToEnd(t *testing.T) {
 	mu.Lock()
 	serveCorrupted = true
 	mu.Unlock()
-	corruptTransfer, err := runTransferCore(transferRequest{
+	corruptTransfer, err := transfer.Run(transfer.Request{
 		Context:          ctx,
 		Source:           boxSrc,
 		Target:           target,
@@ -267,7 +268,7 @@ func TestBoxMigrationToSHA1TargetEndToEnd(t *testing.T) {
 		SourceHash:       listed[0].Hash,
 	})
 	if err != nil {
-		t.Fatalf("runTransferCore(corrupt): %v", err)
+		t.Fatalf("transfer.Run(corrupt): %v", err)
 	}
 	targetHash, err := target.GetFileHash(ctx, "files", "/migrated/Finance/corrupt.csv")
 	if err != nil {
@@ -1647,7 +1648,7 @@ func TestMigrationIntoBoxFromDropboxGoogleDriveOneDrive(t *testing.T) {
 				},
 				data: map[string][]byte{"/doc.txt": payload},
 			}
-			transfer, err := runTransferCore(transferRequest{
+			result, err := transfer.Run(transfer.Request{
 				Context:          ctx,
 				Source:           src,
 				Target:           boxTarget,
@@ -1662,18 +1663,18 @@ func TestMigrationIntoBoxFromDropboxGoogleDriveOneDrive(t *testing.T) {
 				UploadOptions:    storage.UploadOptions{Metadata: storage.FileMetadata{ModifiedTime: mtime}},
 			})
 			if err != nil {
-				t.Fatalf("runTransferCore(%s -> box): %v", sc.provider, err)
+				t.Fatalf("transfer.Run(%s -> box): %v", sc.provider, err)
 			}
-			if transfer.WorkerHash() != wantSHA1 {
-				t.Fatalf("WorkerHash() = %q, want %q", transfer.WorkerHash(), wantSHA1)
+			if result.WorkerHash() != wantSHA1 {
+				t.Fatalf("WorkerHash() = %q, want %q", result.WorkerHash(), wantSHA1)
 			}
 			task := &db.Task{
 				ResourceType: "files",
 				FilePath:     "/doc.txt",
 				SourceHash:   sql.NullString{String: sc.sourceHash, Valid: true},
-				WorkerHash:   sql.NullString{String: transfer.WorkerHash(), Valid: true},
+				WorkerHash:   sql.NullString{String: result.WorkerHash(), Valid: true},
 			}
-			if !tryInlineHashVerify(ctx, task, boxTarget, "files", sc.targetPath, transfer.UploadReceipt.TargetResourceID) {
+			if !tryInlineHashVerify(ctx, task, boxTarget, "files", sc.targetPath, result.UploadReceipt.TargetResourceID) {
 				t.Fatalf("tryInlineHashVerify(%s -> box) = false, want true", sc.provider)
 			}
 			if !task.ChecksumVerified || task.TargetHash.String != wantSHA1 {
@@ -1792,7 +1793,7 @@ func TestMigrationIntoBoxChunkedFailureAbortsAndQueueRetrySucceeds(t *testing.T)
 	boxTarget := srv.newProvider(t)
 	defer boxTarget.Close()
 
-	// > 50 MiB forces chunked upload through runTransferCore + BoxProvider.
+	// > 50 MiB forces chunked upload through transfer.Run + BoxProvider.
 	payload := bytes.Repeat([]byte("M"), 50*1024*1024+1)
 	sum := sha1.Sum(payload)
 	wantSHA1 := "SHA1:" + hex.EncodeToString(sum[:])
@@ -1887,7 +1888,7 @@ func TestMigrationIntoBoxUpload429And5xxNotRetriedInternally(t *testing.T) {
 		data: map[string][]byte{"/rl.txt": payload},
 	}
 
-	_, err := runTransferCore(transferRequest{
+	_, err := transfer.Run(transfer.Request{
 		Context:        context.Background(),
 		Source:         src,
 		Target:         boxTarget,
@@ -1900,7 +1901,7 @@ func TestMigrationIntoBoxUpload429And5xxNotRetriedInternally(t *testing.T) {
 	})
 	var retryErr *storage.RetryAfterError
 	if !errors.As(err, &retryErr) || retryErr.After != 9*time.Second {
-		t.Fatalf("runTransferCore on 429 = %v, want *storage.RetryAfterError(9s)", err)
+		t.Fatalf("transfer.Run on 429 = %v, want *storage.RetryAfterError(9s)", err)
 	}
 	srv.mu.Lock()
 	posts := srv.uploadPosts

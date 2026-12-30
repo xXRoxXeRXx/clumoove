@@ -18,6 +18,7 @@ import (
 	"backend/internal/storage"
 	"backend/internal/targetpath"
 	"backend/internal/throttle"
+	"backend/internal/transfer"
 )
 
 type syncDirCreator interface {
@@ -27,8 +28,8 @@ type syncDirCreator interface {
 
 type syncTransferTarget interface {
 	CreateParentDirectories(ctx context.Context, resourceType, path string) error
-	overwritePromoter
-	transferTarget
+	transfer.Promoter
+	transfer.Target
 	storage.FileHasher
 	atomicRenameChecker
 	VerificationMode() storage.VerificationMode

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/time/rate"
 )
@@ -39,6 +40,21 @@ func (mt *MigrationThrottler) SetLimit(limitMbps int) {
 	mt.uploadLimiter.Store(newLimiter())
 }
 
+// MinDuration returns how long n bytes take in one direction at the configured
+// limit, or zero without a limit.
+func (mt *MigrationThrottler) MinDuration(n int64) time.Duration {
+	limiter := mt.uploadLimiter.Load()
+	if n <= 0 || limiter == nil || limiter.Limit() == rate.Inf || limiter.Limit() <= 0 {
+		return 0
+	}
+	const longest = 365 * 24 * time.Hour // keeps the conversion from overflowing
+	seconds := float64(n) / float64(limiter.Limit())
+	if seconds >= longest.Seconds() {
+		return longest
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
+
 // ThrottledReader limits reads from an underlying stream according to a
 // MigrationThrottler. It waits for capacity before reading so cancellation
 // never consumes source bytes that cannot be returned to the caller.
@@ -47,7 +63,13 @@ type ThrottledReader struct {
 	mt     *MigrationThrottler
 	ctx    context.Context
 	upload bool
+	// prepaid is the capacity that short reads were charged for but did not use.
+	prepaid int
 }
+
+// maxRead bounds one read, and with it the capacity that the last read of a
+// stream can leave unused.
+const maxRead = 128 * 1024
 
 // NewThrottledReader wraps r with the download limiter from mt.
 func NewThrottledReader(ctx context.Context, r io.Reader, mt *MigrationThrottler) *ThrottledReader {
@@ -79,12 +101,17 @@ func (tr *ThrottledReader) Read(p []byte) (int, error) {
 		return tr.r.Read(p)
 	}
 
-	readSize := len(p)
+	readSize := min(len(p), maxRead)
 	if burst := limiter.Burst(); burst > 0 && readSize > burst {
 		readSize = burst
 	}
-	if err := limiter.WaitN(tr.ctx, readSize); err != nil {
-		return 0, err
+	if missing := readSize - tr.prepaid; missing > 0 {
+		if err := limiter.WaitN(tr.ctx, missing); err != nil {
+			return 0, err
+		}
+		tr.prepaid = readSize
 	}
-	return tr.r.Read(p[:readSize])
+	n, err := tr.r.Read(p[:readSize])
+	tr.prepaid -= n
+	return n, err
 }

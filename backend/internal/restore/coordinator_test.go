@@ -216,49 +216,6 @@ func (m *mockRestoreTarget) FileExists(ctx context.Context, resourceType, filePa
 	return false, 0, nil
 }
 
-func TestPromoteRestoreUpload(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("upload new file promotes directly", func(t *testing.T) {
-		target := newMockRestoreTarget()
-		uploadPath := "/dest.txt.clumoove-restore-12345678"
-		targetPath := "/dest.txt"
-		backupPath := "/dest.txt.clumoove-restore-backup-12345678"
-
-		target.files[uploadPath] = []byte("new file content")
-
-		if err := promoteRestoreUpload(ctx, target, uploadPath, targetPath, backupPath, false); err != nil {
-			t.Fatalf("promoteRestoreUpload() error = %v", err)
-		}
-		if _, ok := target.files[uploadPath]; ok {
-			t.Fatal("staged upload path was not renamed")
-		}
-		if data, ok := target.files[targetPath]; !ok || string(data) != "new file content" {
-			t.Fatalf("target file data = %q, want 'new file content'", string(data))
-		}
-	})
-
-	t.Run("overwrite existing file backs up and promotes", func(t *testing.T) {
-		target := newMockRestoreTarget()
-		uploadPath := "/existing.txt.clumoove-restore-12345678"
-		targetPath := "/existing.txt"
-		backupPath := "/existing.txt.clumoove-restore-backup-12345678"
-
-		target.files[targetPath] = []byte("old content")
-		target.files[uploadPath] = []byte("new content")
-
-		if err := promoteRestoreUpload(ctx, target, uploadPath, targetPath, backupPath, true); err != nil {
-			t.Fatalf("promoteRestoreUpload() error = %v", err)
-		}
-		if _, ok := target.files[backupPath]; ok {
-			t.Fatal("backup file was not cleaned up after successful overwrite")
-		}
-		if data, ok := target.files[targetPath]; !ok || string(data) != "new content" {
-			t.Fatalf("target file data = %q, want 'new content'", string(data))
-		}
-	})
-}
-
 func TestReconstructAndValidateFullFlow(t *testing.T) {
 	blockData := []byte("restore full flow block")
 	blockHash := sha256.Sum256(blockData)
@@ -295,7 +252,6 @@ func TestReconstructAndValidateFullFlow(t *testing.T) {
 
 var _ previewTreeReader = (storage.StorageProvider)(nil)
 var _ directoryRestorer = (storage.StorageProvider)(nil)
-var _ uploadPromoter = (storage.StorageProvider)(nil)
 var _ RepositorySource = (storage.StorageProvider)(nil)
 var _ PreviewTargetClient = (storage.StorageProvider)(nil)
 var _ RestoreTarget = (storage.StorageProvider)(nil)
@@ -311,30 +267,6 @@ func (m *minimalPreviewReader) FileExists(_ context.Context, _, filePath string)
 
 func (m *minimalPreviewReader) GetDirectoryListing(_ context.Context, _, dirPath string) ([]storage.CloudResource, error) {
 	return m.dirs[dirPath], nil
-}
-
-type minimalUploadPromoter struct {
-	files map[string]string
-}
-
-func (m *minimalUploadPromoter) FileExists(_ context.Context, _, filePath string) (bool, int64, error) {
-	_, ok := m.files[filePath]
-	return ok, 0, nil
-}
-
-func (m *minimalUploadPromoter) DeleteFile(_ context.Context, _, filePath string) error {
-	delete(m.files, filePath)
-	return nil
-}
-
-func (m *minimalUploadPromoter) RenameFile(_ context.Context, _, oldPath, newPath string) error {
-	content, ok := m.files[oldPath]
-	if !ok {
-		return errors.New("missing")
-	}
-	delete(m.files, oldPath)
-	m.files[newPath] = content
-	return nil
 }
 
 type minimalDirRestorer struct {
@@ -411,16 +343,6 @@ func TestRestoreHelpersAcceptFocusedAdapters(t *testing.T) {
 	}, "/restore")
 	if err != nil || tree["/restore/a.txt"].Size != 5 {
 		t.Fatalf("enumeratePreviewTargetTree() = (%+v, %v)", tree, err)
-	}
-
-	promoter := &minimalUploadPromoter{
-		files: map[string]string{"/restore/a.txt": "old", "/restore/a.txt.tmp": "new"},
-	}
-	if err := promoteRestoreUpload(context.Background(), promoter, "/restore/a.txt.tmp", "/restore/a.txt", "/restore/a.txt.bak", true); err != nil {
-		t.Fatalf("promoteRestoreUpload() error = %v", err)
-	}
-	if promoter.files["/restore/a.txt"] != "new" {
-		t.Fatalf("promoted = %q, want new", promoter.files["/restore/a.txt"])
 	}
 
 	testDB := sql.OpenDB(noopSQLConnector{})

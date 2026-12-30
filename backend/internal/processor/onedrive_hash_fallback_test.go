@@ -14,6 +14,7 @@ import (
 
 	"backend/internal/db"
 	"backend/internal/storage"
+	"backend/internal/transfer"
 )
 
 func TestOneDriveTransferHashFallback(t *testing.T) {
@@ -104,7 +105,7 @@ func TestOneDriveTransferHashFallback(t *testing.T) {
 	t.Run("hashless file transfers and defers to verifier size fallback", func(t *testing.T) {
 		payload := []byte("coauthored-office-document-content")
 		src := &memoryTransferProvider{download: payload}
-		res, err := runTransferCore(transferRequest{
+		res, err := transfer.Run(transfer.Request{
 			Context:        ctx,
 			Source:         src,
 			Target:         target,
@@ -116,7 +117,7 @@ func TestOneDriveTransferHashFallback(t *testing.T) {
 			FileSize:       int64(len(payload)),
 		})
 		if err != nil {
-			t.Fatalf("runTransferCore() error = %v", err)
+			t.Fatalf("transfer.Run() error = %v", err)
 		}
 
 		task := &db.Task{
@@ -137,7 +138,7 @@ func TestOneDriveTransferHashFallback(t *testing.T) {
 	t.Run("hashless file with size mismatch fails transfer verification", func(t *testing.T) {
 		payload := []byte("truncated-office-document-content")
 		src := &memoryTransferProvider{download: payload}
-		_, err := runTransferCore(transferRequest{
+		_, err := transfer.Run(transfer.Request{
 			Context:        ctx,
 			Source:         src,
 			Target:         target,
@@ -149,14 +150,14 @@ func TestOneDriveTransferHashFallback(t *testing.T) {
 			FileSize:       int64(len(payload)),
 		})
 		if err == nil || !strings.Contains(err.Error(), "target size mismatch") {
-			t.Fatalf("runTransferCore() error = %v, want target size mismatch", err)
+			t.Fatalf("transfer.Run() error = %v, want target size mismatch", err)
 		}
 	})
 
 	t.Run("file with Graph quickXorHash keeps full cryptographic verification", func(t *testing.T) {
 		payload := []byte("ordinary-file-with-quickxor-hash")
 		src := &memoryTransferProvider{download: payload}
-		res, err := runTransferCore(transferRequest{
+		res, err := transfer.Run(transfer.Request{
 			Context:        ctx,
 			Source:         src,
 			Target:         target,
@@ -168,7 +169,7 @@ func TestOneDriveTransferHashFallback(t *testing.T) {
 			FileSize:       int64(len(payload)),
 		})
 		if err != nil {
-			t.Fatalf("runTransferCore() error = %v", err)
+			t.Fatalf("transfer.Run() error = %v", err)
 		}
 
 		task := &db.Task{

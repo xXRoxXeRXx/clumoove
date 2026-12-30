@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"io"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"backend/internal/db"
 	"backend/internal/oauth"
 	"backend/internal/storage"
+	"backend/internal/transfer"
 )
 
 type sizeRetryProvider struct{ fakeProvider }
@@ -169,198 +169,9 @@ func TestUseTempThenRename(t *testing.T) {
 	}
 }
 
-type promotionProvider struct {
-	fakeProvider
-	files          map[string]string
-	failRenameFrom string
-	deleteFailures int
-}
-
-func (p *promotionProvider) FileExists(_ context.Context, _, filePath string) (bool, int64, error) {
-	_, ok := p.files[filePath]
-	return ok, 0, nil
-}
-
-func (p *promotionProvider) RenameFile(_ context.Context, _, oldPath, newPath string) error {
-	if oldPath == p.failRenameFrom {
-		return errors.New("rename failed")
-	}
-	contents, ok := p.files[oldPath]
-	if !ok {
-		return errors.New("source missing")
-	}
-	delete(p.files, oldPath)
-	p.files[newPath] = contents
-	return nil
-}
-
-func (p *promotionProvider) DeleteFile(_ context.Context, _, filePath string) error {
-	if p.deleteFailures > 0 {
-		p.deleteFailures--
-		return errors.New("delete failed")
-	}
-	delete(p.files, filePath)
-	return nil
-}
-
-func TestPromoteOverwriteRestoresOriginalWhenPromotionFails(t *testing.T) {
-	const (
-		target = "/target.txt"
-		temp   = "/target.txt.tmp"
-		backup = "/target.txt.clumoove-backup-task"
-	)
-	p := &promotionProvider{
-		files:          map[string]string{target: "original", temp: "replacement"},
-		failRenameFrom: temp,
-	}
-
-	err := promoteOverwrite(context.Background(), p, "files", target, temp, backup)
-	if err == nil {
-		t.Fatal("promoteOverwrite() succeeded despite a failed promotion")
-	}
-	if got := p.files[target]; got != "original" {
-		t.Fatalf("target after rollback = %q, want original", got)
-	}
-	if _, ok := p.files[temp]; ok {
-		t.Fatalf("temporary upload %q remained after failed promotion", temp)
-	}
-	if _, ok := p.files[backup]; ok {
-		t.Fatalf("backup %q remained after successful rollback", backup)
-	}
-}
-
-func TestPromoteOverwriteRetainsBackupWhenCleanupFails(t *testing.T) {
-	const (
-		target = "/target.txt"
-		temp   = "/target.txt.tmp"
-		backup = "/target.txt.clumoove-backup-task"
-	)
-	p := &promotionProvider{
-		files:          map[string]string{target: "original", temp: "replacement"},
-		deleteFailures: 1,
-	}
-
-	if err := promoteOverwrite(context.Background(), p, "files", target, temp, backup); err == nil {
-		t.Fatal("promoteOverwrite() succeeded despite a failed backup cleanup")
-	}
-	if got := p.files[target]; got != "replacement" {
-		t.Fatalf("target = %q, want replacement", got)
-	}
-	if got := p.files[backup]; got != "original" {
-		t.Fatalf("backup = %q, want original", got)
-	}
-}
-
-func TestPromoteOverwriteHappyPath(t *testing.T) {
-	const (
-		target = "/target.txt"
-		temp   = "/target.txt.tmp"
-		backup = "/target.txt.bak-task"
-	)
-	p := &promotionProvider{files: map[string]string{target: "original", temp: "replacement"}}
-
-	if err := promoteOverwrite(context.Background(), p, "files", target, temp, backup); err != nil {
-		t.Fatalf("promoteOverwrite() error = %v", err)
-	}
-	if got := p.files[target]; got != "replacement" {
-		t.Fatalf("target = %q, want replacement", got)
-	}
-	if _, ok := p.files[backup]; ok {
-		t.Fatalf("backup %q remained after successful promotion", backup)
-	}
-}
-
-func TestPromoteOverwriteWithoutExistingTarget(t *testing.T) {
-	const (
-		target = "/target.txt"
-		temp   = "/target.txt.tmp"
-		backup = "/target.txt.bak-task"
-	)
-	p := &promotionProvider{files: map[string]string{temp: "replacement"}}
-
-	if err := promoteOverwrite(context.Background(), p, "files", target, temp, backup); err != nil {
-		t.Fatalf("promoteOverwrite() error = %v", err)
-	}
-	if got := p.files[target]; got != "replacement" {
-		t.Fatalf("target = %q, want replacement", got)
-	}
-	if _, ok := p.files[backup]; ok {
-		t.Fatalf("unexpected backup %q", backup)
-	}
-}
-
-func TestPromoteOverwriteCleansStaleBackupFromPreviousAttempt(t *testing.T) {
-	const (
-		target = "/target.txt"
-		temp   = "/target.txt.tmp"
-		backup = "/target.txt.bak-task"
-	)
-	p := &promotionProvider{files: map[string]string{
-		target: "previous replacement",
-		temp:   "current replacement",
-		backup: "original before previous attempt",
-	}}
-
-	if err := promoteOverwrite(context.Background(), p, "files", target, temp, backup); err != nil {
-		t.Fatalf("promoteOverwrite() error = %v", err)
-	}
-	if got := p.files[target]; got != "current replacement" {
-		t.Fatalf("target = %q, want current replacement", got)
-	}
-	if _, ok := p.files[backup]; ok {
-		t.Fatalf("stale backup %q remained after retry", backup)
-	}
-}
-
 func TestOverwriteBackupPathUsesShortStableSuffix(t *testing.T) {
 	if got, want := overwriteBackupPath("/target.txt", "12345678-1234-1234-1234-123456789012"), "/target.txt.bak-12345678"; got != want {
 		t.Fatalf("overwriteBackupPath() = %q, want %q", got, want)
-	}
-}
-
-func TestTransferTimeout(t *testing.T) {
-	const mb = int64(1024 * 1024)
-	cases := []struct {
-		name     string
-		fileSize int64
-		want     time.Duration
-	}{
-		{"zero", 0, transferTimeoutBase},
-		{"negative", -1, transferTimeoutBase},
-		{"tiny", 1024, transferTimeoutBase},
-		{"just below 50MiB", 50*mb - 1, transferTimeoutBase},
-		{"exactly 50MiB", 50 * mb, transferTimeoutBase + 1*time.Minute},
-		{"150MiB", 150 * mb, transferTimeoutBase + 3*time.Minute},
-		{"huge uncapped", 11 * 1024 * mb, transferTimeoutBase + 1024*time.Minute},
-		{"capped at max", int64(1) << 62, transferTimeoutMax},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := transferTimeout(c.fileSize)
-			if c.fileSize > 0 && c.fileSize < (1<<62) {
-				// For in-range sizes verify the computed value directly.
-				want := transferTimeoutBase + time.Duration(c.fileSize/chunkedUploadThreshold)*transferTimeoutPerChunk
-				if want > transferTimeoutMax {
-					want = transferTimeoutMax
-				}
-				if got != want {
-					t.Fatalf("transferTimeout(%d) = %v, want %v", c.fileSize, got, want)
-				}
-				return
-			}
-			if got != c.want {
-				t.Fatalf("transferTimeout(%d) = %v, want %v", c.fileSize, got, c.want)
-			}
-		})
-	}
-}
-
-func TestTransferTimeoutDeterministic(t *testing.T) {
-	// Download and upload phases must share one deadline for a given size.
-	for _, sz := range []int64{0, 50 * 1024 * 1024, 500 * 1024 * 1024, (int64(1) << 40)} {
-		if a, b := transferTimeout(sz), transferTimeout(sz); a != b {
-			t.Fatalf("transferTimeout not deterministic for size %d: %v != %v", sz, a, b)
-		}
 	}
 }
 
@@ -692,14 +503,6 @@ func TestLockMegaTargetSerializesSameAccount(t *testing.T) {
 	}
 }
 
-func TestFormatWorkerHashValueUsesQuickXorBase64(t *testing.T) {
-	h := storage.NewQuickXorHasher()
-	_, _ = h.Write([]byte("quickxor"))
-	if got, want := formatWorkerHashValue("QUICKXOR", h), base64.StdEncoding.EncodeToString(h.Sum(nil)); got != want {
-		t.Fatalf("formatWorkerHashValue() = %q, want %q", got, want)
-	}
-}
-
 func TestShouldEvictThrottler(t *testing.T) {
 	notFound := func() (string, error) { return "", sql.ErrNoRows }
 	tests := []struct {
@@ -792,7 +595,7 @@ func TestShouldEvictThrottler(t *testing.T) {
 
 var _ atomicRenameChecker = (storage.StorageProvider)(nil)
 var _ fileDeleter = (storage.StorageProvider)(nil)
-var _ overwritePromoter = (storage.StorageProvider)(nil)
+var _ transfer.Promoter = (storage.StorageProvider)(nil)
 var _ storage.FileHasher = (storage.StorageProvider)(nil)
 var _ inspectingTransferSource = (storage.StorageProvider)(nil)
 var _ migrationTarget = (storage.StorageProvider)(nil)
@@ -805,39 +608,6 @@ type renameCheckerOnly struct {
 
 func (r *renameCheckerOnly) SupportsAtomicRename() bool {
 	return r.canRename
-}
-
-type deleterOnly struct {
-	deleted []string
-}
-
-func (d *deleterOnly) DeleteFile(_ context.Context, _, filePath string) error {
-	d.deleted = append(d.deleted, filePath)
-	return nil
-}
-
-type minimalOverwritePromoter struct {
-	files map[string]string
-}
-
-func (p *minimalOverwritePromoter) FileExists(_ context.Context, _, filePath string) (bool, int64, error) {
-	_, ok := p.files[filePath]
-	return ok, 0, nil
-}
-
-func (p *minimalOverwritePromoter) DeleteFile(_ context.Context, _, filePath string) error {
-	delete(p.files, filePath)
-	return nil
-}
-
-func (p *minimalOverwritePromoter) RenameFile(_ context.Context, _, oldPath, newPath string) error {
-	content, ok := p.files[oldPath]
-	if !ok {
-		return errors.New("missing source")
-	}
-	delete(p.files, oldPath)
-	p.files[newPath] = content
-	return nil
 }
 
 type hasherOnly struct {
@@ -893,22 +663,6 @@ func TestMigrationHelpersAcceptFocusedAdapters(t *testing.T) {
 	}
 	if useTempThenRename(&renameCheckerOnly{canRename: false}, true) {
 		t.Fatal("useTempThenRename() = true for non-rename adapter")
-	}
-
-	deleter := &deleterOnly{}
-	cleanupStagingUpload(context.Background(), deleter, "files", "/staging.tmp")
-	if len(deleter.deleted) != 1 || deleter.deleted[0] != "/staging.tmp" {
-		t.Fatalf("deleted = %v, want [/staging.tmp]", deleter.deleted)
-	}
-
-	promoter := &minimalOverwritePromoter{
-		files: map[string]string{"/dest.txt": "old", "/dest.txt.tmp": "new"},
-	}
-	if err := promoteOverwrite(context.Background(), promoter, "files", "/dest.txt", "/dest.txt.tmp", "/dest.txt.bak"); err != nil {
-		t.Fatalf("promoteOverwrite() error = %v", err)
-	}
-	if promoter.files["/dest.txt"] != "new" {
-		t.Fatalf("promoted content = %q, want new", promoter.files["/dest.txt"])
 	}
 
 	task := &db.Task{SourceHash: sql.NullString{String: "MD5:abc123", Valid: true}}

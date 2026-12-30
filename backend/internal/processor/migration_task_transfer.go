@@ -13,11 +13,12 @@ import (
 	"backend/internal/storage"
 	"backend/internal/targetpath"
 	"backend/internal/throttle"
+	"backend/internal/transfer"
 )
 
 type inspectingTransferSource interface {
 	InspectResource(ctx context.Context, resourceType, path string) (storage.CloudResource, error)
-	transferSource
+	transfer.Source
 }
 
 type migrationTarget interface {
@@ -198,7 +199,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 	}
 
 	// 4. Download and Upload stream. The provider-facing pipeline is isolated in
-	// runTransferCore below; lifecycle, conflict handling, and persistence stay here.
+	// transfer.Run below; lifecycle, conflict handling, and persistence stay here.
 	// Providers without atomic-rename support (e.g. S3, Immich) write the
 	// file to its final name during upload (via withStagedOverwrite), so the
 	// ".tmp" suffix is never applied or leaked into logs/task bookkeeping.
@@ -225,7 +226,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 			processorLogf("[OUTLOOK_MAPPING] %s %s: dropped unmappable properties: %s", task.ResourceType, task.FilePath, dropped)
 		}
 	}
-	req := withStagedOverwrite(transferRequest{
+	req := withStagedOverwrite(transfer.Request{
 		Context:        ctx,
 		Source:         sourceClient,
 		Target:         targetClient,
@@ -240,7 +241,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 		Progress:       progressChan,
 		Metadata:       &migrationMetadataPolicy,
 	}, targetClient, targetPath, task.ID, deleteAfterUpload)
-	transfer, err := runTransferCore(req)
+	result, err := transfer.Run(req)
 	if err != nil {
 		if errors.Is(err, storage.ErrNativeDuplicate) {
 			return p.skipMigrationTask(ctx, task, "Asset already exists in Immich; duplicate handled natively (SKIP)")
@@ -251,10 +252,10 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 		return err
 	}
 	if storage.TargetVerifiesByResourceID(mig.TargetProvider) {
-		if transfer.UploadReceipt.TargetResourceID == "" {
+		if result.UploadReceipt.TargetResourceID == "" {
 			return fmt.Errorf("%s upload completed without target asset ID", mig.TargetProvider)
 		}
-		storage.SetImmichTargetAssetID(&transferMeta, transfer.UploadReceipt.TargetResourceID)
+		storage.SetImmichTargetAssetID(&transferMeta, result.UploadReceipt.TargetResourceID)
 		metadata, err := json.Marshal(transferMeta)
 		if err != nil {
 			return fmt.Errorf("marshal %s target asset metadata: %w", mig.TargetProvider, err)
@@ -265,10 +266,10 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 		}
 	}
 
-	logNonFatalMetadataError(task.ID, mig.TargetProvider, transfer.MetadataErr)
-	if len(transfer.ConversionWarnings) > 0 {
+	logNonFatalMetadataError(task.ID, mig.TargetProvider, result.MetadataErr)
+	if len(result.ConversionWarnings) > 0 {
 		processorLogf("[Worker %s] [CONVERSION_DROPPED] migration %s task %s (%s %s): dropped unmappable properties: %s\n",
-			p.workerID, mig.ID, task.ID, task.ResourceType, task.FilePath, strings.Join(transfer.ConversionWarnings, "; "))
+			p.workerID, mig.ID, task.ID, task.ResourceType, task.FilePath, strings.Join(result.ConversionWarnings, "; "))
 	}
 
 	// File-manager moves reuse the transfer pipeline but must never remove the
@@ -286,18 +287,18 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 	// the transfer phase for maximum speed. Full checksum verification is performed
 	// post-transfer by the Verifier daemon.
 	if task.ResourceType == "files" {
-		workerHash := transfer.WorkerHash()
+		workerHash := result.WorkerHash()
 		task.WorkerHash = sql.NullString{String: workerHash, Valid: true}
 		task.TargetHash = sql.NullString{String: workerHash, Valid: true}
 
 		if task.IsDirectory() {
 			task.ChecksumVerified = true
 		} else if targetClient.VerificationMode() == storage.VerificationSizeOnly {
-			// Existence and size were already verified by runTransferCore immediately after upload.
+			// Existence and size were already verified by transfer.Run immediately after upload.
 			task.ChecksumVerified = true
 		} else if targetClient.VerificationMode() == storage.VerificationCryptographicHash {
 			// Fast inline verification using the existing connected targetClient
-			tryInlineHashVerify(ctx, task, targetClient, task.ResourceType, targetPath, transfer.UploadReceipt.TargetResourceID)
+			tryInlineHashVerify(ctx, task, targetClient, task.ResourceType, targetPath, result.UploadReceipt.TargetResourceID)
 		}
 	} else {
 		task.WorkerHash = sql.NullString{String: "DYNAMIC", Valid: true}

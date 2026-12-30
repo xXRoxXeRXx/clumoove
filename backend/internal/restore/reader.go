@@ -41,6 +41,21 @@ type PackOpener func(ctx context.Context, path string) (io.ReadCloser, error)
 // selects the full-pack parser fallback.
 type RangeOpener func(ctx context.Context, path string, offset, length int64) (io.ReadCloser, error)
 
+// packStream remembers why a pack could not be read to its end. A failed or timed
+// out download says nothing about the pack itself, unlike one that ends early.
+type packStream struct {
+	reader io.Reader
+	err    error
+}
+
+func (s *packStream) Read(p []byte) (int, error) {
+	n, err := s.reader.Read(p)
+	if err != nil && err != io.EOF {
+		s.err = err
+	}
+	return n, err
+}
+
 // ReconstructFile streams block recipes in ordinal order into destination. A
 // full-pack reread is intentional fallback behavior for providers without safe
 // range downloads: the format's parser validates framing, every entry, footer, and
@@ -74,10 +89,11 @@ func ReconstructFile(ctx context.Context, format backuprepo.Format, destination 
 			return fmt.Errorf("open restore pack: %w", err)
 		}
 
+		pack := &packStream{reader: reader}
 		extracted := make([][]byte, len(group))
 		foundCount := 0
 
-		_, validateErr := format.ValidatePack(reader, packSHA256, func(offset int64, block backuprepo.StoredBlock) error {
+		_, validateErr := format.ValidatePack(pack, packSHA256, func(offset int64, block backuprepo.StoredBlock) error {
 			for idx, recipe := range group {
 				if recipe.PayloadOffset == offset {
 					plaintext, err := recipe.open(format, block.Payload)
@@ -99,6 +115,9 @@ func ReconstructFile(ctx context.Context, format backuprepo.Format, destination 
 		closeErr := reader.Close()
 		if backuprepo.IsKeyError(validateErr) {
 			return validateErr
+		}
+		if validateErr != nil && pack.err != nil {
+			return fmt.Errorf("read restore pack: %w", pack.err)
 		}
 		if validateErr != nil {
 			return fmt.Errorf("%w: validate restore pack: %v", ErrRepositoryCorrupt, validateErr)

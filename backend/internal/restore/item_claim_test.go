@@ -6,15 +6,18 @@ import (
 	"database/sql"
 	"errors"
 	"io"
-	"net/http"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
+	"backend/internal/backuprepo"
 	"backend/internal/db"
 	"backend/internal/storage"
 	"backend/internal/throttle"
+	"backend/internal/transfer"
 )
 
 const (
@@ -193,42 +196,6 @@ func TestRestoreItemWithoutAClaimAppliesNoMetadata(t *testing.T) {
 	}
 }
 
-// losingPromoter loses the claim while the original is moved aside.
-type losingPromoter struct {
-	minimalUploadPromoter
-	lose context.CancelFunc
-}
-
-func (p *losingPromoter) RenameFile(ctx context.Context, kind, from, to string) error {
-	defer p.lose()
-	return p.minimalUploadPromoter.RenameFile(ctx, kind, from, to)
-}
-
-func TestPromoteRestoreUploadFinishesASwapWhenTheClaimIsLost(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	target := &losingPromoter{minimalUploadPromoter{files: map[string]string{"/a": "old", "/a.tmp": "new"}}, cancel}
-
-	if err := promoteRestoreUpload(ctx, target, "/a.tmp", "/a", "/a.bak", true); !errors.Is(err, context.Canceled) {
-		t.Fatalf("promoteRestoreUpload() error = %v, want context.Canceled", err)
-	}
-	if target.files["/a"] != "new" || target.files["/a.bak"] != "old" {
-		t.Fatalf("files = %v, want the new file in place and the backup left to the next claim", target.files)
-	}
-}
-
-func TestPromoteRestoreUploadPutsTheOriginalBackWhenTheClaimIsLost(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	// The staging file is missing, so the second rename fails.
-	target := &losingPromoter{minimalUploadPromoter{files: map[string]string{"/a": "old"}}, cancel}
-
-	if err := promoteRestoreUpload(ctx, target, "/a.tmp", "/a", "/a.bak", true); err == nil {
-		t.Fatal("promoteRestoreUpload() succeeded without a staging file")
-	}
-	if target.files["/a"] != "old" {
-		t.Fatalf("files = %v, want the original back in place", target.files)
-	}
-}
-
 func TestNextClaimRecoversAnInterruptedPromotion(t *testing.T) {
 	for name, tc := range map[string]struct {
 		uploadErr error
@@ -262,23 +229,6 @@ func TestNextClaimRecoversAnInterruptedPromotion(t *testing.T) {
 	}
 }
 
-type resumingUploader struct{ claimTestProvider }
-
-func (*resumingUploader) ResumesChunkedUploads() bool { return true }
-
-func TestRestoreNeverResumesAPartialUpload(t *testing.T) {
-	target := &resumingUploader{claimTestProvider{mockRestoreTarget: newMockRestoreTarget()}}
-	if err := uploadRestoreFile(context.Background(), target, "/a", strings.NewReader("x"), storage.DefaultChunkedUploadThreshold+1); err != nil {
-		t.Fatal(err)
-	}
-	if target.chunked {
-		t.Error("a target that resumes by path got a chunked upload")
-	}
-	if !storage.ResumesChunkedUploads(&storage.SeafileProvider{}) {
-		t.Error("Seafile must report that it resumes chunked uploads")
-	}
-}
-
 func TestRestoreItemUploadsLargeFilesInThrottledChunks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		size    int64
@@ -304,31 +254,99 @@ func TestRestoreItemUploadsLargeFilesInThrottledChunks(t *testing.T) {
 	}
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
-func TestRestoreUploadsToDropboxAboveTheSingleRequestLimitUseASession(t *testing.T) {
-	var calls []string
-	provider := &storage.DropboxProvider{HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		calls = append(calls, req.URL.Path)
-		if req.Body != nil {
-			_, _ = io.Copy(io.Discard, req.Body)
+func TestReconstructFileReportsAFailedPackReadAsTransient(t *testing.T) {
+	recipes := []BlockRecipe{{PackPath: "a", PayloadLength: 1, PlaintextSize: 1}}
+	for name, tc := range map[string]struct {
+		pack    io.Reader
+		corrupt bool
+	}{
+		"timeout":      {iotest.ErrReader(context.DeadlineExceeded), false},
+		"short pack":   {strings.NewReader("x"), true},
+		"invalid pack": {strings.NewReader(strings.Repeat("x", 4096)), true},
+	} {
+		err := ReconstructFile(context.Background(), mustFormatV1(t), io.Discard, recipes, 1, [32]byte{}, func(context.Context, string) (io.ReadCloser, error) {
+			return io.NopCloser(tc.pack), nil
+		})
+		if err == nil || errors.Is(err, ErrRepositoryCorrupt) != tc.corrupt || isPermanentRestoreError(err) != tc.corrupt {
+			t.Errorf("%s: error = %v, want corrupt = %v", name, err, tc.corrupt)
 		}
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"session_id":"s1"}`)), Request: req}, nil
-	})}}
+	}
+}
 
-	// The declared size picks the endpoint, so the content can stay small.
-	if err := uploadRestoreFile(context.Background(), provider, "/a.bin", bytes.NewReader([]byte("content")), 151<<20); err != nil {
-		t.Fatalf("uploadRestoreFile() error = %v", err)
+func TestRestoreItemKeepsTheTargetWhenTheRebuiltFileIsWrong(t *testing.T) {
+	coord, store, target := newClaimTest(t)
+	store.item.FileSHA256 = make([]byte, 32) // The size still matches.
+
+	if err := coord.restoreItem(context.Background(), store.item); !errors.Is(err, ErrRepositoryCorrupt) {
+		t.Errorf("restoreItem() error = %v, want ErrRepositoryCorrupt", err)
 	}
-	joined := strings.Join(calls, " ")
-	if !strings.Contains(joined, "/2/files/upload_session/start") || !strings.Contains(joined, "/2/files/upload_session/finish") {
-		t.Errorf("requests = %v, want an upload session", calls)
+	requireUntouchedTarget(t, target)
+	if len(target.files) != 1 {
+		t.Errorf("target files = %q, want only the original", target.files)
 	}
-	for _, call := range calls {
-		if call == "/2/files/upload" {
-			t.Errorf("requests = %v, want no single-request upload", calls)
+}
+
+func TestRestoreItemReportsWhyTheUploadFailed(t *testing.T) {
+	coord, store, target := newClaimTest(t)
+	target.beforeRead = func(context.Context) error { return storage.ErrAuth }
+
+	pollClaimTest(t, coord)
+
+	if store.failedCode == "" || store.retriedCode != "" {
+		t.Errorf("failed=%q retried=%q, want rejected credentials to fail the item", store.failedCode, store.retriedCode)
+	}
+	requireUntouchedTarget(t, target)
+}
+
+// stuckRenameTarget refuses every rename to the target path, so neither the
+// promotion nor the rollback works.
+type stuckRenameTarget struct{ *claimTestProvider }
+
+func (p stuckRenameTarget) RenameFile(ctx context.Context, kind, from, to string) error {
+	if to == claimTestTarget {
+		return errors.New("rename refused")
+	}
+	return p.claimTestProvider.RenameFile(ctx, kind, from, to)
+}
+
+func TestRestoreItemReportsAFailedRollback(t *testing.T) {
+	coord, _, target := newClaimTest(t)
+	rollback := &transfer.RollbackError{PreservedPath: "/My Folder/Steuer Müller.pdf.bak", Err: errors.New("x"), RollbackErr: errors.New("y")}
+	coord.restoreTargetFactory = func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+		return stuckRenameTarget{target}, nil
+	}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+
+	pollClaimTest(t, coord)
+	logItemFailure(context.Background(), &db.RestoreItem{ID: "item", TargetPath: "/My Folder/Steuer Müller.pdf"}, rollback)
+
+	for line := range strings.Lines(logs.String()) {
+		if !strings.Contains(line, `"level":"DEBUG"`) && (strings.Contains(line, "Folder") || strings.Contains(line, "Müller")) {
+			t.Errorf("a file name is logged above debug level: %s", line)
 		}
+	}
+	if string(target.files[claimTestBackup]) != "original" {
+		t.Errorf("target files = %q, want the original at %s", target.files, claimTestBackup)
+	}
+	for _, want := range []string{
+		`"preserved_file_suffix":".clumoove-restore-backup-ritem-1"`,
+		`"preserved_path":"` + claimTestBackup + `"`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs miss %s:\n%s", want, logs.String())
+		}
+	}
+}
+
+func TestRepositoryBytes(t *testing.T) {
+	recipes := []BlockRecipe{{PackPath: "a", PayloadLength: 1}, {PackPath: "a", PayloadLength: 2}, {PackPath: "b", PayloadLength: 3}, {PackPath: "a", PayloadLength: 4}}
+	if got := repositoryBytes(recipes, true); got != 10 {
+		t.Errorf("with ranges = %d, want the payloads", got)
+	}
+	if got := repositoryBytes(recipes, false); got != 3*backuprepo.MaxPackSize {
+		t.Errorf("without ranges = %d, want three full packs", got)
 	}
 }

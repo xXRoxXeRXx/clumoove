@@ -4,7 +4,6 @@ package restore
 
 import (
 	"context"
-	"crypto/sha1"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -29,22 +28,12 @@ import (
 	"backend/internal/storage"
 	"backend/internal/targetpath"
 	"backend/internal/throttle"
+	"backend/internal/transfer"
 )
 
 type previewTreeReader interface {
 	FileExists(ctx context.Context, resourceType, path string) (bool, int64, error)
 	GetDirectoryListing(ctx context.Context, resourceType, path string) ([]storage.CloudResource, error)
-}
-
-type restoreUploader interface {
-	StreamUpload(ctx context.Context, resourceType, path string, reader io.Reader, size int64) error
-	StreamUploadChunked(ctx context.Context, resourceType, path string, reader io.Reader, size int64, progress chan<- int64) error
-}
-
-type uploadPromoter interface {
-	FileExists(ctx context.Context, resourceType, path string) (bool, int64, error)
-	DeleteFile(ctx context.Context, resourceType, path string) error
-	RenameFile(ctx context.Context, resourceType, oldPath, newPath string) error
 }
 
 type directoryRestorer interface {
@@ -75,8 +64,8 @@ type RestoreTarget interface {
 	Connect(ctx context.Context) (bool, error)
 	previewTreeReader
 	directoryRestorer
-	uploadPromoter
-	restoreUploader
+	transfer.Promoter
+	transfer.Target
 	SupportsAtomicRename() bool
 	VerificationMode() storage.VerificationMode
 	GetFileHash(ctx context.Context, resourceType, path string) (string, error)
@@ -320,6 +309,7 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 			}
 			return true, nil
 		}
+		logItemFailure(ctx, item, err)
 		errorCode := "RESTORE_TRANSFER_FAILED"
 		if errors.Is(err, ErrRestoreTypeConflict) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
@@ -337,6 +327,22 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// logItemFailure records why an item failed, because the item itself only keeps an
+// error code. The error text can contain paths, which the redaction does not remove
+// completely, so it appears only at debug level.
+func logItemFailure(ctx context.Context, item *db.RestoreItem, err error) {
+	itemID := slog.String("restore_item_id", item.ID)
+	slog.WarnContext(ctx, "restore_item_failed", itemID, slog.String("error_kind", observability.ErrorKind(err)))
+	slog.DebugContext(ctx, "restore_item_failed", itemID, observability.ErrorAttr(err, true))
+	var rollback *transfer.RollbackError
+	if errors.As(err, &rollback) {
+		// The preserved file is next to the target. This suffix finds it.
+		suffix := strings.TrimPrefix(rollback.PreservedPath, item.TargetPath)
+		slog.ErrorContext(ctx, "restore_original_not_put_back", itemID, slog.String("preserved_file_suffix", suffix))
+		slog.DebugContext(ctx, "restore_original_not_put_back", itemID, slog.String("preserved_path", rollback.PreservedPath))
+	}
 }
 
 // previewTarget enumerates the selected immutable source catalog and the
@@ -744,7 +750,6 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		}
 		return c.applyRestoreDirectory(heldCtx, targetProvider, item, res)
 	}
-	overwriteExisting := res.OverwriteExisting
 	if err := targetProvider.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
 		return err
 	}
@@ -777,96 +782,49 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		return errors.New("invalid restore file hash")
 	}
 	copy(expected[:], item.FileSHA256)
-	uploadPath := item.TargetPath
-	backupPath := ""
-	if targetProvider.SupportsAtomicRename() {
-		uploadPath = restoreStagingPath(item, item.ClaimEpoch)
-		backupPath = restoreBackupPath(item)
-	}
-	reader, writer := io.Pipe()
-	reconstructed := make(chan error, 1)
-	var reconstructedSHA1 []byte
-	go func() {
-		var openRange RangeOpener
-		if storage.SupportsRangeDownload(repositoryProvider) {
-			openRange = func(ctx context.Context, packPath string, offset, length int64) (io.ReadCloser, error) {
-				reader, err := storage.StreamDownloadRange(ctx, repositoryProvider, "files", packPath, offset, length)
-				if err != nil {
-					return nil, err
-				}
-				return &throttledReadCloser{ReadCloser: reader, reader: throttle.NewThrottledReader(ctx, reader, throttler)}, nil
-			}
-		}
-		sha1Hasher := sha1.New()
-		err := ReconstructFileWithRanges(ctx, format, io.MultiWriter(writer, sha1Hasher), recipes, item.SizeBytes, expected, openRange, func(ctx context.Context, packPath string) (io.ReadCloser, error) {
-			if err := c.packReaders.Acquire(ctx); err != nil {
-				return nil, err
-			}
-			reader, err := repositoryProvider.StreamDownload(ctx, "files", packPath)
-			if err != nil {
-				c.packReaders.Release()
-				return nil, err
-			}
-			return &limitedReadCloser{ReadCloser: &throttledReadCloser{ReadCloser: reader, reader: throttle.NewThrottledReader(ctx, reader, throttler)}, release: c.packReaders.Release}, nil
-		})
-		reconstructedSHA1 = sha1Hasher.Sum(nil)
-		_ = writer.CloseWithError(err)
-		reconstructed <- err
-	}()
-	throttledUpload := throttle.NewUploadThrottledReader(ctx, reader, throttler)
-	var uploadErr error
-	if !targetProvider.SupportsAtomicRename() {
-		var opts storage.UploadOptions
-		opts.Overwrite = overwriteExisting
-		if item.SourceMTime.Valid {
-			opts.Metadata.ModifiedTime = item.SourceMTime.Time
-		}
-		_, uploadErr = storage.StreamUploadWithOptions(ctx, targetProvider, "files", uploadPath, throttledUpload, item.SizeBytes, nil, opts)
-		if errors.Is(uploadErr, storage.ErrCapabilityUnsupported) {
-			uploadErr = uploadRestoreFile(ctx, targetProvider, uploadPath, throttledUpload, item.SizeBytes)
-		}
-	} else {
-		uploadErr = uploadRestoreFile(ctx, targetProvider, uploadPath, throttledUpload, item.SizeBytes)
-	}
-	reader.Close()
-	// Without the claim the target is left alone. The next claim removes the file.
-	discardStaging := func() {
-		if !targetProvider.SupportsAtomicRename() {
-			return
-		}
-		if _ = held.Renew(); heldCtx.Err() != nil {
-			return
-		}
-		cleanupCtx, cancel := context.WithTimeout(heldCtx, stagingCleanupTimeout)
-		defer cancel()
-		_ = targetProvider.DeleteFile(cleanupCtx, "files", uploadPath)
-	}
-	if reconstructionErr := <-reconstructed; reconstructionErr != nil {
-		discardStaging()
-		return reconstructionErr
-	}
-	if uploadErr != nil {
-		discardStaging()
-		return uploadErr
-	}
-	if targetProvider.SupportsAtomicRename() {
-		if err := held.Renew(); err != nil {
-			discardStaging()
-			return err
-		}
-		if err := promoteRestoreUpload(heldCtx, targetProvider, uploadPath, item.TargetPath, backupPath, overwriteExisting); err != nil {
-			return err
-		}
-	}
-	// The file is in place now. A cancelled run still verifies and records it;
-	// only a lost claim or a shutdown stops here.
-	ctx, stopFinishing := context.WithCancel(heldCtx)
+	// Once the file is in place, a cancelled run still verifies and records it.
+	// Only a lost claim or a shutdown stops that.
+	finishing, stopFinishing := context.WithCancel(heldCtx)
 	defer stopFinishing()
 	defer context.AfterFunc(shutdown, stopFinishing)()
-	exists, size, err := targetProvider.FileExists(ctx, "files", item.TargetPath)
-	if err != nil || !exists || !storage.TargetSizeMatches(runTarget.TargetProvider, item.TargetPath, size, item.SizeBytes) {
-		return errors.New("restore target size verification failed")
+
+	source := c.newBackupSource(repositoryProvider, format, recipes, item.SizeBytes, expected, throttler)
+	opts := storage.UploadOptions{Overwrite: res.OverwriteExisting}
+	if item.SourceMTime.Valid {
+		opts.Metadata.ModifiedTime = item.SourceMTime.Time
 	}
+	req := transfer.Request{
+		Context:         ctx,
+		FinishContext:   finishing,
+		Source:          source,
+		Target:          targetProvider,
+		TargetProvider:  runTarget.TargetProvider,
+		ResourceType:    "files",
+		TargetPath:      item.TargetPath,
+		UploadOptions:   opts,
+		FileSize:        item.SizeBytes,
+		Throttler:       throttler,
+		SourceThrottled: true,
+		SourceBytes:     repositoryBytes(recipes, storage.SupportsRangeDownload(repositoryProvider)),
+		Clock:           source.clock,
+		NeverResume:     true, // The partial data may come from another snapshot.
+	}
+	if targetProvider.SupportsAtomicRename() {
+		req = transfer.WithStaging(req, targetProvider, transfer.Promotion{
+			FinalPath:  item.TargetPath,
+			UploadPath: restoreStagingPath(item, item.ClaimEpoch),
+			BackupPath: restoreBackupPath(item),
+			Replace:    res.OverwriteExisting,
+		}, &transfer.Guard{Held: heldCtx, Renew: held.Renew})
+	}
+	result, err := transfer.Run(req)
+	if source.err != nil {
+		return source.err
+	}
+	if err != nil {
+		return err
+	}
+	ctx = finishing
 	verificationKind := "SIZE_VERIFIED"
 	if targetProvider.VerificationMode() == storage.VerificationCryptographicHash {
 		targetHash, err := targetProvider.GetFileHash(ctx, "files", item.TargetPath)
@@ -881,8 +839,8 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 					return errors.New("restore target hash verification failed")
 				}
 				verificationKind = "HASH_VERIFIED"
-			case "SHA1":
-				if !strings.EqualFold(actual, hex.EncodeToString(reconstructedSHA1)) {
+			case result.SourceAlgorithm: // SHA-1
+				if !strings.EqualFold(actual, hex.EncodeToString(result.SourceHasher.Sum(nil))) {
 					return errors.New("restore target hash verification failed")
 				}
 				verificationKind = "HASH_VERIFIED"
@@ -900,19 +858,6 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		return claim.ErrLost
 	}
 	return c.applyItemMetadata(ctx, targetProvider, item)
-}
-
-// stagingCleanupTimeout bounds the removal of a staging file after a failure.
-const stagingCleanupTimeout = 15 * time.Second
-
-// uploadRestoreFile uses the chunked upload above the same size as migration and
-// sync, because providers limit the size of a single upload request. Targets that
-// resume by path are excluded: the partial data may come from another snapshot.
-func uploadRestoreFile(ctx context.Context, target restoreUploader, path string, reader io.Reader, size int64) error {
-	if size > storage.DefaultChunkedUploadThreshold && !storage.ResumesChunkedUploads(target) {
-		return target.StreamUploadChunked(ctx, "files", path, reader, size, nil)
-	}
-	return target.StreamUpload(ctx, "files", path, reader, size)
 }
 
 func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *db.RestoreItem) error {
@@ -1019,7 +964,7 @@ func restoreBackupPath(item *db.RestoreItem) string {
 // original that was moved aside but not replaced goes back to its place, so that
 // it is neither lost nor missed by the conflict check. Old staging files are only
 // clutter, because every claim uses its own name.
-func recoverInterruptedPromotion(ctx context.Context, target uploadPromoter, item *db.RestoreItem) error {
+func recoverInterruptedPromotion(ctx context.Context, target transfer.Promoter, item *db.RestoreItem) error {
 	backupPath := restoreBackupPath(item)
 	backupExists, _, err := target.FileExists(ctx, "files", backupPath)
 	if err != nil {
@@ -1040,54 +985,6 @@ func recoverInterruptedPromotion(ctx context.Context, target uploadPromoter, ite
 		stale := restoreStagingPath(item, epoch)
 		if exists, _, err := target.FileExists(ctx, "files", stale); err == nil && exists {
 			_ = target.DeleteFile(ctx, "files", stale)
-		}
-	}
-	return nil
-}
-
-// promoteRestoreUpload never deletes an existing target until the staged file
-// is complete. The backup is retained if cleanup fails so a transient provider
-// error cannot turn an overwrite into data loss.
-//
-// ctx ends when the claim is lost. That is respected before the files are swapped
-// and before the backup is deleted, but not in between: a swap that stops halfway
-// would leave the user without a file at the target path.
-func promoteRestoreUpload(ctx context.Context, target uploadPromoter, uploadPath, targetPath, backupPath string, overwriteExisting bool) error {
-	if overwriteExisting {
-		backupExists, _, err := target.FileExists(ctx, "files", backupPath)
-		if err != nil {
-			return err
-		}
-		if backupExists {
-			if err := target.DeleteFile(ctx, "files", backupPath); err != nil {
-				return err
-			}
-		}
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	swapCtx := context.WithoutCancel(ctx)
-	if overwriteExisting {
-		if err := target.RenameFile(swapCtx, "files", targetPath, backupPath); err != nil {
-			return err
-		}
-	}
-	if err := target.RenameFile(swapCtx, "files", uploadPath, targetPath); err != nil {
-		if overwriteExisting {
-			_ = target.RenameFile(swapCtx, "files", backupPath, targetPath)
-		}
-		if ctx.Err() == nil {
-			_ = target.DeleteFile(ctx, "files", uploadPath)
-		}
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if overwriteExisting {
-		if err := target.DeleteFile(ctx, "files", backupPath); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -1131,24 +1028,6 @@ func (c *Coordinator) restoreDirectory(ctx context.Context, target directoryRest
 		}
 	}
 	return c.applyRestoreDirectory(ctx, target, item, res)
-}
-
-type limitedReadCloser struct {
-	io.ReadCloser
-	release func()
-}
-
-type throttledReadCloser struct {
-	io.ReadCloser
-	reader io.Reader
-}
-
-func (r *throttledReadCloser) Read(p []byte) (int, error) { return r.reader.Read(p) }
-
-func (r *limitedReadCloser) Close() error {
-	err := r.ReadCloser.Close()
-	r.release()
-	return err
 }
 
 type encryptedMegaSession struct {

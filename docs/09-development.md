@@ -130,9 +130,10 @@ File-scoped commands referenced in `AGENTS.md`:
 - Nextcloud, OpenCloud, WebDAV, Immich, Seafile, and custom S3 endpoints must reject plaintext HTTP and require HTTPS.
 
 ### Transfer and recovery tests
-- `processor/runTransferCore` owns the provider-facing download, stream hash, upload, promotion, and
-  size-verification sequence. It is intentionally independent of queue and database persistence and is
-  covered with in-memory provider doubles.
+- `transfer.Run` owns the provider-facing download, stream hash, upload, promotion, and size-verification
+  sequence for migration, sync, and restore. It is intentionally independent of queue and database
+  persistence and is covered with in-memory provider doubles. The file manager keeps its own overwrite in
+  `storage/manager_adapter.go`, because `transfer` imports `storage` and the rules differ on purpose.
 - Recovery backoff and the separate migration/sync round-robin cursors have unit coverage. Provider
   connection probes and state transitions remain exercised through the scheduler integration paths.
 - Storage hash tests include an official HiDrive fixed vector. QuickXorHash coverage verifies the
