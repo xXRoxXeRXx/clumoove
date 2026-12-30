@@ -150,7 +150,7 @@ func TestHandleSyncTaskFailureWritesThroughTheSyncStore(t *testing.T) {
 		p := syncFailureProcessor(syncs, newSyncFailureTask())
 		// Two earlier losses leave this one at the escalation threshold.
 		for i := 1; i < connLossEscalationThreshold; i++ {
-			p.recordConnLoss("sync-1")
+			p.failures.recordConnectionLoss("sync-1", "other-task")
 		}
 
 		p.handleSyncTaskFailure(context.Background(), syncFailurePayload(), &net.OpError{Op: "dial", Err: errors.New("connection refused")})

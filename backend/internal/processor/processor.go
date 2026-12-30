@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"path"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"backend/internal/db"
@@ -93,15 +91,8 @@ type Processor struct {
 	listenForTasks func(ctx context.Context, dsn string) (<-chan struct{}, error)
 	activeTasks    sync.Map
 	throttlers     sync.Map
-	// connLossCounts tracks consecutive connection-loss events per migration so
-	// a single flaky task does not immediately pause the whole migration (P1-4).
-	connLossCounts sync.Map
-	// connLossTaskAttempts tracks, per task, how many consecutive connection-loss
-	// failures it has seen. This lets the per-task connection-loss cap
-	// (maxConnLossTaskAttempts) count only network errors, not unrelated failures,
-	// so a task that failed twice for non-network reasons is not wrongly escalated
-	// to a full migration pause on its next (first) network loss (P1-4).
-	connLossTaskAttempts sync.Map
+	// failures decides what happens after a failed task.
+	failures taskFailures
 	// targetFileLocks synchronizes parallel worker threads processing tasks that
 	// resolve to the same target file path. Entries are reference counted and
 	// released automatically, so a long-lived worker holds a mutex only for the
@@ -488,20 +479,6 @@ func (p *Processor) pruneProviderPool(ctx context.Context, pool *providerPool) {
 	})
 }
 
-// connLossEscalationThreshold is the number of consecutive connection-loss
-// events for a migration before we escalate from per-task retry to a full
-// PAUSED_CONNECTION_LOSS pause (which triggers the connection-recovery
-// scheduler). This prevents one flaky endpoint from pausing every other task
-// in flight (P1-4).
-const connLossEscalationThreshold = 3
-
-// maxConnLossTaskAttempts caps how many times a single task may be retried on
-// connection loss before the migration is paused. Without this cap a poisoned
-// endpoint whose transfers keep classifying as network errors would retry
-// forever, because every *other* successful task resets the migration-wide
-// connLossCounts streak (P1-4).
-const maxConnLossTaskAttempts = 3
-
 // taskHeartbeatGrace is the initial window during which a RUNNING task's
 // updated_at is heartbeated unconditionally, so a slow-starting or briefly
 // throttled large-file transfer is never reclaimed by the orphan watchdog.
@@ -511,54 +488,6 @@ var taskHeartbeatGrace = 10 * time.Minute
 // bytes before its heartbeat is suppressed, allowing the orphan-recovery
 // watchdog to reclaim a genuinely hung transfer.
 var taskHeartbeatByteStale = 2 * time.Minute
-
-// retryBackoff returns the exponential-backoff delay for the given 1-based attempt,
-// using the standard 10×3^(attempt-1) schedule (10s, 30s, 90s), capped at 90s.
-// Centralising the schedule keeps the connection-loss and normal-failure retry
-// paths consistent (both previously inlined the same [10,30,90] table + clamp).
-func retryBackoff(attempt int) time.Duration {
-	switch attempt {
-	case 1:
-		return 10 * time.Second
-	case 2:
-		return 30 * time.Second
-	default:
-		return 90 * time.Second
-	}
-}
-
-// retryDelay respects a provider's explicit rate-limit window while retaining
-// the standard migration retry floor for all other transient failures.
-func retryDelay(err error, attempt int) time.Duration {
-	delay := retryBackoff(attempt)
-	var retryAfterErr *storage.RetryAfterError
-	if errors.As(err, &retryAfterErr) && retryAfterErr.After > delay {
-		return retryAfterErr.After
-	}
-	return delay
-}
-
-func (p *Processor) recordConnLoss(migrationID string) int {
-	actual, _ := p.connLossCounts.LoadOrStore(migrationID, new(int32))
-	return int(atomic.AddInt32(actual.(*int32), 1))
-}
-
-func (p *Processor) clearConnLoss(migrationID string) {
-	p.connLossCounts.Delete(migrationID)
-}
-
-// recordConnLossTask increments and returns the per-task connection-loss attempt
-// count. It is reset via clearConnLossTask whenever a task succeeds or the
-// migration-wide streak is cleared, so it only reflects consecutive network
-// failures for that specific task (P1-4).
-func (p *Processor) recordConnLossTask(taskID string) int {
-	actual, _ := p.connLossTaskAttempts.LoadOrStore(taskID, new(int32))
-	return int(atomic.AddInt32(actual.(*int32), 1))
-}
-
-func (p *Processor) clearConnLossTask(taskID string) {
-	p.connLossTaskAttempts.Delete(taskID)
-}
 
 // CancelMigration cancels active transfer streams belonging to migrationID.
 func (p *Processor) CancelMigration(migrationID string) {
@@ -727,81 +656,6 @@ func overwriteBackupPath(targetPath, taskID string) string {
 		taskID = taskID[:8]
 	}
 	return fmt.Sprintf("%s.bak-%s", targetPath, taskID)
-}
-
-// oauthAuthFailureRole identifies which OAuth side rejected the transfer. The
-// wrapped transfer errors retain source/target context, so a valid credential
-// on the other side is never rotated unnecessarily.
-func oauthAuthFailureRole(mig *db.Migration, errText string) string {
-	return oauthAuthFailureRoleForProviders(mig.SourceProvider, mig.TargetProvider, errText)
-}
-
-func oauthAuthFailureRoleForProviders(sourceProvider, targetProvider, errText string) string {
-	errText = strings.ToLower(errText)
-	sourceOAuth := oauth.IsProvider(sourceProvider)
-	targetOAuth := oauth.IsProvider(targetProvider)
-	switch {
-	case sourceOAuth && strings.Contains(errText, "source"):
-		return "source"
-	case targetOAuth && strings.Contains(errText, "target"):
-		return "target"
-	case sourceOAuth && !targetOAuth:
-		return "source"
-	case targetOAuth && !sourceOAuth:
-		return "target"
-	default:
-		return ""
-	}
-}
-
-// isPermanentTransferError centralizes provider errors which cannot succeed on
-// retry. Prefer typed errors where providers expose them; the remaining legacy
-// API strings are kept in one place until those providers gain sentinels.
-func isPermanentTransferError(err error) bool {
-	if errors.Is(err, oauth.ErrRefreshTokenInvalid) ||
-		errors.Is(err, storage.ErrUnsupportedResourceType) ||
-		errors.Is(err, storage.ErrPathEscapesRoot) ||
-		errors.Is(err, storage.ErrPermanentTransfer) {
-		return true
-	}
-	errText := strings.ToLower(err.Error())
-	for _, marker := range []string{
-		"exportsizelimitexceeded", "badrequest", "conversion is not supported",
-		"filenotdownloadable", "only files with binary content can be downloaded",
-		"too large to be exported", "notfound", "filenotfound", "not supported by",
-		"path escapes storage root",
-	} {
-		if strings.Contains(errText, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func isNetworkError(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	// Direct type assertions
-	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return true
-	}
-
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
-		return true
-	}
-
-	errStr := strings.ToLower(err.Error())
-	return strings.Contains(errStr, "connection refused") ||
-		strings.Contains(errStr, "connection reset") ||
-		strings.Contains(errStr, "no such host") ||
-		strings.Contains(errStr, "i/o timeout") ||
-		strings.Contains(errStr, "broken pipe") ||
-		strings.Contains(errStr, "handshake failure") ||
-		strings.Contains(errStr, "http2: server sent goaway")
 }
 
 func shouldInvalidateProviderPool(err error) bool {

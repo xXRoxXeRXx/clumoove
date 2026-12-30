@@ -82,7 +82,7 @@ func TestSyncConnectionLossStreakEndsWithASuccessfulTask(t *testing.T) {
 			if len(syncs.terminal) != 1 || syncs.terminal[0].Status != "COMPLETED" {
 				t.Fatalf("the task did not succeed: %v", syncs.calls)
 			}
-			if _, ok := p.connLossTaskAttempts.Load(task.ID); ok {
+			if _, ok := p.failures.taskLosses[task.ID]; ok {
 				t.Error("the counter of the task was kept after it succeeded")
 			}
 			run(true)
@@ -102,18 +102,17 @@ func TestSkippedSyncTaskDoesNotEndTheConnectionLossStreak(t *testing.T) {
 	syncs := &failureFakeSyncs{job: newSyncFailureJob("RUNNING")}
 	task := newSyncFailureTask()
 	p := syncFailureProcessor(syncs, task)
-	p.recordConnLoss(task.SyncJobID)
-	p.recordConnLossTask(task.ID)
+	p.failures.recordConnectionLoss(task.SyncJobID, task.ID)
 	task.Status = "SKIPPED"
 
 	if err := p.finishSyncTask(context.Background(), task, 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := p.connLossTaskAttempts.Load(task.ID); ok {
+	if _, ok := p.failures.taskLosses[task.ID]; ok {
 		t.Error("the counter of a finished task was kept")
 	}
-	if got := p.recordConnLoss(task.SyncJobID); got != 2 {
-		t.Errorf("job losses = %d, want 2", got)
+	if got := p.failures.jobLosses[task.SyncJobID]; got != 1 {
+		t.Errorf("job losses = %d, want 1", got)
 	}
 }
 

@@ -390,13 +390,15 @@ func (p *Processor) finishSyncTask(ctx context.Context, task *db.Task, changed, 
 		return err
 	}
 	if task.Status == "COMPLETED" {
-		p.clearConnLoss(task.SyncJobID)
+		p.failures.taskSucceeded(task.SyncJobID, task.ID)
+	} else {
+		p.failures.taskEnded(task.ID)
 	}
-	p.clearConnLossTask(task.ID)
 	return nil
 }
 
-// handleSyncTaskFailure registers failure and checks retry count for sync tasks.
+// handleSyncTaskFailure applies the decision of taskFailures to a sync task and
+// its pass.
 func (p *Processor) handleSyncTaskFailure(ctx context.Context, payload *queue.Payload, procErr error) {
 	task, err := p.tasks.GetTask(payload.TaskID)
 	if err != nil {
@@ -428,98 +430,88 @@ func (p *Processor) handleSyncTaskFailure(ctx context.Context, payload *queue.Pa
 	task.Attempts++
 	task.ErrorMessage = sql.NullString{String: sanitize.SanitizeError(procErr.Error()), Valid: true}
 
-	isConnLoss := isNetworkError(procErr)
-	if isConnLoss {
-		lossCount := p.recordConnLoss(payload.SyncJobID)
-		taskConnLoss := p.recordConnLossTask(task.ID)
-
-		if lossCount < connLossEscalationThreshold && taskConnLoss < maxConnLossTaskAttempts {
-			backoff := retryBackoff(taskConnLoss)
-			nextRetry := time.Now().Add(backoff)
-			task.Status = "FAILED"
-			task.NextRetryAt = sql.NullTime{Time: nextRetry, Valid: true}
-			if err := p.syncs.UpdateClaimedSyncTaskStatus(ctx, task); err != nil {
-				processorLogf("Error scheduling sync task %s retry after connection loss: %v", task.ID, err)
-			}
-			return
-		}
-
-		// Connection loss escalation: pause the sync job
-		_ = p.syncs.UpdateSyncJobStatusForGeneration(payload.SyncJobID, task.PassGeneration, "PAUSED_CONNECTION_LOSS", nil)
-		p.clearConnLoss(payload.SyncJobID)
-		p.clearConnLossTask(task.ID)
-
-		task.Status = "PENDING"
-		if err := p.syncs.UpdateClaimedSyncTaskStatus(ctx, task); err != nil {
-			processorLogf("Error re-queueing sync task %s after connection loss: %v", task.ID, err)
-		}
-		return
+	failure := taskFailure{JobID: payload.SyncJobID, TaskID: task.ID, Attempt: task.Attempts, Err: procErr}
+	if jobErr == nil {
+		failure.SourceProvider, failure.TargetProvider = job.SourceProvider, job.TargetProvider
+	}
+	decision := p.failures.decide(failure)
+	if decision.ConnectionLost {
+		processorLogf("[Worker %s] Connection loss detected on sync task %s (job %s): %v\n", p.workerID, task.ID, payload.SyncJobID, procErr)
 	}
 
-	isPermanent := isPermanentTransferError(procErr)
-	errStr := procErr.Error()
-
-	isAuthError := errors.Is(procErr, storage.ErrAuth) ||
-		strings.Contains(errStr, "authError") ||
-		strings.Contains(errStr, "Invalid Credentials")
-
-	if isAuthError {
-		if role := oauthAuthFailureRoleForProviders(job.SourceProvider, job.TargetProvider, errStr); role != "" && task.Attempts <= 3 {
-			if _, refreshErr := p.tokenRefresher().ForceRefreshSyncToken(ctx, job, role); refreshErr == nil {
-				backoff := retryBackoff(task.Attempts)
-				task.Status = "FAILED"
-				task.ErrorMessage = sql.NullString{String: "OAuth access token rejected; refreshed token scheduled for retry", Valid: true}
-				task.NextRetryAt = sql.NullTime{Time: time.Now().Add(backoff), Valid: true}
-				if err := p.syncs.UpdateClaimedSyncTaskStatus(ctx, task); err != nil {
-					processorLogf("Error scheduling sync OAuth retry for task %s: %v", task.ID, err)
-				}
-				processorLogf("[Worker %s] OAuth 401 for sync task %s (job %s, %s) — refreshed token and retrying in %ds\n",
-					p.workerID, payload.TaskID, payload.SyncJobID, role, int(backoff.Seconds()))
-				return
-			} else {
-				processorLogf("[Worker %s] OAuth 401 recovery refresh failed for sync task %s (job %s, %s): %v\n",
-					p.workerID, payload.TaskID, payload.SyncJobID, role, refreshErr)
-			}
+	switch decision.Action {
+	case actionRetryTask:
+		p.retrySyncTask(ctx, task, decision.RetryAfter)
+	case actionRefreshToken:
+		if _, err := p.tokenRefresher().ForceRefreshSyncToken(ctx, job, decision.RefreshRole); err != nil {
+			processorLogf("[Worker %s] OAuth 401 recovery refresh failed for sync task %s (job %s, %s): %v\n", p.workerID, task.ID, payload.SyncJobID, decision.RefreshRole, err)
+			p.failSyncPassForAuthentication(ctx, payload, task)
+			return
 		}
-		authErrMsg := "Authentication failed - please check your credentials"
-		_ = p.syncs.UpdateSyncJobStatusForGeneration(payload.SyncJobID, task.PassGeneration, "FAILED", &authErrMsg)
-		p.clearConnLoss(payload.SyncJobID)
-		p.clearConnLossTask(payload.TaskID)
-
+		processorLogf("[Worker %s] OAuth 401 for sync task %s (job %s, %s) — refreshed token\n", p.workerID, task.ID, payload.SyncJobID, decision.RefreshRole)
+		task.ErrorMessage = sql.NullString{String: refreshedTokenMessage, Valid: true}
+		p.retrySyncTask(ctx, task, decision.RetryAfter)
+	case actionPauseJob:
+		p.pauseSyncJobForConnectionLoss(ctx, payload, task)
+	case actionFailJob:
+		p.failSyncPassForAuthentication(ctx, payload, task)
+	case actionFailTask:
 		task.Status = "FAILED"
 		task.NextRetryAt = sql.NullTime{}
 		if err := p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 0, 0, 1, 0); err != nil {
 			processorLogf("Error recording terminal sync task failure for %s: %v", task.ID, err)
-			return
 		}
+	}
+}
 
-		// Cancel other pending tasks
-		cancelled, cerr := p.syncs.CancelRemainingPendingSyncTasksForGeneration(task.SyncJobID, task.PassGeneration)
-		if cerr == nil && cancelled > 0 {
-			if err := p.syncs.IncrementSyncJobProgressForGeneration(ctx, task.SyncJobID, task.PassGeneration, 0, 0, 0, cancelled, 0); err != nil {
-				processorLogf("Error recording %d cancelled sync tasks for job %s: %v", cancelled, task.SyncJobID, err)
-			}
-		} else if cerr != nil {
-			processorLogf("Error cancelling pending sync tasks for job %s: %v", task.SyncJobID, cerr)
-		}
+func (p *Processor) retrySyncTask(ctx context.Context, task *db.Task, after time.Duration) {
+	task.Status = "FAILED"
+	task.NextRetryAt = sql.NullTime{Time: time.Now().Add(after), Valid: true}
+	if err := p.syncs.UpdateClaimedSyncTaskStatus(ctx, task); err != nil {
+		processorLogf("Error scheduling sync task %s retry: %v", task.ID, err)
+	}
+}
+
+// pauseSyncJobForConnectionLoss requeues the task even if the job could not be
+// paused. Unlike for a migration, both writes are fenced by the generation of
+// the pass, so the task cannot leak into a later pass.
+func (p *Processor) pauseSyncJobForConnectionLoss(ctx context.Context, payload *queue.Payload, task *db.Task) {
+	if err := p.syncs.UpdateSyncJobStatusForGeneration(payload.SyncJobID, task.PassGeneration, "PAUSED_CONNECTION_LOSS", nil); err != nil {
+		processorLogf("[Worker %s] Failed to pause sync job %s after connection loss: %v", p.workerID, payload.SyncJobID, err)
+	} else {
+		p.failures.jobStopped(payload.SyncJobID, task.ID)
+	}
+	task.Status = "PENDING"
+	if err := p.syncs.UpdateClaimedSyncTaskStatus(ctx, task); err != nil {
+		processorLogf("Error re-queueing sync task %s after connection loss: %v", task.ID, err)
+	}
+}
+
+// failSyncPassForAuthentication fails the pass and its task and cancels the
+// tasks that have not started. Unlike for a migration, these are separate writes
+// fenced by the generation, and there is no audit log entry.
+func (p *Processor) failSyncPassForAuthentication(ctx context.Context, payload *queue.Payload, task *db.Task) {
+	authErrMsg := "Authentication failed - please check your credentials"
+	if err := p.syncs.UpdateSyncJobStatusForGeneration(payload.SyncJobID, task.PassGeneration, "FAILED", &authErrMsg); err != nil {
+		processorLogf("[Worker %s] Failed to stop sync job %s after an authentication error: %v", p.workerID, payload.SyncJobID, err)
+	}
+	p.failures.jobStopped(payload.SyncJobID, task.ID)
+
+	task.Status = "FAILED"
+	task.NextRetryAt = sql.NullTime{}
+	if err := p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 0, 0, 1, 0); err != nil {
+		processorLogf("Error recording terminal sync task failure for %s: %v", task.ID, err)
 		return
 	}
 
-	if task.Attempts < 3 && !isPermanent {
-		backoff := retryDelay(procErr, task.Attempts)
-		nextRetry := time.Now().Add(backoff)
-		task.Status = "FAILED"
-		task.NextRetryAt = sql.NullTime{Time: nextRetry, Valid: true}
-		if err := p.syncs.UpdateClaimedSyncTaskStatus(ctx, task); err != nil {
-			processorLogf("Error scheduling sync task %s retry: %v", task.ID, err)
+	cancelled, err := p.syncs.CancelRemainingPendingSyncTasksForGeneration(task.SyncJobID, task.PassGeneration)
+	if err != nil {
+		processorLogf("Error cancelling pending sync tasks for job %s: %v", task.SyncJobID, err)
+		return
+	}
+	if cancelled > 0 {
+		if err := p.syncs.IncrementSyncJobProgressForGeneration(ctx, task.SyncJobID, task.PassGeneration, 0, 0, 0, cancelled, 0); err != nil {
+			processorLogf("Error recording %d cancelled sync tasks for job %s: %v", cancelled, task.SyncJobID, err)
 		}
-	} else {
-		task.Status = "FAILED"
-		task.NextRetryAt = sql.NullTime{}
-		if err := p.syncs.UpdateSyncTaskStatusAndIncrementProgress(ctx, task, 1, 0, 0, 1, 0); err != nil {
-			processorLogf("Error recording exhausted sync task failure for %s: %v", task.ID, err)
-			return
-		}
-		p.clearConnLossTask(task.ID)
 	}
 }

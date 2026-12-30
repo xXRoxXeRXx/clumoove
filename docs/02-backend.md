@@ -243,12 +243,19 @@ For each task:
   verifier therefore cannot overwrite a re-copy or mutate a cancelled migration, and only the lease
   holder may reconcile/finalize the pass.
 
-### Failure handling (`handleTaskFailure`)
+### Failure handling
+
+`taskFailures` in `task_failure.go` decides for migration and sync tasks whether to retry, refresh the OAuth
+token, pause the job, or fail, and counts consecutive connection losses. `handleTaskFailure` and
+`handleSyncTaskFailure` apply the decision to their own job states.
 
 - **Shutdown** (`context.Canceled`) → requeue `PENDING`.
-- **Connection loss** (network errors) → migration set to `PAUSED_CONNECTION_LOSS`, task `PENDING`.
-- **Auth error** (`storage.ErrAuth` or known Google strings) → migration `FAILED` immediately, task
-  `FAILED`, audit log entry.
+- **Connection loss** (network errors) → retry with backoff. After three consecutive losses of the job or
+  the task, the job is set to `PAUSED_CONNECTION_LOSS` and the task to `PENDING`. A completed task resets
+  the counters.
+- **Auth error** (`storage.ErrAuth` or known Google strings) → the token of the rejected OAuth side is
+  refreshed and the task retried. Without an OAuth side or if the refresh fails, job and task are `FAILED`
+  and the open tasks cancelled; a migration also gets an audit log entry.
 - **Permanent errors** (Google export limits, not-found, etc.) → `FAILED` immediately (no retry).
 - **Transient** → exponential backoff `10, 30, 90`s, max 3 attempts; `FAILED` after exhaustion.
 

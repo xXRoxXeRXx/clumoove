@@ -26,15 +26,6 @@ func (*sizeRetryProvider) FileExists(context.Context, string, string) (bool, int
 	return false, 0, errors.New("transient target error")
 }
 
-func TestRetryDelayHonorsProviderRetryAfter(t *testing.T) {
-	if got := retryDelay(&storage.RetryAfterError{After: time.Minute}, 1); got != time.Minute {
-		t.Fatalf("retryDelay() = %s, want 1m", got)
-	}
-	if got := retryDelay(&storage.RetryAfterError{After: time.Second}, 1); got != 10*time.Second {
-		t.Fatalf("retryDelay() = %s, want standard 10s minimum", got)
-	}
-}
-
 func TestShouldInvalidateProviderPool(t *testing.T) {
 	if !shouldInvalidateProviderPool(errors.New("connection reset by peer")) {
 		t.Fatal("network errors must invalidate the provider pool")
@@ -62,33 +53,6 @@ func TestEffectiveTargetPathFallsBackToSourceResolution(t *testing.T) {
 	task := &db.Task{ResourceType: "files", FilePath: "/a.txt"}
 	if got := EffectiveTargetPath(task, "/dest", "nextcloud", "nextcloud"); got != "/dest/a.txt" {
 		t.Fatalf("EffectiveTargetPath() = %q, want computed destination", got)
-	}
-}
-
-func TestOAuthAuthFailureRole(t *testing.T) {
-	tests := []struct {
-		name string
-		mig  db.Migration
-		err  string
-		want string
-	}{
-		{name: "onedrive source download", mig: db.Migration{SourceProvider: "onedrive", TargetProvider: "nextcloud"}, err: "failed to download from source: onedrive download: authentication failed", want: "source"},
-		{name: "onedrive target upload", mig: db.Migration{SourceProvider: "nextcloud", TargetProvider: "onedrive"}, err: "upload to target failed: onedrive upload: authentication failed", want: "target"},
-		{name: "only oauth side without direction", mig: db.Migration{SourceProvider: "onedrive", TargetProvider: "nextcloud"}, err: "authentication failed", want: "source"},
-		{name: "ambiguous two oauth sides", mig: db.Migration{SourceProvider: "onedrive", TargetProvider: "dropbox"}, err: "authentication failed", want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := oauthAuthFailureRole(&tt.mig, tt.err); got != tt.want {
-				t.Fatalf("oauthAuthFailureRole() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestOAuthSyncAuthFailureRole(t *testing.T) {
-	if got := oauthAuthFailureRoleForProviders("nextcloud", "onedrive", "failed to upload to target: authentication failed"); got != "target" {
-		t.Fatalf("oauthAuthFailureRoleForProviders() = %q, want target", got)
 	}
 }
 
@@ -172,45 +136,6 @@ func TestUseTempThenRename(t *testing.T) {
 func TestOverwriteBackupPathUsesShortStableSuffix(t *testing.T) {
 	if got, want := overwriteBackupPath("/target.txt", "12345678-1234-1234-1234-123456789012"), "/target.txt.bak-12345678"; got != want {
 		t.Fatalf("overwriteBackupPath() = %q, want %q", got, want)
-	}
-}
-
-func TestConnLossCounts(t *testing.T) {
-	p := &Processor{
-		connLossCounts:       sync.Map{},
-		connLossTaskAttempts: sync.Map{},
-	}
-
-	// Per-task counter only counts connection-loss failures for that task.
-	if got := p.recordConnLossTask("task-a"); got != 1 {
-		t.Fatalf("task-a conn-loss attempt = %d, want 1", got)
-	}
-	if got := p.recordConnLossTask("task-a"); got != 2 {
-		t.Fatalf("task-a conn-loss attempt = %d, want 2", got)
-	}
-	if got := p.recordConnLossTask("task-b"); got != 1 {
-		t.Fatalf("task-b conn-loss attempt = %d, want 1", got)
-	}
-
-	// Migration-wide counter is independent of per-task counter.
-	if got := p.recordConnLoss("mig-1"); got != 1 {
-		t.Fatalf("mig-1 conn-loss = %d, want 1", got)
-	}
-
-	// Clearing per-task drops only that task's entry.
-	p.clearConnLossTask("task-a")
-	if got := p.recordConnLossTask("task-a"); got != 1 {
-		t.Fatalf("after clear, task-a conn-loss attempt = %d, want 1", got)
-	}
-	// Other task untouched.
-	if got := p.recordConnLossTask("task-b"); got != 2 {
-		t.Fatalf("task-b should be untouched = %d, want 2", got)
-	}
-
-	// Clearing migration-wide does not touch per-task entries.
-	p.clearConnLoss("mig-1")
-	if got := p.recordConnLoss("mig-1"); got != 1 {
-		t.Fatalf("after clear, mig-1 conn-loss = %d, want 1", got)
 	}
 }
 
