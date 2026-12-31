@@ -576,7 +576,7 @@ type reservationTestStore struct {
 	persisted string
 }
 
-func (s *reservationTestStore) ReserveRestoreTargetPathContext(_ context.Context, _, _, targetPath string) (bool, error) {
+func (s *reservationTestStore) ReserveRestoreTargetPathContext(_ context.Context, _ db.Lease, _, targetPath, _ string) (bool, error) {
 	return !s.taken[targetPath], nil
 }
 

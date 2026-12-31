@@ -87,7 +87,7 @@ func (stubStore) SetRestoreItemTargetPathContext(context.Context, db.Lease, stri
 func (stubStore) SetRestoreDirectoryTargetPathContext(context.Context, db.Lease, string, string, string) error {
 	panic("unexpected call to Store.SetRestoreDirectoryTargetPathContext")
 }
-func (stubStore) ReserveRestoreTargetPathContext(context.Context, string, string, string) (bool, error) {
+func (stubStore) ReserveRestoreTargetPathContext(context.Context, db.Lease, string, string, string) (bool, error) {
 	panic("unexpected call to Store.ReserveRestoreTargetPathContext")
 }
 func (stubStore) CompleteRestoreItemContext(context.Context, db.Lease, string, int64, string) (bool, error) {

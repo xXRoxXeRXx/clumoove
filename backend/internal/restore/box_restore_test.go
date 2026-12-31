@@ -481,7 +481,7 @@ func (s *inMemoryBoxRestoreStore) GetRestoreRunTargetConnectionContext(context.C
 func (s *inMemoryBoxRestoreStore) GetBackupRepositoryConnectionContext(context.Context, string) (*db.BackupRepositoryConnection, error) {
 	return s.repoConn, nil
 }
-func (s *inMemoryBoxRestoreStore) ReserveRestoreTargetPathContext(context.Context, string, string, string) (bool, error) {
+func (s *inMemoryBoxRestoreStore) ReserveRestoreTargetPathContext(context.Context, db.Lease, string, string, string) (bool, error) {
 	return true, nil
 }
 func (s *inMemoryBoxRestoreStore) ListRestoreItemBlocksContext(context.Context, string, string) ([]db.RestoreItemBlock, error) {

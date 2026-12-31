@@ -161,5 +161,5 @@ func (l *previewLookup) reserve(targetPath string) bool {
 
 // key identifies a reserved path, with the same rule as itemReservations.
 func (l *previewLookup) key(targetPath string) string {
-	return targetpath.Fold(targetPath, l.paths.provider)
+	return targetpath.ReservationKey(targetPath, l.paths.provider)
 }

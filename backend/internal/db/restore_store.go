@@ -36,7 +36,7 @@ type RestoreStore interface {
 	GetRestoreRunDataKeysContext(ctx context.Context, runID string) (RestoreDataKeys, error)
 	SetRestoreItemTargetPathContext(ctx context.Context, lease Lease, runID, targetPath string) error
 	SetRestoreDirectoryTargetPathContext(ctx context.Context, lease Lease, runID, snapshotPath, targetPath string) error
-	ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, pathKey string) (bool, error)
+	ReserveRestoreTargetPathContext(ctx context.Context, lease Lease, runID, targetPath, pathKey string) (bool, error)
 	CompleteRestoreItemContext(ctx context.Context, lease Lease, runID string, sizeBytes int64, verificationKind string) (bool, error)
 	CompleteRestoreDirectoryContext(ctx context.Context, lease Lease, runID string) error
 	WarnRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error
@@ -151,8 +151,8 @@ func (s postgresRestoreStore) SetRestoreDirectoryTargetPathContext(ctx context.C
 	return setRestoreDirectoryTargetPathContext(ctx, s.db, lease, runID, snapshotPath, targetPath)
 }
 
-func (s postgresRestoreStore) ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, pathKey string) (bool, error) {
-	return reserveRestoreTargetPathContext(ctx, s.db, runID, itemID, pathKey)
+func (s postgresRestoreStore) ReserveRestoreTargetPathContext(ctx context.Context, lease Lease, runID, targetPath, pathKey string) (bool, error) {
+	return reserveRestoreTargetPathContext(ctx, s.db, lease, runID, targetPath, pathKey)
 }
 
 func (s postgresRestoreStore) CompleteRestoreItemContext(ctx context.Context, lease Lease, runID string, sizeBytes int64, verificationKind string) (bool, error) {

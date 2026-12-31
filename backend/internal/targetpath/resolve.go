@@ -177,6 +177,17 @@ func Fold(targetPath, provider string) string {
 	return targetPath
 }
 
+// ReservationKey returns the form in which a restore compares the paths that it
+// writes itself. Unlike Fold, it also ignores case when only the server knows
+// whether names that differ in case are the same file. Otherwise one restored file
+// could replace the other.
+func ReservationKey(targetPath, provider string) string {
+	if sanitize.MayIgnoreCase(provider) {
+		return strings.ToLower(targetPath)
+	}
+	return targetPath
+}
+
 // RenameCandidate builds the counter-th renamed path using the unified
 // "name (1).ext" scheme (or "name (1)" for directories). Long names are
 // shortened before the counter, so that every candidate stays distinct.

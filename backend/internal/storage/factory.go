@@ -88,6 +88,9 @@ type NameRules struct {
 	ReplaceUnicodeSymbols bool
 	TrimSurroundingSpaces bool
 	RejectDotNames        bool
+	// CaseDependsOnServer marks providers that count as case-sensitive, although
+	// the file system of the server decides, for example WebDAV on Windows.
+	CaseDependsOnServer bool
 }
 
 // DefaultNameRules returns the fallback name rules used for unknown/unregistered
@@ -176,6 +179,14 @@ var (
 		NameLengthUnit: LengthUnitRunes,
 		MaxPathLength:  4096,
 		PathLengthUnit: LengthUnitBytes,
+	}
+	serverFileSystemNameRules = NameRules{
+		ForbiddenChars:      slashForbiddenChars,
+		MaxNameLength:       255,
+		NameLengthUnit:      LengthUnitRunes,
+		MaxPathLength:       4096,
+		PathLengthUnit:      LengthUnitBytes,
+		CaseDependsOnServer: true,
 	}
 	caseInsensitiveSlashNameRules = NameRules{
 		ForbiddenChars:  slashForbiddenChars,
@@ -673,7 +684,7 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresHTTPS:            true,
 		RequiresEgressValidation: true,
 		Jobs:                     standardJobSupport,
-		NameRules:                posixNameRules,
+		NameRules:                serverFileSystemNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -811,7 +822,7 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresHost:             true,
 		RequiresEgressValidation: true,
 		Jobs:                     standardJobSupport,
-		NameRules:                posixNameRules,
+		NameRules:                serverFileSystemNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -827,7 +838,7 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresEgressValidation: true,
 		RejectsURLUserinfo:       true,
 		Jobs:                     standardJobSupport,
-		NameRules:                posixNameRules,
+		NameRules:                serverFileSystemNameRules,
 		SupportedResourceTypes:   map[string]bool{"files": true},
 		SupportsAtomicRename:     true,
 		VerificationMode:         VerificationSizeOnly,
@@ -878,7 +889,7 @@ var providerCatalogueEntries = []providerRegistration{
 	{
 		Type:                   "local",
 		Jobs:                   standardJobSupport,
-		NameRules:              posixNameRules,
+		NameRules:              serverFileSystemNameRules,
 		SupportedResourceTypes: map[string]bool{"files": true},
 		SupportsAtomicRename:   true,
 		VerificationMode:       VerificationCryptographicHash,

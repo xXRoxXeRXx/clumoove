@@ -105,7 +105,7 @@ type Store interface {
 	GetRestoreRunDataKeysContext(ctx context.Context, runID string) (db.RestoreDataKeys, error)
 	SetRestoreItemTargetPathContext(ctx context.Context, lease db.Lease, runID, targetPath string) error
 	SetRestoreDirectoryTargetPathContext(ctx context.Context, lease db.Lease, runID, snapshotPath, targetPath string) error
-	ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, pathKey string) (bool, error)
+	ReserveRestoreTargetPathContext(ctx context.Context, lease db.Lease, runID, targetPath, pathKey string) (bool, error)
 	CompleteRestoreItemContext(ctx context.Context, lease db.Lease, runID string, sizeBytes int64, verificationKind string) (bool, error)
 	CompleteRestoreDirectoryContext(ctx context.Context, lease db.Lease, runID string) error
 	WarnRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
@@ -894,9 +894,8 @@ func splitRestoreTarget(root, targetPath string) (string, string) {
 // itemReservations stores every reserved path in the item right away. An item
 // owns only one reservation, so a retry has to start from that same path.
 //
-// Names that differ only in case are told apart if the provider does so. A server
-// can still have a file system below it that ignores case, for example WebDAV on
-// Windows. The conflict strategy then applies to the second name, as in migrations.
+// targetpath.ReservationKey decides whether names that differ only in case are the
+// same, here and in the preview.
 type itemReservations struct {
 	coordinator *Coordinator
 	item        *db.RestoreItem
@@ -904,7 +903,10 @@ type itemReservations struct {
 }
 
 func (r itemReservations) Reserve(ctx context.Context, targetPath string) (bool, error) {
-	reserved, err := r.coordinator.store.ReserveRestoreTargetPathContext(ctx, r.item.RestoreRunID, r.item.ID, targetpath.Fold(targetPath, r.provider))
+	reserved, err := r.coordinator.store.ReserveRestoreTargetPathContext(ctx, r.item.Lease(), r.item.RestoreRunID, targetPath, targetpath.ReservationKey(targetPath, r.provider))
+	if errors.Is(err, db.ErrRestoreItemClaimLost) {
+		return false, claim.ErrLost
+	}
 	if err != nil || !reserved || targetPath == r.item.TargetPath {
 		return reserved, err
 	}

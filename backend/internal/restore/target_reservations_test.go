@@ -2,11 +2,13 @@ package restore
 
 import (
 	"context"
+	"errors"
 	"path"
 	"slices"
 	"strings"
 	"testing"
 
+	"backend/internal/claim"
 	"backend/internal/db"
 	"backend/internal/storage"
 	"backend/internal/targetpath"
@@ -20,7 +22,8 @@ type pathKeyStore struct {
 	dirs   map[string]string
 }
 
-func (s *pathKeyStore) ReserveRestoreTargetPathContext(_ context.Context, _, itemID, pathKey string) (bool, error) {
+func (s *pathKeyStore) ReserveRestoreTargetPathContext(_ context.Context, lease db.Lease, _, _, pathKey string) (bool, error) {
+	itemID := lease.ID
 	if owner, taken := s.owners[pathKey]; taken && owner != itemID {
 		return false, nil
 	}
@@ -50,7 +53,9 @@ func TestNamesThatDifferOnlyInCaseFollowTheTarget(t *testing.T) {
 	unchanged := []string{"/r/Docs", "/r/docs", "/r/A.txt", "/r/a.txt", "/r/Docs/x", "/r/docs/x"}
 	renamed := []string{"/r/Docs", "/r/docs (1)", "/r/A.txt", "/r/a (1).txt", "/r/Docs/x", "/r/docs (1)/x"}
 	for provider, want := range map[string][]string{
-		"nextcloud": unchanged, "webdav": unchanged, "dropbox": renamed, "onedrive": renamed,
+		"nextcloud": unchanged, "seafile": unchanged, "dropbox": renamed, "onedrive": renamed,
+		// Only the server knows whether these ignore case.
+		"webdav": renamed, "sftp": renamed, "ftp": renamed, "local": renamed,
 	} {
 		for _, strategy := range []string{"SKIP", "OVERWRITE", "RENAME"} {
 			t.Run(provider+" "+strategy, func(t *testing.T) {
@@ -99,5 +104,19 @@ func TestNamesThatDifferOnlyInCaseFollowTheTarget(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type lostClaimStore struct{ stubStore }
+
+func (lostClaimStore) ReserveRestoreTargetPathContext(context.Context, db.Lease, string, string, string) (bool, error) {
+	return false, db.ErrRestoreItemClaimLost
+}
+
+func TestReservationWithoutTheClaimEndsTheWork(t *testing.T) {
+	item := &db.RestoreItem{ID: "item", RestoreRunID: "run", ClaimEpoch: 1, TargetPath: "/a"}
+	reservations := itemReservations{coordinator: mustNewTestCoordinator(t, Config{Store: lostClaimStore{}}), item: item, provider: "nextcloud"}
+	if ok, err := reservations.Reserve(context.Background(), "/a"); ok || !errors.Is(err, claim.ErrLost) {
+		t.Fatalf("Reserve() = (%v, %v), want claim.ErrLost", ok, err)
 	}
 }

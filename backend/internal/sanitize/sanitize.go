@@ -57,6 +57,13 @@ func IsCaseInsensitive(provider string) bool {
 	return nameRulesFor(provider).CaseInsensitive
 }
 
+// MayIgnoreCase reports whether provider ignores case or leaves that to the file
+// system of the server, which is unknown.
+func MayIgnoreCase(provider string) bool {
+	rules := nameRulesFor(provider)
+	return rules.CaseInsensitive || rules.CaseDependsOnServer
+}
+
 func GetForbiddenChars(provider string) []rune {
 	return nameRulesFor(provider).ForbiddenChars
 }

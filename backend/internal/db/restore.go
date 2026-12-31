@@ -26,6 +26,8 @@ var (
 	ErrRestoreSnapshotUnavailable = errors.New("restore snapshot unavailable")
 	ErrRestoreRetryMismatch       = errors.New("restore retry mismatch")
 	ErrRestoreRetryActive         = errors.New("restore retry active")
+	// ErrRestoreItemClaimLost reports that another worker has taken the item over.
+	ErrRestoreItemClaimLost = errors.New("restore item claim lost")
 	// ErrRestoreDataKeysMissing reports an encrypted backup whose restore run
 	// has no data keys, or not all of them. It is not about damaged data.
 	ErrRestoreDataKeysMissing = errors.New("restore data keys missing")
@@ -433,20 +435,41 @@ func setRestoreItemTargetPathContext(ctx context.Context, database *sql.DB, leas
 // returns false if another item has it. Paths with the same pathKey are the same
 // path; the caller knows whether the target ignores case. An item owns only one
 // reservation: a new one replaces it, and a refused one leaves it as it was.
-func reserveRestoreTargetPathContext(ctx context.Context, database *sql.DB, runID, itemID, pathKey string) (bool, error) {
+func reserveRestoreTargetPathContext(ctx context.Context, database *sql.DB, lease Lease, runID, targetPath, pathKey string) (bool, error) {
+	if err := lease.validate(); err != nil {
+		return false, err
+	}
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM restore_path_reservations WHERE restore_run_id = $1 AND restore_item_id = $2`, runID, itemID); err != nil {
+	// The lock keeps the claim until the commit. A worker that has lost it must not
+	// replace the reservation of its successor.
+	var held bool
+	err = tx.QueryRowContext(ctx, `SELECT TRUE FROM restore_items WHERE id = $1 AND restore_run_id = $2 AND status = 'RUNNING' AND claim_epoch = $3 FOR NO KEY UPDATE`, lease.ID, runID, lease.Epoch).Scan(&held)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrRestoreItemClaimLost
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM restore_path_reservations WHERE restore_run_id = $1 AND restore_item_id = $2`, runID, lease.ID); err != nil {
 		return false, err
 	}
 	canonical := strings.TrimPrefix(path.Clean(pathKey), "/")
 	if canonical == "." || canonical == "" {
 		canonical = "/"
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO restore_path_reservations (restore_run_id, canonical_path, restore_item_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, runID, canonical, itemID)
+	// Older versions stored every key in lower case. In a run that they started,
+	// such a key can stand for the same target path.
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO restore_path_reservations (restore_run_id, canonical_path, restore_item_id)
+		SELECT $1::uuid, $2::text, $3::uuid
+		WHERE NOT EXISTS (
+			SELECT 1 FROM restore_path_reservations r JOIN restore_items i ON i.id = r.restore_item_id
+			WHERE r.restore_run_id = $1::uuid AND r.canonical_path = $4 AND i.target_path = $5)
+		ON CONFLICT DO NOTHING`, runID, canonical, lease.ID, strings.ToLower(canonical), targetPath)
 	if err != nil {
 		return false, err
 	}

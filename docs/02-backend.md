@@ -283,7 +283,8 @@ the server-computed configuration fingerprint.
 
 Restore item claims carry a worker ID, epoch, and deadline. Item status/path/progress writes fence on
 that epoch, stale claims are reclaimed, and path reservations serialize target names across
-workers, ignoring case only on providers that do. The worker renews the two-minute claim every 10 seconds. It stops the upload when the claim is
+workers. They ignore case on providers that do, and on WebDAV, SFTP, FTP and local storage, where only the
+server knows (`targetpath.ReservationKey`, also used by the preview). The worker renews the two-minute claim every 10 seconds. It stops the upload when the claim is
 lost or can no longer be renewed in time, and then leaves the target alone, including the staging file; only a
 file swap that has already started is finished. Every claim uses its own staging name, and the next claim removes
 old staging files and puts back an original that was moved aside. The
@@ -519,6 +520,7 @@ JWT validation also requires issuer `clumoove-api` and allows 30 seconds of cloc
 - `SanitizeFilename` — strips/replaces characters invalid on the target filesystem (returns
   `Changed`/`SanitizedName`/`Reasons`).
 - `IsCaseInsensitive(provider)` — whether the target treats `File.txt` and `file.txt` as the same.
+- `MayIgnoreCase(provider)` — like `IsCaseInsensitive`, but also true where the file system of the server decides.
 - `CheckCaseCollision` / `ResolveCollision` — detect and resolve case collisions on such targets.
 
 ---

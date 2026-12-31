@@ -100,6 +100,8 @@ func TestPreviewConflictsMatchTheRestoreRun(t *testing.T) {
 			counts{files: 2}, nil},
 		{"case-sensitive target, two files", "nextcloud", "SKIP", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
 			counts{files: 2, existing: 1, skips: 1}, []string{"restore/a.txt SKIP"}},
+		{"server decides about case, two files", "webdav", "OVERWRITE", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
+			counts{files: 2, renames: 1}, []string{"restore/a.txt RENAME"}},
 		{"case-sensitive target, blocked directory", "nextcloud", "SKIP", []db.RestorePreviewItem{previewDir("d"), previewFile("d/x")}, []string{"d"},
 			counts{files: 1, dirs: 1, typeConflicts: 1, skips: 1}, []string{"restore/d TYPE_SKIP"}},
 	}
