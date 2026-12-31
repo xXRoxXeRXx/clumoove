@@ -105,8 +105,7 @@ type Store interface {
 	GetRestoreRunDataKeysContext(ctx context.Context, runID string) (db.RestoreDataKeys, error)
 	SetRestoreItemTargetPathContext(ctx context.Context, lease db.Lease, runID, targetPath string) error
 	SetRestoreDirectoryTargetPathContext(ctx context.Context, lease db.Lease, runID, snapshotPath, targetPath string) error
-	ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, targetPath string) (bool, error)
-	MoveRestoreTargetReservationContext(ctx context.Context, runID, itemID, targetPath string) (bool, error)
+	ReserveRestoreTargetPathContext(ctx context.Context, runID, itemID, pathKey string) (bool, error)
 	CompleteRestoreItemContext(ctx context.Context, lease db.Lease, runID string, sizeBytes int64, verificationKind string) (bool, error)
 	CompleteRestoreDirectoryContext(ctx context.Context, lease db.Lease, runID string) error
 	WarnRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
@@ -725,7 +724,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	}
 	pathRequest := restorePathRequest(runTarget.TargetProvider, runTarget.TargetRoot, runTarget.ConflictStrategy, item.TargetPath, item.IsDir)
 	pathRequest.Target, pathRequest.Inspector = targetProvider, targetProvider
-	pathRequest.Reservations = itemReservations{coordinator: c, item: item}
+	pathRequest.Reservations = itemReservations{coordinator: c, item: item, provider: runTarget.TargetProvider}
 	res, err := targetpath.Resolve(ctx, pathRequest)
 	if err != nil {
 		if errors.Is(err, targetpath.ErrTypeConflict) {
@@ -894,22 +893,18 @@ func splitRestoreTarget(root, targetPath string) (string, string) {
 
 // itemReservations stores every reserved path in the item right away. An item
 // owns only one reservation, so a retry has to start from that same path.
+//
+// Names that differ only in case are told apart if the provider does so. A server
+// can still have a file system below it that ignores case, for example WebDAV on
+// Windows. The conflict strategy then applies to the second name, as in migrations.
 type itemReservations struct {
 	coordinator *Coordinator
 	item        *db.RestoreItem
+	provider    string
 }
 
 func (r itemReservations) Reserve(ctx context.Context, targetPath string) (bool, error) {
-	reserved, err := r.coordinator.store.ReserveRestoreTargetPathContext(ctx, r.item.RestoreRunID, r.item.ID, targetPath)
-	return r.persist(ctx, targetPath, reserved, err)
-}
-
-func (r itemReservations) Move(ctx context.Context, targetPath string) (bool, error) {
-	reserved, err := r.coordinator.store.MoveRestoreTargetReservationContext(ctx, r.item.RestoreRunID, r.item.ID, targetPath)
-	return r.persist(ctx, targetPath, reserved, err)
-}
-
-func (r itemReservations) persist(ctx context.Context, targetPath string, reserved bool, err error) (bool, error) {
+	reserved, err := r.coordinator.store.ReserveRestoreTargetPathContext(ctx, r.item.RestoreRunID, r.item.ID, targetpath.Fold(targetPath, r.provider))
 	if err != nil || !reserved || targetPath == r.item.TargetPath {
 		return reserved, err
 	}
@@ -917,6 +912,11 @@ func (r itemReservations) persist(ctx context.Context, targetPath string, reserv
 		return false, err
 	}
 	return true, nil
+}
+
+// Move is the same as Reserve, because a new reservation replaces the old one.
+func (r itemReservations) Move(ctx context.Context, targetPath string) (bool, error) {
+	return r.Reserve(ctx, targetPath)
 }
 
 func (c *Coordinator) skipResolvedRestoreItem(ctx context.Context, item *db.RestoreItem, kind targetpath.SkipKind) error {

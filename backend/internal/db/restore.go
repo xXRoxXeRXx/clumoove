@@ -429,32 +429,11 @@ func setRestoreItemTargetPathContext(ctx context.Context, database *sql.DB, leas
 	return err
 }
 
-// reserveRestoreTargetPathContext is a durable in-run reservation. Paths are
-// canonicalized conservatively to lower case, which prevents two concurrent
-// workers from selecting aliases on case-insensitive targets. A retry by the
-// same item reuses its reservation.
-func reserveRestoreTargetPathContext(ctx context.Context, database *sql.DB, runID, itemID, targetPath string) (bool, error) {
-	canonical := strings.ToLower(strings.TrimPrefix(path.Clean(targetPath), "/"))
-	if canonical == "." || canonical == "" {
-		canonical = "/"
-	}
-	var reservedID string
-	err := database.QueryRowContext(ctx, `
-		INSERT INTO restore_path_reservations (restore_run_id, canonical_path, restore_item_id)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (restore_run_id, canonical_path) DO UPDATE SET canonical_path = EXCLUDED.canonical_path
-		WHERE restore_path_reservations.restore_item_id = EXCLUDED.restore_item_id
-		RETURNING restore_item_id`, runID, canonical, itemID).Scan(&reservedID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return reservedID == itemID, nil
-}
-
-func moveRestoreTargetReservationContext(ctx context.Context, database *sql.DB, runID, itemID, targetPath string) (bool, error) {
+// reserveRestoreTargetPathContext claims a target path for an item of the run and
+// returns false if another item has it. Paths with the same pathKey are the same
+// path; the caller knows whether the target ignores case. An item owns only one
+// reservation: a new one replaces it, and a refused one leaves it as it was.
+func reserveRestoreTargetPathContext(ctx context.Context, database *sql.DB, runID, itemID, pathKey string) (bool, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -463,7 +442,7 @@ func moveRestoreTargetReservationContext(ctx context.Context, database *sql.DB, 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM restore_path_reservations WHERE restore_run_id = $1 AND restore_item_id = $2`, runID, itemID); err != nil {
 		return false, err
 	}
-	canonical := strings.ToLower(strings.TrimPrefix(path.Clean(targetPath), "/"))
+	canonical := strings.TrimPrefix(path.Clean(pathKey), "/")
 	if canonical == "." || canonical == "" {
 		canonical = "/"
 	}
@@ -475,7 +454,10 @@ func moveRestoreTargetReservationContext(ctx context.Context, database *sql.DB, 
 	if err != nil || count != 1 {
 		return false, err
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // setRestoreDirectoryTargetPathContext persists a directory rename and rewrites

@@ -1,0 +1,103 @@
+package restore
+
+import (
+	"context"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+
+	"backend/internal/db"
+	"backend/internal/storage"
+	"backend/internal/targetpath"
+)
+
+// pathKeyStore keeps reservations like the database does: by run-wide key, one
+// for each item.
+type pathKeyStore struct {
+	stubStore
+	owners map[string]string
+	dirs   map[string]string
+}
+
+func (s *pathKeyStore) ReserveRestoreTargetPathContext(_ context.Context, _, itemID, pathKey string) (bool, error) {
+	if owner, taken := s.owners[pathKey]; taken && owner != itemID {
+		return false, nil
+	}
+	for key, owner := range s.owners {
+		if owner == itemID {
+			delete(s.owners, key)
+		}
+	}
+	s.owners[pathKey] = itemID
+	return true, nil
+}
+
+func (s *pathKeyStore) SetRestoreItemTargetPathContext(context.Context, db.Lease, string, string) error {
+	return nil
+}
+
+func (s *pathKeyStore) SetRestoreDirectoryTargetPathContext(_ context.Context, _ db.Lease, _, snapshotPath, targetPath string) error {
+	s.dirs[snapshotPath] = targetPath
+	return nil
+}
+
+func TestNamesThatDifferOnlyInCaseFollowTheTarget(t *testing.T) {
+	items := []db.RestorePreviewItem{
+		previewDir("Docs"), previewDir("docs"),
+		previewFile("A.txt"), previewFile("a.txt"), previewFile("Docs/x"), previewFile("docs/x"),
+	}
+	unchanged := []string{"/r/Docs", "/r/docs", "/r/A.txt", "/r/a.txt", "/r/Docs/x", "/r/docs/x"}
+	renamed := []string{"/r/Docs", "/r/docs (1)", "/r/A.txt", "/r/a (1).txt", "/r/Docs/x", "/r/docs (1)/x"}
+	for provider, want := range map[string][]string{
+		"nextcloud": unchanged, "webdav": unchanged, "dropbox": renamed, "onedrive": renamed,
+	} {
+		for _, strategy := range []string{"SKIP", "OVERWRITE", "RENAME"} {
+			t.Run(provider+" "+strategy, func(t *testing.T) {
+				ctx := context.Background()
+				store := &pathKeyStore{owners: map[string]string{}, dirs: map[string]string{}}
+				c := mustNewTestCoordinator(t, Config{Store: store})
+				preview := newPreviewPaths(provider, "/r", strategy, map[string]storage.CloudResource{})
+
+				var run, previewed []string
+				for _, planned := range items {
+					item := &db.RestoreItem{
+						ID: planned.RelativePath, RestoreRunID: "run", ClaimEpoch: 1, IsDir: planned.IsDir,
+						SnapshotRelativePath: planned.RelativePath, TargetPath: path.Join("/r", planned.RelativePath),
+					}
+					if dir, ok := store.dirs[path.Dir(planned.RelativePath)]; ok {
+						item.TargetPath = path.Join(dir, path.Base(planned.RelativePath))
+					}
+					req := restorePathRequest(provider, "/r", strategy, item.TargetPath, item.IsDir)
+					req.Reservations = itemReservations{coordinator: c, item: item, provider: provider}
+					res, err := targetpath.Resolve(ctx, req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if res.TargetPath != item.TargetPath {
+						t.Errorf("resolved %q, but the item stores %q", res.TargetPath, item.TargetPath)
+					}
+					run = append(run, res.TargetPath)
+
+					outcome, err := preview.resolve(ctx, planned)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if outcome.renamed {
+						previewed = append(previewed, planned.RelativePath)
+					}
+				}
+				if !slices.Equal(run, want) {
+					t.Errorf("run restores to %q, want %q", run, want)
+				}
+				wantPreviewed := ""
+				if want[1] != unchanged[1] {
+					wantPreviewed = "docs|a.txt"
+				}
+				if got := strings.Join(previewed, "|"); got != wantPreviewed {
+					t.Errorf("preview renames %q, want %q", got, wantPreviewed)
+				}
+			})
+		}
+	}
+}

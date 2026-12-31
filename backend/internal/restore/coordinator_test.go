@@ -598,7 +598,7 @@ func TestRestoreReservationIsStoredBeforeTheTargetIsQueried(t *testing.T) {
 
 	_, err := targetpath.Resolve(context.Background(), targetpath.Request{
 		SourcePath: "a.txt", TargetDir: "/restore", TargetProvider: "nextcloud", ConflictStrategy: "RENAME",
-		Target: failingExistenceCheck{}, Reservations: itemReservations{coordinator: c, item: item},
+		Target: failingExistenceCheck{}, Reservations: itemReservations{coordinator: c, item: item, provider: "nextcloud"},
 	})
 	if err == nil {
 		t.Fatal("Resolve() succeeded, want the provider error")

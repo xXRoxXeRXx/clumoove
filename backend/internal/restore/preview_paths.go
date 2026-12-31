@@ -159,8 +159,7 @@ func (l *previewLookup) reserve(targetPath string) bool {
 	return true
 }
 
-// key identifies a reserved path. The run also ignores case in its reservations on
-// case-sensitive targets, which the preview does not report.
+// key identifies a reserved path, with the same rule as itemReservations.
 func (l *previewLookup) key(targetPath string) string {
 	return targetpath.Fold(targetPath, l.paths.provider)
 }

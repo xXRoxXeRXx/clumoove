@@ -282,8 +282,8 @@ and key errors (`RESTORE_KEY_UNAVAILABLE`) never mark packs or snapshots as dama
 the server-computed configuration fingerprint.
 
 Restore item claims carry a worker ID, epoch, and deadline. Item status/path/progress writes fence on
-that epoch, stale claims are reclaimed, and path reservations serialize case-insensitive target names
-across workers. The worker renews the two-minute claim every 10 seconds. It stops the upload when the claim is
+that epoch, stale claims are reclaimed, and path reservations serialize target names across
+workers, ignoring case only on providers that do. The worker renews the two-minute claim every 10 seconds. It stops the upload when the claim is
 lost or can no longer be renewed in time, and then leaves the target alone, including the staging file; only a
 file swap that has already started is finished. Every claim uses its own staging name, and the next claim removes
 old staging files and puts back an original that was moved aside. The
