@@ -103,7 +103,11 @@ func TestPreviewConflictsMatchTheRestoreRun(t *testing.T) {
 		{"server decides about case, two files", "webdav", "OVERWRITE", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
 			counts{files: 2, renames: 1}, []string{"restore/a.txt RENAME"}},
 		{"case-sensitive target, blocked directory", "nextcloud", "SKIP", []db.RestorePreviewItem{previewDir("d"), previewFile("d/x")}, []string{"d"},
-			counts{files: 1, dirs: 1, typeConflicts: 1, skips: 1}, []string{"restore/d TYPE_SKIP"}},
+			counts{files: 1, dirs: 1, typeConflicts: 1, skips: 2}, []string{"restore/d TYPE_SKIP"}},
+		{"contents of a reserved directory", "sharepoint", "OVERWRITE", []db.RestorePreviewItem{previewDir("Docs"), previewDir("Docs/_vti_x"), previewFile("Docs/_vti_x/a"), previewFile("Docs/b")}, nil,
+			counts{files: 2, dirs: 2, skips: 2}, []string{"restore/Docs/_vti_x SKIP"}},
+		{"contents of a replaced directory", "nextcloud", "OVERWRITE", []db.RestorePreviewItem{previewDir("d"), previewFile("d/x")}, []string{"d"},
+			counts{files: 1, dirs: 1, typeConflicts: 1}, []string{"restore/d TYPE_OVERWRITE"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -32,7 +32,8 @@ type previewPaths struct {
 	existing map[string]storage.CloudResource
 	folded   map[string]string // path of an existing entry, by its folded path
 	reserved map[string]struct{}
-	dirs     map[string]string // target path of each directory, by its path in the backup
+	dirs     map[string]string   // target path of each directory, by its path in the backup
+	skipped  map[string]struct{} // skipped directories, by their path in the backup
 }
 
 func newPreviewPaths(provider, root, conflictStrategy string, tree map[string]storage.CloudResource) *previewPaths {
@@ -47,6 +48,7 @@ func newPreviewPaths(provider, root, conflictStrategy string, tree map[string]st
 	return &previewPaths{
 		provider: provider, root: root, conflictStrategy: conflictStrategy,
 		existing: tree, folded: folded, reserved: make(map[string]struct{}), dirs: make(map[string]string),
+		skipped: make(map[string]struct{}),
 	}
 }
 
@@ -65,6 +67,9 @@ type previewOutcome struct {
 	path     string                 // where the item would go without conflicts
 	occupant *storage.CloudResource // what is already there, if anything
 	skipped  bool
+	// parentSkipped means that the run skips the item with a directory above it. The
+	// other fields are empty then.
+	parentSkipped bool
 	// renamed means that another item of the same restore uses the name.
 	renamed bool
 }
@@ -75,6 +80,9 @@ func (p *previewPaths) resolve(ctx context.Context, item db.RestorePreviewItem) 
 	itemPath, err := p.itemPath(item.RelativePath)
 	if err != nil {
 		return previewOutcome{}, err
+	}
+	if p.parentSkipped(item.RelativePath) {
+		return previewOutcome{parentSkipped: true}, nil
 	}
 	lookup := &previewLookup{paths: p, current: itemPath}
 	req := restorePathRequest(p.provider, p.root, p.conflictStrategy, itemPath, item.IsDir)
@@ -88,6 +96,9 @@ func (p *previewPaths) resolve(ctx context.Context, item db.RestorePreviewItem) 
 	// The lookup has seen the conflict that caused it.
 	if item.IsDir {
 		p.dirs[item.RelativePath] = lookup.current
+		if res.Skipped() {
+			p.skipped[item.RelativePath] = struct{}{}
+		}
 	}
 	return previewOutcome{
 		path:     targetpath.Plan(req.SourcePath, req.TargetDir, req.TargetProvider),
@@ -95,6 +106,17 @@ func (p *previewPaths) resolve(ctx context.Context, item db.RestorePreviewItem) 
 		skipped:  res.Skipped(),
 		renamed:  lookup.renamed,
 	}, nil
+}
+
+// parentSkipped reports whether any directory above the item is skipped. The run
+// then never looks at the item, so it also reserves no path.
+func (p *previewPaths) parentSkipped(relativePath string) bool {
+	for dir := path.Dir(relativePath); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if _, ok := p.skipped[dir]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // itemPath returns the path the item has before its own name is resolved. Like in

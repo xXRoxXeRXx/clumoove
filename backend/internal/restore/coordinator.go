@@ -398,12 +398,17 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 			stats.UnavailableItems++
 			continue
 		}
-		if !metadataSupported && (item.SourceMTime.Valid || len(item.Metadata) > 0 && string(item.Metadata) != "null") {
-			stats.MetadataWarnings++
-		}
 		resolved, err := paths.resolve(ctx, item)
 		if err != nil {
 			return db.RestorePreviewStats{}, err
+		}
+		if resolved.parentSkipped {
+			// Only the directory gets an example, so that it does not fill the list.
+			stats.ExpectedSkips++
+			continue
+		}
+		if !metadataSupported && (item.SourceMTime.Valid || len(item.Metadata) > 0 && string(item.Metadata) != "null") {
+			stats.MetadataWarnings++
 		}
 		outcome := ""
 		if resolved.renamed {

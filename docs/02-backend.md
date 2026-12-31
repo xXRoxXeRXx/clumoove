@@ -271,7 +271,8 @@ Restore previews are worker-owned, read-only target-tree enumerations. They pers
 conflict statistics and at most 100 sanitized examples, expire after 30 minutes, and are consumed once.
 Preview and run choose target paths with the same `targetpath.Resolve` rules. The preview answers them from one
 listing of the target and keeps path reservations in memory. When two items get the same target name, the
-second one counts as an expected rename, whatever the conflict strategy is.
+second one counts as an expected rename, whatever the conflict strategy is. Everything below a skipped folder
+counts as an expected skip, but only the folder gets an example. Unavailable files count only as unavailable.
 A preview may use an owned profile or a direct target connection; every direct password/access token,
 refresh token, and MEGA session is encrypted immediately. Consumption copies those secrets into the
 active `restore_runs` row only. Terminalization clears them atomically with pack-pin release and the
