@@ -45,5 +45,8 @@
     "typescript-eslint": "^8.75.0",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "@astryxdesign/core": false
   }
 }
