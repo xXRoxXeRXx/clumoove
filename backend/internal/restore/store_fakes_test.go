@@ -27,7 +27,7 @@ func (stubStore) UpdateBackupRepositoryMegaSessionContext(context.Context, strin
 func (stubStore) ClaimNextQueuedRestoreRunForWorkerContext(context.Context, string) (*db.RestoreJob, *db.RestoreRun, error) {
 	panic("unexpected call to Store.ClaimNextQueuedRestoreRunForWorkerContext")
 }
-func (stubStore) PlanRestoreRunContext(context.Context, *db.RestoreJob, *db.RestoreRun) (bool, error) {
+func (stubStore) PlanRestoreRunContext(context.Context, *db.RestoreJob, *db.RestoreRun, []db.RestoreTargetPath) (bool, error) {
 	panic("unexpected call to Store.PlanRestoreRunContext")
 }
 func (stubStore) FailRestoreRunPlanningContext(context.Context, string, string, int, string) (bool, error) {

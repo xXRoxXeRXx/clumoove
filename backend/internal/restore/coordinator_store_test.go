@@ -70,7 +70,10 @@ func (f *fakeRestoreStore) ClaimNextQueuedRestoreRunForWorkerContext(_ context.C
 	f.claimedAs = append(f.claimedAs, workerID)
 	return f.job, f.run, nil
 }
-func (f *fakeRestoreStore) PlanRestoreRunContext(context.Context, *db.RestoreJob, *db.RestoreRun) (bool, error) {
+func (f *fakeRestoreStore) ListRestorePreviewItemsContext(context.Context, *db.RestorePreview) ([]db.RestorePreviewItem, error) {
+	return nil, nil
+}
+func (f *fakeRestoreStore) PlanRestoreRunContext(context.Context, *db.RestoreJob, *db.RestoreRun, []db.RestoreTargetPath) (bool, error) {
 	f.note("plan-run")
 	return f.planErr == nil, f.planErr
 }

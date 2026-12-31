@@ -84,7 +84,7 @@ type RestoreTargetFactoryFunc func(ctx context.Context, provider, endpoint, user
 type Store interface {
 	db.BackupRepositoryCredentials
 	ClaimNextQueuedRestoreRunForWorkerContext(ctx context.Context, workerID string) (*db.RestoreJob, *db.RestoreRun, error)
-	PlanRestoreRunContext(ctx context.Context, job *db.RestoreJob, run *db.RestoreRun) (bool, error)
+	PlanRestoreRunContext(ctx context.Context, job *db.RestoreJob, run *db.RestoreRun, targets []db.RestoreTargetPath) (bool, error)
 	FailRestoreRunPlanningContext(ctx context.Context, jobID, runID string, generation int, errorCode string) (bool, error)
 	RecoverStaleRestorePlanningContext(ctx context.Context) error
 	ClaimNextRestorePreviewForWorkerContext(ctx context.Context, workerID string) (*db.RestorePreview, error)
@@ -266,7 +266,7 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if run != nil {
-		if _, err := c.store.PlanRestoreRunContext(ctx, job, run); err != nil {
+		if err := c.planRun(ctx, job, run); err != nil {
 			errorCode := "RESTORE_PLANNING_FAILED"
 			if errors.Is(err, db.ErrRestoreDataKeysMissing) {
 				errorCode = codeKeyUnavailable
@@ -328,6 +328,23 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// planRun fixes the target names of all items before a worker can claim one, so
+// that the number of threads does not decide which item keeps a shared name.
+func (c *Coordinator) planRun(ctx context.Context, job *db.RestoreJob, run *db.RestoreRun) error {
+	items, err := c.store.ListRestorePreviewItemsContext(ctx, &db.RestorePreview{
+		BackupJobID: job.BackupJobID.String, BackupSnapshotID: job.BackupSnapshotID.String, SelectedPaths: job.SelectedPaths,
+	})
+	if err != nil {
+		return fmt.Errorf("list restore items: %w", err)
+	}
+	paths, err := planPaths(ctx, job.TargetProvider, job.TargetRoot, job.ConflictStrategy, items)
+	if err != nil {
+		return fmt.Errorf("plan restore target paths: %w", err)
+	}
+	_, err = c.store.PlanRestoreRunContext(ctx, job, run, paths.targets(items))
+	return err
+}
+
 // logItemFailure records why an item failed, because the item itself only keeps an
 // error code. The error text can contain paths, which the redaction does not remove
 // completely, so it appears only at debug level.
@@ -383,7 +400,11 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
-	paths := newPreviewPaths(preview.TargetProvider, preview.TargetRoot, preview.ConflictStrategy, targetTree)
+	paths, err := planPaths(ctx, preview.TargetProvider, preview.TargetRoot, preview.ConflictStrategy, items)
+	if err != nil {
+		return db.RestorePreviewStats{}, err
+	}
+	paths.useTarget(targetTree)
 	stats := db.RestorePreviewStats{}
 	examples := make([]conflictExample, 0)
 	metadataSupported := storage.SupportsMetadata(target)
@@ -394,7 +415,7 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 			stats.Files++
 			stats.Bytes += item.SizeBytes
 		}
-		if !item.IsDir && item.State != "AVAILABLE" {
+		if unavailable(item) {
 			stats.UnavailableItems++
 			continue
 		}
@@ -897,7 +918,8 @@ func splitRestoreTarget(root, targetPath string) (string, string) {
 }
 
 // itemReservations stores every reserved path in the item right away. An item
-// owns only one reservation, so a retry has to start from that same path.
+// owns only one reservation, so a retry has to start from that same path. It
+// usually has one from planning, and only moves away from files at the target.
 //
 // targetpath.ReservationKey decides whether names that differ only in case are the
 // same, here and in the preview.

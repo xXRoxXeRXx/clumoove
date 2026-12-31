@@ -37,7 +37,7 @@ func TestRestoreRunClaimsItemsInPreviewOrder(t *testing.T) {
 		previewed = append(previewed, item.RelativePath)
 	}
 	job := &RestoreJob{ID: jobID, BackupJobID: sql.NullString{String: testID("job"), Valid: true}, BackupSnapshotID: sql.NullString{String: snapshotID, Valid: true}, SelectedPaths: selected, TargetRoot: "/"}
-	if _, err := planRestoreRunContext(ctx, database, job, &RestoreRun{ID: runID, Generation: 1}); err != nil {
+	if _, err := planRestoreRunContext(ctx, database, job, &RestoreRun{ID: runID, Generation: 1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	exec(`UPDATE restore_runs SET status = 'RUNNING' WHERE id = $1`, runID)

@@ -62,7 +62,11 @@ func TestNamesThatDifferOnlyInCaseFollowTheTarget(t *testing.T) {
 				ctx := context.Background()
 				store := &pathKeyStore{owners: map[string]string{}, dirs: map[string]string{}}
 				c := mustNewTestCoordinator(t, Config{Store: store})
-				preview := newPreviewPaths(provider, "/r", strategy, map[string]storage.CloudResource{})
+				preview, err := planPaths(ctx, provider, "/r", strategy, items)
+				if err != nil {
+					t.Fatal(err)
+				}
+				preview.useTarget(map[string]storage.CloudResource{})
 
 				var run, previewed []string
 				for _, planned := range items {

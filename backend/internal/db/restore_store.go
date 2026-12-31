@@ -12,7 +12,7 @@ type RestoreStore interface {
 	BackupRepositoryCredentials
 	// Run and preview claiming, planning and recovery.
 	ClaimNextQueuedRestoreRunForWorkerContext(ctx context.Context, workerID string) (*RestoreJob, *RestoreRun, error)
-	PlanRestoreRunContext(ctx context.Context, job *RestoreJob, run *RestoreRun) (bool, error)
+	PlanRestoreRunContext(ctx context.Context, job *RestoreJob, run *RestoreRun, targets []RestoreTargetPath) (bool, error)
 	FailRestoreRunPlanningContext(ctx context.Context, jobID, runID string, generation int, errorCode string) (bool, error)
 	RecoverStaleRestorePlanningContext(ctx context.Context) error
 	ClaimNextRestorePreviewForWorkerContext(ctx context.Context, workerID string) (*RestorePreview, error)
@@ -71,8 +71,8 @@ func (s postgresRestoreStore) ClaimNextQueuedRestoreRunForWorkerContext(ctx cont
 	return claimNextQueuedRestoreRunForWorkerContext(ctx, s.db, workerID)
 }
 
-func (s postgresRestoreStore) PlanRestoreRunContext(ctx context.Context, job *RestoreJob, run *RestoreRun) (bool, error) {
-	return planRestoreRunContext(ctx, s.db, job, run)
+func (s postgresRestoreStore) PlanRestoreRunContext(ctx context.Context, job *RestoreJob, run *RestoreRun, targets []RestoreTargetPath) (bool, error) {
+	return planRestoreRunContext(ctx, s.db, job, run, targets)
 }
 
 func (s postgresRestoreStore) FailRestoreRunPlanningContext(ctx context.Context, jobID, runID string, generation int, errorCode string) (bool, error) {

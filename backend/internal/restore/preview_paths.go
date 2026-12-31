@@ -24,37 +24,90 @@ func restorePathRequest(provider, root, conflictStrategy, itemPath string, isDir
 	}
 }
 
-// previewPaths resolves target paths like the restore run does, but against a
-// listing of the target and with reservations in memory.
-type previewPaths struct {
+// restorePaths resolves target paths like the restore run does, but with
+// reservations in memory. planPaths first gives every item its name as if the target
+// were empty; the run stores these names before it starts. The preview then resolves
+// the items again against a listing of the target, as the workers do.
+type restorePaths struct {
 	provider, root, conflictStrategy string
 
 	existing map[string]storage.CloudResource
 	folded   map[string]string // path of an existing entry, by its folded path
-	reserved map[string]struct{}
-	dirs     map[string]string   // target path of each directory, by its path in the backup
-	skipped  map[string]struct{} // skipped directories, by their path in the backup
+
+	// The keys of these maps are paths in the backup, except for reserved.
+	planned  map[string]string   // target path from planPaths
+	renamed  map[string]struct{} // items that lost a shared name in planPaths
+	reserved map[string]string   // item that has reserved a key
+	keys     map[string]string   // key that an item has reserved
+	dirs     map[string]string   // target path of each resolved directory
+	skipped  map[string]struct{} // skipped directories
 }
 
-func newPreviewPaths(provider, root, conflictStrategy string, tree map[string]storage.CloudResource) *previewPaths {
-	folded := make(map[string]string, len(tree))
-	for targetPath := range tree {
-		key := targetpath.Fold(targetPath, provider)
-		// The order of a map is random, but the preview must not be.
-		if other, ok := folded[key]; !ok || targetPath < other {
-			folded[key] = targetPath
+// planPaths chooses the target names of a restore. When several items get the same
+// one, the first item keeps it. The items must be in the order in which
+// ListRestorePreviewItemsContext returns them, directories before their contents.
+func planPaths(ctx context.Context, provider, root, conflictStrategy string, items []db.RestorePreviewItem) (*restorePaths, error) {
+	p := &restorePaths{
+		provider: provider, root: root, conflictStrategy: conflictStrategy,
+		renamed: make(map[string]struct{}), reserved: make(map[string]string), keys: make(map[string]string),
+		dirs: make(map[string]string), skipped: make(map[string]struct{}),
+	}
+	planned := make(map[string]string, len(items))
+	for _, item := range items {
+		if unavailable(item) {
+			continue
+		}
+		outcome, err := p.resolve(ctx, item)
+		if err != nil {
+			return nil, err
+		}
+		if outcome.parentSkipped {
+			continue
+		}
+		planned[item.RelativePath] = outcome.target
+		if outcome.renamed {
+			p.renamed[item.RelativePath] = struct{}{}
 		}
 	}
-	return &previewPaths{
-		provider: provider, root: root, conflictStrategy: conflictStrategy,
-		existing: tree, folded: folded, reserved: make(map[string]struct{}), dirs: make(map[string]string),
-		skipped: make(map[string]struct{}),
+	p.planned = planned
+	return p, nil
+}
+
+// unavailable reports whether the backup lacks the contents of a file. The run
+// skips it from the start, so it takes no name.
+func unavailable(item db.RestorePreviewItem) bool {
+	return !item.IsDir && item.State != "AVAILABLE"
+}
+
+// targets returns the planned paths in the form in which the run stores them.
+func (p *restorePaths) targets(items []db.RestorePreviewItem) []db.RestoreTargetPath {
+	targets := make([]db.RestoreTargetPath, 0, len(p.planned))
+	for _, item := range items {
+		if target, ok := p.planned[item.RelativePath]; ok {
+			targets = append(targets, db.RestoreTargetPath{RelativePath: item.RelativePath, TargetPath: target, PathKey: p.keys[item.RelativePath]})
+		}
 	}
+	return targets
+}
+
+// useTarget makes resolve see what is at the target. The items have to be resolved
+// again from the first one on.
+func (p *restorePaths) useTarget(tree map[string]storage.CloudResource) {
+	p.existing, p.folded = tree, make(map[string]string, len(tree))
+	for targetPath := range tree {
+		key := targetpath.Fold(targetPath, p.provider)
+		// The order of a map is random, but the preview must not be.
+		if other, ok := p.folded[key]; !ok || targetPath < other {
+			p.folded[key] = targetPath
+		}
+	}
+	clear(p.dirs)
+	clear(p.skipped)
 }
 
 // lookup finds an existing entry. The exact name comes first, because Google Drive
 // can hold names that differ only in case.
-func (p *previewPaths) lookup(targetPath string) (storage.CloudResource, bool) {
+func (p *restorePaths) lookup(targetPath string) (storage.CloudResource, bool) {
 	if resource, ok := p.existing[targetPath]; ok {
 		return resource, true
 	}
@@ -65,6 +118,7 @@ func (p *previewPaths) lookup(targetPath string) (storage.CloudResource, bool) {
 // previewOutcome is what the restore run is expected to do with an item.
 type previewOutcome struct {
 	path     string                 // where the item would go without conflicts
+	target   string                 // where it goes
 	occupant *storage.CloudResource // what is already there, if anything
 	skipped  bool
 	// parentSkipped means that the run skips the item with a directory above it. The
@@ -76,7 +130,7 @@ type previewOutcome struct {
 
 // resolve must see the items in the order of the run, directories before their
 // contents.
-func (p *previewPaths) resolve(ctx context.Context, item db.RestorePreviewItem) (previewOutcome, error) {
+func (p *restorePaths) resolve(ctx context.Context, item db.RestorePreviewItem) (previewOutcome, error) {
 	itemPath, err := p.itemPath(item.RelativePath)
 	if err != nil {
 		return previewOutcome{}, err
@@ -84,7 +138,7 @@ func (p *previewPaths) resolve(ctx context.Context, item db.RestorePreviewItem) 
 	if p.parentSkipped(item.RelativePath) {
 		return previewOutcome{parentSkipped: true}, nil
 	}
-	lookup := &previewLookup{paths: p, current: itemPath}
+	lookup := &previewLookup{paths: p, item: item.RelativePath, current: itemPath}
 	req := restorePathRequest(p.provider, p.root, p.conflictStrategy, itemPath, item.IsDir)
 	req.Target, req.Inspector, req.Reservations = lookup, lookup, lookup
 
@@ -100,17 +154,19 @@ func (p *previewPaths) resolve(ctx context.Context, item db.RestorePreviewItem) 
 			p.skipped[item.RelativePath] = struct{}{}
 		}
 	}
+	_, renamed := p.renamed[item.RelativePath]
 	return previewOutcome{
-		path:     targetpath.Plan(req.SourcePath, req.TargetDir, req.TargetProvider),
+		path:     path.Join(path.Dir(itemPath), targetpath.SanitizeSegment(path.Base(item.RelativePath), p.provider)),
+		target:   lookup.current,
 		occupant: lookup.occupant,
 		skipped:  res.Skipped(),
-		renamed:  lookup.renamed,
+		renamed:  renamed || lookup.renamed,
 	}, nil
 }
 
 // parentSkipped reports whether any directory above the item is skipped. The run
 // then never looks at the item, so it also reserves no path.
-func (p *previewPaths) parentSkipped(relativePath string) bool {
+func (p *restorePaths) parentSkipped(relativePath string) bool {
 	for dir := path.Dir(relativePath); dir != "." && dir != "/"; dir = path.Dir(dir) {
 		if _, ok := p.skipped[dir]; ok {
 			return true
@@ -119,17 +175,27 @@ func (p *previewPaths) parentSkipped(relativePath string) bool {
 	return false
 }
 
-// itemPath returns the path the item has before its own name is resolved. Like in
-// the run, the contents of a renamed directory follow it.
-func (p *previewPaths) itemPath(relativePath string) (string, error) {
+// itemPath returns the path the item has before its own name is resolved: the
+// planned one, if there is one. Like in the run, the contents of a renamed directory
+// follow it.
+func (p *restorePaths) itemPath(relativePath string) (string, error) {
 	itemPath, err := previewTargetPath(p.root, relativePath)
 	if err != nil {
 		return "", err
 	}
+	planned, isPlanned := p.planned[relativePath]
+	if isPlanned {
+		itemPath = planned
+	}
 	for dir := path.Dir(relativePath); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		if target, ok := p.dirs[dir]; ok {
-			return target + strings.TrimPrefix(relativePath, dir), nil
+		target, ok := p.dirs[dir]
+		if !ok {
+			continue
 		}
+		if isPlanned {
+			return target + strings.TrimPrefix(planned, p.planned[dir]), nil
+		}
+		return target + strings.TrimPrefix(relativePath, dir), nil
 	}
 	return itemPath, nil
 }
@@ -137,7 +203,8 @@ func (p *previewPaths) itemPath(relativePath string) (string, error) {
 // previewLookup answers the questions of targetpath.Resolve for one item and
 // remembers what the answers were.
 type previewLookup struct {
-	paths    *previewPaths
+	paths    *restorePaths
+	item     string // its path in the backup
 	current  string
 	occupant *storage.CloudResource
 	renamed  bool
@@ -163,25 +230,20 @@ func (l *previewLookup) Reserve(_ context.Context, targetPath string) (bool, err
 }
 
 func (l *previewLookup) Move(_ context.Context, targetPath string) (bool, error) {
-	previous := l.current
-	if !l.reserve(targetPath) {
-		return false, nil
-	}
-	delete(l.paths.reserved, l.key(previous))
-	return true, nil
+	return l.reserve(targetPath), nil
 }
 
+// reserve compares paths with the same rule as itemReservations. As in the
+// database, a new reservation replaces the old one of the item.
 func (l *previewLookup) reserve(targetPath string) bool {
-	key := l.key(targetPath)
-	if _, taken := l.paths.reserved[key]; taken {
+	key := targetpath.ReservationKey(targetPath, l.paths.provider)
+	if owner, taken := l.paths.reserved[key]; taken && owner != l.item {
 		return false
 	}
-	l.paths.reserved[key] = struct{}{}
+	if previous, ok := l.paths.keys[l.item]; ok {
+		delete(l.paths.reserved, previous)
+	}
+	l.paths.reserved[key], l.paths.keys[l.item] = l.item, key
 	l.current = targetPath
 	return true
-}
-
-// key identifies a reserved path, with the same rule as itemReservations.
-func (l *previewLookup) key(targetPath string) string {
-	return targetpath.ReservationKey(targetPath, l.paths.provider)
 }

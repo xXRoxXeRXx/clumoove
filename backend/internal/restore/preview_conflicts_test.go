@@ -82,7 +82,7 @@ func TestPreviewConflictsMatchTheRestoreRun(t *testing.T) {
 		{"same name twice, skip", "dropbox", "SKIP", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
 			counts{files: 2, existing: 1, skips: 1, renames: 1}, []string{"restore/A.txt SKIP", "restore/a.txt RENAME"}},
 		{"same name twice, rename", "dropbox", "RENAME", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
-			counts{files: 2, existing: 2, renames: 2}, []string{"restore/A.txt RENAME", "restore/a.txt RENAME"}},
+			counts{files: 2, existing: 1, renames: 2}, []string{"restore/A.txt RENAME", "restore/a.txt RENAME"}},
 		{"same name after cleaning", "onedrive", "OVERWRITE", []db.RestorePreviewItem{previewFile("a:b.txt"), previewFile("a?b.txt")}, []string{"a_b.txt"},
 			counts{files: 2, existing: 1, renames: 1}, []string{"restore/a_b.txt RENAME"}},
 		{"second name is taken as well", "dropbox", "SKIP", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt", "a (1).txt"},
@@ -156,7 +156,10 @@ func TestPreviewConflictsMatchTheRestoreRun(t *testing.T) {
 }
 
 func TestPreviewCountsReservedTargetPathsAsSkipped(t *testing.T) {
-	paths := newPreviewPaths("sharepoint", "/", "OVERWRITE", nil)
+	paths, err := planPaths(context.Background(), "sharepoint", "/", "OVERWRITE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	outcome, err := paths.resolve(context.Background(), previewFile("Forms/template.dotx"))
 	if err != nil || !outcome.skipped {
 		t.Fatalf("resolve() = (%+v, %v), want a skipped file", outcome, err)

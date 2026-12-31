@@ -465,7 +465,11 @@ func TestRestoreStoreFencesItemWritesByLease(t *testing.T) {
 		},
 		"set directory target path": {
 			allowTx:   true,
-			followUps: []string{"UPDATE restore_items SET target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1), resolved_target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1) WHERE restore_run_id = $1 AND starts_with(snapshot_relative_path, $2::text || '/')"},
+			followUps: []string{
+				"DELETE FROM restore_path_reservations r USING restore_items child",
+				"UPDATE restore_path_reservations r SET canonical_path = dir.canonical_path ||",
+				"UPDATE restore_items i SET target_path = moved.path, resolved_target_path = moved.path",
+			},
 		},
 	}
 	for name, write := range restoreFencedWrites(lease) {

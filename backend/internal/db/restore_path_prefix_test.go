@@ -50,7 +50,7 @@ func TestRestorePathsAreNotPatterns(t *testing.T) {
 		t.Errorf("preview: %s, want %s", got, want)
 	}
 	job := &RestoreJob{ID: jobID, BackupJobID: sql.NullString{String: testID("job"), Valid: true}, BackupSnapshotID: sql.NullString{String: snapshotID, Valid: true}, SelectedPaths: selected, TargetRoot: "/"}
-	if _, err := planRestoreRunContext(ctx, database, job, &RestoreRun{ID: runID, Generation: 1}); err != nil {
+	if _, err := planRestoreRunContext(ctx, database, job, &RestoreRun{ID: runID, Generation: 1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := paths(`SELECT snapshot_relative_path FROM restore_items`); got != want {

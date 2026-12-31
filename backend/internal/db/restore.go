@@ -9,11 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"backend/internal/backuprepo"
+
+	"github.com/lib/pq"
 )
 
 const restorePreviewLifetime = 30 * time.Minute
@@ -263,8 +266,9 @@ func listRestorePreviewItemsContext(ctx context.Context, database *sql.DB, previ
 }
 
 // claimNextRestoreItemForWorkerContext claims items in the order in which
-// listRestorePreviewItemsContext lists them. When two items get the same target
-// name, the first one keeps it, so the preview depends on that order.
+// listRestorePreviewItemsContext lists them. Planning has already decided in that
+// order which item keeps a shared target name. Only items without a reservation,
+// for example in a run that an older version planned, still depend on the claims.
 func claimNextRestoreItemForWorkerContext(ctx context.Context, database *sql.DB, workerID string) (*RestoreItem, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
@@ -431,6 +435,16 @@ func setRestoreItemTargetPathContext(ctx context.Context, database *sql.DB, leas
 	return err
 }
 
+// canonicalRestorePath returns the form in which restore_path_reservations stores
+// a path key.
+func canonicalRestorePath(pathKey string) string {
+	canonical := strings.TrimPrefix(path.Clean(pathKey), "/")
+	if canonical == "." || canonical == "" {
+		return "/"
+	}
+	return canonical
+}
+
 // reserveRestoreTargetPathContext claims a target path for an item of the run and
 // returns false if another item has it. Paths with the same pathKey are the same
 // path; the caller knows whether the target ignores case. An item owns only one
@@ -457,10 +471,7 @@ func reserveRestoreTargetPathContext(ctx context.Context, database *sql.DB, leas
 	if _, err := tx.ExecContext(ctx, `DELETE FROM restore_path_reservations WHERE restore_run_id = $1 AND restore_item_id = $2`, runID, lease.ID); err != nil {
 		return false, err
 	}
-	canonical := strings.TrimPrefix(path.Clean(pathKey), "/")
-	if canonical == "." || canonical == "" {
-		canonical = "/"
-	}
+	canonical := canonicalRestorePath(pathKey)
 	// Older versions stored every key in lower case. In a run that they started,
 	// such a key can stand for the same target path.
 	result, err := tx.ExecContext(ctx, `
@@ -483,9 +494,10 @@ func reserveRestoreTargetPathContext(ctx context.Context, database *sql.DB, leas
 	return true, nil
 }
 
-// setRestoreDirectoryTargetPathContext persists a directory rename and rewrites
-// every selected descendant in the same transaction. This makes retry target
-// paths stable even after a coordinator crash.
+// setRestoreDirectoryTargetPathContext persists a directory rename and moves every
+// selected descendant along in the same transaction, with the names and the
+// reservations that planning gave them. This makes retry target paths stable even
+// after a coordinator crash.
 func setRestoreDirectoryTargetPathContext(ctx context.Context, database *sql.DB, lease Lease, runID, snapshotPath, targetPath string) error {
 	if err := lease.validate(); err != nil {
 		return err
@@ -495,14 +507,55 @@ func setRestoreDirectoryTargetPathContext(ctx context.Context, database *sql.DB,
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE restore_items SET target_path = $4, resolved_target_path = $4 WHERE id = $1 AND restore_run_id = $2 AND snapshot_relative_path = $3 AND is_dir AND status = 'RUNNING' AND claim_epoch = $5`, lease.ID, runID, snapshotPath, targetPath, lease.Epoch)
+	var previousPath string
+	err = tx.QueryRowContext(ctx, `SELECT target_path FROM restore_items WHERE id = $1 AND restore_run_id = $2 AND claim_epoch = $4 AND snapshot_relative_path = $3 AND is_dir AND status = 'RUNNING' FOR NO KEY UPDATE`, lease.ID, runID, snapshotPath, lease.Epoch).Scan(&previousPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("restore directory changed while renaming")
+	}
 	if err != nil {
 		return err
 	}
-	if count, err := result.RowsAffected(); err != nil || count != 1 {
-		return errors.New("restore directory changed while renaming")
+	// The directory has already reserved its new path. A key has as many characters
+	// as its path, but no leading slash. A descendant that cannot take its key along
+	// loses it and reserves a path when it is processed. An outdated key must not
+	// stay: it would no longer start with the path that the next move cuts off.
+	_, err = tx.ExecContext(ctx, `
+		DELETE FROM restore_path_reservations r
+		USING restore_items child, restore_path_reservations dir
+		WHERE r.restore_run_id = $1 AND child.id = r.restore_item_id AND child.restore_run_id = $1
+		AND starts_with(child.snapshot_relative_path, $3::text || '/')
+		AND dir.restore_run_id = $1 AND dir.restore_item_id = $2
+		AND (NOT starts_with(child.target_path, $4::text || '/')
+			OR octet_length(dir.canonical_path || substring(r.canonical_path FROM char_length($4::text))) > $5
+			OR EXISTS (
+				SELECT 1 FROM restore_path_reservations taken
+				WHERE taken.restore_run_id = $1 AND taken.canonical_path = dir.canonical_path || substring(r.canonical_path FROM char_length($4::text))))`,
+		runID, lease.ID, snapshotPath, previousPath, maxPlannedKeyBytes)
+	if err != nil {
+		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE restore_items SET target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1), resolved_target_path = $3 || substring(snapshot_relative_path FROM char_length($2) + 1) WHERE restore_run_id = $1 AND starts_with(snapshot_relative_path, $2::text || '/')`, runID, snapshotPath, targetPath)
+	_, err = tx.ExecContext(ctx, `
+		UPDATE restore_path_reservations r
+		SET canonical_path = dir.canonical_path || substring(r.canonical_path FROM char_length($4::text))
+		FROM restore_items child, restore_path_reservations dir
+		WHERE r.restore_run_id = $1 AND child.id = r.restore_item_id AND child.restore_run_id = $1
+		AND starts_with(child.snapshot_relative_path, $3::text || '/')
+		AND dir.restore_run_id = $1 AND dir.restore_item_id = $2`,
+		runID, lease.ID, snapshotPath, previousPath)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE restore_items i SET target_path = moved.path, resolved_target_path = moved.path
+		FROM (
+			SELECT id, $3::text || CASE
+				WHEN id = $5 THEN ''
+				WHEN starts_with(target_path, $4::text || '/') THEN substring(target_path FROM char_length($4::text) + 1)
+				ELSE substring(snapshot_relative_path FROM char_length($2::text) + 1) END AS path
+			FROM restore_items
+			WHERE restore_run_id = $1 AND (id = $5 OR starts_with(snapshot_relative_path, $2::text || '/'))
+		) moved
+		WHERE i.id = moved.id`, runID, snapshotPath, targetPath, previousPath, lease.ID)
 	if err != nil {
 		return err
 	}
@@ -894,10 +947,60 @@ func claimNextQueuedRestoreRunForWorkerContext(ctx context.Context, database *sq
 	return job, run, nil
 }
 
+// RestoreTargetPath is the target path that planning gives an item of a run.
+type RestoreTargetPath struct {
+	RelativePath string
+	TargetPath   string
+	// PathKey reserves the path, see reserveRestoreTargetPathContext. It is empty if
+	// the item gets no reservation.
+	PathKey string
+}
+
+// maxPlannedKeyBytes keeps the reservations of many items in one statement below the
+// size limit of an index entry (about 2700 bytes), so that a very long path cannot
+// fail the others. An item with a longer key reserves it when it is processed.
+const maxPlannedKeyBytes = 2600
+
+// restoreTargetBatch bounds the arrays of one statement.
+const restoreTargetBatch = 5000
+
+// reserveRestoreTargetsTx stores the planned target paths before any item can be
+// claimed, so that the workers cannot race for a shared name.
+func reserveRestoreTargetsTx(ctx context.Context, tx *sql.Tx, runID string, targets []RestoreTargetPath) error {
+	for batch := range slices.Chunk(targets, restoreTargetBatch) {
+		relativePaths, targetPaths, keys := make([]string, len(batch)), make([]string, len(batch)), make([]string, len(batch))
+		for i, target := range batch {
+			relativePaths[i], targetPaths[i] = target.RelativePath, target.TargetPath
+			if target.PathKey != "" {
+				if key := canonicalRestorePath(target.PathKey); len(key) <= maxPlannedKeyBytes {
+					keys[i] = key
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			WITH planned AS (
+				SELECT i.id, i.target_path AS previous, p.target_path, p.canonical_path
+				FROM unnest($2::text[], $3::text[], $4::text[]) AS p(relative_path, target_path, canonical_path)
+				JOIN restore_items i ON i.restore_run_id = $1 AND i.snapshot_relative_path = p.relative_path AND i.status = 'PENDING'
+			), renamed AS (
+				UPDATE restore_items i SET target_path = p.target_path, resolved_target_path = p.target_path
+				FROM planned p WHERE i.id = p.id AND p.previous <> p.target_path
+			)
+			INSERT INTO restore_path_reservations (restore_run_id, canonical_path, restore_item_id)
+			SELECT $1, canonical_path, id FROM planned WHERE canonical_path <> ''`,
+			runID, pq.Array(relativePaths), pq.Array(targetPaths), pq.Array(keys)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // planRestoreRunContext freezes all source block locators while the source
 // catalog is locked. Retention and compaction may run after this commit, but
-// cannot remove any pinned pack until the restore run terminalizes.
-func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJob, run *RestoreRun) (bool, error) {
+// cannot remove any pinned pack until the restore run terminalizes. targets are
+// the target paths of the items; an item without one gets its path when it is
+// processed.
+func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJob, run *RestoreRun, targets []RestoreTargetPath) (bool, error) {
 	if job == nil || run == nil || job.ID == "" || run.ID == "" || !job.BackupJobID.Valid || !job.BackupSnapshotID.Valid {
 		return false, errors.New("restore job/run is incomplete")
 	}
@@ -969,6 +1072,9 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 		  AND parent.snapshot_relative_path = regexp_replace(child.snapshot_relative_path, '/[^/]+$', '')`,
 		run.ID); err != nil {
 		return false, fmt.Errorf("link restore item directory hierarchy: %w", err)
+	}
+	if err := reserveRestoreTargetsTx(ctx, tx, run.ID, targets); err != nil {
+		return false, fmt.Errorf("reserve restore target paths: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO restore_item_blocks (restore_item_id, ordinal, pack_remote_path, pack_sha256, pack_size_bytes, payload_offset, payload_length, block_sha256, plaintext_size, pack_block_id, data_key_id)
