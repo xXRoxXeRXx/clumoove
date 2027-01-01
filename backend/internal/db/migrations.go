@@ -94,6 +94,7 @@ type Migration struct {
 	DiscoveryComplete            bool                    `json:"discovery_complete"`
 	DiscoveryGeneration          int64                   `json:"-"`
 	IndexingLeaseUntil           sql.NullTime            `json:"-"`
+	ResumeAfter                  sql.NullTime            `json:"-"`
 	ErrorMessage                 sql.NullString          `json:"error_message,omitempty"`
 	CreatedAt                    time.Time               `json:"created_at"`
 	UpdatedAt                    time.Time               `json:"updated_at"`
@@ -143,6 +144,7 @@ func (m Migration) MarshalJSON() ([]byte, error) {
 		SourceProfileID       *string     `json:"source_profile_id"`
 		TargetProfileID       *string     `json:"target_profile_id"`
 		ErrorMessage          *string     `json:"error_message"`
+		ResumeAfter           *time.Time  `json:"resume_after,omitempty"`
 		AllowedActions        []JobAction `json:"allowed_actions"`
 		CatchUpAvailableUntil *time.Time  `json:"catch_up_available_until,omitempty"`
 	}{
@@ -151,6 +153,7 @@ func (m Migration) MarshalJSON() ([]byte, error) {
 		SourceProfileID:       nullStringPtr(m.SourceProfileID),
 		TargetProfileID:       nullStringPtr(m.TargetProfileID),
 		ErrorMessage:          nullStringPtr(m.ErrorMessage),
+		ResumeAfter:           nullTimePtr(m.ResumeAfter),
 		AllowedActions:        AllowedMigrationActionsFor(m),
 		CatchUpAvailableUntil: m.CatchUpAvailableUntil(),
 	})
@@ -161,6 +164,20 @@ func nullStringPtr(ns sql.NullString) *string {
 		return &ns.String
 	}
 	return nil
+}
+
+func nullTimePtr(nt sql.NullTime) *time.Time {
+	if nt.Valid {
+		t := nt.Time.UTC()
+		return &t
+	}
+	return nil
+}
+
+// ResumedMigration describes a migration woken up from WAITING_RATE_LIMIT.
+type ResumedMigration struct {
+	ID             string
+	NeedsDiscovery bool
 }
 
 type AdminMigrationView struct {
@@ -290,7 +307,7 @@ func queryMigration(ctx context.Context, db *sql.DB, where string, args ...any) 
 		       target_refresh_token_encrypted, target_token_expires_at, COALESCE(target_mega_session_id_encrypted, ''), COALESCE(target_mega_master_key_encrypted, ''),
 		       status, conflict_strategy, total_files, total_bytes, processed_files,
 		       processed_bytes, live_bytes, verified_files, skipped_files, failed_files, error_message,
-		       discovery_complete, discovery_generation, indexing_lease_until,
+		       discovery_complete, discovery_generation, indexing_lease_until, resume_after,
 		       created_at, updated_at, target_dir, threads, bandwidth_limit_mbps,
 		       picker_session_id, selected_paths, selected_calendars, selected_contacts, selected_mails, mail_folder_mapping
 		FROM migrations ` + where + `
@@ -302,7 +319,7 @@ func queryMigration(ctx context.Context, db *sql.DB, where string, args ...any) 
 		&m.TargetURL, &m.TargetUsername, &m.TargetPasswordEncrypted, &m.TargetProvider,
 		&m.TargetRefreshTokenEncrypted, &m.TargetTokenExpiresAt, &m.TargetMegaSessionIDEncrypted, &m.TargetMegaMasterKeyEncrypted,
 		&m.Status, &m.ConflictStrategy, &m.TotalFiles, &m.TotalBytes, &m.ProcessedFiles,
-		&m.ProcessedBytes, &m.LiveBytes, &m.VerifiedFiles, &m.SkippedFiles, &m.FailedFiles, &m.ErrorMessage, &m.DiscoveryComplete, &m.DiscoveryGeneration, &m.IndexingLeaseUntil,
+		&m.ProcessedBytes, &m.LiveBytes, &m.VerifiedFiles, &m.SkippedFiles, &m.FailedFiles, &m.ErrorMessage, &m.DiscoveryComplete, &m.DiscoveryGeneration, &m.IndexingLeaseUntil, &m.ResumeAfter,
 		&m.CreatedAt, &m.UpdatedAt, &m.TargetDir, &m.Threads, &m.BandwidthLimitMbps,
 		&m.PickerSessionID, &m.SelectedPaths, &m.SelectedCalendars, &m.SelectedContacts, &m.SelectedMails, &m.MailFolderMapping,
 	)
@@ -319,7 +336,7 @@ func getMigrationsForUserContext(ctx context.Context, db *sql.DB, userID string)
 		       target_url, target_username, target_provider, status,
 		       conflict_strategy, total_files, total_bytes, processed_files,
 		       processed_bytes, live_bytes, verified_files, skipped_files, failed_files, error_message,
-		       created_at, updated_at, target_dir, threads
+		       resume_after, created_at, updated_at, target_dir, threads
 		FROM migrations
 		WHERE user_id = $1 AND COALESCE(picker_session_id, '') NOT LIKE 'file-manager-transfer:%'
 		ORDER BY created_at DESC
@@ -338,7 +355,7 @@ func getMigrationsForUserContext(ctx context.Context, db *sql.DB, userID string)
 			&m.TargetURL, &m.TargetUsername, &m.TargetProvider, &m.Status,
 			&m.ConflictStrategy, &m.TotalFiles, &m.TotalBytes, &m.ProcessedFiles,
 			&m.ProcessedBytes, &m.LiveBytes, &m.VerifiedFiles, &m.SkippedFiles, &m.FailedFiles, &m.ErrorMessage,
-			&m.CreatedAt, &m.UpdatedAt, &m.TargetDir, &m.Threads,
+			&m.ResumeAfter, &m.CreatedAt, &m.UpdatedAt, &m.TargetDir, &m.Threads,
 		)
 		if err != nil {
 			return nil, err
@@ -405,7 +422,7 @@ func listAllMigrationsContext(ctx context.Context, database *sql.DB, p Migration
 func pauseMigrationForConnectionLoss(ctx context.Context, db *sql.DB, id string) (bool, error) {
 	result, err := db.ExecContext(ctx, `
 		UPDATE migrations
-		SET status = 'PAUSED_CONNECTION_LOSS', indexing_lease_until = NULL, error_message = NULL, updated_at = CURRENT_TIMESTAMP
+		SET status = 'PAUSED_CONNECTION_LOSS', indexing_lease_until = NULL, resume_after = NULL, error_message = NULL, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1 AND status IN ('RUNNING', 'INDEXING')
 	`, id)
 	if err != nil {
@@ -413,6 +430,58 @@ func pauseMigrationForConnectionLoss(ctx context.Context, db *sql.DB, id string)
 	}
 	affected, err := result.RowsAffected()
 	return affected > 0, err
+}
+
+// pauseMigrationForRateLimit moves an active migration into WAITING_RATE_LIMIT
+// with the earliest time the worker should resume it. If another worker thread
+// already moved the migration into WAITING_RATE_LIMIT, it keeps the later
+// resume_after and still returns true so that thread requeues its task cleanly.
+func pauseMigrationForRateLimit(ctx context.Context, db *sql.DB, id string, resumeAfter time.Time) (bool, error) {
+	result, err := db.ExecContext(ctx, `
+		UPDATE migrations
+		SET status = 'WAITING_RATE_LIMIT',
+		    resume_after = GREATEST(COALESCE(resume_after, $2), $2),
+		    indexing_lease_until = NULL,
+		    error_message = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND status IN ('RUNNING', 'INDEXING', 'WAITING_RATE_LIMIT')
+	`, id, resumeAfter.UTC())
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
+
+// resumeDueRateLimitedMigrations wakes up migrations whose provider-limit wait
+// window has elapsed. Cancelled or already-resumed migrations are untouched.
+func resumeDueRateLimitedMigrations(ctx context.Context, db *sql.DB, now time.Time) ([]ResumedMigration, error) {
+	rows, err := db.QueryContext(ctx, `
+		UPDATE migrations
+		SET status = CASE WHEN discovery_complete THEN 'RUNNING' ELSE 'INDEXING' END,
+		    resume_after = NULL,
+		    discovery_generation = CASE WHEN discovery_complete THEN discovery_generation ELSE discovery_generation + 1 END,
+		    indexing_lease_until = CASE WHEN discovery_complete THEN NULL ELSE CURRENT_TIMESTAMP + ($2 * INTERVAL '1 second') END,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE status = 'WAITING_RATE_LIMIT'
+		  AND resume_after IS NOT NULL
+		  AND resume_after <= $1
+		RETURNING id, NOT discovery_complete
+	`, now.UTC(), int64(indexingLeaseDuration.Seconds()))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var resumed []ResumedMigration
+	for rows.Next() {
+		var r ResumedMigration
+		if err := rows.Scan(&r.ID, &r.NeedsDiscovery); err != nil {
+			return resumed, err
+		}
+		resumed = append(resumed, r)
+	}
+	return resumed, rows.Err()
 }
 
 // recoverConnectionLostMigration resumes only the paused state owned by the
@@ -1045,7 +1114,7 @@ func reconcileMigrationProgress(dbsql *sql.DB, migrationID string, generation *i
 		    status = CASE
 		        -- A scheduler can select RUNNING just before another transaction
 		        -- finalizes it. Terminal states must therefore be sticky here.
-		        WHEN m.status IN ('CANCELLED', 'PAUSED', 'PAUSED_CONNECTION_LOSS', 'COMPLETED', 'COMPLETED_WITH_ERRORS', 'FAILED') THEN m.status
+		        WHEN m.status IN ('CANCELLED', 'PAUSED', 'PAUSED_CONNECTION_LOSS', 'WAITING_RATE_LIMIT', 'COMPLETED', 'COMPLETED_WITH_ERRORS', 'FAILED') THEN m.status
 		        -- Task workers are allowed to run while discovery streams tasks,
 		        -- but completion belongs exclusively to the fenced indexer until
 		        -- the durable discovery marker is set.
@@ -1092,7 +1161,7 @@ func countActiveMigrationsForUser(db *sql.DB, userID string) (int, error) {
 	query := `
 		SELECT COUNT(*) FROM migrations
 		WHERE user_id = $1
-		  AND status IN ('INDEXING', 'RUNNING', 'PAUSED', 'PAUSED_CONNECTION_LOSS')
+		  AND status IN ('INDEXING', 'RUNNING', 'PAUSED', 'PAUSED_CONNECTION_LOSS', 'WAITING_RATE_LIMIT')
 	`
 	var count int
 	err := db.QueryRow(query, userID).Scan(&count)
@@ -1241,14 +1310,14 @@ func getExpiringOAuthMigrations(db *sql.DB) ([]ExpiringOAuthMigration, error) {
 	query := `
 		SELECT id, 'source' AS role, source_provider, source_refresh_token_encrypted
 		FROM migrations
-		WHERE status IN ('INDEXING', 'RUNNING')
+		WHERE status IN ('INDEXING', 'RUNNING', 'WAITING_RATE_LIMIT')
 		  AND source_refresh_token_encrypted IS NOT NULL
 		  AND source_token_expires_at IS NOT NULL
 		  AND source_token_expires_at < $1
 		UNION ALL
 		SELECT id, 'target' AS role, target_provider, target_refresh_token_encrypted
 		FROM migrations
-		WHERE status IN ('INDEXING', 'RUNNING')
+		WHERE status IN ('INDEXING', 'RUNNING', 'WAITING_RATE_LIMIT')
 		  AND target_refresh_token_encrypted IS NOT NULL
 		  AND target_token_expires_at IS NOT NULL
 		  AND target_token_expires_at < $1

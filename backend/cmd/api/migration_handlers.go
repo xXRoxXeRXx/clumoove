@@ -1289,6 +1289,10 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"active_files":         activeFiles,
 		"threads":              mig.Threads,
 		"bandwidth_limit_mbps": mig.BandwidthLimitMbps,
+		"resume_after":         nil,
+	}
+	if mig.ResumeAfter.Valid {
+		payload["resume_after"] = mig.ResumeAfter.Time.UTC()
 	}
 	if until := mig.CatchUpAvailableUntil(); until != nil {
 		payload["catch_up_available_until"] = until

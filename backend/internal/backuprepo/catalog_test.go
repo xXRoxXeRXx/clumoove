@@ -175,11 +175,59 @@ func TestCatalogHeaderCannotDemandAnExpensiveDerivation(t *testing.T) {
 			t.Errorf("%+v: %v", changed.Private.KDF, err)
 		}
 	}
-	unknown, _ := json.Marshal(catalogHeaderJSON{Version: 2, FormatVersion: 2})
+	unknown, _ := json.Marshal(catalogHeaderJSON{Version: 3, FormatVersion: 2})
 	digest := sha256.Sum256(unknown)
 	file := append(append([]byte("CLMCAT01\x00\x00\x00"), byte(len(unknown))), unknown...)
 	if _, err := ReadCatalogHeader(bytes.NewReader(append(file, digest[:]...))); !errors.Is(err, ErrUnsupportedFormat) {
 		t.Errorf("unknown version: %v", err)
+	}
+}
+
+func TestCatalogCopyVersions(t *testing.T) {
+	if got := CatalogVersionForResourceType(""); got != CatalogVersionFiles {
+		t.Errorf("CatalogVersionForResourceType(\"\") = %d, want %d", got, CatalogVersionFiles)
+	}
+	if got := CatalogVersionForResourceType("files"); got != CatalogVersionFiles {
+		t.Errorf("CatalogVersionForResourceType(\"files\") = %d, want %d", got, CatalogVersionFiles)
+	}
+	if got := CatalogVersionForResourceType("mails"); got != CatalogVersionMails {
+		t.Errorf("CatalogVersionForResourceType(\"mails\") = %d, want %d", got, CatalogVersionMails)
+	}
+
+	keys, err := GenerateKeyPair(catalogRepository, []byte(catalogPassphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []int{CatalogVersionFiles, CatalogVersionMails} {
+		var buf bytes.Buffer
+		w, err := NewCatalogWriterForVersion(&buf, catalogRepository, 3, version, keys)
+		if err != nil {
+			t.Fatalf("version %d: NewCatalogWriterForVersion() = %v", version, err)
+		}
+		payload := []byte("catalog payload")
+		if _, err := w.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		header, err := ReadCatalogHeader(bytes.NewReader(buf.Bytes()))
+		if err != nil {
+			t.Fatalf("version %d: ReadCatalogHeader() = %v", version, err)
+		}
+		if header.Version != version {
+			t.Errorf("version %d: header.Version = %d", version, header.Version)
+		}
+		got, err := readCatalog(buf.Bytes(), catalogPassphrase)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("version %d: readCatalog() = (%q, %v), want %q", version, got, err, payload)
+		}
+	}
+	for _, bad := range []int{0, 3, -1} {
+		var buf bytes.Buffer
+		if _, err := NewCatalogWriterForVersion(&buf, catalogRepository, 1, bad, keys); !errors.Is(err, ErrUnsupportedFormat) {
+			t.Errorf("version %d: NewCatalogWriterForVersion() = %v, want ErrUnsupportedFormat", bad, err)
+		}
 	}
 }
 

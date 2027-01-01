@@ -18,6 +18,7 @@ func TestAllowedMigrationActions(t *testing.T) {
 		"VERIFYING":              {JobActionCancel},
 		"PAUSED":                 {JobActionResume, JobActionCancel},
 		"PAUSED_CONNECTION_LOSS": {JobActionResume, JobActionCancel},
+		"WAITING_RATE_LIMIT":     {JobActionCancel},
 		"COMPLETED":              {},
 		"COMPLETED_WITH_ERRORS":  {},
 		"FAILED":                 {},

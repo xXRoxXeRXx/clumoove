@@ -338,6 +338,11 @@
     "scheduleHint": "The transfer will start automatically at the selected time. You can cancel the process at any time before then.",
     "bandwidth": "Speed limit",
     "bandwidthUnlimited": "No limit – maximum speed.",
+    "providerLimitTitle": "Provider daily transfer limit applies",
+    "providerLimitDownloadNotice": "{{provider}} limits IMAP downloads to {{limitMB}} MB per day. If the limit is reached, the migration pauses automatically and continues on its own.",
+    "providerLimitUploadNotice": "{{provider}} limits IMAP uploads to {{limitMB}} MB per day. If the limit is reached, the migration pauses automatically and continues on its own.",
+    "providerLimitDownloadEstimate": "{{provider}} limits IMAP downloads to {{limitMB}} MB per day (estimated duration: ~{{days}} day(s)). The migration pauses automatically at the limit and continues on its own.",
+    "providerLimitUploadEstimate": "{{provider}} limits IMAP uploads to {{limitMB}} MB per day (estimated duration: ~{{days}} day(s)). The migration pauses automatically at the limit and continues on its own.",
     "bandwidthHint": "Limited to {{limit}}. Can be adjusted during the active transfer.",
     "targetSelectTitle": "Select target folder",
     "targetSelectSubtitle": "Choose a folder on the target system",
@@ -454,6 +459,9 @@
     "bandwidthFailed": "Could not change the speed limit.",
     "threadsFailed": "Could not change the number of simultaneous transfers.",
     "retryFailedMsg": "Retry failed.",
+    "waitingRateLimitTitle": "Waiting for provider limit",
+    "waitingRateLimitNextAttempt": "Next attempt: {{time}}. Progress is preserved and the migration will resume automatically.",
+    "waitingRateLimitAutoResume": "Progress is preserved and the migration will resume automatically once the provider limit resets.",
     "eta": {
       "computing": "Calculating...",
       "done": "Finished",
@@ -462,7 +470,8 @@
       "indexing": "Scanning files...",
       "pending": "Waiting to start...",
       "verifying": "Verifying integrity...",
-      "waitingConn": "Waiting for connection..."
+      "waitingConn": "Waiting for connection...",
+      "waitingRateLimit": "Waiting for provider limit..."
     }
   },
   "migrations": {
@@ -490,6 +499,7 @@
     "openDashboard": "Open dashboard",
     "deleteMigration": "Delete transfer",
     "mailMigration": "Mail migration",
+    "nextAttempt": "Next attempt: {{time}}",
     "deleteConfirm": "Are you sure you want to permanently delete this transfer? All reports and saved credentials will be permanently removed.",
     "deleteFailed": "Deletion failed.",
     "deleteError": "Error during deletion",
@@ -846,6 +856,7 @@
     "running": "ACTIVE",
     "indexing": "SCANNING FILES",
     "paused": "PAUSED",
+    "waitingRateLimit": "WAITING FOR PROVIDER LIMIT",
     "active": "ACTIVE",
     "transfer": "TRANSFER",
     "pending": "PENDING",
@@ -1416,7 +1427,9 @@
     "removeImportConfirm": "Remove this import from Clumoove? The backup at the target storage stays and can be imported again.",
     "visibilityTitle": "What encryption does not hide",
     "visibilityTarget": "The target and its provider cannot read file contents or names. They can see how much data is stored, in which block sizes, and when it changes.",
+    "visibilityTargetMail": "The target and its provider cannot read message contents, subjects, senders, dates, or folder names. They can see how much data is stored, in which block sizes, and when it changes.",
     "visibilityOperator": "The operator of this Clumoove instance can see file names, paths and content hashes, the stored credentials of source and target, and the source files while a backup runs. They can read the backed-up contents only while a restore runs. A modified server could capture your passphrase when you enter it.",
+    "visibilityOperatorMail": "The operator of this Clumoove instance can see folder names, subjects, senders, dates, message state, and content hashes in the catalog, the stored credentials of source and target, and the source messages while a backup runs. They can read the backed-up contents only while a restore runs. A modified server could capture your passphrase when you enter it.",
     "acknowledgeLoss": "I have stored the passphrase safely. I understand that nobody can reset it and that this backup is permanently unreadable without it.",
     "acknowledgeLossRequired": "Confirm this before you create the backup.",
     "encryptionIncomplete": "Complete the encryption settings, or turn encryption off.",

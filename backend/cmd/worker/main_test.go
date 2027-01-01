@@ -149,6 +149,7 @@ func TestWorkerBackgroundLoopsIncludeEveryRuntimeLoop(t *testing.T) {
 		"notifier",
 		"orphaned_task_recovery",
 		"progress_reconciler",
+		"rate_limit_recovery",
 		"retry_scheduler",
 		"sync_cancel_events",
 		"worker_liveness",

@@ -31,6 +31,7 @@ type MigrationStore interface {
 	GetMigration(id string) (*db.Migration, error)
 	GetMigrationOwnerID(id string) (string, error)
 	PauseMigrationForConnectionLoss(ctx context.Context, id string) (bool, error)
+	PauseMigrationForRateLimit(ctx context.Context, id string, resumeAfter time.Time) (bool, error)
 	AddLiveBytes(ctx context.Context, id string, bytesDelta int64) error
 	ResetLiveBytes(ctx context.Context, id string) error
 	ReconcileMigrationProgress(id string) error

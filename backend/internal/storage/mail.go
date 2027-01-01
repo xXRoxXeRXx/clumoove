@@ -26,7 +26,17 @@ var (
 	// single message (for example oversized or malformed). It wraps
 	// ErrPermanentTransfer so the task fails alone while the job continues.
 	ErrIMAPMessageRejected = fmt.Errorf("imap message rejected: %w", ErrPermanentTransfer)
+
+	// ErrIMAPRateLimit reports that the mail provider rejected a command
+	// because a temporary transfer or bandwidth limit was reached (distinct
+	// from ErrIMAPMailboxFull and ErrIMAPAuth). Callers should also check for
+	// *RetryAfterError to determine when to resume.
+	ErrIMAPRateLimit = errors.New("imap provider rate limit reached")
 )
+
+// DefaultIMAPRateLimitDelay is used when an IMAP server reports a temporary
+// rate/bandwidth limit without specifying an explicit retry-after window.
+const DefaultIMAPRateLimitDelay = time.Hour
 
 // MailMessage describes one email message indexed from an IMAP folder.
 type MailMessage struct {

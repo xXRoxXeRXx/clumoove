@@ -14,6 +14,8 @@ interface BackupEncryptionFieldsProps {
   /** Attempts to create the job with an incomplete entry. Problems are shown after the first one. */
   failedAttempts: number;
   disabled?: boolean;
+  /** True when creating a mail backup; discloses readable mail catalog fields. */
+  isMailBackup?: boolean;
 }
 
 function GeneratedPassphrase({ passphrase }: { passphrase: string }) {
@@ -46,7 +48,7 @@ function GeneratedPassphrase({ passphrase }: { passphrase: string }) {
 }
 
 /** Encryption settings of a new backup. The parent holds the passphrase, in memory only. */
-export function BackupEncryptionFields({ value, onChange, failedAttempts, disabled }: BackupEncryptionFieldsProps) {
+export function BackupEncryptionFields({ value, onChange, failedAttempts, disabled, isMailBackup = false }: BackupEncryptionFieldsProps) {
   const { t } = useTranslation();
   const acknowledgeErrorId = useId();
   const container = useRef<HTMLDivElement>(null);
@@ -106,8 +108,8 @@ export function BackupEncryptionFields({ value, onChange, failedAttempts, disabl
               <div className="max-w-prose space-y-1 text-sm text-[var(--color-text-secondary)]">
                 <h5 className="font-semibold text-[var(--color-text-primary)]">{t('backup.visibilityTitle')}</h5>
                 <ul className="list-disc space-y-1 pl-5">
-                  <li>{t('backup.visibilityTarget')}</li>
-                  <li>{t('backup.visibilityOperator')}</li>
+                  <li>{t(isMailBackup ? 'backup.visibilityTargetMail' : 'backup.visibilityTarget')}</li>
+                  <li>{t(isMailBackup ? 'backup.visibilityOperatorMail' : 'backup.visibilityOperator')}</li>
                 </ul>
               </div>
               <div className="max-w-prose">

@@ -60,6 +60,7 @@ never changes:
 | Stored file contents | No | No, except while a restore runs |
 | File contents while a backup runs | No | Yes, the worker reads the source files |
 | File names, paths, sizes, and modification times | No | Yes, in the catalog |
+| Mail folders, subjects, senders, dates, message IDs, flags, keywords, and labels | No | Yes, in the catalog |
 | SHA-256 hashes of files and blocks | No | Yes, in the catalog. They confirm whether a known file is present |
 | Number, size, and timing of packs, and the size of each block | Yes, blocks are not padded | Yes |
 | Which data a restore or check reads | Yes | Yes |
@@ -119,10 +120,19 @@ parameters.
 ### Catalog copy at the target
 
 After every run, after retention and compaction, and after a passphrase change, a worker stores an encrypted copy of the
-catalog in the repository. It contains the snapshots, file names, and locators as well as the wrapped data keys.
+catalog in the repository. It contains the snapshots, file names, and locators as well as the wrapped data keys. For mail
+backups, it also contains the `mails` resource type and the recorded mail fields (folder, mailbox, `UIDVALIDITY`, `UID`,
+received and sent dates, flags, keywords, labels, message ID, subject, and sender).
 
-- The target can read the private key in its encrypted form, the Argon2id parameters, the repository ID, and the size and
-  time of each copy. Everything else is encrypted with the repository's public key.
+- The target can read the private key in its encrypted form, the Argon2id parameters, the repository ID, the catalog copy
+  version, and the size and time of each copy. Everything else — including file names and all mail fields — is encrypted
+  with the repository's public key.
+- File backups write catalog copy version 1 (so copies written before mail backups stay importable). Mail backups write
+  catalog copy version 2 so that older Clumoove instances that do not know mail backups refuse the copy with
+  `BACKUP_REPOSITORY_FORMAT_UNSUPPORTED` instead of importing it incompletely. **Limits of this check:** the version
+  number sits in the readable header (so the target can tell a v2 mail catalog copy from a v1 file copy), the pack format
+  itself stays v2 unchanged, and repository search only checks whether `.catalog` files exist, so an older instance
+  refuses the copy when the user starts the import rather than hiding it during search.
 - The public key is not in the copy, because it would let the target forge a catalog and matching blocks.
 - An import can only be used to restore. It never changes the target, so the original job can keep using it, on this or
   another instance.
