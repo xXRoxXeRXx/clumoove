@@ -156,7 +156,7 @@ func (api *backupAPI) handleReplaceBackupCredentials(w http.ResponseWriter, r *h
 		writeError(w, http.StatusInternalServerError, ErrEncryptionFailed)
 		return
 	}
-	if oauth.IsProvider(profile.Provider) && !persisted.RefreshTokenEncrypted.Valid {
+	if oauth.UsesOAuth(profile.Provider, profile.URL) && !persisted.RefreshTokenEncrypted.Valid {
 		writeValidationError(w, ErrRefreshTokenMissing)
 		return
 	}
@@ -213,7 +213,7 @@ func (api *backupAPI) checkReplacementConnection(connection *ownedProfileConnect
 			return "", false, err
 		}
 	}
-	if !oauth.IsProvider(side.provider) {
+	if !oauth.UsesOAuth(side.provider, side.url) {
 		return "", repositoryFound, nil
 	}
 	account, err := connection.OAuthAccount(ctx)

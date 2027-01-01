@@ -40,6 +40,7 @@ describe('ProviderFields', () => {
     props: Partial<{
       idPrefix: string;
       editing: boolean;
+      gmailOAuthEnabled: boolean;
       onChange: (patch: Partial<ConnectionDraft>) => void;
       onOpenOAuthPopup: () => void;
       onToggleHelp: () => void;
@@ -55,6 +56,7 @@ describe('ProviderFields', () => {
           onChange={onChange}
           idPrefix={props.idPrefix ?? 'test'}
           editing={props.editing}
+          gmailOAuthEnabled={props.gmailOAuthEnabled}
           onOpenOAuthPopup={onOpenOAuthPopup}
           onToggleHelp={props.onToggleHelp}
         />,
@@ -200,5 +202,38 @@ describe('ProviderFields', () => {
       b.textContent?.includes('Reconnect with calendars & contacts'),
     );
     expect(reconnectBtnAfter).toBeUndefined();
+  });
+
+  it('renders Gmail app-password fields directly without OAuth when Google OAuth is not configured', async () => {
+    await renderFields(
+      { provider: 'gmail', gmailAuthMode: 'app_password' },
+      { gmailOAuthEnabled: false },
+    );
+
+    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(container.querySelector('#test-username')).not.toBeNull();
+    expect(container.querySelector('#test-password')).not.toBeNull();
+    expect(container.textContent).toContain('imap.gmail.com');
+  });
+
+  it('lets Gmail switch between Google OAuth and app password when Google OAuth is configured', async () => {
+    const onChange = vi.fn();
+    await renderFields(
+      { provider: 'gmail', gmailAuthMode: 'oauth' },
+      { gmailOAuthEnabled: true, onChange },
+    );
+
+    const radios = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    expect(radios).toHaveLength(2);
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelector('#test-username')).toBeNull();
+
+    await act(async () => {
+      radios[1].click();
+    });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
+      gmailAuthMode: 'app_password',
+      url: 'imaps://imap.gmail.com:993',
+    }));
   });
 });

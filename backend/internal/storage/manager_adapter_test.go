@@ -1000,6 +1000,7 @@ func TestFileManagerDeleteMutateThumbnailAndProviderMatrix(t *testing.T) {
 			"mega":         &MegaProvider{},
 			"box":          &BoxProvider{},
 			"imap":         &IMAPProvider{},
+			"gmail":        &IMAPProvider{providerType: "gmail"},
 			"outlook":      &IMAPProvider{},
 		}
 		if len(providers) != len(ValidProviders) {

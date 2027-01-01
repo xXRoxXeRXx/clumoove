@@ -28,20 +28,37 @@ func TestConnectorOpenDecryptsByProviderDomain(t *testing.T) {
 	tests := []struct {
 		name     string
 		provider string
+		url      string
 		domain   string
 		secret   string
 	}{
 		{
 			name:     "standard provider uses password domain",
 			provider: "webdav",
+			url:      "https://example.test",
 			domain:   crypto.DomainProviderPassword,
 			secret:   "s3cr3t-pass",
 		},
 		{
 			name:     "oauth provider uses oauth access token domain",
 			provider: "google",
+			url:      "oauth://google",
 			domain:   crypto.DomainOAuthAccessToken,
 			secret:   "ya29.access-token",
+		},
+		{
+			name:     "gmail oauth uses oauth access token domain",
+			provider: "gmail",
+			url:      "oauth://gmail",
+			domain:   crypto.DomainOAuthAccessToken,
+			secret:   "ya29.gmail-access-token",
+		},
+		{
+			name:     "gmail app password uses password domain",
+			provider: "gmail",
+			url:      "imaps://imap.gmail.com:993",
+			domain:   crypto.DomainProviderPassword,
+			secret:   "abcd efgh ijkl mnop",
 		},
 	}
 
@@ -64,7 +81,7 @@ func TestConnectorOpenDecryptsByProviderDomain(t *testing.T) {
 
 			client, err := conn.Open(context.Background(), providerconn.Spec{
 				Provider:          tc.provider,
-				URL:               "https://example.test",
+				URL:               tc.url,
 				Username:          "alice",
 				PasswordEncrypted: enc,
 			})
@@ -74,9 +91,9 @@ func TestConnectorOpenDecryptsByProviderDomain(t *testing.T) {
 			if client != stub {
 				t.Fatalf("expected stub provider, got %T", client)
 			}
-			if gotProvider != tc.provider || gotURL != "https://example.test" || gotUser != "alice" || gotPass != tc.secret {
+			if gotProvider != tc.provider || gotURL != tc.url || gotUser != "alice" || gotPass != tc.secret {
 				t.Fatalf("factory args = (%q, %q, %q, %q), want (%q, %q, %q, %q)",
-					gotProvider, gotURL, gotUser, gotPass, tc.provider, "https://example.test", "alice", tc.secret)
+					gotProvider, gotURL, gotUser, gotPass, tc.provider, tc.url, "alice", tc.secret)
 			}
 		})
 	}

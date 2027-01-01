@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"backend/internal/auth"
@@ -42,6 +43,9 @@ type migrationDirectoryCreator interface {
 func normalizeProviderURL(provider, urlStr string) string {
 	if provider == "magentacloud" {
 		return "https://magentacloud.de/remote.php/webdav"
+	}
+	if provider == "gmail" && strings.TrimSpace(urlStr) == "" {
+		return "imaps://imap.gmail.com:993"
 	}
 	return urlStr
 }
@@ -769,8 +773,8 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rules, scheduledAt, err := jobrules.NewMigration(jobrules.Migration{
-		Source:             jobrules.Endpoint{Provider: src.Provider, HasRefreshToken: src.HasRefreshToken},
-		Target:             jobrules.Endpoint{Provider: tgt.Provider, HasRefreshToken: tgt.HasRefreshToken},
+		Source:             jobrules.Endpoint{Provider: src.Provider, URL: src.URL, HasRefreshToken: src.HasRefreshToken},
+		Target:             jobrules.Endpoint{Provider: tgt.Provider, URL: tgt.URL, HasRefreshToken: tgt.HasRefreshToken},
 		Paths:              req.Paths,
 		Calendars:          req.Calendars,
 		Contacts:           req.Contacts,
