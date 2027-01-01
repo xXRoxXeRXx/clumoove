@@ -1214,6 +1214,7 @@ func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder strin
 
 	return MailAppendResult{
 		TargetResourceID: fmt.Sprintf("%s\x00%d\x00%d", mbName, uidValidity, uid),
+		Mailbox:          mbName,
 		UIDValidity:      uidValidity,
 		UID:              uid,
 		StoredSize:       storedSize,

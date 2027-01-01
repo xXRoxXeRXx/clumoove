@@ -1036,6 +1036,37 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
 
+	isMail := storage.IsMailProvider(mig.SourceProvider)
+	if isMail {
+		folderReport, folderErr := api.store.GetMigrationMailFolderReportContext(r.Context(), id)
+		if folderErr != nil {
+			api.logf(r, "Download report error: failed to get mail folder report: %v\n", folderErr)
+		} else if len(folderReport) > 0 {
+			_ = writer.Write([]string{"Folder", "Found", "Transferred", "Skipped", "Failed"})
+			for _, row := range folderReport {
+				_ = writer.Write([]string{
+					csvCell(row.Folder),
+					fmt.Sprintf("%d", row.Found),
+					fmt.Sprintf("%d", row.Transferred),
+					fmt.Sprintf("%d", row.Skipped),
+					fmt.Sprintf("%d", row.Failed),
+				})
+			}
+		}
+	}
+
+	indexErrs, indexErr := api.store.GetIndexingErrorsForReport(id)
+	if indexErr != nil {
+		api.logf(r, "Download report error: failed to get indexing errors: %v\n", indexErr)
+	}
+
+	if isMail && len(tasks) == 0 && len(indexErrs) == 0 {
+		return
+	}
+	if isMail {
+		_ = writer.Write([]string{})
+	}
+
 	_ = writer.Write([]string{"File Path", "Size (Bytes)", "Retries", "WebDAV Error Message"})
 
 	for _, task := range tasks {
@@ -1055,10 +1086,7 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 		})
 	}
 
-	indexErrs, err := api.store.GetIndexingErrorsForReport(id)
-	if err != nil {
-		api.logf(r, "Download report error: failed to get indexing errors: %v\n", err)
-	} else {
+	if indexErr == nil {
 		for _, ie := range indexErrs {
 			_ = writer.Write([]string{
 				csvCell(ie.Path),
@@ -1167,9 +1195,21 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 	stats, err := api.store.GetMigrationResourceStats(mig.ID)
 	if err != nil {
 		api.logfContext(ctx, "Migration detail resource stats error for %s: %v", mig.ID, err)
-		return payload
+	} else {
+		payload["resource_stats"] = stats
 	}
-	payload["resource_stats"] = stats
+
+	if storage.IsMailProvider(mig.SourceProvider) || (stats != nil && stats.Mails.Total > 0) {
+		folderReport, folderErr := api.store.GetMigrationMailFolderReportContext(ctx, mig.ID)
+		if folderErr != nil {
+			api.logfContext(ctx, "Migration detail mail folder report error for %s: %v", mig.ID, folderErr)
+		} else {
+			if folderReport == nil {
+				folderReport = []db.MailFolderReport{}
+			}
+			payload["mail_folder_report"] = folderReport
+		}
+	}
 	return payload
 }
 

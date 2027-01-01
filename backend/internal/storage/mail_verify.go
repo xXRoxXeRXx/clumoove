@@ -1,0 +1,332 @@
+package storage
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	"net/textproto"
+	"strings"
+)
+
+const (
+	maxMailHeaderBytes = 1 << 20 // 1 MiB cap for RFC 5322 header blocks
+	maxMIMEDepth       = 16
+	streamCopyBufSize  = 32 * 1024
+)
+
+// ErrIMAPContentMismatch reports that a message read back from the target
+// mailbox after a size mismatch differs in its main headers, text, or
+// attachments. It wraps ErrPermanentTransfer so the task fails alone.
+var ErrIMAPContentMismatch = fmt.Errorf("imap message content mismatch: %w", ErrPermanentTransfer)
+
+// MailPartDigest summarizes one text or attachment part of an email message
+// using a streaming SHA-256 hash so large attachments are never buffered in RAM.
+type MailPartDigest struct {
+	MediaType string
+	Filename  string
+	Size      int64
+	Hash      string
+}
+
+// MailContentDigest captures the normalized main headers and streaming hashes
+// of all text and attachment parts of an RFC 5322 / MIME message.
+type MailContentDigest struct {
+	From        string
+	To          string
+	Cc          string
+	Subject     string
+	Date        string
+	MessageID   string
+	TextParts   []MailPartDigest
+	Attachments []MailPartDigest
+}
+
+// MailContentDiff describes the result of comparing two MailContentDigests.
+type MailContentDiff struct {
+	Equal  bool
+	Kind   string // "header", "text", "attachment" (safe for server logs)
+	Reason string // human-readable reason (contains no subject/addresses/body)
+}
+
+// DigestMailContent streams an RFC 5322 message from r and computes a
+// MailContentDigest in O(1) memory with respect to attachment and body size.
+func DigestMailContent(r io.Reader) (MailContentDigest, error) {
+	br := bufio.NewReaderSize(r, streamCopyBufSize)
+	hdr, err := readBoundedMIMEHeader(br)
+	if err != nil {
+		return MailContentDigest{}, fmt.Errorf("read mail headers: %w", err)
+	}
+
+	dec := new(mime.WordDecoder)
+	decodeHeader := func(v string) string {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return ""
+		}
+		if decoded, decErr := dec.DecodeHeader(v); decErr == nil {
+			return decoded
+		}
+		return v
+	}
+
+	digest := MailContentDigest{
+		From:      normalizeMailHeaderValue(decodeHeader(hdr.Get("From"))),
+		To:        normalizeMailHeaderValue(decodeHeader(hdr.Get("To"))),
+		Cc:        normalizeMailHeaderValue(decodeHeader(hdr.Get("Cc"))),
+		Subject:   normalizeMailHeaderValue(decodeHeader(hdr.Get("Subject"))),
+		Date:      normalizeMailDate(hdr.Get("Date")),
+		MessageID: normalizeMailMessageID(hdr.Get("Message-Id")),
+	}
+
+	if err := digestMIMEEntity(hdr, br, 0, &digest); err != nil {
+		return MailContentDigest{}, err
+	}
+	return digest, nil
+}
+
+// CompareMailContent compares source and target MailContentDigests across main
+// headers, text parts, and attachments.
+func CompareMailContent(source, target MailContentDigest) MailContentDiff {
+	type headerCheck struct {
+		name string
+		s, t string
+	}
+	for _, hc := range []headerCheck{
+		{"From", source.From, target.From},
+		{"To", source.To, target.To},
+		{"Cc", source.Cc, target.Cc},
+		{"Subject", source.Subject, target.Subject},
+		{"Date", source.Date, target.Date},
+		{"Message-ID", source.MessageID, target.MessageID},
+	} {
+		if hc.s != hc.t {
+			return MailContentDiff{
+				Equal:  false,
+				Kind:   "header",
+				Reason: fmt.Sprintf("header %s differs", hc.name),
+			}
+		}
+	}
+
+	if len(source.TextParts) != len(target.TextParts) {
+		return MailContentDiff{
+			Equal:  false,
+			Kind:   "text",
+			Reason: fmt.Sprintf("text part count differs (%d vs %d)", len(source.TextParts), len(target.TextParts)),
+		}
+	}
+	for i := range source.TextParts {
+		sp, tp := source.TextParts[i], target.TextParts[i]
+		if sp.MediaType != tp.MediaType || sp.Hash != tp.Hash {
+			return MailContentDiff{
+				Equal:  false,
+				Kind:   "text",
+				Reason: fmt.Sprintf("text part %d (%s) content differs", i+1, sp.MediaType),
+			}
+		}
+	}
+
+	if len(source.Attachments) != len(target.Attachments) {
+		return MailContentDiff{
+			Equal:  false,
+			Kind:   "attachment",
+			Reason: fmt.Sprintf("attachment count differs (%d vs %d)", len(source.Attachments), len(target.Attachments)),
+		}
+	}
+	for i := range source.Attachments {
+		sa, ta := source.Attachments[i], target.Attachments[i]
+		if sa.MediaType != ta.MediaType || sa.Filename != ta.Filename || sa.Size != ta.Size || sa.Hash != ta.Hash {
+			return MailContentDiff{
+				Equal:  false,
+				Kind:   "attachment",
+				Reason: fmt.Sprintf("attachment %d (%s) content differs", i+1, sa.MediaType),
+			}
+		}
+	}
+
+	return MailContentDiff{Equal: true}
+}
+
+func readBoundedMIMEHeader(br *bufio.Reader) (textproto.MIMEHeader, error) {
+	var hdrBuf strings.Builder
+	var readBytes int64
+	for {
+		line, err := br.ReadString('\n')
+		readBytes += int64(len(line))
+		if readBytes > maxMailHeaderBytes {
+			return nil, errors.New("mail header exceeds maximum size")
+		}
+		hdrBuf.WriteString(line)
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed == "" {
+			break
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				hdrBuf.WriteString("\r\n")
+				break
+			}
+			return nil, err
+		}
+	}
+	reader := textproto.NewReader(bufio.NewReader(strings.NewReader(hdrBuf.String())))
+	hdr, err := reader.ReadMIMEHeader()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if hdr == nil {
+		hdr = textproto.MIMEHeader{}
+	}
+	return hdr, nil
+}
+
+func digestMIMEEntity(hdr textproto.MIMEHeader, body io.Reader, depth int, out *MailContentDigest) error {
+	if depth > maxMIMEDepth {
+		return errors.New("mime nesting depth exceeded")
+	}
+
+	mediaType := "text/plain"
+	var params map[string]string
+	if ct := strings.TrimSpace(hdr.Get("Content-Type")); ct != "" {
+		if mt, p, err := mime.ParseMediaType(ct); err == nil {
+			mediaType = strings.ToLower(strings.TrimSpace(mt))
+			params = p
+		}
+	}
+
+	if strings.HasPrefix(mediaType, "multipart/") {
+		boundary := params["boundary"]
+		if boundary == "" {
+			return errors.New("multipart entity missing boundary")
+		}
+		mr := multipart.NewReader(body, boundary)
+		for {
+			part, err := mr.NextRawPart()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("read multipart part: %w", err)
+			}
+			if err := digestMIMEEntity(part.Header, part, depth+1, out); err != nil {
+				_ = part.Close()
+				return err
+			}
+			_ = part.Close()
+		}
+	}
+
+	dispType := ""
+	filename := ""
+	if cd := strings.TrimSpace(hdr.Get("Content-Disposition")); cd != "" {
+		if dt, dp, err := mime.ParseMediaType(cd); err == nil {
+			dispType = strings.ToLower(strings.TrimSpace(dt))
+			filename = strings.TrimSpace(dp["filename"])
+		}
+	}
+	if filename == "" && params != nil {
+		filename = strings.TrimSpace(params["name"])
+	}
+	if filename != "" {
+		dec := new(mime.WordDecoder)
+		if decoded, err := dec.DecodeHeader(filename); err == nil {
+			filename = decoded
+		}
+		filename = strings.ToLower(strings.TrimSpace(filename))
+	}
+
+	decodedBody := decodeTransferEncoding(body, hdr.Get("Content-Transfer-Encoding"))
+	isAttachment := dispType == "attachment" || filename != "" || !strings.HasPrefix(mediaType, "text/")
+
+	h := sha256.New()
+	buf := make([]byte, streamCopyBufSize)
+	var written int64
+	var copyErr error
+	if isAttachment {
+		written, copyErr = io.CopyBuffer(h, decodedBody, buf)
+	} else {
+		norm := &crlfNormalizingWriter{dst: h}
+		written, copyErr = io.CopyBuffer(norm, decodedBody, buf)
+		if copyErr == nil {
+			copyErr = norm.Flush()
+		}
+	}
+	if copyErr != nil {
+		return fmt.Errorf("hash mime part (%s): %w", mediaType, copyErr)
+	}
+
+	partDigest := MailPartDigest{
+		MediaType: mediaType,
+		Filename:  filename,
+		Size:      written,
+		Hash:      hex.EncodeToString(h.Sum(nil)),
+	}
+	if isAttachment {
+		out.Attachments = append(out.Attachments, partDigest)
+	} else {
+		out.TextParts = append(out.TextParts, partDigest)
+	}
+	return nil
+}
+
+func decodeTransferEncoding(r io.Reader, encoding string) io.Reader {
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case "base64":
+		return base64.NewDecoder(base64.StdEncoding, r)
+	case "quoted-printable":
+		return quotedprintable.NewReader(r)
+	default:
+		return r
+	}
+}
+
+// crlfNormalizingWriter streams bytes to dst while collapsing \r\n to \n so
+// line-ending normalization by an IMAP server does not trigger false alarms.
+type crlfNormalizingWriter struct {
+	dst       io.Writer
+	pendingCR bool
+}
+
+func (w *crlfNormalizingWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	out := make([]byte, 0, len(p)+1)
+	for _, b := range p {
+		if w.pendingCR {
+			w.pendingCR = false
+			if b == '\n' {
+				out = append(out, '\n')
+				continue
+			}
+			out = append(out, '\r')
+		}
+		if b == '\r' {
+			w.pendingCR = true
+			continue
+		}
+		out = append(out, b)
+	}
+	if len(out) > 0 {
+		if _, err := w.dst.Write(out); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+func (w *crlfNormalizingWriter) Flush() error {
+	if w.pendingCR {
+		w.pendingCR = false
+		_, err := w.dst.Write([]byte{'\r'})
+		return err
+	}
+	return nil
+}
