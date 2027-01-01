@@ -17,7 +17,15 @@ import (
 type stubIMAPConnectProvider struct {
 	connectErr error
 	items      []storage.CloudResource
+	folders    []storage.MailFolder
 	listErr    error
+}
+
+func (s *stubIMAPConnectProvider) ListMailFolders(context.Context) ([]storage.MailFolder, error) {
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.folders, nil
 }
 
 func (s *stubIMAPConnectProvider) Connect(context.Context) (bool, error) {
@@ -391,4 +399,89 @@ func TestOutlookConnectionTestBrowseAndFileManagerRejection(t *testing.T) {
 		fmServer.files().handleFileEntriesList(fmRec, fmReq)
 		assertAPIError(t, fmRec, http.StatusNotImplemented, ErrFilesUnsupportedOperation)
 	})
+}
+
+func TestHandleMailFoldersReturnsMappingAndExcludesSpamAndTrash(t *testing.T) {
+	server := &APIServer{
+		rateLimiter: allowAllFileRateLimiter{},
+		providerFactory: func(_ context.Context, _ string, urlStr, _, _ string, _ ...storage.ProviderOption) (profileProvider, error) {
+			if urlStr == "imaps://src.example.test:993" {
+				return &stubIMAPConnectProvider{
+					folders: []storage.MailFolder{
+						{Path: "/INBOX", Name: "INBOX", Role: storage.MailRoleInbox},
+						{Path: "/Gesendete Objekte", Name: "Gesendete Objekte", SpecialUse: "sent", Role: storage.MailRoleSent},
+						{Path: "/Papierkorb", Name: "Papierkorb", Role: storage.MailRoleTrash},
+						{Path: "/Werbung", Name: "Werbung", SpecialUse: "junk", Role: storage.MailRoleJunk},
+						{Path: "/Projects", Name: "Projects"},
+					},
+				}, nil
+			}
+			return &stubIMAPConnectProvider{
+				folders: []storage.MailFolder{
+					{Path: "/INBOX", Name: "INBOX", Role: storage.MailRoleInbox},
+					{Path: "/Sent Items", Name: "Sent Items", SpecialUse: "sent", Role: storage.MailRoleSent},
+					{Path: "/Trash", Name: "Trash", Role: storage.MailRoleTrash},
+					{Path: "/Junk", Name: "Junk", SpecialUse: "junk", Role: storage.MailRoleJunk},
+				},
+			}, nil
+		},
+	}
+
+	body, _ := json.Marshal(ConnectRequest{
+		SourceProvider: "imap",
+		SourceURL:      "imaps://src.example.test:993",
+		SourceUsername: "alice@example.test",
+		SourcePassword: "secret",
+		TargetProvider: "imap",
+		TargetURL:      "imaps://tgt.example.test:993",
+		TargetUsername: "bob@example.test",
+		TargetPassword: "secret",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/migration/mail-folders", bytes.NewReader(body))
+	req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+	rec := httptest.NewRecorder()
+
+	server.migrations().handleMailFolders(rec, req)
+
+	var resp struct {
+		Success         bool                 `json:"success"`
+		SourceFolders   []storage.MailFolder `json:"source_folders"`
+		TargetFolders   []storage.MailFolder `json:"target_folders"`
+		DefaultMapping  map[string]string    `json:"default_mapping"`
+		DefaultSelected []string             `json:"default_selected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if rec.Code != http.StatusOK || !resp.Success {
+		t.Fatalf("response = (%d, %t, %s), want (200, true)", rec.Code, resp.Success, rec.Body.String())
+	}
+	if resp.DefaultMapping["/Gesendete Objekte"] != "/Sent Items" {
+		t.Fatalf("DefaultMapping[/Gesendete Objekte] = %q, want /Sent Items", resp.DefaultMapping["/Gesendete Objekte"])
+	}
+	if resp.DefaultMapping["/Projects"] != "/Projects" {
+		t.Fatalf("DefaultMapping[/Projects] = %q, want /Projects", resp.DefaultMapping["/Projects"])
+	}
+	for _, p := range resp.DefaultSelected {
+		if p == "/Papierkorb" || p == "/Werbung" {
+			t.Fatalf("expected spam/trash excluded from default_selected, got %v", resp.DefaultSelected)
+		}
+	}
+
+	// Non-mail provider is rejected.
+	badBody, _ := json.Marshal(ConnectRequest{
+		SourceProvider: "nextcloud",
+		SourceURL:      "https://nc.example.test",
+		SourceUsername: "alice",
+		SourcePassword: "secret",
+		TargetProvider: "imap",
+		TargetURL:      "imaps://tgt.example.test:993",
+		TargetUsername: "bob@example.test",
+		TargetPassword: "secret",
+	})
+	badReq := httptest.NewRequest(http.MethodPost, "/api/migration/mail-folders", bytes.NewReader(badBody))
+	badReq = badReq.WithContext(context.WithValue(badReq.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+	badRec := httptest.NewRecorder()
+	server.migrations().handleMailFolders(badRec, badReq)
+	assertAPIError(t, badRec, http.StatusBadRequest, ErrInvalidResourceType)
 }

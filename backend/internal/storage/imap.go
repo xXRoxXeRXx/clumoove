@@ -111,9 +111,10 @@ type IMAPProvider struct {
 }
 
 var (
-	_ StorageProvider = (*IMAPProvider)(nil)
-	_ MailSource      = (*IMAPProvider)(nil)
-	_ MailTarget      = (*IMAPProvider)(nil)
+	_ StorageProvider  = (*IMAPProvider)(nil)
+	_ MailSource       = (*IMAPProvider)(nil)
+	_ MailTarget       = (*IMAPProvider)(nil)
+	_ MailFolderLister = (*IMAPProvider)(nil)
 )
 
 // ValidateIMAPConnectionURL validates an IMAP connection URL before saving or
@@ -599,6 +600,78 @@ func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, di
 	return buildIMAPDirectoryListing(mailboxes, dirPath), nil
 }
 
+// ListMailFolders returns every mailbox on the IMAP server with normalized
+// slash paths, RFC 6154 SPECIAL-USE attributes, and resolved canonical roles.
+func (p *IMAPProvider) ListMailFolders(ctx context.Context) ([]MailFolder, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var mailboxes []*imap.ListData
+	err := p.withClientLocked(ctx, func(c *imapclient.Client) error {
+		var listErr error
+		mailboxes, listErr = c.List("", "*", nil).Collect()
+		return listErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrIMAPAuth) || errors.Is(err, ErrIMAPDisabled) || errors.Is(err, ErrTLSCertificate) || errors.Is(err, ErrServerUnreachable) {
+			return nil, err
+		}
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return nil, ErrServerUnreachable
+		}
+		return nil, errors.New("imap folder listing failed")
+	}
+
+	return buildIMAPMailFolders(mailboxes), nil
+}
+
+func buildIMAPMailFolders(mailboxes []*imap.ListData) []MailFolder {
+	byPath := make(map[string]MailFolder, len(mailboxes))
+	for _, mb := range mailboxes {
+		if mb == nil || mb.Mailbox == "" {
+			continue
+		}
+		segs := splitIMAPMailbox(mb.Mailbox, mb.Delim)
+		if len(segs) == 0 {
+			continue
+		}
+		normPath := "/" + strings.Join(segs, "/")
+		specialUse := specialUseAttr(mb.Attrs)
+		role := DetectMailFolderRole(normPath, specialUse)
+		noSelect := hasMailboxAttr(mb.Attrs, imap.MailboxAttrNoSelect) || hasMailboxAttr(mb.Attrs, imap.MailboxAttrNonExistent)
+		hasChildren := hasMailboxAttr(mb.Attrs, imap.MailboxAttrHasChildren)
+		delim := ""
+		if mb.Delim != 0 {
+			delim = string(mb.Delim)
+		}
+		byPath[normPath] = MailFolder{
+			Path:        normPath,
+			Name:        segs[len(segs)-1],
+			Mailbox:     mb.Mailbox,
+			Delimiter:   delim,
+			SpecialUse:  specialUse,
+			Role:        role,
+			NoSelect:    noSelect,
+			HasChildren: hasChildren,
+		}
+	}
+
+	result := make([]MailFolder, 0, len(byPath))
+	for _, f := range byPath {
+		result = append(result, f)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		iInbox := strings.EqualFold(result[i].Path, "/INBOX")
+		jInbox := strings.EqualFold(result[j].Path, "/INBOX")
+		if iInbox != jInbox {
+			return iInbox
+		}
+		return strings.ToLower(result[i].Path) < strings.ToLower(result[j].Path)
+	})
+	return result
+}
+
 func buildIMAPDirectoryListing(mailboxes []*imap.ListData, dirPath string) []CloudResource {
 	trimmed := strings.Trim(strings.TrimSpace(dirPath), "/")
 	var prefix []string
@@ -650,6 +723,9 @@ func buildIMAPDirectoryListing(mailboxes []*imap.ListData, dirPath string) []Clo
 			}
 			if role := specialUseAttr(mb.Attrs); role != "" {
 				entry.resource.Metadata.CustomProps["imap_special_use"] = role
+			}
+			if resolvedRole := DetectMailFolderRole(childPath, entry.resource.Metadata.CustomProps["imap_special_use"]); resolvedRole != "" {
+				entry.resource.Metadata.CustomProps["imap_role"] = resolvedRole
 			}
 			if hasMailboxAttr(mb.Attrs, imap.MailboxAttrNoSelect) || hasMailboxAttr(mb.Attrs, imap.MailboxAttrNonExistent) {
 				entry.resource.Metadata.CustomProps["imap_noselect"] = "true"
@@ -923,9 +999,8 @@ func (p *IMAPProvider) ListMailMessages(ctx context.Context, folderPath string) 
 
 	buffers, err := p.client.Fetch(seqSet, fetchOpts).Collect()
 	if err != nil {
-		if isConnectionFailure(err) {
-			p.closeLocked()
-			return nil, ErrServerUnreachable
+		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
+			return nil, classified
 		}
 		return nil, fmt.Errorf("imap fetch headers failed: %w", err)
 	}
@@ -1019,12 +1094,13 @@ func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, ui
 		if closeErr := fetchCmd.Close(); closeErr != nil && fetchErr == nil {
 			fetchErr = closeErr
 		}
+		if fetchErr != nil {
+			if classified := p.classifyIMAPErrorLocked(fetchErr); classified != nil {
+				fetchErr = classified
+			}
+		}
 		if fetchErr == nil && !found {
 			fetchErr = ErrNotFound
-		}
-		if fetchErr != nil && isConnectionFailure(fetchErr) {
-			p.closeLocked()
-			fetchErr = ErrServerUnreachable
 		}
 		_ = pw.CloseWithError(fetchErr)
 	}()
@@ -1077,9 +1153,8 @@ func (p *IMAPProvider) FindMailDuplicate(ctx context.Context, targetFolder strin
 		BodySection: []*imap.FetchItemBodySection{headerSection},
 	}).Collect()
 	if err != nil {
-		if isConnectionFailure(err) {
-			p.closeLocked()
-			return false, ErrServerUnreachable
+		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
+			return false, classified
 		}
 		return false, fmt.Errorf("imap duplicate check fetch failed: %w", err)
 	}
@@ -1222,6 +1297,59 @@ func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder strin
 	}, nil
 }
 
+// classifyIMAPErrorLocked maps common IMAP command errors (temporary provider
+// rate/bandwidth limits, auth failures, connection failures) to typed sentinel
+// errors. Returns nil when err should be handled by the caller's operation-
+// specific fallback.
+func (p *IMAPProvider) classifyIMAPErrorLocked(err error) error {
+	if err == nil {
+		return nil
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		lower := strings.ToLower(imapErr.Text)
+		if isIMAPRateLimitError(imapErr.Code, lower) {
+			return fmt.Errorf("%w: %w", ErrIMAPRateLimit, &RetryAfterError{After: DefaultIMAPRateLimitDelay})
+		}
+		if imapErr.Code == imap.ResponseCodeAuthenticationFailed ||
+			strings.Contains(lower, "authentication failed") ||
+			strings.Contains(lower, "invalid credentials") {
+			return ErrIMAPAuth
+		}
+		return nil
+	}
+	if isConnectionFailure(err) {
+		p.closeLocked()
+		return ErrServerUnreachable
+	}
+	return nil
+}
+
+func isIMAPRateLimitError(code imap.ResponseCode, lowerText string) bool {
+	if code == imap.ResponseCodeLimit {
+		return true
+	}
+	if code == imap.ResponseCodeOverQuota {
+		return false
+	}
+	for _, marker := range []string{
+		"bandwidth",
+		"rate limit",
+		"daily limit",
+		"limit exceeded",
+		"too many simultaneous",
+		"too many requests",
+		"throttl",
+		"try again later",
+		"temporarily unavailable",
+	} {
+		if strings.Contains(lowerText, marker) {
+			return true
+		}
+	}
+	return code == imap.ResponseCodeUnavailable && strings.Contains(lowerText, "limit")
+}
+
 func (p *IMAPProvider) classifyAppendErrorLocked(err error) error {
 	if err == nil {
 		return nil
@@ -1229,6 +1357,9 @@ func (p *IMAPProvider) classifyAppendErrorLocked(err error) error {
 	var imapErr *imap.Error
 	if errors.As(err, &imapErr) {
 		lower := strings.ToLower(imapErr.Text)
+		if isIMAPRateLimitError(imapErr.Code, lower) {
+			return fmt.Errorf("%w: %w", ErrIMAPRateLimit, &RetryAfterError{After: DefaultIMAPRateLimitDelay})
+		}
 		if imapErr.Code == imap.ResponseCodeOverQuota ||
 			strings.Contains(lower, "overquota") ||
 			strings.Contains(lower, "quota") ||

@@ -63,6 +63,15 @@ export function StatusBadge({
           label={t('status.paused')}
         />
       );
+    case 'WAITING_RATE_LIMIT':
+      return (
+        <Badge
+          size={size}
+          variant="warning"
+          pulse
+          label={t('status.waitingRateLimit')}
+        />
+      );
     case 'CANCELLED':
       return (
         <Badge

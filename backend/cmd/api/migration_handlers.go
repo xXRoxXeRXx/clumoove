@@ -125,6 +125,108 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (api *migrationAPI) handleMailFolders(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "mail-folders", connectRateLimit, connectRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+
+	var req ConnectRequest
+	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+
+	sourceConn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
+		ProfileID:       req.SourceProfileID,
+		DefaultProvider: "nextcloud",
+		NormalizeURL:    true,
+		Provider:        req.SourceProvider,
+		URL:             req.SourceURL,
+		Username:        req.SourceUsername,
+		Password:        req.SourcePassword,
+	})
+	if err != nil {
+		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleMailFolders: failed to load source profile", ErrSourceUrlInvalid, err)
+		return
+	}
+	defer sourceConn.Close()
+	if !storage.IsMailProvider(sourceConn.Provider) {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+	sourceLister, ok := sourceConn.Client.(storage.MailFolderLister)
+	if !ok {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+
+	targetConn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
+		ProfileID:       req.TargetProfileID,
+		DefaultProvider: "nextcloud",
+		NormalizeURL:    true,
+		Provider:        req.TargetProvider,
+		URL:             req.TargetURL,
+		Username:        req.TargetUsername,
+		Password:        req.TargetPassword,
+	})
+	if err != nil {
+		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleMailFolders: failed to load target profile", ErrTargetUrlInvalid, err)
+		return
+	}
+	defer targetConn.Close()
+	if !storage.IsMailProvider(targetConn.Provider) {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+	targetLister, ok := targetConn.Client.(storage.MailFolderLister)
+	if !ok {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+
+	srcCtx, srcCancel := context.WithTimeout(r.Context(), 20*time.Second)
+	srcOK, err := sourceConn.Client.Connect(srcCtx)
+	srcCancel()
+	if !srcOK {
+		api.logf(r, "handleMailFolders: source connection failed for provider %s: %v", sourceConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
+		return
+	}
+
+	tgtCtx, tgtCancel := context.WithTimeout(r.Context(), 20*time.Second)
+	tgtOK, err := targetConn.Client.Connect(tgtCtx)
+	tgtCancel()
+	if !tgtOK {
+		api.logf(r, "handleMailFolders: target connection failed for provider %s: %v", targetConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrTargetConnectionFailed)})
+		return
+	}
+
+	listCtx, listCancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer listCancel()
+	sourceFolders, err := sourceLister.ListMailFolders(listCtx)
+	if err != nil {
+		api.logf(r, "handleMailFolders: failed to list source mail folders (provider %s): %v", sourceConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrListFailed)})
+		return
+	}
+	targetFolders, err := targetLister.ListMailFolders(listCtx)
+	if err != nil {
+		api.logf(r, "handleMailFolders: failed to list target mail folders (provider %s): %v", targetConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrListFailed)})
+		return
+	}
+
+	defaultMapping, defaultSelected := storage.BuildDefaultMailFolderMapping(sourceFolders, targetFolders)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success":          true,
+		"source_folders":   sourceFolders,
+		"target_folders":   targetFolders,
+		"default_mapping":  defaultMapping,
+		"default_selected": defaultSelected,
+	})
+}
+
 type TargetBrowseRequest struct {
 	TargetURL       string `json:"target_url"`
 	TargetUsername  string `json:"target_username"`
@@ -717,15 +819,16 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 type StartRequest struct {
 	ConnectRequest
-	ConflictStrategy   string   `json:"conflict_strategy"`
-	Paths              []string `json:"paths"`
-	Calendars          []string `json:"calendars"`
-	Contacts           []string `json:"contacts"`
-	Mails              []string `json:"mails"`
-	TargetDir          string   `json:"target_dir"`
-	Threads            int      `json:"threads"`
-	ScheduledTime      string   `json:"scheduled_time"`
-	BandwidthLimitMbps int      `json:"bandwidth_limit_mbps"`
+	ConflictStrategy   string            `json:"conflict_strategy"`
+	Paths              []string          `json:"paths"`
+	Calendars          []string          `json:"calendars"`
+	Contacts           []string          `json:"contacts"`
+	Mails              []string          `json:"mails"`
+	MailFolderMapping  map[string]string `json:"mail_folder_mapping"`
+	TargetDir          string            `json:"target_dir"`
+	Threads            int               `json:"threads"`
+	ScheduledTime      string            `json:"scheduled_time"`
+	BandwidthLimitMbps int               `json:"bandwidth_limit_mbps"`
 }
 
 func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
@@ -779,6 +882,7 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		Calendars:          req.Calendars,
 		Contacts:           req.Contacts,
 		Mails:              req.Mails,
+		MailFolderMapping:  req.MailFolderMapping,
 		ConflictStrategy:   req.ConflictStrategy,
 		TargetDir:          req.TargetDir,
 		Threads:            req.Threads,
@@ -848,6 +952,7 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		SelectedCalendars:            db.StringArray(rules.Calendars),
 		SelectedContacts:             db.StringArray(rules.Contacts),
 		SelectedMails:                db.StringArray(rules.Mails),
+		MailFolderMapping:            db.StringMap(rules.MailFolderMapping),
 		Threads:                      rules.Threads,
 		BandwidthLimitMbps:           rules.BandwidthLimitMbps,
 		PickerSessionID:              req.SourcePickerSessionID,
@@ -1184,6 +1289,10 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"active_files":         activeFiles,
 		"threads":              mig.Threads,
 		"bandwidth_limit_mbps": mig.BandwidthLimitMbps,
+		"resume_after":         nil,
+	}
+	if mig.ResumeAfter.Valid {
+		payload["resume_after"] = mig.ResumeAfter.Time.UTC()
 	}
 	if until := mig.CatchUpAvailableUntil(); until != nil {
 		payload["catch_up_available_until"] = until

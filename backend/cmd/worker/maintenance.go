@@ -86,6 +86,7 @@ func (m *workerMaintenance) Loops() []backgroundLoop {
 		loop("worker_liveness", m.runWorkerLiveness),
 		loop("abandoned_worker_cleanup", m.runAbandonedWorkerCleanup),
 		loop("retry_scheduler", m.runRetryScheduler),
+		loop("rate_limit_recovery", m.awaitRecoveredIndexers(m.runRateLimitRecoveryScheduler)),
 		loop("connection_recovery", m.awaitRecoveredIndexers(m.runConnectionRecoveryScheduler)),
 		loop("orphaned_task_recovery", m.runOrphanedRunningTasksRecovery),
 		loop("progress_reconciler", m.runProgressReconciler),
@@ -181,6 +182,51 @@ func (m *workerMaintenance) requeueFailedTasks(ctx context.Context) {
 	}
 	if requeued > 0 {
 		workerLogf("maintenance", "[RetryScheduler] Re-enqueued %d task(s)\n", requeued)
+		m.notifyTaskAvailable(ctx)
+	}
+}
+
+func (m *workerMaintenance) runRateLimitRecoveryScheduler(ctx context.Context) {
+	// Check immediately on startup so migrations whose resume_after passed
+	// during a worker restart resume without waiting for the first tick.
+	m.resumeRateLimitedMigrations(ctx)
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.resumeRateLimitedMigrations(ctx)
+		}
+	}
+}
+
+func (m *workerMaintenance) resumeRateLimitedMigrations(ctx context.Context) {
+	if m.migrations == nil {
+		return
+	}
+	resumed, err := m.migrations.ResumeDueRateLimitedMigrations(ctx, time.Now())
+	if err != nil {
+		workerLogf("maintenance", "[RateLimitRecovery] resume due migrations: %v\n", err)
+	}
+	notify := false
+	for _, r := range resumed {
+		workerLogf("maintenance", "[RateLimitRecovery] Provider limit window elapsed for migration %s; resuming\n", r.ID)
+		if r.NeedsDiscovery && m.indexer != nil {
+			m.recoveredIndexers.Add(1)
+			id := r.ID
+			go func() {
+				defer m.recoveredIndexers.Done()
+				m.indexer.Start(ctx, id)
+			}()
+		} else {
+			notify = true
+		}
+	}
+	if notify {
 		m.notifyTaskAvailable(ctx)
 	}
 }

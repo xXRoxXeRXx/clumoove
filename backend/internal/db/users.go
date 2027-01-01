@@ -470,7 +470,7 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 		return nil, err
 	}
 	if _, err := tx.Exec(
-		`UPDATE migrations SET status = 'PAUSED', indexing_lease_until = NULL, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND status IN ('RUNNING', 'INDEXING')`,
+		`UPDATE migrations SET status = 'PAUSED', indexing_lease_until = NULL, resume_after = NULL, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND status IN ('RUNNING', 'INDEXING', 'WAITING_RATE_LIMIT')`,
 		id,
 	); err != nil {
 		return nil, err

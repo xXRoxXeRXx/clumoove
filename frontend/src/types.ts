@@ -104,6 +104,7 @@ export type JobStatus =
   | 'VERIFYING'
   | 'PAUSED'
   | 'PAUSED_CONNECTION_LOSS'
+  | 'WAITING_RATE_LIMIT'
   | 'COMPLETED'
   | 'COMPLETED_WITH_ERRORS'
   | 'FAILED'
@@ -148,6 +149,7 @@ export interface Migration {
   verified_files?: number;
   skipped_files?: number;
   failed_files?: number;
+  resume_after?: string | null;
   created_at: string;
 }
 

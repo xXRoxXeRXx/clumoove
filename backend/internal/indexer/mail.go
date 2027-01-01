@@ -20,6 +20,7 @@ func indexMailFoldersClaim(
 	migrations MigrationStore,
 	client IndexSource,
 	selectedMails []string,
+	mailFolderMapping map[string]string,
 	migID string,
 	totalFiles *int,
 	totalDirs *int,
@@ -31,6 +32,21 @@ func indexMailFoldersClaim(
 	mailSrc, ok := client.(storage.MailSource)
 	if !ok {
 		return fmt.Errorf("source provider does not support mail indexing")
+	}
+
+	explicitSelected := make(map[string]bool, len(selectedMails))
+	for _, f := range selectedMails {
+		norm := storage.NormalizeMailFolderPath(f)
+		if norm != "/" {
+			explicitSelected[norm] = true
+		}
+	}
+	mappedKeys := make(map[string]bool, len(mailFolderMapping))
+	for k := range mailFolderMapping {
+		norm := storage.NormalizeMailFolderPath(k)
+		if norm != "/" {
+			mappedKeys[norm] = true
+		}
 	}
 
 	folders := deduplicateSelectedPaths(selectedMails)
@@ -74,12 +90,15 @@ func indexMailFoldersClaim(
 		folderPath := queue[0]
 		queue = queue[1:]
 
-		trimmed := strings.Trim(folderPath, "/")
-		if trimmed != "" && !strings.EqualFold(trimmed, "INBOX") && !noSelect[folderPath] {
-			dirKey := fmt.Sprintf("dir:mails:%s", folderPath)
+		targetFolder := storage.ResolveMailTargetFolder(folderPath, mailFolderMapping)
+		trimmedTarget := strings.Trim(targetFolder, "/")
+		if trimmedTarget != "" && !strings.EqualFold(trimmedTarget, "INBOX") && !noSelect[folderPath] {
+			dirKey := fmt.Sprintf("dir:mails:%s", targetFolder)
 			if !indexedPaths[dirKey] {
 				indexedPaths[dirKey] = true
-				mkdirMeta, _ := json.Marshal(directoryTaskMetadata())
+				mkdirMetaMap := directoryTaskMetadata()
+				mkdirMetaMap["imap_target_folder"] = targetFolder
+				mkdirMeta, _ := json.Marshal(mkdirMetaMap)
 				mkdirTask := &db.Task{
 					MigrationID:  migID,
 					ResourceType: "mails",
@@ -100,6 +119,13 @@ func indexMailFoldersClaim(
 		if listErr == nil {
 			for _, child := range children {
 				if child.Path == "" || visited[child.Path] {
+					continue
+				}
+				childNorm := storage.NormalizeMailFolderPath(child.Path)
+				// When the user reviewed a folder mapping, any known mapped folder
+				// that was not selected (for example INBOX.Papierkorb or INBOX.Spam)
+				// must stay excluded even when its parent folder is selected.
+				if mappedKeys[childNorm] && !explicitSelected[childNorm] {
 					continue
 				}
 				visited[child.Path] = true
@@ -134,7 +160,7 @@ func indexMailFoldersClaim(
 			}
 			indexedPaths[key] = true
 
-			fp := storage.MailFingerprint(folderPath, storage.MailDuplicateQuery{
+			fp := storage.MailFingerprint(targetFolder, storage.MailDuplicateQuery{
 				MessageID: msg.MessageID,
 				Date:      msg.Date,
 				From:      msg.From,
@@ -142,9 +168,10 @@ func indexMailFoldersClaim(
 				Size:      msg.Size,
 			})
 			props := map[string]string{
-				"imap_mailbox":      msg.Mailbox,
-				"imap_folder":       folderPath,
-				"imap_uid_validity": strconv.FormatUint(uint64(msg.UIDValidity), 10),
+				"imap_mailbox":       msg.Mailbox,
+				"imap_folder":        folderPath,
+				"imap_target_folder": targetFolder,
+				"imap_uid_validity":  strconv.FormatUint(uint64(msg.UIDValidity), 10),
 				"imap_uid":          strconv.FormatUint(uint64(msg.UID), 10),
 				"mail_message_id":   msg.MessageID,
 				"mail_date":         msg.Date,

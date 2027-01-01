@@ -21,6 +21,12 @@ type fakeMaintenanceTaskStore struct {
 	orphanedCount int64
 	orphanedErr   error
 	orphanedCalls int
+	notifyCalls   int
+}
+
+func (f *fakeMaintenanceTaskStore) NotifyTaskAvailable(context.Context) error {
+	f.notifyCalls++
+	return nil
 }
 
 func (f *fakeMaintenanceTaskStore) RequeueDueFailedTasks(context.Context, time.Time) (int64, error) {
@@ -44,9 +50,12 @@ type fakeMaintenanceMigrationStore struct {
 	reconcileErr  map[string]error
 	candidates    []db.ConnectionRecoveryCandidate
 	candidatesErr error
-	gotCursor     string
-	gotLimit      int
-	recoverCalls  []string
+	gotCursor            string
+	gotLimit             int
+	recoverCalls         []string
+	resumedRateLimited   []db.ResumedMigration
+	resumeRateLimitErr   error
+	resumeRateLimitCalls int
 }
 
 func (f *fakeMaintenanceMigrationStore) ListRunningMigrationIDs(context.Context) ([]string, error) {
@@ -75,6 +84,11 @@ func (f *fakeMaintenanceMigrationStore) ListPausedConnectionLossMigrations(_ con
 func (f *fakeMaintenanceMigrationStore) RecoverConnectionLostMigration(id string) (bool, bool, error) {
 	f.recoverCalls = append(f.recoverCalls, id)
 	return false, false, nil
+}
+
+func (f *fakeMaintenanceMigrationStore) ResumeDueRateLimitedMigrations(context.Context, time.Time) ([]db.ResumedMigration, error) {
+	f.resumeRateLimitCalls++
+	return f.resumedRateLimited, f.resumeRateLimitErr
 }
 
 type fakeMaintenanceSyncStore struct {

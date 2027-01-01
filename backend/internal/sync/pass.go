@@ -215,7 +215,7 @@ func (e *Engine) Finalize(finalization Finalization) (bool, error) {
 // concurrent trigger. Schedulers use it for the shared migration/sync overlap
 // check; Trigger owns the sync-specific decision itself.
 func IsActivePassStatus(status string) bool {
-	return status == "RUNNING" || status == "INDEXING" || status == "VERIFYING" || status == "PAUSED_CONNECTION_LOSS"
+	return status == "RUNNING" || status == "INDEXING" || status == "VERIFYING" || status == "PAUSED_CONNECTION_LOSS" || status == "WAITING_RATE_LIMIT"
 }
 
 type postgresPassStore struct {
