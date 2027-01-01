@@ -38,6 +38,8 @@ type MailMessage struct {
 	InternalDate time.Time
 	Flags        []string
 	Keywords     []string
+	Labels       []string
+	GmailMsgID   uint64
 	MessageID    string
 	Date         string
 	From         string
@@ -86,6 +88,24 @@ type MailSource interface {
 type MailTarget interface {
 	FindMailDuplicate(ctx context.Context, targetFolder string, q MailDuplicateQuery) (bool, error)
 	AppendMailMessage(ctx context.Context, targetFolder string, body io.Reader, size int64, opts MailAppendOptions) (MailAppendResult, error)
+}
+
+// MailDuplicateMatch describes an existing message located on a mailbox target,
+// including its IMAP identity and any Gmail labels already applied.
+type MailDuplicateMatch struct {
+	Found       bool
+	Mailbox     string
+	UIDValidity uint32
+	UID         uint32
+	Labels      []string
+}
+
+// MailLabelTarget is an optional capability implemented by mailbox targets
+// that support Gmail's X-GM-EXT-1 label extension.
+type MailLabelTarget interface {
+	SupportsGmailLabels(ctx context.Context) (bool, error)
+	FindMailDuplicateWithLabels(ctx context.Context, targetFolder string, q MailDuplicateQuery) (MailDuplicateMatch, error)
+	ApplyMailLabels(ctx context.Context, mailbox string, uidValidity, uid uint32, labels []string) (applied []string, rejected []string, err error)
 }
 
 // MailDuplicateMatches reports whether candidate matches query according to

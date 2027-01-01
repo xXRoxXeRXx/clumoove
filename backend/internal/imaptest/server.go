@@ -48,6 +48,7 @@ type Mailbox struct {
 // Message represents an email message in a fake IMAP mailbox.
 type Message struct {
 	UID          uint32
+	GmailMsgID   uint64
 	Flags        []string
 	InternalDate time.Time
 	Body         []byte
@@ -56,23 +57,25 @@ type Message struct {
 
 // Options configures a fake IMAP server instance.
 type Options struct {
-	TLSMode             TLSMode
-	ServerNames         []string
-	InvalidCert         bool
-	Users               map[string]string
-	OAuthTokens         map[string]string
-	ValidateOAuth       func(user, token string) bool
-	IMAPDisabled        bool
-	IMAPDisabledMessage string
-	LoginDisabled       bool
-	Mailboxes           []Mailbox
-	Capabilities        []string
-	DefaultDelimiter    rune
-	NoKeywords          bool
-	MailboxFull         bool
-	RejectMessageFunc   func(mailbox string, body []byte) (reject bool, reason string)
-	RewriteBodyFunc     func(mailbox string, body []byte) []byte
-	FailAfterAppend     func(mailbox string, uid uint32)
+	TLSMode               TLSMode
+	ServerNames           []string
+	InvalidCert           bool
+	Users                 map[string]string
+	OAuthTokens           map[string]string
+	ValidateOAuth         func(user, token string) bool
+	IMAPDisabled          bool
+	IMAPDisabledMessage   string
+	LoginDisabled         bool
+	Mailboxes             []Mailbox
+	Capabilities          []string
+	DefaultDelimiter      rune
+	NoKeywords            bool
+	MailboxFull           bool
+	GmailExtensions       bool
+	DisallowedGmailLabels []string
+	RejectMessageFunc     func(mailbox string, body []byte) (reject bool, reason string)
+	RewriteBodyFunc       func(mailbox string, body []byte) []byte
+	FailAfterAppend       func(mailbox string, uid uint32)
 }
 
 // CommandRecord records a single IMAP command received by the server.
@@ -99,6 +102,7 @@ type Server struct {
 	bodyFetchCount         int
 	receivedPlaintextLogin bool
 	nextUIDValidity        uint32
+	nextGmailMsgID         uint64
 	expiredTokens          map[string]bool
 }
 
@@ -131,6 +135,7 @@ func New(t testing.TB, opts Options) *Server {
 	mailboxes := make([]Mailbox, len(opts.Mailboxes))
 	copy(mailboxes, opts.Mailboxes)
 	var maxUIDVal uint32
+	var maxGmailMsgID uint64
 	for i := range mailboxes {
 		if mailboxes[i].Delimiter == 0 {
 			if opts.DefaultDelimiter != 0 {
@@ -155,6 +160,9 @@ func New(t testing.TB, opts Options) *Server {
 			if msgs[j].UID > maxUID {
 				maxUID = msgs[j].UID
 			}
+			if msgs[j].GmailMsgID > maxGmailMsgID {
+				maxGmailMsgID = msgs[j].GmailMsgID
+			}
 			if msgs[j].InternalDate.IsZero() {
 				msgs[j].InternalDate = time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 			}
@@ -163,6 +171,9 @@ func New(t testing.TB, opts Options) *Server {
 		if mailboxes[i].NextUID <= maxUID {
 			mailboxes[i].NextUID = maxUID + 1
 		}
+	}
+	if maxGmailMsgID == 0 {
+		maxGmailMsgID = 1000
 	}
 
 	oauthTokens := make(map[string]string, len(opts.OAuthTokens))
@@ -178,6 +189,7 @@ func New(t testing.TB, opts Options) *Server {
 		mailboxes:       mailboxes,
 		oauthTokens:     oauthTokens,
 		nextUIDValidity: maxUIDVal + 1,
+		nextGmailMsgID:  maxGmailMsgID + 1,
 		expiredTokens:   make(map[string]bool),
 	}
 
@@ -501,6 +513,9 @@ func (s *Server) capabilities(isTLS bool) string {
 	}
 	if isTLS && s.hasOAuthTokens() {
 		caps = append(caps, "AUTH=XOAUTH2", "SASL-IR")
+	}
+	if s.opts.GmailExtensions {
+		caps = append(caps, "X-GM-EXT-1")
 	}
 	caps = append(caps, s.opts.Capabilities...)
 	return strings.Join(caps, " ")
@@ -830,6 +845,40 @@ func (s *Server) serveConn(conn net.Conn) {
 					}
 				}
 				_ = writeLine(tag + " OK UID FETCH completed")
+			case "STORE":
+				if selectedMailbox == "" {
+					_ = writeLine(tag + " BAD No mailbox selected")
+					continue
+				}
+				if selectedReadOnly {
+					_ = writeLine(tag + " NO Mailbox is read-only")
+					continue
+				}
+				seqSet, storeRest := splitFirstWord(subRest)
+				itemName, valRest := splitFirstWord(storeRest)
+				upperItem := strings.ToUpper(itemName)
+				if !s.opts.GmailExtensions || !strings.Contains(upperItem, "X-GM-LABELS") {
+					_ = writeLine(tag + " BAD UID STORE item not supported")
+					continue
+				}
+				labels, parseErr := parseGmailLabelList(valRest)
+				if parseErr != nil {
+					_ = writeLine(tag + " BAD malformed X-GM-LABELS list")
+					continue
+				}
+				if s.hasDisallowedGmailLabel(labels) {
+					_ = writeLine(tag + " NO [CANNOT] Gmail label not allowed")
+					continue
+				}
+				s.mu.Lock()
+				updated := s.applyGmailLabelsLocked(selectedMailbox, seqSet, upperItem, labels)
+				s.mu.Unlock()
+				if !strings.HasSuffix(upperItem, ".SILENT") {
+					for _, u := range updated {
+						_ = writeLine(fmt.Sprintf("* %d FETCH (UID %d X-GM-LABELS (%s))", u.seqNum, u.uid, formatGmailLabels(u.labels)))
+					}
+				}
+				_ = writeLine(tag + " OK UID STORE completed")
 			default:
 				_ = writeLine(tag + " BAD UID subcommand not implemented")
 			}
@@ -883,12 +932,26 @@ func (s *Server) serveConn(conn net.Conn) {
 			mb := &s.mailboxes[idx]
 			uid := mb.NextUID
 			mb.NextUID++
-			mb.Messages = append(mb.Messages, Message{
+			newMsg := Message{
 				UID:          uid,
 				Flags:        flags,
 				InternalDate: internalDate,
 				Body:         body,
-			})
+			}
+			if s.opts.GmailExtensions {
+				newMsg.GmailMsgID = s.nextGmailMsgID
+				s.nextGmailMsgID++
+				if lbl := gmailLabelForMailbox(*mb); lbl != "" {
+					newMsg.Labels = append(newMsg.Labels, lbl)
+				}
+				if hasFlag(flags, `\Flagged`) && !containsGmailLabel(newMsg.Labels, `\Starred`) {
+					newMsg.Labels = append(newMsg.Labels, `\Starred`)
+				}
+			}
+			mb.Messages = append(mb.Messages, newMsg)
+			if s.opts.GmailExtensions {
+				s.linkGmailMessageToAllMailLocked(idx, newMsg)
+			}
 			uidVal := mb.UIDValidity
 			s.mu.Unlock()
 			if s.opts.FailAfterAppend != nil {
@@ -995,6 +1058,12 @@ func (s *Server) writeFetchResponse(bw *bufio.Writer, seqNum int, msg Message, i
 	}
 	if strings.Contains(upper, "RFC822.SIZE") {
 		parts = append(parts, fmt.Sprintf("RFC822.SIZE %d", len(msg.Body)))
+	}
+	if s.opts.GmailExtensions && strings.Contains(upper, "X-GM-MSGID") {
+		parts = append(parts, fmt.Sprintf("X-GM-MSGID %d", msg.GmailMsgID))
+	}
+	if s.opts.GmailExtensions && strings.Contains(upper, "X-GM-LABELS") {
+		parts = append(parts, fmt.Sprintf("X-GM-LABELS (%s)", formatGmailLabels(msg.Labels)))
 	}
 	if strings.Contains(upper, "HEADER.FIELDS") {
 		// Extract requested header field names between HEADER.FIELDS ( ... )

@@ -107,6 +107,7 @@ type IMAPProvider struct {
 	mu        sync.Mutex
 	client    *imapclient.Client
 	conn      net.Conn
+	gmailExt  *imapGmailExtSession
 	delimiter rune
 }
 
@@ -114,6 +115,7 @@ var (
 	_ StorageProvider  = (*IMAPProvider)(nil)
 	_ MailSource       = (*IMAPProvider)(nil)
 	_ MailTarget       = (*IMAPProvider)(nil)
+	_ MailLabelTarget  = (*IMAPProvider)(nil)
 	_ MailFolderLister = (*IMAPProvider)(nil)
 )
 
@@ -321,6 +323,10 @@ func (p *IMAPProvider) effectiveTLSConfig() *tls.Config {
 }
 
 func (p *IMAPProvider) closeLocked() {
+	if p.gmailExt != nil {
+		p.gmailExt.close()
+		p.gmailExt = nil
+	}
 	if p.client != nil {
 		_ = p.client.Close()
 		p.client = nil
@@ -814,6 +820,8 @@ func specialUseAttr(attrs []imap.MailboxAttr) string {
 			return "all"
 		case `\flagged`:
 			return "flagged"
+		case `\important`:
+			return "important"
 		}
 	}
 	return ""
@@ -1033,7 +1041,134 @@ func (p *IMAPProvider) ListMailMessages(ctx context.Context, folderPath string) 
 			Subject:      subjStr,
 		})
 	}
+	if p.hasGmailExtLocked() && len(out) > 0 {
+		if gmailMeta, gmErr := p.fetchGmailMetaLocked(ctx, mbName, "1:*"); gmErr == nil {
+			for i := range out {
+				if meta, ok := gmailMeta[out[i].UID]; ok {
+					out[i].GmailMsgID = meta.GmailMsgID
+					out[i].Labels = meta.Labels
+				}
+			}
+		}
+	}
 	return out, nil
+}
+
+func (p *IMAPProvider) hasGmailExtLocked() bool {
+	return p.client != nil && p.client.Caps().Has(imap.Cap("X-GM-EXT-1"))
+}
+
+// SupportsGmailLabels reports whether the connected IMAP server advertises
+// Gmail's X-GM-EXT-1 extension.
+func (p *IMAPProvider) SupportsGmailLabels(ctx context.Context) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return false, err
+	}
+	return p.hasGmailExtLocked(), nil
+}
+
+// FindMailDuplicateWithLabels inspects targetFolder read-only (EXAMINE) and
+// returns the matching message's IMAP identity and Gmail labels if present.
+func (p *IMAPProvider) FindMailDuplicateWithLabels(ctx context.Context, targetFolder string, q MailDuplicateQuery) (MailDuplicateMatch, error) {
+	if err := validateStoragePath(targetFolder); err != nil {
+		return MailDuplicateMatch{}, err
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return MailDuplicateMatch{}, err
+	}
+
+	mbName := p.resolveMailboxNameLocked(targetFolder)
+	selData, err := p.client.Select(mbName, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		var imapErr *imap.Error
+		if errors.As(err, &imapErr) {
+			return MailDuplicateMatch{}, nil
+		}
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return MailDuplicateMatch{}, ErrServerUnreachable
+		}
+		return MailDuplicateMatch{}, fmt.Errorf("imap duplicate check examine failed: %w", err)
+	}
+	if selData.NumMessages == 0 {
+		return MailDuplicateMatch{}, nil
+	}
+
+	var seqSet imap.UIDSet
+	seqSet.AddRange(1, 0)
+	headerSection := &imap.FetchItemBodySection{
+		Specifier:    imap.PartSpecifierHeader,
+		HeaderFields: []string{"Message-ID", "Date", "From", "Subject"},
+		Peek:         true,
+	}
+	buffers, err := p.client.Fetch(seqSet, &imap.FetchOptions{
+		UID:         true,
+		RFC822Size:  true,
+		BodySection: []*imap.FetchItemBodySection{headerSection},
+	}).Collect()
+	if err != nil {
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return MailDuplicateMatch{}, ErrServerUnreachable
+		}
+		return MailDuplicateMatch{}, fmt.Errorf("imap duplicate check fetch failed: %w", err)
+	}
+
+	for _, buf := range buffers {
+		var hdrBytes []byte
+		for _, sec := range buf.BodySection {
+			if len(sec.Bytes) > 0 {
+				hdrBytes = sec.Bytes
+				break
+			}
+		}
+		msgID, dateStr, fromStr, subjStr := ParseMailHeaders(hdrBytes)
+		candidate := MailDuplicateQuery{
+			MessageID: msgID,
+			Date:      dateStr,
+			From:      fromStr,
+			Subject:   subjStr,
+			Size:      buf.RFC822Size,
+		}
+		if MailDuplicateMatches(q, candidate) {
+			match := MailDuplicateMatch{
+				Found:       true,
+				Mailbox:     mbName,
+				UIDValidity: selData.UIDValidity,
+				UID:         uint32(buf.UID),
+			}
+			if p.hasGmailExtLocked() {
+				if gm, gmErr := p.fetchGmailMetaLocked(ctx, mbName, strconv.FormatUint(uint64(buf.UID), 10)); gmErr == nil {
+					if meta, ok := gm[uint32(buf.UID)]; ok {
+						match.Labels = meta.Labels
+					}
+				}
+			}
+			return match, nil
+		}
+	}
+	return MailDuplicateMatch{}, nil
+}
+
+// ApplyMailLabels applies Gmail labels to an existing message via
+// UID STORE +X-GM-LABELS. User labels are ensured as mailboxes if needed.
+func (p *IMAPProvider) ApplyMailLabels(ctx context.Context, mailbox string, uidValidity, uid uint32, labels []string) ([]string, []string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return nil, nil, err
+	}
+	if !p.hasGmailExtLocked() {
+		return nil, nil, ErrCapabilityUnsupported
+	}
+	return p.storeGmailLabelsLocked(ctx, mailbox, uidValidity, uid, labels)
 }
 
 // StreamMailMessage opens mailbox read-only (EXAMINE) and streams the raw
