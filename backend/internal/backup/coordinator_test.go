@@ -746,7 +746,7 @@ type mockCatalogRowsReader struct {
 }
 
 func (r *mockCatalogRowsReader) Columns() []string {
-	return []string{"relative_path", "size_bytes", "mtime", "file_sha256", "ordinal", "backup_block_id", "state"}
+	return []string{"relative_path", "size_bytes", "mtime", "metadata", "file_sha256", "ordinal", "backup_block_id", "state"}
 }
 func (r *mockCatalogRowsReader) Close() error { return nil }
 func (r *mockCatalogRowsReader) Next(dest []driver.Value) error {
@@ -762,10 +762,11 @@ func (r *mockCatalogRowsReader) Next(dest []driver.Value) error {
 	} else {
 		dest[2] = row.mtime
 	}
-	dest[3] = row.fileSHA
-	dest[4] = int64(row.ordinal)
-	dest[5] = row.blockID
-	dest[6] = row.packState
+	dest[3] = nil
+	dest[4] = row.fileSHA
+	dest[5] = int64(row.ordinal)
+	dest[6] = row.blockID
+	dest[7] = row.packState
 	return nil
 }
 

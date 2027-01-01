@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -557,6 +558,8 @@ type scannedFile struct {
 	relativePath string
 	size         int64
 	mtime        time.Time
+	metadata     json.RawMessage
+	mail         *scannedMail
 }
 
 type scannedDirectory struct {
@@ -588,7 +591,8 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	if !storage.ProviderSupportsJob(job.SourceProvider, storage.JobKindBackup) ||
 		!storage.ProviderSupportsJob(job.TargetProvider, storage.JobKindBackup) ||
 		!storage.ProviderSupportsResourceType(job.SourceProvider, resourceType) ||
-		!storage.ProviderSupportsResourceType(job.TargetProvider, "files") || len(job.SelectedPaths) == 0 {
+		!storage.ProviderSupportsResourceType(job.TargetProvider, "files") ||
+		(resourceType != "mails" && len(job.SelectedPaths) == 0) {
 		c.fail(ctx, job, run, "BACKUP_FILES_UNSUPPORTED", nil)
 		return
 	}
@@ -640,7 +644,16 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	if sameConnection {
 		excludedRoot = job.RepositoryRoot
 	}
-	files, directories, stats, err := scanFiles(ctx, source, resourceType, job.SelectedPaths, excludedRoot)
+	var (
+		files       []scannedFile
+		directories []scannedDirectory
+		stats       runStats
+	)
+	if resourceType == "mails" {
+		files, directories, stats, err = scanMail(ctx, source, job.SelectedPaths)
+	} else {
+		files, directories, stats, err = scanFiles(ctx, source, resourceType, job.SelectedPaths, excludedRoot)
+	}
 	if err != nil {
 		c.finishOrFail(ctx, job, run, "SCANNING", err, stats)
 		return
@@ -668,7 +681,11 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	}
 	run.State = "RUNNING"
 	logger.Info("backup_transfer_started")
-	snapshotID, err := c.store.CreateBackupSnapshotDraftContext(ctx, job.ID, run.ID, job.SelectedPaths)
+	selectedRoots := job.SelectedPaths
+	if resourceType == "mails" && len(selectedRoots) == 0 {
+		selectedRoots = db.StringArray{"/"}
+	}
+	snapshotID, err := c.store.CreateBackupSnapshotDraftContext(ctx, job.ID, run.ID, selectedRoots)
 	if err != nil {
 		c.fail(ctx, job, run, "BACKUP_CATALOG_FAILED", err)
 		return
@@ -698,6 +715,7 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	builder := newPackBuilder(c, job, run, format, target)
 	defer builder.close()
 	detector := c.changeDetectorFor(resourceType)
+	mailSrc, _ := source.(storage.MailSource)
 	pending := make([]pendingFile, 0, len(files))
 	for _, file := range files {
 		if !c.runActive(ctx, job, run, snapshotID) {
@@ -707,6 +725,10 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 		// previousCatalog is nil on first-run backups; detectors treat nil/missing
 		// entries as changed so every item is downloaded fresh.
 		if prev, ok := detector.Reusable(ctx, source, resourceType, file, previousCatalog); ok {
+			if resourceType == "mails" && prev.SizeBytes != file.size {
+				stats.totalBytes += prev.SizeBytes - file.size
+				file.size = prev.SizeBytes
+			}
 			pending = append(pending, pendingFile{
 				file:     file,
 				fileHash: prev.FileSHA256,
@@ -716,7 +738,19 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			continue
 		}
 
-		item, unstable, err := c.backupFile(ctx, job, resourceType, source, file, &stats, builder)
+		var (
+			item     pendingFile
+			unstable bool
+		)
+		if resourceType == "mails" {
+			if mailSrc == nil {
+				c.finishOrFail(ctx, job, run, "RUNNING", errors.New("backup source does not support mail streaming"), stats)
+				return
+			}
+			item, err = c.backupMailMessage(ctx, job, mailSrc, file, &stats, builder)
+		} else {
+			item, unstable, err = c.backupFile(ctx, job, resourceType, source, file, &stats, builder)
+		}
 		if err != nil {
 			c.finishOrFail(ctx, job, run, "RUNNING", err, stats)
 			return
@@ -758,6 +792,7 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			IsDir:        false,
 			SizeBytes:    item.file.size,
 			Mtime:        item.file.mtime,
+			Metadata:     item.file.metadata,
 			FileSHA256:   item.fileHash[:],
 			State:        "AVAILABLE",
 			BlockIDs:     resolvedBlockIDs,
