@@ -44,6 +44,16 @@ var providerConfigs = map[string]ProviderConfig{
 			"https://www.googleapis.com/auth/userinfo.profile",
 		},
 	},
+	"gmail": {
+		AuthURL:     "https://accounts.google.com/o/oauth2/v2/auth",
+		TokenURL:    "https://oauth2.googleapis.com/token",
+		UserInfoURL: "https://www.googleapis.com/oauth2/v2/userinfo",
+		Scopes: []string{
+			"https://mail.google.com/",
+			"https://www.googleapis.com/auth/userinfo.email",
+			"https://www.googleapis.com/auth/userinfo.profile",
+		},
+	},
 	"onedrive": {
 		AuthURL:     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
 		TokenURL:    "https://login.microsoftonline.com/common/oauth2/v2.0/token",
@@ -112,6 +122,7 @@ func wrapOAuthHTTPClient(httpClient *http.Client) *http.Client {
 var providerNames = map[string]struct{}{
 	"dropbox":    {},
 	"google":     {},
+	"gmail":      {},
 	"onedrive":   {},
 	"sharepoint": {},
 	"hidrive":    {},
@@ -122,6 +133,20 @@ var providerNames = map[string]struct{}{
 func IsProvider(provider string) bool {
 	_, ok := providerNames[provider]
 	return ok
+}
+
+// UsesOAuth reports whether a specific connection uses OAuth credentials rather
+// than a password or app password. Providers that only support OAuth always
+// return true; dual-mode providers such as "gmail" use OAuth when their URL is
+// oauth://<provider> and password auth otherwise.
+func UsesOAuth(provider, rawURL string) bool {
+	if !IsProvider(provider) {
+		return false
+	}
+	if provider == "gmail" {
+		return strings.EqualFold(strings.TrimSpace(rawURL), "oauth://gmail")
+	}
+	return true
 }
 
 func (s *CredentialSource) providerConfig(provider string) (ProviderConfig, bool) {
@@ -195,8 +220,8 @@ func (s *CredentialSource) GetAuthURL(provider, redirectURI, state string, opts 
 	if len(scopes) > 0 {
 		q.Set("scope", strings.Join(scopes, " "))
 	}
-	// Request offline access for Google to receive a refresh_token.
-	if provider == "google" {
+	// Request offline access for Google and Gmail to receive a refresh_token.
+	if provider == "google" || provider == "gmail" {
 		q.Set("access_type", "offline")
 		q.Set("prompt", "consent") // force consent screen so refresh_token is always returned
 	}
@@ -374,6 +399,15 @@ func (s *CredentialSource) GetAccount(ctx context.Context, provider, token strin
 		}
 		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
 		return newAccount(err, info.ID, info.Name, info.Email)
+	case "gmail":
+		var info struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		}
+		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
+		// IMAP XOAUTH2 requires the mailbox email address as the SASL user.
+		return newAccount(err, info.ID, info.Email, info.Name)
 	case "hidrive":
 		var info struct {
 			Account string `json:"account"`

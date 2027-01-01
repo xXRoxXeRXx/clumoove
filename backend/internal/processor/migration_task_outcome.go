@@ -51,6 +51,7 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 	failure := taskFailure{JobID: payload.MigrationID, TaskID: task.ID, Attempt: task.Attempts, Err: procErr}
 	if migErr == nil {
 		failure.SourceProvider, failure.TargetProvider = mig.SourceProvider, mig.TargetProvider
+		failure.SourceURL, failure.TargetURL = mig.SourceURL, mig.TargetURL
 	}
 	decision := p.failures.decide(failure)
 	if decision.DatabaseOutage {
@@ -81,6 +82,7 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 			return
 		}
 		processorLogf("[Worker %s] OAuth 401 for task %s (migration %s, %s) — refreshed token\n", p.workerID, task.ID, payload.MigrationID, decision.RefreshRole)
+		task.Attempts--
 		task.ErrorMessage = sql.NullString{String: refreshedTokenMessage, Valid: true}
 		p.retryMigrationTask(ctx, outcome, task, decision.RetryAfter)
 	case actionPauseJob:

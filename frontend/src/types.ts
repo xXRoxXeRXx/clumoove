@@ -28,14 +28,15 @@ export type Provider =
   | 'immich'
   | 'mega'
   | 'box'
-  | 'imap';
+  | 'imap'
+  | 'gmail';
 
 
 export type ProviderId = Provider;
 
-export const OAUTH_PROVIDERS = ['dropbox', 'google', 'onedrive', 'sharepoint', 'hidrive', 'box'] as const satisfies readonly Provider[];
+export const OAUTH_PROVIDERS = ['dropbox', 'google', 'gmail', 'onedrive', 'sharepoint', 'hidrive', 'box'] as const satisfies readonly Provider[];
 
-export const MAIL_PROVIDERS = ['imap'] as const satisfies readonly Provider[];
+export const MAIL_PROVIDERS = ['imap', 'gmail'] as const satisfies readonly Provider[];
 
 export function isMailProvider(provider: string): provider is (typeof MAIL_PROVIDERS)[number] {
   return (MAIL_PROVIDERS as readonly string[]).includes(provider);
@@ -60,10 +61,18 @@ export const RESTORE_TARGET_PROVIDERS = [
   'seafile',
   'mega',
   'local',
-] as const satisfies readonly Exclude<Provider, 'immich' | 'imap'>[];
+] as const satisfies readonly Exclude<Provider, 'immich' | 'imap' | 'gmail'>[];
 
 export function isOAuthProvider(provider: string): provider is (typeof OAUTH_PROVIDERS)[number] {
   return (OAUTH_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function isOAuthConnection(provider: string, url?: string): boolean {
+  if (!isOAuthProvider(provider)) return false;
+  if (provider === 'gmail') {
+    return (url ?? '').trim().toLowerCase() === 'oauth://gmail';
+  }
+  return true;
 }
 
 export interface MigrationConfig {

@@ -17,6 +17,7 @@ describe('buildProviderOptions', () => {
       'ftp',
       'mega',
       'imap',
+      'gmail',
     ]);
   });
 
@@ -58,6 +59,7 @@ describe('buildProviderOptions', () => {
       'hidrive',
       'box',
       'imap',
+      'gmail',
     ]);
   });
 
@@ -65,9 +67,10 @@ describe('buildProviderOptions', () => {
     const options = buildProviderOptions();
     const mail = options.filter((o) => o.category === 'mail').map((o) => o.id);
     const storage = options.filter((o) => o.category === 'storage').map((o) => o.id);
-    expect(mail).toEqual(['imap']);
+    expect(mail).toEqual(['imap', 'gmail']);
     expect(storage).toContain('nextcloud');
     expect(storage).not.toContain('imap');
+    expect(storage).not.toContain('gmail');
   });
 });
 

@@ -130,10 +130,14 @@ func (s *CredentialSource) reload() cacheEntry {
 // credentialProviderKey maps OAuth providers that share an app registration to
 // their stored credential key in instance_oauth_providers.
 func credentialProviderKey(provider string) string {
-	if provider == "sharepoint" {
+	switch provider {
+	case "sharepoint":
 		return "onedrive"
+	case "gmail":
+		return "google"
+	default:
+		return provider
 	}
-	return provider
 }
 
 // clientID returns the configured client ID, or an error if the provider is not

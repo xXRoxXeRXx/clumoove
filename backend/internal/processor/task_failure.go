@@ -59,6 +59,7 @@ type taskFailure struct {
 	JobID, TaskID string
 	// SourceProvider and TargetProvider are empty if the job could not be loaded.
 	SourceProvider, TargetProvider string
+	SourceURL, TargetURL           string
 	// Attempt is the 1-based number of the attempt that failed.
 	Attempt int
 	Err     error
@@ -112,7 +113,7 @@ func (t *taskFailures) decide(f taskFailure) failureDecision {
 			// fail the whole job for that; the next attempt loads it again.
 			return failureDecision{Action: actionRetryTask, RetryAfter: retryBackoff(f.Attempt)}
 		}
-		role := oauthAuthFailureRole(f.SourceProvider, f.TargetProvider, f.Err.Error())
+		role := oauthAuthFailureRole(f.SourceProvider, f.SourceURL, f.TargetProvider, f.TargetURL, f.Err.Error())
 		if role == "" || f.Attempt > maxTaskAttempts {
 			return failureDecision{Action: actionFailJob}
 		}
@@ -206,10 +207,10 @@ func isAuthError(err error) bool {
 // oauthAuthFailureRole identifies which OAuth side rejected the transfer. The
 // wrapped transfer errors retain source/target context, so a valid credential
 // on the other side is never rotated unnecessarily.
-func oauthAuthFailureRole(sourceProvider, targetProvider, errText string) string {
+func oauthAuthFailureRole(sourceProvider, sourceURL, targetProvider, targetURL, errText string) string {
 	errText = strings.ToLower(errText)
-	sourceOAuth := oauth.IsProvider(sourceProvider)
-	targetOAuth := oauth.IsProvider(targetProvider)
+	sourceOAuth := oauth.UsesOAuth(sourceProvider, sourceURL)
+	targetOAuth := oauth.UsesOAuth(targetProvider, targetURL)
 	switch {
 	case sourceOAuth && strings.Contains(errText, "source"):
 		return "source"

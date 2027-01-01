@@ -158,10 +158,10 @@ func (a *ownedProfileAccess) LoadOwned(ctx context.Context, userID, profileID st
 	return profile, nil
 }
 
-func (a *ownedProfileAccess) EncryptProfileSecrets(provider, password, refreshToken string) (string, string, error) {
+func (a *ownedProfileAccess) EncryptProfileSecrets(provider, urlStr, password, refreshToken string) (string, string, error) {
 	var passwordEnc string
 	if password != "" {
-		enc, err := crypto.EncryptWithDomain(password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(provider)))
+		enc, err := crypto.EncryptWithDomain(password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(provider, urlStr)))
 		if err != nil {
 			return "", "", fmt.Errorf("%w: %w", errProfileSecret, err)
 		}
@@ -249,7 +249,7 @@ func (a *ownedProfileAccess) snapshotOAuthAccount(ctx context.Context, snapshot 
 }
 
 func (c *ownedProfileConnection) SyncJobOAuthTokens(syncJobID, role, expectedRefreshEncrypted string) error {
-	if !oauth.IsProvider(c.creds.Provider) || c.creds.RefreshToken == "" {
+	if !oauth.UsesOAuth(c.creds.Provider, c.creds.URL) || c.creds.RefreshToken == "" {
 		return nil
 	}
 	accessEncrypted, err := crypto.EncryptWithDomain(c.creds.Password, c.access.encryptionKey, crypto.DomainOAuthAccessToken)
@@ -551,7 +551,7 @@ type persistedProfileCreds struct {
 }
 
 func (a *ownedProfileAccess) encryptCreds(creds profileCreds) (persistedProfileCreds, error) {
-	password, err := crypto.EncryptWithDomain(creds.Password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(creds.Provider)))
+	password, err := crypto.EncryptWithDomain(creds.Password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(creds.Provider, creds.URL)))
 	if err != nil {
 		return persistedProfileCreds{}, err
 	}
@@ -671,7 +671,7 @@ func (a *ownedProfileAccess) resolveCredentials(ctx context.Context, userID, pro
 		creds.Username = profile.Username
 	}
 	if profile.PasswordEncrypted != "" && base.Password == "" {
-		plain, decryptErr := crypto.DecryptBytesWithDomain(profile.PasswordEncrypted, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(creds.Provider)))
+		plain, decryptErr := crypto.DecryptBytesWithDomain(profile.PasswordEncrypted, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(creds.Provider, creds.URL)))
 		if decryptErr != nil {
 			if secretFailurePolicy == failOnProfileSecretError {
 				creds.clear()
@@ -705,7 +705,7 @@ func (a *ownedProfileAccess) resolveCredentials(ctx context.Context, userID, pro
 	if base.Password == "" && base.RefreshToken == "" {
 		creds.TokenExpiresAt = profile.TokenExpiresAt
 	}
-	if creds.RefreshToken != "" && oauth.IsProvider(profile.Provider) {
+	if creds.RefreshToken != "" && oauth.UsesOAuth(creds.Provider, creds.URL) {
 		var err error
 		creds, err = a.resolveAndRefreshOAuth(ctx, userID, base.Password == "", base.RefreshToken, profile, creds, refreshPolicy)
 		if err != nil {

@@ -695,3 +695,108 @@ func TestSharePointOAuthReusesOneDriveCredentialsAndRequestsSitesScope(t *testin
 		t.Errorf("SharePoint scope = %q, want %q", got, wantScope)
 	}
 }
+
+func TestGmailOAuthReusesGoogleCredentialsAndIsolatesMailScope(t *testing.T) {
+	t.Parallel()
+	if !IsProvider("gmail") {
+		t.Fatal(`IsProvider("gmail") = false, want true`)
+	}
+
+	// Only configure "google" credentials; Gmail must reuse them.
+	creds := newTestCredentialSource(t, nil, nil, "google")
+
+	configured := creds.ConfiguredProviders()
+	if !configured["gmail"] {
+		t.Fatal("ConfiguredProviders()[gmail] = false, want true when google is configured")
+	}
+
+	unconfigured := newTestCredentialSource(t, nil, nil)
+	if unconfigured.ConfiguredProviders()["gmail"] {
+		t.Fatal("ConfiguredProviders()[gmail] = true, want false when google is not configured")
+	}
+
+	gmailAuthURL, err := creds.GetAuthURL("gmail", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	if err != nil {
+		t.Fatalf("GetAuthURL(gmail): %v", err)
+	}
+	u, err := url.Parse(gmailAuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "https" || u.Host != "accounts.google.com" || u.Path != "/o/oauth2/v2/auth" {
+		t.Fatalf("Gmail AuthURL = %s, want Google OAuth2 authorize endpoint", gmailAuthURL)
+	}
+	q := u.Query()
+	if got := q.Get("client_id"); got != "client-id" {
+		t.Errorf("Gmail client_id = %q, want %q", got, "client-id")
+	}
+	if got := q.Get("access_type"); got != "offline" {
+		t.Errorf("Gmail access_type = %q, want offline", got)
+	}
+	if got := q.Get("prompt"); got != "consent" {
+		t.Errorf("Gmail prompt = %q, want consent", got)
+	}
+	wantScope := "https://mail.google.com/ https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+	if got := q.Get("scope"); got != wantScope {
+		t.Errorf("Gmail scope = %q, want %q", got, wantScope)
+	}
+
+	// Existing Google connections must keep their original scopes without mail.google.com.
+	googleAuthURL, err := creds.GetAuthURL("google", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	if err != nil {
+		t.Fatalf("GetAuthURL(google): %v", err)
+	}
+	gu, err := url.Parse(googleAuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gu.Query().Get("scope"), "mail.google.com") {
+		t.Errorf("Google scope unexpectedly contains mail.google.com: %q", gu.Query().Get("scope"))
+	}
+
+	// GetAccount for gmail must return the email address so XOAUTH2 uses the mailbox address.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gmail-access" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"10987654321","name":"Ada Lovelace","email":"ada@gmail.com"}`)
+	}))
+	defer server.Close()
+
+	gmailCfg := providerConfigs["gmail"]
+	gmailCfg.UserInfoURL = server.URL
+	gmailCreds := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{"gmail": gmailCfg}, "google")
+	acct, err := gmailCreds.GetAccount(context.Background(), "gmail", "gmail-access")
+	if err != nil {
+		t.Fatalf("GetAccount(gmail): %v", err)
+	}
+	if acct.ID != "10987654321" || acct.Name != "ada@gmail.com" {
+		t.Fatalf("GetAccount(gmail) = %+v, want ID=10987654321 Name=ada@gmail.com", acct)
+	}
+}
+
+func TestUsesOAuth(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		provider string
+		url      string
+		want     bool
+	}{
+		{"gmail", "oauth://gmail", true},
+		{"gmail", "OAUTH://GMAIL", true},
+		{"gmail", "imaps://imap.gmail.com:993", false},
+		{"gmail", "", false},
+		{"google", "oauth://google", true},
+		{"google", "", true},
+		{"onedrive", "", true},
+		{"sharepoint", "oauth://sharepoint/b!123", true},
+		{"imap", "imaps://mail.example.com:993", false},
+		{"nextcloud", "https://cloud.example.com", false},
+	}
+	for _, tc := range cases {
+		if got := UsesOAuth(tc.provider, tc.url); got != tc.want {
+			t.Errorf("UsesOAuth(%q, %q) = %v, want %v", tc.provider, tc.url, got, tc.want)
+		}
+	}
+}

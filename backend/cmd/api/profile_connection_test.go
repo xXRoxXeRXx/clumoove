@@ -891,7 +891,7 @@ func TestOwnedProfileAccessEncryptProfileSecrets(t *testing.T) {
 	const key = "01234567890123456789012345678901"
 	access := &ownedProfileAccess{encryptionKey: key}
 
-	passEnc, refreshEnc, err := access.EncryptProfileSecrets("google", "access-secret", "refresh-secret")
+	passEnc, refreshEnc, err := access.EncryptProfileSecrets("google", "oauth://google", "access-secret", "refresh-secret")
 	if err != nil {
 		t.Fatalf("EncryptProfileSecrets() error = %v", err)
 	}
@@ -904,7 +904,23 @@ func TestOwnedProfileAccessEncryptProfileSecrets(t *testing.T) {
 		t.Fatalf("decrypted refresh = (%q, %v), want refresh-secret", gotRefresh, err)
 	}
 
-	basicPassEnc, emptyRefreshEnc, err := access.EncryptProfileSecrets("nextcloud", "basic-secret", "")
+	gmailOAuthEnc, _, err := access.EncryptProfileSecrets("gmail", "oauth://gmail", "gmail-access", "gmail-refresh")
+	if err != nil {
+		t.Fatalf("EncryptProfileSecrets(gmail oauth) error = %v", err)
+	}
+	if got, err := crypto.DecryptWithDomain(gmailOAuthEnc, key, crypto.DomainOAuthAccessToken); err != nil || got != "gmail-access" {
+		t.Fatalf("decrypted gmail oauth = (%q, %v), want gmail-access", got, err)
+	}
+
+	gmailAppEnc, gmailEmptyRefresh, err := access.EncryptProfileSecrets("gmail", "imaps://imap.gmail.com:993", "app-pass", "")
+	if err != nil {
+		t.Fatalf("EncryptProfileSecrets(gmail app password) error = %v", err)
+	}
+	if got, err := crypto.DecryptWithDomain(gmailAppEnc, key, crypto.ConnectionCredentialDomain(false)); err != nil || got != "app-pass" || gmailEmptyRefresh != "" {
+		t.Fatalf("decrypted gmail app password = (%q, %v, %q), want app-pass and empty refresh", got, err, gmailEmptyRefresh)
+	}
+
+	basicPassEnc, emptyRefreshEnc, err := access.EncryptProfileSecrets("nextcloud", "https://cloud.example.test", "basic-secret", "")
 	if err != nil {
 		t.Fatalf("EncryptProfileSecrets(nextcloud) error = %v", err)
 	}

@@ -281,6 +281,36 @@ supports only the `mails` resource type.
 - **Folder browsing:** Folders are listed with their nesting and Modified UTF-7 / non-ASCII names decoded
   to UTF-8. Sync and the Cloud File Manager reject `imap` with typed error codes.
 
+### Gmail (`gmail`)
+
+`gmail` connects to Gmail mailboxes over IMAP (`imap.gmail.com:993`, implicit TLS) using the shared IMAP
+implementation and supports only the `mails` resource type. Server settings are fixed; users do not enter
+a host, port, or TLS mode.
+
+- **Two sign-in methods:**
+  1. **Sign in with Google (OAuth 2.0 / SASL XOAUTH2):** Reuses the operator's existing Google OAuth
+     client credentials (`instance_oauth_providers` entry for `google`). Requests the mail scope
+     `https://mail.google.com/` (plus `userinfo.email` and `userinfo.profile`) **only** for `gmail`
+     connections. Existing `google` (Google Drive / Calendar / Contacts) connections keep their original
+     scopes and require no re-authorization.
+  2. **App Password (`LOGIN` over implicit TLS):** Works without any configured Google OAuth client. The
+     user enters their Gmail address and a 16-character Google App Password (requires 2-Step Verification
+     on the Google account).
+- **Operator notes on Google OAuth for mail:**
+  - **Restricted scope & verification:** `https://mail.google.com/` is a Google **restricted scope**.
+    Publishing a public OAuth app with this scope requires Google's OAuth app verification, including an
+    annual CASA security assessment.
+  - **7-day token expiry in Testing mode:** If the Google Cloud OAuth consent screen remains in
+    **Testing** mode (up to 100 test users), Google issues refresh tokens that **expire after 7 days**,
+    which interrupts multi-week migrations or recurring backups until the user re-authorizes.
+  - **App password alternative:** Instances that do not verify a Google OAuth app for restricted mail
+    scopes can leave Google OAuth unconfigured (or let users switch to **App password**) so Gmail users
+    are never blocked.
+- **Session token refresh & reconnect:** Long-lived IMAP XOAUTH2 sessions transparently refresh the
+  access token and reconnect when a session ends due to token expiry without counting as a failed
+  transfer. If the refresh token is revoked or expired, the connection enters the standard OAuth
+  reconnect flow.
+
 ---
 
 ## 3. Range-Read & Pack Retrieval Requirements (Backup & Restore)

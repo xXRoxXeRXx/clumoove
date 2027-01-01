@@ -55,6 +55,7 @@ const (
 // Endpoint is what the rules need to know about one side of a job.
 type Endpoint struct {
 	Provider        string
+	URL             string
 	HasRefreshToken bool
 }
 
@@ -105,7 +106,7 @@ func checkProviders(source, target Endpoint, kind storage.JobKind, unsupported E
 // their access token expires long before most jobs are done.
 func checkRefreshTokens(endpoints ...Endpoint) error {
 	for _, endpoint := range endpoints {
-		if oauth.IsProvider(endpoint.Provider) && !endpoint.HasRefreshToken {
+		if oauth.UsesOAuth(endpoint.Provider, endpoint.URL) && !endpoint.HasRefreshToken {
 			return ErrRefreshTokenMissing
 		}
 	}

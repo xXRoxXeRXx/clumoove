@@ -106,16 +106,18 @@ func TestConnectionLossCounters(t *testing.T) {
 
 func TestOAuthAuthFailureRole(t *testing.T) {
 	tests := []struct {
-		name, source, target, err, want string
+		name, source, sourceURL, target, targetURL, err, want string
 	}{
-		{"onedrive source download", "onedrive", "nextcloud", "failed to download from source: onedrive download: authentication failed", "source"},
-		{"onedrive target upload", "nextcloud", "onedrive", "upload to target failed: onedrive upload: authentication failed", "target"},
-		{"only oauth side without direction", "onedrive", "nextcloud", "authentication failed", "source"},
-		{"ambiguous two oauth sides", "onedrive", "dropbox", "authentication failed", ""},
+		{"onedrive source download", "onedrive", "oauth://onedrive", "nextcloud", "", "failed to download from source: onedrive download: authentication failed", "source"},
+		{"onedrive target upload", "nextcloud", "", "onedrive", "oauth://onedrive", "upload to target failed: onedrive upload: authentication failed", "target"},
+		{"only oauth side without direction", "onedrive", "oauth://onedrive", "nextcloud", "", "authentication failed", "source"},
+		{"ambiguous two oauth sides", "onedrive", "oauth://onedrive", "dropbox", "oauth://dropbox", "authentication failed", ""},
+		{"gmail oauth source", "gmail", "oauth://gmail", "imap", "imaps://mail.example.test:993", "source: imap authentication failed", "source"},
+		{"gmail app password source is not oauth", "gmail", "imaps://imap.gmail.com:993", "imap", "imaps://mail.example.test:993", "source: imap authentication failed", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := oauthAuthFailureRole(tt.source, tt.target, tt.err); got != tt.want {
+			if got := oauthAuthFailureRole(tt.source, tt.sourceURL, tt.target, tt.targetURL, tt.err); got != tt.want {
 				t.Fatalf("oauthAuthFailureRole() = %q, want %q", got, tt.want)
 			}
 		})

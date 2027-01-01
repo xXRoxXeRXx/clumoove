@@ -178,7 +178,7 @@ func (api *backupAPI) handleImportBackup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	target, persisted := snapshot.Profile, snapshot.Creds
-	if oauth.IsProvider(target.Provider) && !persisted.RefreshTokenEncrypted.Valid {
+	if oauth.UsesOAuth(target.Provider, target.URL) && !persisted.RefreshTokenEncrypted.Valid {
 		writeValidationError(w, ErrRefreshTokenMissing)
 		return
 	}

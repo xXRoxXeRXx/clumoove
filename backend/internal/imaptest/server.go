@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math/big"
@@ -57,6 +58,8 @@ type Options struct {
 	ServerNames   []string
 	InvalidCert   bool
 	Users         map[string]string
+	OAuthTokens   map[string]string
+	ValidateOAuth func(user, token string) bool
 	IMAPDisabled  bool
 	LoginDisabled bool
 	Mailboxes     []Mailbox
@@ -82,6 +85,7 @@ type Server struct {
 	mailboxes              []Mailbox
 	commands               []CommandRecord
 	receivedPlaintextLogin bool
+	expiredTokens          map[string]bool
 }
 
 // New starts an in-process IMAP server listening on 127.0.0.1:0 and registers
@@ -122,11 +126,12 @@ func New(t testing.TB, opts Options) *Server {
 	}
 
 	s := &Server{
-		ln:        ln,
-		tlsConfig: tlsCfg,
-		certPool:  caPool,
-		opts:      opts,
-		mailboxes: mailboxes,
+		ln:            ln,
+		tlsConfig:     tlsCfg,
+		certPool:      caPool,
+		opts:          opts,
+		mailboxes:     mailboxes,
+		expiredTokens: make(map[string]bool),
 	}
 
 	s.wg.Add(1)
@@ -200,14 +205,48 @@ func (s *Server) acceptLoop() {
 	}
 }
 
+// ExpireToken marks an OAuth access token as expired. Any active session that
+// authenticated with this token is terminated on its next command, and future
+// AUTHENTICATE XOAUTH2 attempts using it are rejected.
+func (s *Server) ExpireToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expiredTokens[token] = true
+}
+
+func (s *Server) isTokenExpired(token string) bool {
+	if token == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.expiredTokens[token]
+}
+
+func (s *Server) validateOAuth(user, token string) bool {
+	if s.isTokenExpired(token) {
+		return false
+	}
+	if s.opts.ValidateOAuth != nil {
+		return s.opts.ValidateOAuth(user, token)
+	}
+	expected, ok := s.opts.OAuthTokens[user]
+	return ok && expected == token
+}
+
 func (s *Server) capabilities(isTLS bool) string {
 	caps := []string{"IMAP4rev1"}
 	if s.opts.TLSMode == ModeStartTLS && !isTLS {
 		caps = append(caps, "STARTTLS", "LOGINDISABLED")
-	} else if s.opts.LoginDisabled {
-		caps = append(caps, "LOGINDISABLED")
 	} else {
-		caps = append(caps, "AUTH=PLAIN")
+		if s.opts.LoginDisabled {
+			caps = append(caps, "LOGINDISABLED")
+		} else {
+			caps = append(caps, "AUTH=PLAIN")
+		}
+		if len(s.opts.OAuthTokens) > 0 || s.opts.ValidateOAuth != nil {
+			caps = append(caps, "AUTH=XOAUTH2", "SASL-IR")
+		}
 	}
 	caps = append(caps, s.opts.Capabilities...)
 	return strings.Join(caps, " ")
@@ -248,6 +287,7 @@ func (s *Server) serveConn(conn net.Conn) {
 	}
 
 	authenticated := false
+	sessionToken := ""
 
 	for {
 		line, err := br.ReadString('\n')
@@ -267,6 +307,11 @@ func (s *Server) serveConn(conn net.Conn) {
 
 		upperCmd := strings.ToUpper(cmd)
 		s.recordCommand(upperCmd, isTLS)
+
+		if authenticated && sessionToken != "" && s.isTokenExpired(sessionToken) && upperCmd != "LOGOUT" {
+			_ = writeLine("* BYE [ALERT] Access token expired")
+			return
+		}
 
 		switch upperCmd {
 		case "CAPABILITY":
@@ -320,6 +365,47 @@ func (s *Server) serveConn(conn net.Conn) {
 			}
 			authenticated = true
 			_ = writeLine(tag + " OK [CAPABILITY " + s.capabilities(isTLS) + "] LOGIN completed")
+
+		case "AUTHENTICATE":
+			fields := strings.Fields(rest)
+			if len(fields) == 0 || !strings.EqualFold(fields[0], "XOAUTH2") {
+				_ = writeLine(tag + " NO Unsupported authentication mechanism")
+				continue
+			}
+			var encoded string
+			if len(fields) >= 2 {
+				encoded = fields[1]
+			} else {
+				if err := writeLine("+ "); err != nil {
+					return
+				}
+				respLine, readErr := br.ReadString('\n')
+				if readErr != nil {
+					return
+				}
+				encoded = strings.TrimRight(respLine, "\r\n")
+			}
+			if s.opts.IMAPDisabled {
+				_ = writeLine(tag + " NO [ALERT] IMAP access is disabled for this account")
+				continue
+			}
+			user, token, ok := parseXOAUTH2Payload(encoded)
+			if !ok || !s.validateOAuth(user, token) {
+				// Simulate Gmail's XOAUTH2 error challenge flow: send base64 JSON error,
+				// expect empty client response, then send tagged NO.
+				challenge := base64.StdEncoding.EncodeToString([]byte(`{"status":"400","schemes":"Bearer","scope":"https://mail.google.com/"}`))
+				if err := writeLine("+ " + challenge); err != nil {
+					return
+				}
+				if _, readErr := br.ReadString('\n'); readErr != nil {
+					return
+				}
+				_ = writeLine(tag + " NO [AUTHENTICATIONFAILED] Invalid credentials")
+				continue
+			}
+			authenticated = true
+			sessionToken = token
+			_ = writeLine(tag + " OK [CAPABILITY " + s.capabilities(isTLS) + "] AUTHENTICATE completed")
 
 		case "LIST":
 			if !authenticated {
@@ -515,4 +601,22 @@ func generateTestCerts(dnsNames []string, invalidCert bool) (tls.Certificate, *x
 		Certificate: [][]byte{leafDER},
 		PrivateKey:  leafKey,
 	}, pool, nil
+}
+
+// parseXOAUTH2Payload decodes a base64 XOAUTH2 SASL response of the form
+// "user=<email>\x01auth=Bearer <token>\x01\x01".
+func parseXOAUTH2Payload(encoded string) (user, token string, ok bool) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(string(raw), "\x01")
+	for _, part := range parts {
+		if strings.HasPrefix(part, "user=") {
+			user = strings.TrimPrefix(part, "user=")
+		} else if strings.HasPrefix(part, "auth=Bearer ") {
+			token = strings.TrimPrefix(part, "auth=Bearer ")
+		}
+	}
+	return user, token, user != "" && token != ""
 }

@@ -48,6 +48,7 @@ export interface ConnectionDraft {
   sftp: { host: string; port: string; hostKey: string; authMode: 'password' | 'key'; privateKey: string };
   ftp: { host: string; port: string; tlsMode: FtpTlsMode };
   imap: { host: string; port: string; tlsMode: ImapTlsMode };
+  gmailAuthMode: 'oauth' | 'app_password';
 }
 
 export interface ResolvedConnection {
@@ -98,6 +99,7 @@ export function createConnectionDraft(): ConnectionDraft {
     sftp: { host: '', port: '22', hostKey: '', authMode: 'password', privateKey: '' },
     ftp: { host: '', port: '21', tlsMode: 'explicit' },
     imap: { host: '', port: '993', tlsMode: 'implicit' },
+    gmailAuthMode: 'oauth',
   };
 }
 
@@ -126,7 +128,13 @@ export function hydrateConnectionDraft(
     sftp: { ...base.sftp, host: sftp.host, port: sftp.port || '22', hostKey: sftp.hostKey },
     ftp: { host: ftp.host, port: ftp.port, tlsMode: ftp.tlsMode },
     imap: { host: imap.host, port: imap.port, tlsMode: imap.tlsMode },
+    gmailAuthMode: provider === 'gmail' && url.trim().toLowerCase() !== 'oauth://gmail' ? 'app_password' : 'oauth',
   };
+}
+
+export function isDraftOAuth(draft: Pick<ConnectionDraft, 'provider' | 'gmailAuthMode'>): boolean {
+  if (draft.provider === 'gmail') return draft.gmailAuthMode === 'oauth';
+  return isOAuthProvider(draft.provider);
 }
 
 const FIXED_ENDPOINT_PROVIDERS: readonly ProviderId[] = ['magentacloud', 'koofr', 'local', 'mega'];
@@ -143,6 +151,7 @@ function resolveUrl(draft: ConnectionDraft): string {
   if (provider === 'sftp') return buildSftpUrl(draft.sftp.host, draft.sftp.port, draft.sftp.hostKey);
   if (provider === 'ftp') return buildFtpUrl(draft.ftp.host, draft.ftp.port, draft.ftp.tlsMode);
   if (provider === 'imap') return buildImapUrl(draft.imap.host, draft.imap.port, draft.imap.tlsMode);
+  if (provider === 'gmail') return draft.gmailAuthMode === 'oauth' ? 'oauth://gmail' : 'imaps://imap.gmail.com:993';
   if (FIXED_ENDPOINT_PROVIDERS.includes(provider)) return '';
   if (provider === 'sharepoint') return draft.url.trim();
   if (isOAuthProvider(provider)) return provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`;
@@ -153,9 +162,10 @@ export function resolveConnection(draft: ConnectionDraft): ResolvedConnection {
   if (draft.profileId !== '') return { url: '', username: '', password: '' };
   const { provider } = draft;
   const local = provider === 'local';
+  const oauth = isDraftOAuth(draft);
   return {
     url: resolveUrl(draft),
-    username: local || provider === 'immich' ? '' : isOAuthProvider(provider) ? (draft.oauthUser || provider) : draft.username,
+    username: local || provider === 'immich' ? '' : oauth ? (draft.oauthUser || provider) : draft.username,
     password: local ? '' : provider === 'sftp' && draft.sftp.authMode === 'key' ? draft.sftp.privateKey : draft.password,
   };
 }
@@ -170,7 +180,7 @@ export function prepareProfilePayload(draft: ConnectionDraft, name: string): Pre
   if (!trimmedName) return { ok: false, messageKey: 'settings.connections.nameRequired' };
 
   const { provider } = draft;
-  const isOAuth = isOAuthProvider(provider);
+  const isOAuth = isDraftOAuth(draft);
   if (isOAuth && (!draft.password || !draft.refreshToken)) {
     return { ok: false, messageKey: 'settings.connections.oauthRequired' };
   }
@@ -195,7 +205,7 @@ export function prepareProfilePayload(draft: ConnectionDraft, name: string): Pre
     if (!resolved.url) return { ok: false, messageKey: 'connect.errors.imapPort' };
   } else if (provider === 'sharepoint') {
     if (!isValidSharePointLibraryUrl(draft.url)) return { ok: false, messageKey: 'errors.SHAREPOINT_LIBRARY_INVALID' };
-  } else if (!FIXED_ENDPOINT_PROVIDERS.includes(provider) && !isOAuth) {
+  } else if (provider !== 'gmail' && !FIXED_ENDPOINT_PROVIDERS.includes(provider) && !isOAuth) {
     if (!draft.url.trim()) return { ok: false, messageKey: 'common.required' };
   }
 
@@ -379,7 +389,7 @@ export function createConnectionWorkflow(): ConnectionWorkflow {
     async saveProfile(draft, name) {
       const trimmed = name.trim();
       if (!trimmed) return false;
-      const oauth = isOAuthProvider(draft.provider);
+      const oauth = isDraftOAuth(draft);
       const oauthUser = draft.oauthUser || draft.provider;
       const payload: Record<string, unknown> = {
         name: trimmed,

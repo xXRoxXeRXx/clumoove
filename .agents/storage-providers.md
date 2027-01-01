@@ -10,8 +10,8 @@ All storage sources and targets must implement `StorageProvider` in `backend/int
   - Immich uses target asset ID + Base64 SHA-1 (`SHA1:<hex>`) with asset-ID size fallback.
 
 ## Provider Whitelist
-Only accept these 20 explicitly whitelisted providers:
-`nextcloud`, `opencloud`, `webdav`, `dropbox`, `google`, `onedrive`, `sharepoint`, `hidrive`, `smb`, `s3`, `sftp`, `ftp`, `magentacloud`, `koofr`, `local`, `immich`, `seafile`, `mega`, `box`, `imap`.
+Only accept these 21 explicitly whitelisted providers:
+`nextcloud`, `opencloud`, `webdav`, `dropbox`, `google`, `onedrive`, `sharepoint`, `hidrive`, `smb`, `s3`, `sftp`, `ftp`, `magentacloud`, `koofr`, `local`, `immich`, `seafile`, `mega`, `box`, `imap`, `gmail`.
 
 Never pass unvalidated provider strings to `storage.NewProvider`.
 

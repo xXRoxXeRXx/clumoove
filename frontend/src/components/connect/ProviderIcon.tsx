@@ -2,6 +2,7 @@ import React from 'react';
 import {
   SiNextcloud,
   SiDropbox,
+  SiGmail,
   SiGoogledrive,
   SiDeutschetelekom,
   SiImmich,
@@ -113,6 +114,9 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({ provider, className 
 
     case 'imap':
       return <EnvelopeIcon className={iconCls} aria-hidden="true" />;
+
+    case 'gmail':
+      return <SiGmail className={iconCls} aria-hidden="true" />;
 
     default:
       return <CircleStackIcon className={iconCls} aria-hidden="true" />;

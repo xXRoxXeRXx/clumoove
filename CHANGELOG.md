@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Gmail Mailbox Connections (`gmail`)**:
+  - Added `gmail` as the 21st whitelisted provider (supporting the `mails` resource type), sharing the IMAP implementation with fixed host `imap.gmail.com:993` over implicit TLS.
+  - Supports both **Sign in with Google** (SASL XOAUTH2 reusing the operator's configured `google` OAuth client credentials and requesting `https://mail.google.com/` exclusively for mail connections, leaving existing Google Drive/Calendar/Contacts scopes unchanged) and **Google App Password** (working without any configured Google OAuth client).
+  - Transparently refreshes expired access tokens and reconnects long-lived IMAP XOAUTH2 sessions without counting as a failed transfer; revoked or expired refresh tokens route into the existing reconnect flow.
+  - Documented the restricted mail scope, Google verification requirement, 7-day refresh token expiry for apps in Testing mode, and the app-password alternative in `docs/05-storage-providers.md`.
 - **IMAP Mailbox Connections (`imap`)**:
   - Added `imap` as the 20th whitelisted provider (supporting the `mails` resource type) so users can connect any IMAP server with host, username, and password or app password, save it as a connection profile, test the connection, and browse nested folders including non-ASCII names.
   - Enforced implicit TLS (`imaps://`) or STARTTLS (`imap://...?tls=starttls`) with valid certificates (credentials are never sent before TLS is established) and SSRF egress validation dialing the validated address.
