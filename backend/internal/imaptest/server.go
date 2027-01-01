@@ -95,6 +95,7 @@ type Server struct {
 	oauthTokens            map[string]string
 	dropNextCommand        bool
 	commands               []CommandRecord
+	bodyFetchCount         int
 	receivedPlaintextLogin bool
 	nextUIDValidity        uint32
 }
@@ -214,6 +215,14 @@ func (s *Server) Commands() []CommandRecord {
 	out := make([]CommandRecord, len(s.commands))
 	copy(out, s.commands)
 	return out
+}
+
+// BodyFetchCount returns how many times a full message body (BODY[] or
+// BODY.PEEK[]) was fetched from this server.
+func (s *Server) BodyFetchCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bodyFetchCount
 }
 
 // SetOAuthToken updates the expected XOAUTH2 bearer token for user.
@@ -706,9 +715,16 @@ func (s *Server) serveConn(conn net.Conn) {
 					}
 				}
 				s.mu.Unlock()
+				upperItems := strings.ToUpper(itemsStr)
+				fetchesBody := strings.Contains(upperItems, "BODY.PEEK[]") || strings.Contains(upperItems, "BODY[]")
 				for i, msg := range msgs {
 					if !uidInSet(msg.UID, seqSet) {
 						continue
+					}
+					if fetchesBody {
+						s.mu.Lock()
+						s.bodyFetchCount++
+						s.mu.Unlock()
 					}
 					if err := writeFetchResponse(bw, i+1, msg, itemsStr); err != nil {
 						return

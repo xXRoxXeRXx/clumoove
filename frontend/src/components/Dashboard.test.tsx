@@ -91,4 +91,33 @@ describe('Dashboard migration controls', () => {
     expect(control(i18n.t('dashboard.resume'))?.disabled).toBe(false);
     expect(control(i18n.t('dashboard.pause'))).toBeUndefined();
   });
+
+  it('renders the per-folder mail report with found, transferred, skipped and failed counts', async () => {
+    await renderDashboard({
+      ...migrationPayload('COMPLETED_WITH_ERRORS', []),
+      source_provider: 'imap',
+      target_provider: 'imap',
+      total_files: 8,
+      processed_files: 8,
+      skipped_files: 2,
+      failed_files: 1,
+      resource_stats: {
+        mails: { total: 8, processed: 5, skipped: 2, failed: 1 },
+      },
+      mail_folder_report: [
+        { folder: '/Archive', found: 3, transferred: 2, skipped: 1, failed: 0 },
+        { folder: '/INBOX', found: 5, transferred: 3, skipped: 1, failed: 1 },
+      ],
+    } as ReturnType<typeof migrationPayload>);
+
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    expect(rows.length).toBe(2);
+    expect(rows[0].textContent).toContain('/Archive');
+    expect(rows[0].textContent).toContain('3');
+    expect(rows[0].textContent).toContain('2');
+    expect(rows[0].textContent).toContain('1');
+    expect(rows[0].textContent).toContain('0');
+    expect(rows[1].textContent).toContain('/INBOX');
+    expect(rows[1].textContent).toContain('5');
+  });
 });

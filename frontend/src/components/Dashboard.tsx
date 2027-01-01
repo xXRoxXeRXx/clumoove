@@ -49,6 +49,15 @@ interface MigrationResourceStats {
   files?: ResourceStats;
   calendars?: ResourceStats;
   contacts?: ResourceStats;
+  mails?: ResourceStats;
+}
+
+interface MailFolderReport {
+  folder: string;
+  found: number;
+  transferred: number;
+  skipped: number;
+  failed: number;
 }
 
 interface ProgressData {
@@ -69,6 +78,7 @@ interface ProgressData {
   threads?: number;
   bandwidth_limit_mbps?: number;
   resource_stats?: MigrationResourceStats;
+  mail_folder_report?: MailFolderReport[];
   source_provider?: string;
   source_url?: string | null;
   target_provider?: string;
@@ -440,6 +450,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
                   {renderResourceSection(t('dashboard.files'), data.resource_stats.files, t)}
                   {renderResourceSection(t('dashboard.calendars'), data.resource_stats.calendars, t)}
                   {renderResourceSection(t('dashboard.contacts'), data.resource_stats.contacts, t)}
+                  {renderResourceSection(t('dashboard.mails'), data.resource_stats.mails, t)}
                 </>
               ) : (
                 <>
@@ -551,6 +562,47 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
             </div>
           </Card>
         </div>
+
+        {data.mail_folder_report && data.mail_folder_report.length > 0 && (
+          <Card padding={5}>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2.5">
+                <h3 className="font-display font-semibold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
+                  {t('dashboard.mailFolderReport')}
+                </h3>
+                <Button variant="secondary" size="sm" onClick={handleDownloadReport}>
+                  {t('dashboard.mailFolderReportDownload')}
+                </Button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-sans text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--color-border)] text-[var(--color-text-secondary)]">
+                      <th scope="col" className="py-2 pr-4 font-semibold">{t('dashboard.mailFolderReportFolder')}</th>
+                      <th scope="col" className="py-2 px-2 text-right font-semibold">{t('dashboard.mailFolderReportFound')}</th>
+                      <th scope="col" className="py-2 px-2 text-right font-semibold">{t('dashboard.mailFolderReportTransferred')}</th>
+                      <th scope="col" className="py-2 px-2 text-right font-semibold">{t('dashboard.mailFolderReportSkipped')}</th>
+                      <th scope="col" className="py-2 pl-2 text-right font-semibold">{t('dashboard.mailFolderReportFailed')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.mail_folder_report.map((row) => (
+                      <tr key={row.folder} className="border-b border-[var(--color-border-light)] last:border-b-0">
+                        <td className="py-2 pr-4 font-mono text-[var(--color-text-primary)]">{row.folder}</td>
+                        <td className="py-2 px-2 text-right text-[var(--color-text-primary)]">{row.found}</td>
+                        <td className="py-2 px-2 text-right font-semibold text-[var(--color-success-text)]">{row.transferred}</td>
+                        <td className="py-2 px-2 text-right text-[var(--color-text-secondary)]">{row.skipped}</td>
+                        <td className={`py-2 pl-2 text-right font-semibold ${row.failed > 0 ? 'text-[var(--color-error-text)]' : 'text-[var(--color-text-muted)]'}`}>
+                          {row.failed}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </Card>
+        )}
 
         <ErrorOverview
           endpoint={migrationErrorsUrl({ migrationId })}

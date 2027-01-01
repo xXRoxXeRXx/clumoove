@@ -47,6 +47,7 @@ type MigrationStore interface {
 	ListAllMigrationsContext(ctx context.Context, p MigrationListParams) ([]AdminMigrationView, int, error)
 	CountActiveMigrationsForUser(userID string) (int, error)
 	GetMigrationResourceStats(id string) (*MigrationResourceStats, error)
+	GetMigrationMailFolderReportContext(ctx context.Context, id string) ([]MailFolderReport, error)
 	ListFileManagerTransfers(ctx context.Context, userID, profileID, markerPrefix string) ([]FileManagerTransfer, error)
 
 	// Lifecycle. TransitionMigration and ResumeMigration report false when the
@@ -182,6 +183,10 @@ func (s postgresMigrationStore) CountActiveMigrationsForUser(userID string) (int
 
 func (s postgresMigrationStore) GetMigrationResourceStats(id string) (*MigrationResourceStats, error) {
 	return getMigrationResourceStats(s.db, id)
+}
+
+func (s postgresMigrationStore) GetMigrationMailFolderReportContext(ctx context.Context, id string) ([]MailFolderReport, error) {
+	return getMigrationMailFolderReportContext(ctx, s.db, id)
 }
 
 func (s postgresMigrationStore) ListFileManagerTransfers(ctx context.Context, userID, profileID, markerPrefix string) ([]FileManagerTransfer, error) {

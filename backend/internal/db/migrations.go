@@ -45,6 +45,16 @@ type MigrationResourceStats struct {
 	Mails     ResourceStats `json:"mails"`
 }
 
+// MailFolderReport summarizes message counts for a single folder in a mail
+// migration so the user can verify whether the source account can be closed.
+type MailFolderReport struct {
+	Folder      string `json:"folder"`
+	Found       int    `json:"found"`
+	Transferred int    `json:"transferred"`
+	Skipped     int    `json:"skipped"`
+	Failed      int    `json:"failed"`
+}
+
 type Migration struct {
 	ID                           string                  `json:"id"`
 	UserID                       sql.NullString          `json:"user_id,omitempty"`
@@ -1163,6 +1173,44 @@ func getMigrationResourceStats(db *sql.DB, migrationID string) (*MigrationResour
 		}
 	}
 	return stats, rows.Err()
+}
+
+func getMigrationMailFolderReportContext(ctx context.Context, db *sql.DB, migrationID string) ([]MailFolderReport, error) {
+	query := `
+		SELECT
+			COALESCE(
+				NULLIF(metadata->'custom_props'->>'imap_folder', ''),
+				CASE
+					WHEN COALESCE(metadata->>'action', '') = 'mkdir' THEN file_path
+					WHEN POSITION('/' IN file_path) > 0 THEN REGEXP_REPLACE(file_path, '/[^/]+$', '')
+					ELSE '/INBOX'
+				END
+			) AS folder,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir') AS found,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'COMPLETED') AS transferred,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'SKIPPED') AS skipped,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'FAILED') AS failed
+		FROM tasks
+		WHERE migration_id = $1
+		  AND resource_type = 'mails'
+		GROUP BY folder
+		ORDER BY folder ASC
+	`
+	rows, err := db.QueryContext(ctx, query, migrationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	report := make([]MailFolderReport, 0)
+	for rows.Next() {
+		var row MailFolderReport
+		if err := rows.Scan(&row.Folder, &row.Found, &row.Transferred, &row.Skipped, &row.Failed); err != nil {
+			return nil, err
+		}
+		report = append(report, row)
+	}
+	return report, rows.Err()
 }
 
 func getExpiringOAuthMigrations(db *sql.DB) ([]ExpiringOAuthMigration, error) {
