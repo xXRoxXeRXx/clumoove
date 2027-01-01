@@ -32,6 +32,7 @@ export interface JobOptions {
   backupTimezone: string;
   backupRetentionCount: number;
   backupEncryption: BackupEncryption;
+  mailFolderMapping?: Record<string, string>;
 }
 
 export type JobRequest =
@@ -146,11 +147,15 @@ export function buildJobRequest(
   }
 
   const mailSource = isMailProvider(options.credentials.source_provider);
+  const mailFolderMapping = mailSource && options.mailFolderMapping && Object.keys(options.mailFolderMapping).length > 0
+    ? options.mailFolderMapping
+    : undefined;
   const payload: Record<string, unknown> = {
     ...options.credentials,
     conflict_strategy: mailSource ? 'SKIP' : options.conflictStrategy,
     paths: mailSource ? [] : selection.paths,
     ...(mailSource ? { mails: selection.paths } : {}),
+    ...(mailFolderMapping ? { mail_folder_mapping: mailFolderMapping } : {}),
     calendars: mailSource ? [] : calendars,
     contacts: mailSource ? [] : contacts,
     target_dir: options.targetDir,

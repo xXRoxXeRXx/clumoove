@@ -104,6 +104,7 @@ var expectedRouteContracts = []routeContract{
 	{pattern: "POST /api/migration/connect", access: routeAuthenticated},
 	{pattern: "POST /api/migration/connect/test", access: routeAuthenticated},
 	{pattern: "POST /api/migration/browse", access: routeAuthenticated},
+	{pattern: "POST /api/migration/mail-folders", access: routeAuthenticated},
 	{pattern: "POST /api/migration/target/browse", access: routeAuthenticated},
 	{pattern: "POST /api/migration/target/mkdir", access: routeAuthenticated},
 	{pattern: "POST /api/migration/start", access: routeAuthenticated},

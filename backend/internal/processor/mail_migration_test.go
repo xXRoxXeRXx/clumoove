@@ -1226,3 +1226,362 @@ func TestMailMigration_DamagedContentFailsTaskWhileOtherMessagesContinue(t *test
 		t.Fatalf("source server received mutating commands: %+v", muts)
 	}
 }
+
+func TestMailMigrationSpecialFolderMappingAndDelimiterConversion(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, _ := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+
+	msg := func(id, subj string) []byte {
+		return []byte("Message-ID: <" + id + "@example.test>\r\nDate: Tue, 10 Feb 2026 14:20:00 +0000\r\nFrom: a@example.test\r\nSubject: " + subj + "\r\n\r\nBody " + subj + "\r\n")
+	}
+
+	// Source uses '.' hierarchy delimiter with German/RFC 6154 folders and nested custom folders.
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:          imaptest.ModeImplicitTLS,
+		ServerNames:      []string{"src.example.test"},
+		Users:            map[string]string{"alice@example.test": "secret"},
+		DefaultDelimiter: '.',
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '.', UIDValidity: 1, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msg("inbox-1", "InboxMsg")},
+			}},
+			{Name: "INBOX.Gesendet", Delimiter: '.', Attrs: []string{`\Sent`}, UIDValidity: 2, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msg("sent-1", "SentMsg")},
+			}},
+			{Name: "Entwürfe", Delimiter: '.', UIDValidity: 3, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Draft`}, Body: msg("draft-1", "DraftMsg")},
+			}},
+			{Name: "Archiv", Delimiter: '.', UIDValidity: 4, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msg("arch-1", "ArchiveMsg")},
+			}},
+			{Name: "INBOX.Papierkorb", Delimiter: '.', UIDValidity: 5, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msg("trash-1", "TrashMsg")},
+			}},
+			{Name: "Werbung", Delimiter: '.', Attrs: []string{`\Junk`}, UIDValidity: 6, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msg("spam-1", "SpamMsg")},
+			}},
+			{Name: "Projects", Delimiter: '.', Attrs: []string{`\HasChildren`}, UIDValidity: 7},
+			{Name: "Projects.2025", Delimiter: '.', UIDValidity: 8, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msg("proj-1", "ProjectMsg")},
+			}},
+			{Name: "Projects.Empty", Delimiter: '.', UIDValidity: 9},
+		},
+	})
+
+	// Target uses '/' hierarchy delimiter with English special folders.
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:          imaptest.ModeImplicitTLS,
+		ServerNames:      []string{"tgt.example.test"},
+		Users:            map[string]string{"bob@example.test": "secret"},
+		DefaultDelimiter: '/',
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1},
+			{Name: "Sent Items", Delimiter: '/', Attrs: []string{`\Sent`}, UIDValidity: 2},
+			{Name: "Drafts", Delimiter: '/', UIDValidity: 3},
+			{Name: "Archive", Delimiter: '/', Attrs: []string{`\Archive`}, UIDValidity: 4},
+			{Name: "Junk", Delimiter: '/', Attrs: []string{`\Junk`}, UIDValidity: 5},
+			{Name: "Trash", Delimiter: '/', UIDValidity: 6},
+		},
+	})
+
+	srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+	tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+
+	srcFolders, err := srcClient.ListMailFolders(context.Background())
+	if err != nil {
+		t.Fatalf("ListMailFolders(source): %v", err)
+	}
+	tgtFolders, err := tgtClient.ListMailFolders(context.Background())
+	if err != nil {
+		t.Fatalf("ListMailFolders(target): %v", err)
+	}
+
+	mapping, defaultSelected := storage.BuildDefaultMailFolderMapping(srcFolders, tgtFolders)
+
+	// Spam and trash must be deselected by default.
+	if slices.Contains(defaultSelected, "/INBOX/Papierkorb") || slices.Contains(defaultSelected, "/Werbung") {
+		t.Fatalf("defaultSelected should exclude spam and trash, got %v", defaultSelected)
+	}
+
+	store := &memMailWorkflowStore{
+		mig: &db.Migration{
+			ID:                      "mig-map-1",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			ConflictStrategy:        "SKIP",
+			Threads:                 4,
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray(defaultSelected),
+			MailFolderMapping:       db.StringMap(mapping),
+		},
+	}
+
+	idx, _ := indexer.NewIndexer(indexer.Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, srcSrv.Addr())
+			}, srcSrv.CertPool())
+		},
+	})
+	idx.Start(context.Background(), store.mig.ID)
+
+	proc, _ := NewProcessor(Config{
+		Migrations:    store,
+		Tasks:         store,
+		WorkerID:      "worker-test",
+		SecretKey:     encKey,
+		MaxThreads:    4,
+		ProviderSlots: make(chan struct{}, 4),
+	})
+	runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+
+	if srcSrv.HasMutatingCommands() {
+		t.Fatalf("source received mutating commands: %v", srcSrv.MutatingCommands())
+	}
+
+	msgCount := func(name string) int {
+		mb, ok := tgtSrv.GetMailbox(name)
+		if !ok {
+			return 0
+		}
+		return len(mb.Messages)
+	}
+	hasMailbox := func(name string) bool {
+		_, ok := tgtSrv.GetMailbox(name)
+		return ok
+	}
+
+	// Special folders mapped to English target folders.
+	if got := msgCount("INBOX"); got != 1 {
+		t.Errorf("target INBOX messages = %d, want 1", got)
+	}
+	if got := msgCount("Sent Items"); got != 1 {
+		t.Errorf("target Sent Items messages = %d, want 1", got)
+	}
+	if got := msgCount("Drafts"); got != 1 {
+		t.Errorf("target Drafts messages = %d, want 1", got)
+	}
+	if got := msgCount("Archive"); got != 1 {
+		t.Errorf("target Archive messages = %d, want 1", got)
+	}
+
+	// Deselected spam & trash must remain empty on target.
+	if got := msgCount("Trash"); got != 0 {
+		t.Errorf("target Trash messages = %d, want 0 (deselected by default)", got)
+	}
+	if got := msgCount("Junk"); got != 0 {
+		t.Errorf("target Junk messages = %d, want 0 (deselected by default)", got)
+	}
+
+	// Non-special nested folders created with converted '/' delimiter.
+	if got := msgCount("Projects/2025"); got != 1 {
+		t.Errorf("target Projects/2025 messages = %d, want 1", got)
+	}
+	if !hasMailbox("Projects/Empty") {
+		t.Errorf("expected empty nested folder Projects/Empty to be created on target")
+	}
+	if hasMailbox("INBOX/Gesendet") || hasMailbox("Entwürfe") || hasMailbox("Archiv") {
+		t.Errorf("source special folder names should not have been created on target")
+	}
+}
+
+func TestMailMigrationMergesTwoSourceFoldersIntoSameTarget(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, _ := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+
+	msgA := []byte("Message-ID: <merge-a@example.test>\r\nDate: Tue, 10 Feb 2026 14:20:00 +0000\r\nFrom: a@example.test\r\nSubject: FromA\r\n\r\nBody A\r\n")
+	msgB := []byte("Message-ID: <merge-b@example.test>\r\nDate: Tue, 10 Feb 2026 14:25:00 +0000\r\nFrom: b@example.test\r\nSubject: FromB\r\n\r\nBody B\r\n")
+	msgShared := []byte("Message-ID: <merge-shared@example.test>\r\nDate: Tue, 10 Feb 2026 14:30:00 +0000\r\nFrom: c@example.test\r\nSubject: Shared\r\n\r\nBody Shared\r\n")
+
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"src.example.test"},
+		Users:       map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1},
+			{Name: "OldArchive", Delimiter: '/', UIDValidity: 2, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msgA},
+				{UID: 2, Flags: []string{`\Seen`}, Body: msgShared},
+			}},
+			{Name: "NewArchive", Delimiter: '/', UIDValidity: 3, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msgB},
+				{UID: 2, Flags: []string{`\Seen`}, Body: msgShared},
+			}},
+		},
+	})
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"tgt.example.test"},
+		Users:       map[string]string{"bob@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1},
+			{Name: "Archive", Delimiter: '/', UIDValidity: 2},
+		},
+	})
+
+	store := &memMailWorkflowStore{
+		mig: &db.Migration{
+			ID:                      "mig-merge-1",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			ConflictStrategy:        "SKIP",
+			Threads:                 4,
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/OldArchive", "/NewArchive"},
+			MailFolderMapping: db.StringMap{
+				"/OldArchive": "/Archive",
+				"/NewArchive": "/Archive",
+			},
+		},
+	}
+
+	idx, _ := indexer.NewIndexer(indexer.Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, srcSrv.Addr())
+			}, srcSrv.CertPool())
+		},
+	})
+	idx.Start(context.Background(), store.mig.ID)
+
+	proc, _ := NewProcessor(Config{
+		Migrations:    store,
+		Tasks:         store,
+		WorkerID:      "worker-test",
+		SecretKey:     encKey,
+		MaxThreads:    4,
+		ProviderSlots: make(chan struct{}, 4),
+	})
+	srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+	tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+	runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+
+	mb, ok := tgtSrv.GetMailbox("Archive")
+	if !ok {
+		t.Fatalf("expected Archive mailbox on target")
+	}
+	got := mb.Messages
+	if len(got) != 3 {
+		t.Fatalf("merged Archive messages = %d, want 3 (msgA + msgB + msgShared once)", len(got))
+	}
+	var bodies []string
+	for _, m := range got {
+		bodies = append(bodies, string(m.Body))
+	}
+	joined := strings.Join(bodies, "\n")
+	for _, want := range []string{"Body A", "Body B", "Body Shared"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("merged Archive missing %q", want)
+		}
+	}
+}
+
+func TestMailMigrationScheduledUsesStoredMappingAndConvertsToDotDelimiter(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, _ := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+
+	rawSent := []byte("Message-ID: <sched-sent@example.test>\r\nDate: Tue, 10 Feb 2026 14:20:00 +0000\r\nFrom: a@example.test\r\nSubject: ScheduledSent\r\n\r\nSent body\r\n")
+	rawNested := []byte("Message-ID: <sched-nested@example.test>\r\nDate: Tue, 10 Feb 2026 14:25:00 +0000\r\nFrom: a@example.test\r\nSubject: ScheduledNested\r\n\r\nNested body\r\n")
+
+	// Source uses '/' delimiter; target uses '.' delimiter.
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:          imaptest.ModeImplicitTLS,
+		ServerNames:      []string{"src.example.test"},
+		Users:            map[string]string{"alice@example.test": "secret"},
+		DefaultDelimiter: '/',
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1},
+			{Name: "Sent", Delimiter: '/', Attrs: []string{`\Sent`}, UIDValidity: 2, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: rawSent},
+			}},
+			{Name: "Clients/Acme", Delimiter: '/', UIDValidity: 3, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: rawNested},
+			}},
+		},
+	})
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:          imaptest.ModeImplicitTLS,
+		ServerNames:      []string{"tgt.example.test"},
+		Users:            map[string]string{"bob@example.test": "secret"},
+		DefaultDelimiter: '.',
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '.', UIDValidity: 1},
+			{Name: "INBOX.Gesendete Objekte", Delimiter: '.', Attrs: []string{`\Sent`}, UIDValidity: 2},
+		},
+	})
+
+	// Persisted in SCHEDULED state with user-confirmed mapping.
+	store := &memMailWorkflowStore{
+		mig: &db.Migration{
+			ID:                      "mig-sched-map-1",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "SCHEDULED",
+			ConflictStrategy:        "SKIP",
+			Threads:                 4,
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/Sent", "/Clients/Acme"},
+			MailFolderMapping: db.StringMap{
+				"/Sent":         "/INBOX/Gesendete Objekte",
+				"/Clients/Acme": "/Work/Clients/Acme",
+			},
+		},
+	}
+
+	// Simulate scheduler claiming the scheduled migration when its run time arrives.
+	store.mig.Status = "INDEXING"
+
+	idx, _ := indexer.NewIndexer(indexer.Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, srcSrv.Addr())
+			}, srcSrv.CertPool())
+		},
+	})
+	idx.Start(context.Background(), store.mig.ID)
+
+	proc, _ := NewProcessor(Config{
+		Migrations:    store,
+		Tasks:         store,
+		WorkerID:      "worker-test",
+		SecretKey:     encKey,
+		MaxThreads:    4,
+		ProviderSlots: make(chan struct{}, 4),
+	})
+	srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+	tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+	runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+
+	if mb, ok := tgtSrv.GetMailbox("INBOX.Gesendete Objekte"); !ok || len(mb.Messages) != 1 {
+		t.Errorf("target INBOX.Gesendete Objekte = (%v, %d), want (true, 1)", ok, len(mb.Messages))
+	}
+	if mb, ok := tgtSrv.GetMailbox("Work.Clients.Acme"); !ok || len(mb.Messages) != 1 {
+		t.Errorf("target Work.Clients.Acme = (%v, %d), want (true, 1)", ok, len(mb.Messages))
+	}
+}

@@ -96,6 +96,12 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 				return p.skipMigrationDirectoryTask(ctx, task, res.SkipReason)
 			}
 			targetPath = res.TargetPath
+		} else if task.ResourceType == "mails" {
+			if mapped, ok := taskMeta["imap_target_folder"].(string); ok && strings.TrimSpace(mapped) != "" {
+				targetPath = storage.NormalizeMailFolderPath(mapped)
+			} else {
+				targetPath = storage.ResolveMailTargetFolder(task.FilePath, mig.MailFolderMapping)
+			}
 		}
 		if err := targetClient.CreateDirectory(ctx, task.ResourceType, targetPath); err != nil {
 			return fmt.Errorf("failed to create directory %s on target: %w", targetPath, err)

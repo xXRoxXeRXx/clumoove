@@ -111,9 +111,10 @@ type IMAPProvider struct {
 }
 
 var (
-	_ StorageProvider = (*IMAPProvider)(nil)
-	_ MailSource      = (*IMAPProvider)(nil)
-	_ MailTarget      = (*IMAPProvider)(nil)
+	_ StorageProvider  = (*IMAPProvider)(nil)
+	_ MailSource       = (*IMAPProvider)(nil)
+	_ MailTarget       = (*IMAPProvider)(nil)
+	_ MailFolderLister = (*IMAPProvider)(nil)
 )
 
 // ValidateIMAPConnectionURL validates an IMAP connection URL before saving or
@@ -599,6 +600,78 @@ func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, di
 	return buildIMAPDirectoryListing(mailboxes, dirPath), nil
 }
 
+// ListMailFolders returns every mailbox on the IMAP server with normalized
+// slash paths, RFC 6154 SPECIAL-USE attributes, and resolved canonical roles.
+func (p *IMAPProvider) ListMailFolders(ctx context.Context) ([]MailFolder, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var mailboxes []*imap.ListData
+	err := p.withClientLocked(ctx, func(c *imapclient.Client) error {
+		var listErr error
+		mailboxes, listErr = c.List("", "*", nil).Collect()
+		return listErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrIMAPAuth) || errors.Is(err, ErrIMAPDisabled) || errors.Is(err, ErrTLSCertificate) || errors.Is(err, ErrServerUnreachable) {
+			return nil, err
+		}
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return nil, ErrServerUnreachable
+		}
+		return nil, errors.New("imap folder listing failed")
+	}
+
+	return buildIMAPMailFolders(mailboxes), nil
+}
+
+func buildIMAPMailFolders(mailboxes []*imap.ListData) []MailFolder {
+	byPath := make(map[string]MailFolder, len(mailboxes))
+	for _, mb := range mailboxes {
+		if mb == nil || mb.Mailbox == "" {
+			continue
+		}
+		segs := splitIMAPMailbox(mb.Mailbox, mb.Delim)
+		if len(segs) == 0 {
+			continue
+		}
+		normPath := "/" + strings.Join(segs, "/")
+		specialUse := specialUseAttr(mb.Attrs)
+		role := DetectMailFolderRole(normPath, specialUse)
+		noSelect := hasMailboxAttr(mb.Attrs, imap.MailboxAttrNoSelect) || hasMailboxAttr(mb.Attrs, imap.MailboxAttrNonExistent)
+		hasChildren := hasMailboxAttr(mb.Attrs, imap.MailboxAttrHasChildren)
+		delim := ""
+		if mb.Delim != 0 {
+			delim = string(mb.Delim)
+		}
+		byPath[normPath] = MailFolder{
+			Path:        normPath,
+			Name:        segs[len(segs)-1],
+			Mailbox:     mb.Mailbox,
+			Delimiter:   delim,
+			SpecialUse:  specialUse,
+			Role:        role,
+			NoSelect:    noSelect,
+			HasChildren: hasChildren,
+		}
+	}
+
+	result := make([]MailFolder, 0, len(byPath))
+	for _, f := range byPath {
+		result = append(result, f)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		iInbox := strings.EqualFold(result[i].Path, "/INBOX")
+		jInbox := strings.EqualFold(result[j].Path, "/INBOX")
+		if iInbox != jInbox {
+			return iInbox
+		}
+		return strings.ToLower(result[i].Path) < strings.ToLower(result[j].Path)
+	})
+	return result
+}
+
 func buildIMAPDirectoryListing(mailboxes []*imap.ListData, dirPath string) []CloudResource {
 	trimmed := strings.Trim(strings.TrimSpace(dirPath), "/")
 	var prefix []string
@@ -650,6 +723,9 @@ func buildIMAPDirectoryListing(mailboxes []*imap.ListData, dirPath string) []Clo
 			}
 			if role := specialUseAttr(mb.Attrs); role != "" {
 				entry.resource.Metadata.CustomProps["imap_special_use"] = role
+			}
+			if resolvedRole := DetectMailFolderRole(childPath, entry.resource.Metadata.CustomProps["imap_special_use"]); resolvedRole != "" {
+				entry.resource.Metadata.CustomProps["imap_role"] = resolvedRole
 			}
 			if hasMailboxAttr(mb.Attrs, imap.MailboxAttrNoSelect) || hasMailboxAttr(mb.Attrs, imap.MailboxAttrNonExistent) {
 				entry.resource.Metadata.CustomProps["imap_noselect"] = "true"
