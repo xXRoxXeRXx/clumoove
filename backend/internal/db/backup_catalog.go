@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -690,11 +691,16 @@ func (i *catalogImport) addJob(job *BackupCatalogJob) error {
 	if !providerNamePattern.MatchString(job.SourceProvider) {
 		return ErrBackupCatalogInvalid
 	}
+	for _, selected := range job.SelectedPaths {
+		if strings.ContainsRune(selected, 0) {
+			return ErrBackupCatalogInvalid
+		}
+	}
 	resourceType := job.ResourceType
 	if resourceType == "" {
 		resourceType = DefaultBackupResourceType
 	}
-	if resourceType != DefaultBackupResourceType {
+	if resourceType != DefaultBackupResourceType && resourceType != MailBackupResourceType {
 		return ErrBackupCatalogInvalid
 	}
 	i.job = job
@@ -808,6 +814,14 @@ func (i *catalogImport) addItem(item *BackupCatalogItem) error {
 	if item.IsDir != (item.SHA256 == nil) {
 		return ErrBackupCatalogInvalid
 	}
+	if bytes.ContainsRune(item.Metadata, 0) {
+		return ErrBackupCatalogInvalid
+	}
+	if i.jobResourceType == MailBackupResourceType && !item.IsDir {
+		if err := validateImportedMailMetadata(item.Metadata, item.State == "AVAILABLE"); err != nil {
+			return err
+		}
+	}
 	id := uuid.New().String()
 	i.item = &importedItem{id: id, source: item}
 	if err := i.addItemBlocks(item.Blocks); err != nil {
@@ -828,6 +842,39 @@ func (i *catalogImport) addItem(item *BackupCatalogItem) error {
 		hash = item.SHA256
 	}
 	i.itemRows = append(i.itemRows, []any{id, i.snapshot, item.Path, item.IsDir, item.Size, mtime, metadata, hash, item.State, errorCode})
+	return nil
+}
+
+func validateImportedMailMetadata(raw json.RawMessage, requireIdentity bool) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		if requireIdentity {
+			return ErrBackupCatalogInvalid
+		}
+		return nil
+	}
+	if trimmed[0] != '{' {
+		return ErrBackupCatalogInvalid
+	}
+	var meta MailSnapshotMetadata
+	if err := json.Unmarshal(trimmed, &meta); err != nil {
+		return ErrBackupCatalogInvalid
+	}
+	if requireIdentity && (meta.Folder == "" || meta.UIDValidity == 0 || meta.UID == 0) {
+		return ErrBackupCatalogInvalid
+	}
+	for _, s := range []string{meta.Folder, meta.Mailbox, meta.MessageID, meta.Subject, meta.Sender, meta.SentDate} {
+		if strings.ContainsRune(s, 0) {
+			return ErrBackupCatalogInvalid
+		}
+	}
+	for _, list := range [][]string{meta.Flags, meta.Keywords, meta.Labels} {
+		for _, s := range list {
+			if strings.ContainsRune(s, 0) {
+				return ErrBackupCatalogInvalid
+			}
+		}
+	}
 	return nil
 }
 

@@ -34,12 +34,32 @@ const (
 	// CatalogDirectory is the directory of the catalog copies in a repository.
 	CatalogDirectory = "catalog"
 
-	catalogVersion    = 1
+	// CatalogVersionFiles is the catalog copy version used by file backups
+	// (including copies written before mail backups existed).
+	CatalogVersionFiles = 1
+	// CatalogVersionMails is the catalog copy version used by mail backups.
+	// Older instances that only know version 1 refuse it with
+	// ErrUnsupportedFormat instead of importing it incompletely.
+	CatalogVersionMails = 2
+
 	catalogChunkSize  = 1 << 20
 	maxCatalogHeader  = 64 << 10
 	catalogKeyLabel   = "clumoove backup catalog key\x00"
 	catalogChunkLabel = "clumoove backup catalog chunk\x00"
 )
+
+// CatalogVersionForResourceType returns the catalog copy header version for a
+// backup resource type.
+func CatalogVersionForResourceType(resourceType string) int {
+	if resourceType == "mails" {
+		return CatalogVersionMails
+	}
+	return CatalogVersionFiles
+}
+
+func isSupportedCatalogVersion(version int) bool {
+	return version == CatalogVersionFiles || version == CatalogVersionMails
+}
 
 var (
 	catalogMagic       = [8]byte([]byte("CLMCAT01"))
@@ -63,6 +83,7 @@ func ParseCatalogName(name string) (int64, bool) {
 // CatalogHeader is the readable part of a catalog copy. Until the catalog has
 // been decrypted, nothing in it is authenticated except the private key.
 type CatalogHeader struct {
+	Version      int
 	RepositoryID string
 	Sequence     int64
 	Private      ProtectedKey
@@ -97,9 +118,18 @@ type CatalogWriter struct {
 	buffer      []byte
 }
 
-// NewCatalogWriter writes the header of a catalog copy and returns the writer
-// for its content. The key of the copy is new and leaves only wrapped.
+// NewCatalogWriter writes the header of a v1 catalog copy and returns the
+// writer for its content. The key of the copy is new and leaves only wrapped.
 func NewCatalogWriter(destination io.Writer, repositoryID string, sequence int64, keys KeyPair) (*CatalogWriter, error) {
+	return NewCatalogWriterForVersion(destination, repositoryID, sequence, CatalogVersionFiles, keys)
+}
+
+// NewCatalogWriterForVersion writes the header of a catalog copy of the given
+// version and returns the writer for its content.
+func NewCatalogWriterForVersion(destination io.Writer, repositoryID string, sequence int64, version int, keys KeyPair) (*CatalogWriter, error) {
+	if !isSupportedCatalogVersion(version) {
+		return nil, fmt.Errorf("%w: catalog copy %d", ErrUnsupportedFormat, version)
+	}
 	if repositoryID == "" || sequence <= 0 || len(keys.Private.Ciphertext) == 0 || len(keys.Private.Salt) == 0 {
 		return nil, ErrInvalidKeyMaterial
 	}
@@ -121,7 +151,7 @@ func NewCatalogWriter(destination io.Writer, repositoryID string, sequence int64
 		return nil, err
 	}
 	header, err := json.Marshal(catalogHeaderJSON{
-		Version: catalogVersion, FormatVersion: int(FormatVersionEncrypted), RepositoryID: repositoryID, Sequence: sequence,
+		Version: version, FormatVersion: int(FormatVersionEncrypted), RepositoryID: repositoryID, Sequence: sequence,
 		KDFTime: keys.Private.KDF.Time, KDFMemoryKiB: keys.Private.KDF.MemoryKiB, KDFThreads: keys.Private.KDF.Threads,
 		Salt: keys.Private.Salt, PrivateKey: keys.Private.Ciphertext, WrappedKey: wrapped,
 	})
@@ -207,7 +237,7 @@ func ReadCatalogHeader(source io.Reader) (*CatalogHeader, error) {
 	if err := json.Unmarshal(raw, &header); err != nil {
 		return nil, ErrCatalogDamaged
 	}
-	if header.Version != catalogVersion || header.FormatVersion != int(FormatVersionEncrypted) {
+	if !isSupportedCatalogVersion(header.Version) || header.FormatVersion != int(FormatVersionEncrypted) {
 		return nil, fmt.Errorf("%w: catalog copy %d of format %d", ErrUnsupportedFormat, header.Version, header.FormatVersion)
 	}
 	kdf := KDFParams{Time: header.KDFTime, MemoryKiB: header.KDFMemoryKiB, Threads: header.KDFThreads}
@@ -220,7 +250,7 @@ func ReadCatalogHeader(source io.Reader) (*CatalogHeader, error) {
 		return nil, fmt.Errorf("%w: key derivation cost", ErrUnsupportedFormat)
 	}
 	return &CatalogHeader{
-		RepositoryID: header.RepositoryID, Sequence: header.Sequence,
+		Version: header.Version, RepositoryID: header.RepositoryID, Sequence: header.Sequence,
 		Private:    ProtectedKey{KDF: kdf, Salt: header.Salt, Ciphertext: header.PrivateKey},
 		wrappedKey: header.WrappedKey, digest: digest,
 	}, nil

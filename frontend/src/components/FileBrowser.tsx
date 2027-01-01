@@ -642,6 +642,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                   onChange={setBackupEncryption}
                   failedAttempts={incompleteEncryptionAttempts}
                   disabled={starting}
+                  isMailBackup={isMailSource}
                 />
               }
             />

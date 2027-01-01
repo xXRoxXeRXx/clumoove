@@ -20,6 +20,9 @@ import (
 // not specify one (including jobs created before resource_type existed).
 const DefaultBackupResourceType = "files"
 
+// MailBackupResourceType is the resource type used by mailbox backup jobs.
+const MailBackupResourceType = "mails"
+
 type BackupJob struct {
 	ID                           string         `json:"id"`
 	UserID                       string         `json:"user_id"`
