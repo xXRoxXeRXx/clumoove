@@ -1,0 +1,217 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql/driver"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"backend/internal/auth"
+	"backend/internal/crypto"
+	"backend/internal/storage"
+)
+
+type stubIMAPConnectProvider struct {
+	connectErr error
+	items      []storage.CloudResource
+	listErr    error
+}
+
+func (s *stubIMAPConnectProvider) Connect(context.Context) (bool, error) {
+	if s.connectErr != nil {
+		return false, s.connectErr
+	}
+	return true, nil
+}
+
+func (s *stubIMAPConnectProvider) Close() error { return nil }
+
+func (s *stubIMAPConnectProvider) GetDirectoryListing(_ context.Context, resourceType, _ string) ([]storage.CloudResource, error) {
+	if resourceType != "mails" {
+		return nil, storage.ErrUnsupportedResourceType
+	}
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return s.items, nil
+}
+
+func TestIMAPConnectionTestErrorCodes(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	password, err := crypto.EncryptWithDomain("app-secret", key, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt password: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		connectErr error
+		wantCode   APIErrorCode
+	}{
+		{name: "wrong credentials", connectErr: storage.ErrIMAPAuth, wantCode: ErrIMAPAuthFailed},
+		{name: "disabled IMAP", connectErr: storage.ErrIMAPDisabled, wantCode: ErrIMAPDisabled},
+		{name: "invalid certificate", connectErr: storage.ErrTLSCertificate, wantCode: ErrIMAPCertificateInvalid},
+		{name: "unreachable server", connectErr: storage.ErrServerUnreachable, wantCode: ErrIMAPServerUnreachable},
+	}
+
+	for _, tc := range cases {
+		t.Run("profile_test/"+tc.name, func(t *testing.T) {
+			database, _ := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
+				"imap-1": profileTestRow("imap-1", "user-1", "imap", "imaps://mail.example.test:993", "alice@example.test", password),
+			})
+			server := &APIServer{
+				db:            database,
+				encryptionKey: key,
+				rateLimiter:   allowAllFileRateLimiter{},
+				providerFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error) {
+					return &stubIMAPConnectProvider{connectErr: tc.connectErr}, nil
+				},
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/profiles/imap-1/test", nil)
+			req.SetPathValue("id", "imap-1")
+			req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+			rec := httptest.NewRecorder()
+
+			server.connectionProfiles().handleTestProfile(rec, req)
+
+			var resp struct {
+				Success   bool         `json:"success"`
+				ErrorCode APIErrorCode `json:"error_code"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if rec.Code != http.StatusOK || resp.Success || resp.ErrorCode != tc.wantCode {
+				t.Fatalf("response = (%d, %t, %q), want (200, false, %q)", rec.Code, resp.Success, resp.ErrorCode, tc.wantCode)
+			}
+		})
+
+		t.Run("connect_test/"+tc.name, func(t *testing.T) {
+			server := &APIServer{
+				encryptionKey: key,
+				rateLimiter:   allowAllFileRateLimiter{},
+				providerFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error) {
+					return &stubIMAPConnectProvider{connectErr: tc.connectErr}, nil
+				},
+			}
+			body, _ := json.Marshal(ConnectRequest{
+				Role:           "source",
+				SourceProvider: "imap",
+				SourceURL:      "imaps://mail.example.test:993",
+				SourceUsername: "alice@example.test",
+				SourcePassword: "secret",
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/migration/connect/test", bytes.NewReader(body))
+			req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+			rec := httptest.NewRecorder()
+
+			server.migrations().handleConnectTest(rec, req)
+
+			var resp struct {
+				Success   bool         `json:"success"`
+				ErrorCode APIErrorCode `json:"error_code"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if rec.Code != http.StatusOK || resp.Success || resp.ErrorCode != tc.wantCode {
+				t.Fatalf("response = (%d, %t, %q), want (200, false, %q)", rec.Code, resp.Success, resp.ErrorCode, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestIMAPBrowseMailsAndRejectsFiles(t *testing.T) {
+	server := &APIServer{
+		rateLimiter: allowAllFileRateLimiter{},
+		providerFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error) {
+			return &stubIMAPConnectProvider{
+				items: []storage.CloudResource{
+					{Path: "/INBOX", Name: "INBOX", IsDir: true},
+					{Path: "/Entwürfe", Name: "Entwürfe", IsDir: true},
+				},
+			}, nil
+		},
+	}
+
+	t.Run("lists mail folders", func(t *testing.T) {
+		body, _ := json.Marshal(BrowseRequest{
+			SourceProvider: "imap",
+			SourceURL:      "imaps://mail.example.test:993",
+			SourceUsername: "alice@example.test",
+			SourcePassword: "secret",
+			ResourceType:   "mails",
+			Path:           "/",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/migration/browse", bytes.NewReader(body))
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+		rec := httptest.NewRecorder()
+
+		server.migrations().handleBrowse(rec, req)
+
+		var resp struct {
+			Success bool                    `json:"success"`
+			Items   []storage.CloudResource `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if rec.Code != http.StatusOK || !resp.Success || len(resp.Items) != 2 || resp.Items[1].Name != "Entwürfe" {
+			t.Fatalf("browse response = (%d, %t, %+v)", rec.Code, resp.Success, resp.Items)
+		}
+	})
+
+	t.Run("rejects files resource type on imap", func(t *testing.T) {
+		body, _ := json.Marshal(BrowseRequest{
+			SourceProvider: "imap",
+			SourceURL:      "imaps://mail.example.test:993",
+			SourceUsername: "alice@example.test",
+			SourcePassword: "secret",
+			ResourceType:   "files",
+			Path:           "/",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/migration/browse", bytes.NewReader(body))
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+		rec := httptest.NewRecorder()
+
+		server.migrations().handleBrowse(rec, req)
+
+		var resp struct {
+			Success   bool         `json:"success"`
+			ErrorCode APIErrorCode `json:"error_code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if rec.Code != http.StatusOK || resp.Success || resp.ErrorCode != ErrInvalidResourceType {
+			t.Fatalf("browse response = (%d, %t, %q), want (200, false, %q)", rec.Code, resp.Success, resp.ErrorCode, ErrInvalidResourceType)
+		}
+	})
+}
+
+func TestFileManagerRejectsIMAPProfile(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	password, err := crypto.EncryptWithDomain("app-secret", key, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt password: %v", err)
+	}
+	database, _ := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
+		"imap-1": profileTestRow("imap-1", "user-1", "imap", "imaps://mail.example.test:993", "alice@example.test", password),
+	})
+	server := &APIServer{
+		db:            database,
+		encryptionKey: key,
+		rateLimiter:   allowAllFileRateLimiter{},
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/files/imap-1/list", bytes.NewBufferString(`{"resource_type":"files"}`))
+	req.SetPathValue("profileID", "imap-1")
+	req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+	rec := httptest.NewRecorder()
+
+	server.files().handleFileEntriesList(rec, req)
+	assertAPIError(t, rec, http.StatusNotImplemented, ErrFilesUnsupportedOperation)
+}

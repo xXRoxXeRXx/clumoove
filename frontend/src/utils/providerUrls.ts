@@ -169,3 +169,46 @@ export function buildFtpUrl(host: string, port: string, tlsMode: FtpTlsMode): st
     ? `ftp://${formattedHost}:${finalPort}?tls=explicit`
     : `ftps://${formattedHost}:${finalPort}`;
 }
+
+export type ImapTlsMode = 'implicit' | 'starttls';
+
+export interface ImapUrlParams {
+  host: string;
+  port: string;
+  tlsMode: ImapTlsMode;
+}
+
+const defaultImapUrlParams: ImapUrlParams = { host: '', port: '993', tlsMode: 'implicit' };
+
+// Only IMAPS (implicit TLS) and IMAP with enforced STARTTLS are accepted.
+export function parseImapUrl(urlStr: string): ImapUrlParams {
+  if (!urlStr) return defaultImapUrlParams;
+  try {
+    const u = new URL(urlStr);
+    const defaultPort = u.protocol === 'imaps:' ? '993' : '143';
+    if (!u.hostname || !isValidPort(u.port || defaultPort) || u.username || u.password || u.hash || (u.pathname !== '' && u.pathname !== '/')) {
+      return defaultImapUrlParams;
+    }
+
+    if (u.protocol === 'imaps:' && !u.search) {
+      return { host: u.hostname, port: u.port || '993', tlsMode: 'implicit' };
+    }
+    if (u.protocol === 'imap:' && u.search === '?tls=starttls') {
+      return { host: u.hostname, port: u.port || '143', tlsMode: 'starttls' };
+    }
+  } catch {
+    // Ignore malformed profile URLs and use safe implicit-TLS defaults.
+  }
+  return defaultImapUrlParams;
+}
+
+export function buildImapUrl(host: string, port: string, tlsMode: ImapTlsMode): string {
+  const trimmedHost = host.trim();
+  const defaultPort = tlsMode === 'implicit' ? '993' : '143';
+  const finalPort = port || defaultPort;
+  if (!trimmedHost || /[\s@/?#]/.test(trimmedHost) || !isValidPort(finalPort)) return '';
+  const formattedHost = formatUrlHost(trimmedHost);
+  return tlsMode === 'implicit'
+    ? `imaps://${formattedHost}:${finalPort}`
+    : `imap://${formattedHost}:${finalPort}?tls=starttls`;
+}

@@ -37,7 +37,11 @@ type Backup struct {
 func NewBackup(b Backup, now time.Time) (Backup, time.Time, error) {
 	fail := func(err error) (Backup, time.Time, error) { return Backup{}, time.Time{}, err }
 
-	if err := checkProviders(b.Source, b.Target, storage.JobKindBackup, ErrImmichBackupUnsupported); err != nil {
+	unsupported := ErrProviderUnsupported
+	if b.Source.Provider == "immich" || b.Target.Provider == "immich" {
+		unsupported = ErrImmichBackupUnsupported
+	}
+	if err := checkProviders(b.Source, b.Target, storage.JobKindBackup, unsupported); err != nil {
 		return fail(err)
 	}
 	if !storage.ProviderSupportsResourceType(b.Source.Provider, "files") || !storage.ProviderSupportsResourceType(b.Target.Provider, "files") {

@@ -261,6 +261,26 @@ The API and worker containers need outbound TCP access to the FTPS control port 
 inbound Docker port publication is required for FTPS. A server that requires a distinct passive data host
 is intentionally unsupported because data channels are pinned to the validated control host.
 
+### IMAP (`imap`)
+
+`imap` connects to any standard IMAP4rev1 mail server using username and password (or app password) and
+supports only the `mails` resource type.
+
+- **Allowed URLs:** `imaps://<host>[:993]` (implicit TLS) and `imap://<host>[:143]?tls=starttls`
+  (enforced STARTTLS). Plaintext `imap://` without `tls=starttls`, URL userinfo, paths, and fragments
+  are rejected.
+- **TLS & credential safety:** Standard CA certificate validation with SNI targeting the configured
+  hostname (`TLS 1.2+`). Ignoring certificate errors is not offered. Credentials are never transmitted
+  before TLS is established.
+- **SSRF protection:** User-supplied hosts pass `ssrf.go` validation at construction time and are dialed
+  through `egressDialer(host)` so the TCP connection goes to the validated IP.
+- **Diagnostics:** Connection tests return typed error codes distinguishing wrong credentials
+  (`IMAP_AUTH_FAILED`), disabled IMAP (`IMAP_DISABLED`), invalid TLS certificate or refused STARTTLS
+  (`IMAP_CERTIFICATE_INVALID`), and unreachable servers (`IMAP_SERVER_UNREACHABLE`). No email addresses,
+  subjects, or message contents are written to server logs.
+- **Folder browsing:** Folders are listed with their nesting and Modified UTF-7 / non-ASCII names decoded
+  to UTF-8. Sync and the Cloud File Manager reject `imap` with typed error codes.
+
 ---
 
 ## 3. Range-Read & Pack Retrieval Requirements (Backup & Restore)

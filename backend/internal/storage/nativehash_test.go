@@ -35,6 +35,7 @@ func TestNativeHashDeclarations(t *testing.T) {
 		"seafile":      {algorithm: "SHA1", hasherType: "sha1"},
 		"mega":         {algorithm: "SHA1", hasherType: "sha1"},
 		"box":          {algorithm: "SHA1", hasherType: "sha1"},
+		"imap":         {algorithm: "SHA1", hasherType: "sha1"},
 	}
 
 	if len(want) != len(ValidProviders) {

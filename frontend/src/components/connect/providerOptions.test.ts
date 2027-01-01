@@ -16,6 +16,7 @@ describe('buildProviderOptions', () => {
       'sftp',
       'ftp',
       'mega',
+      'imap',
     ]);
   });
 
@@ -56,7 +57,17 @@ describe('buildProviderOptions', () => {
       'sharepoint',
       'hidrive',
       'box',
+      'imap',
     ]);
+  });
+
+  it('categorizes storage and mail providers separately', () => {
+    const options = buildProviderOptions();
+    const mail = options.filter((o) => o.category === 'mail').map((o) => o.id);
+    const storage = options.filter((o) => o.category === 'storage').map((o) => o.id);
+    expect(mail).toEqual(['imap']);
+    expect(storage).toContain('nextcloud');
+    expect(storage).not.toContain('imap');
   });
 });
 

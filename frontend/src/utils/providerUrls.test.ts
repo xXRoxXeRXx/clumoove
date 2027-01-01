@@ -9,6 +9,8 @@ import {
   sftpHostKeyFingerprintPattern,
   parseFtpUrl,
   buildFtpUrl,
+  parseImapUrl,
+  buildImapUrl,
 } from './providerUrls';
 
 describe('providerUrls', () => {
@@ -171,6 +173,37 @@ describe('providerUrls', () => {
       expect(parseFtpUrl('ftp://ftp.example.com:0?tls=explicit')).toEqual(empty);
       expect(buildFtpUrl('ftp.example.com', '0', 'explicit')).toBe('');
       expect(buildFtpUrl('user@ftp.example.com', '21', 'explicit')).toBe('');
+    });
+  });
+
+  describe('IMAP URL handling', () => {
+    it('round-trips implicit TLS and STARTTLS IMAP URLs', () => {
+      expect(parseImapUrl('imaps://imap.example.com:1993')).toEqual({
+        host: 'imap.example.com', port: '1993', tlsMode: 'implicit',
+      });
+      expect(parseImapUrl('imap://imap.example.com:1143?tls=starttls')).toEqual({
+        host: 'imap.example.com', port: '1143', tlsMode: 'starttls',
+      });
+      expect(buildImapUrl('imap.example.com', '1993', 'implicit')).toBe('imaps://imap.example.com:1993');
+      expect(buildImapUrl('imap.example.com', '1143', 'starttls')).toBe('imap://imap.example.com:1143?tls=starttls');
+    });
+
+    it('uses the IMAP default ports', () => {
+      expect(parseImapUrl('imaps://imap.example.com')).toEqual({ host: 'imap.example.com', port: '993', tlsMode: 'implicit' });
+      expect(parseImapUrl('imap://imap.example.com?tls=starttls')).toEqual({ host: 'imap.example.com', port: '143', tlsMode: 'starttls' });
+      expect(buildImapUrl('imap.example.com', '', 'implicit')).toBe('imaps://imap.example.com:993');
+      expect(buildImapUrl('imap.example.com', '', 'starttls')).toBe('imap://imap.example.com:143?tls=starttls');
+    });
+
+    it('rejects plaintext IMAP and invalid variants', () => {
+      const empty = { host: '', port: '993', tlsMode: 'implicit' };
+      expect(parseImapUrl('imap://imap.example.com')).toEqual(empty);
+      expect(parseImapUrl('imaps://user:pass@imap.example.com')).toEqual(empty);
+      expect(parseImapUrl('imap://imap.example.com?tls=none')).toEqual(empty);
+      expect(parseImapUrl('imaps://imap.example.com?tls=starttls')).toEqual(empty);
+      expect(parseImapUrl('imaps://imap.example.com:0')).toEqual(empty);
+      expect(buildImapUrl('imap.example.com', '0', 'implicit')).toBe('');
+      expect(buildImapUrl('user@imap.example.com', '993', 'implicit')).toBe('');
     });
   });
 });
