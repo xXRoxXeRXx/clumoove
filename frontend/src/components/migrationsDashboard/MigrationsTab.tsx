@@ -41,7 +41,7 @@ export interface MigrationsTabProps {
 }
 
 const isDeletableMigration = (status: string) =>
-  !['RUNNING', 'INDEXING', 'VERIFYING', 'SCHEDULED', 'PENDING'].includes(status);
+  !['RUNNING', 'INDEXING', 'VERIFYING', 'SCHEDULED', 'PENDING', 'WAITING_RATE_LIMIT'].includes(status);
 
 export function MigrationsTab({
   migrations,
@@ -71,10 +71,10 @@ export function MigrationsTab({
       .some((val) => val && String(val).toLowerCase().includes(searchTerm.toLowerCase()));
     if (!matchSearch) return false;
 
-    if (statusFilter === 'active') return m.status === 'RUNNING' || m.status === 'INDEXING' || m.status === 'VERIFYING';
+    if (statusFilter === 'active') return m.status === 'RUNNING' || m.status === 'INDEXING' || m.status === 'VERIFYING' || m.status === 'WAITING_RATE_LIMIT';
     if (statusFilter === 'completed') return m.status === 'COMPLETED' || m.status === 'COMPLETED_WITH_ERRORS';
     if (statusFilter === 'failed') return m.status === 'FAILED' || m.status === 'CANCELLED';
-    if (statusFilter === 'paused') return m.status === 'PAUSED' || m.status === 'PAUSED_CONNECTION_LOSS';
+    if (statusFilter === 'paused') return m.status === 'PAUSED' || m.status === 'PAUSED_CONNECTION_LOSS' || m.status === 'WAITING_RATE_LIMIT';
     return true;
   }, [searchTerm, statusFilter]);
 
@@ -264,7 +264,14 @@ export function MigrationsTab({
                 </td>
 
                 <td data-label={t('migrations.status')} className="py-4 px-4 whitespace-nowrap">
-                  <StatusBadge status={mig.status} size="sm" />
+                  <div className="flex flex-col gap-1 items-start">
+                    <StatusBadge status={mig.status} size="sm" />
+                    {mig.status === 'WAITING_RATE_LIMIT' && mig.resume_after && (
+                      <span className="text-[10px] text-[var(--color-text-muted)]">
+                        {t('migrations.nextAttempt', { time: formatDateTime(mig.resume_after) })}
+                      </span>
+                    )}
+                  </div>
                 </td>
 
                 <td data-label={t('migrations.progress')} className="py-4 px-4">

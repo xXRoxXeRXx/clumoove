@@ -5,6 +5,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"backend/internal/db"
 )
 
 func TestMaintenanceLoopsExposeEveryMaintenanceLoop(t *testing.T) {
@@ -24,6 +26,7 @@ func TestMaintenanceLoopsExposeEveryMaintenanceLoop(t *testing.T) {
 		"connection_recovery",
 		"orphaned_task_recovery",
 		"progress_reconciler",
+		"rate_limit_recovery",
 		"retry_scheduler",
 		"worker_liveness",
 	}
@@ -132,5 +135,27 @@ func TestEffectiveRecoveryStateResetsBackoffWhenEntityUpdatedAtChanges(t *testin
 	reset := m.effectiveRecoveryState(key, secondPaused)
 	if reset.attempts != 0 || !reset.pausedUpdatedAt.Equal(secondPaused) {
 		t.Fatalf("changed pausedUpdatedAt state = %+v, want attempts=0 and updatedAt=%v", reset, secondPaused)
+	}
+}
+
+func TestResumeRateLimitedMigrationsNotifiesWorkersWhenDue(t *testing.T) {
+	migs := &fakeMaintenanceMigrationStore{
+		resumedRateLimited: []db.ResumedMigration{
+			{ID: "mig-due-1", NeedsDiscovery: false},
+		},
+	}
+	tasks := &fakeMaintenanceTaskStore{}
+	m := &workerMaintenance{
+		migrations: migs,
+		tasks:      tasks,
+	}
+
+	m.resumeRateLimitedMigrations(context.Background())
+
+	if migs.resumeRateLimitCalls != 1 {
+		t.Fatalf("ResumeDueRateLimitedMigrations calls = %d, want 1", migs.resumeRateLimitCalls)
+	}
+	if tasks.notifyCalls != 1 {
+		t.Fatalf("NotifyTaskAvailable calls = %d, want 1", tasks.notifyCalls)
 	}
 }

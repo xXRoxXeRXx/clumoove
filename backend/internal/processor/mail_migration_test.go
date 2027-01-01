@@ -126,6 +126,18 @@ func (s *memMailWorkflowStore) TokenSink(string, string) db.OAuthReauthSink     
 func (s *memMailWorkflowStore) PauseMigrationForConnectionLoss(context.Context, string) (bool, error) {
 	return true, nil
 }
+func (s *memMailWorkflowStore) PauseMigrationForRateLimit(_ context.Context, _ string, resumeAfter time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mig.Status != "RUNNING" && s.mig.Status != "INDEXING" && s.mig.Status != "WAITING_RATE_LIMIT" {
+		return false, nil
+	}
+	s.mig.Status = "WAITING_RATE_LIMIT"
+	if !s.mig.ResumeAfter.Valid || resumeAfter.After(s.mig.ResumeAfter.Time) {
+		s.mig.ResumeAfter = sql.NullTime{Time: resumeAfter.UTC(), Valid: true}
+	}
+	return true, nil
+}
 func (s *memMailWorkflowStore) AddLiveBytes(context.Context, string, int64) error { return nil }
 func (s *memMailWorkflowStore) ResetLiveBytes(context.Context, string) error      { return nil }
 func (s *memMailWorkflowStore) UpdateMigrationTaskAndProgress(_ context.Context, t *db.Task, filesDelta int, bytesDelta int64, skippedDelta, failedDelta int, _ int64) error {
@@ -769,5 +781,140 @@ func TestMailMigrationLogsDroppedKeywordsAndSizeMismatch(t *testing.T) {
 	}
 	if meta.CustomProps["mail_size_mismatch"] == "" {
 		t.Fatalf("expected mail_size_mismatch note in task metadata")
+	}
+}
+
+func TestMailMigrationPausesAtProviderLimitAndResumesWithoutRepeating(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, _ := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+
+	msg1 := []byte("Message-ID: <rl-1@example.test>\r\nDate: Tue, 10 Feb 2026 10:00:00 +0000\r\nFrom: a@example.test\r\nSubject: Msg 1\r\n\r\nBody 1\r\n")
+	msg2 := []byte("Message-ID: <rl-2@example.test>\r\nDate: Tue, 10 Feb 2026 11:00:00 +0000\r\nFrom: a@example.test\r\nSubject: Msg 2\r\n\r\nBody 2\r\n")
+	msg3 := []byte("Message-ID: <rl-3@example.test>\r\nDate: Tue, 10 Feb 2026 12:00:00 +0000\r\nFrom: a@example.test\r\nSubject: Msg 3\r\n\r\nBody 3\r\n")
+
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"src.example.test"},
+		Users:       map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: msg1},
+				{UID: 2, Flags: []string{`\Flagged`}, Body: msg2},
+				{UID: 3, Body: msg3},
+			}},
+		},
+	})
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"tgt.example.test"},
+		Users:       map[string]string{"bob@example.test": "secret"},
+		Mailboxes:   []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/'}},
+	})
+
+	store := &memMailWorkflowStore{
+		mig: &db.Migration{
+			ID:                      "mig-rl-1",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "gmail",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			ConflictStrategy:        "SKIP",
+			Threads:                 4,
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/INBOX"},
+		},
+	}
+
+	idx, _ := indexer.NewIndexer(indexer.Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, srcSrv.Addr())
+			}, srcSrv.CertPool())
+		},
+	})
+	idx.Start(context.Background(), store.mig.ID)
+
+	if len(store.tasks) != 3 {
+		t.Fatalf("indexed %d tasks, want 3", len(store.tasks))
+	}
+
+	proc, _ := NewProcessor(Config{
+		Migrations:    store,
+		Tasks:         store,
+		WorkerID:      "worker-test",
+		SecretKey:     encKey,
+		MaxThreads:    4,
+		ProviderSlots: make(chan struct{}, 4),
+	})
+	srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+	tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+
+	// 1. Transfer first message successfully.
+	first := store.tasks[0]
+	first.Status = "RUNNING"
+	if err := proc.executeMailMigrationTransfer(context.Background(), store.mig, first, srcClient, tgtClient, nil); err != nil {
+		t.Fatalf("first message transfer failed: %v", err)
+	}
+	if store.tasks[0].Status != "COMPLETED" {
+		t.Fatalf("task 0 status = %q, want COMPLETED", store.tasks[0].Status)
+	}
+
+	// 2. Simulate provider daily limit reached before second message.
+	tgtSrv.SetRateLimit(true, "[LIMIT] Bandwidth limits exceeded")
+	second := store.tasks[1]
+	second.Status = "RUNNING"
+	beforeLimit := time.Now()
+	err := proc.executeMailMigrationTransfer(context.Background(), store.mig, second, srcClient, tgtClient, nil)
+	if !errors.Is(err, storage.ErrIMAPRateLimit) {
+		t.Fatalf("second message error = %v, want ErrIMAPRateLimit", err)
+	}
+	proc.handleTaskFailure(context.Background(), &queue.Payload{
+		MigrationID: store.mig.ID,
+		TaskID:      second.ID,
+		ClaimEpoch:  second.ClaimEpoch,
+	}, err)
+
+	if store.mig.Status != "WAITING_RATE_LIMIT" {
+		t.Fatalf("migration status = %q, want WAITING_RATE_LIMIT", store.mig.Status)
+	}
+	if !store.mig.ResumeAfter.Valid || !store.mig.ResumeAfter.Time.After(beforeLimit) {
+		t.Fatalf("migration ResumeAfter = %+v, want valid future timestamp", store.mig.ResumeAfter)
+	}
+	if store.tasks[1].Status != "PENDING" {
+		t.Fatalf("rate-limited task status = %q, want PENDING", store.tasks[1].Status)
+	}
+	if store.tasks[1].Attempts != 0 {
+		t.Fatalf("rate-limited task attempts = %d, want 0 (must not consume retry attempts)", store.tasks[1].Attempts)
+	}
+	if store.tasks[0].Status != "COMPLETED" {
+		t.Fatalf("finished task 0 status = %q, want COMPLETED", store.tasks[0].Status)
+	}
+
+	// 3. Lift the provider limit and resume the migration.
+	tgtSrv.SetRateLimit(false, "")
+	store.mig.Status = "RUNNING"
+	store.mig.ResumeAfter = sql.NullTime{}
+
+	// Only PENDING tasks (tasks 1 and 2) run; task 0 stays COMPLETED and is not repeated.
+	runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+
+	for i, tk := range store.tasks {
+		if tk.Status != "COMPLETED" {
+			t.Fatalf("task %d status = %q (err=%v), want COMPLETED", i, tk.Status, tk.ErrorMessage)
+		}
+	}
+	mb, ok := tgtSrv.GetMailbox("INBOX")
+	if !ok || len(mb.Messages) != 3 {
+		t.Fatalf("target INBOX has %d messages (ok=%v), want 3 (no duplicates or missing messages)", len(mb.Messages), ok)
+	}
+	if srcSrv.HasMutatingCommands() {
+		t.Fatalf("source received mutating commands: %v", srcSrv.MutatingCommands())
 	}
 }

@@ -117,7 +117,7 @@ func (d *oauthRotationDaemon) rotateExpiringOAuthTokens(ctx context.Context) {
 					return rotationSnapshot{
 						userID: mig.UserID.String,
 						token:  oauth.MigrationToken(mig, entry.Role),
-						active: mig.Status == "RUNNING" || mig.Status == "INDEXING",
+						active: mig.Status == "RUNNING" || mig.Status == "INDEXING" || mig.Status == "WAITING_RATE_LIMIT",
 						status: mig.Status,
 					}, nil
 				},

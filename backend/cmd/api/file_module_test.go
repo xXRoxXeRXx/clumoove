@@ -840,10 +840,10 @@ func (c fileModuleTestConn) QueryContext(_ context.Context, query string, args [
 		m := c.state.migrations[id]
 		c.state.mu.Unlock()
 		if m == nil {
-			return &backupProfileConnectionRows{columns: 44}, nil
+			return &backupProfileConnectionRows{columns: 45}, nil
 		}
-		row := make([]driver.Value, 44)
-		for _, idx := range []int{4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 18, 19, 36} {
+		row := make([]driver.Value, 45)
+		for _, idx := range []int{4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 18, 19, 37} {
 			row[idx] = ""
 		}
 		row[0] = m.id
@@ -852,14 +852,14 @@ func (c fileModuleTestConn) QueryContext(_ context.Context, query string, args [
 		row[3] = m.targetID
 		row[20] = m.status
 		row[21] = "SKIP"
-		for _, idx := range []int{22, 23, 24, 25, 26, 27, 28, 29, 32, 37, 38} {
+		for _, idx := range []int{22, 23, 24, 25, 26, 27, 28, 29, 32, 38, 39} {
 			row[idx] = int64(0)
 		}
 		row[31] = false
-		row[34] = m.createdAt
-		row[35] = m.updatedAt
-		row[39] = m.marker
-		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 44}, nil
+		row[35] = m.createdAt
+		row[36] = m.updatedAt
+		row[40] = m.marker
+		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 45}, nil
 	}
 	return nil, driver.ErrSkip
 }

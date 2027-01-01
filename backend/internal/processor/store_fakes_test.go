@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"backend/internal/db"
 )
@@ -25,6 +26,10 @@ func (stubMigrationStore) GetMigrationOwnerID(string) (string, error) {
 
 func (stubMigrationStore) PauseMigrationForConnectionLoss(context.Context, string) (bool, error) {
 	panic("unexpected call to MigrationStore.PauseMigrationForConnectionLoss")
+}
+
+func (stubMigrationStore) PauseMigrationForRateLimit(context.Context, string, time.Time) (bool, error) {
+	panic("unexpected call to MigrationStore.PauseMigrationForRateLimit")
 }
 
 func (stubMigrationStore) AddLiveBytes(context.Context, string, int64) error {

@@ -63,6 +63,7 @@ interface ProgressData {
   skipped_files: number;
   failed_files: number;
   verified_files?: number;
+  resume_after?: string | null;
   error_message: string;
   active_file: string;
   active_files?: string[];
@@ -140,7 +141,7 @@ const renderResourceSection = (title: string, stats: ResourceStats | undefined, 
 
 export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onReset }) => {
   const { t } = useTranslation();
-  const { formatBytes } = useFormat();
+  const { formatBytes, formatDateTime } = useFormat();
   const translateApiError = useApiError();
   const confirm = useConfirm();
   const toast = useToast();
@@ -342,6 +343,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
                 );
               })()}
 
+              {data.status === 'WAITING_RATE_LIMIT' && data.allowed_actions?.includes('cancel') && (
+                <Button variant="secondary" size="sm" disabled={controlLoading !== null} onClick={() => handleMigrationControl('cancel')}>
+                  {t('dashboard.cancel')}
+                </Button>
+              )}
+
               {(data.status === 'COMPLETED' || data.status === 'COMPLETED_WITH_ERRORS' || data.status === 'FAILED') && (data.failed_files > 0 || data.processed_files < data.total_files) && (canReauthenticate ? (
                 <>
                   {oauthReauthRoles.length > 1 && (
@@ -397,6 +404,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
           <StatusBadge status={data.status} />
           <Badge variant="muted" label={t('sync.oneWay')} />
         </div>
+
+        {data.status === 'WAITING_RATE_LIMIT' && (
+          <Banner
+            status="warning"
+            title={t('dashboard.waitingRateLimitTitle')}
+            description={
+              data.resume_after
+                ? t('dashboard.waitingRateLimitNextAttempt', { time: formatDateTime(data.resume_after) })
+                : t('dashboard.waitingRateLimitAutoResume')
+            }
+          />
+        )}
 
         {/* Live Transfer Progress (rendered when RUNNING, INDEXING, or VERIFYING) */}
         {(data.status === 'RUNNING' || data.status === 'INDEXING' || data.status === 'VERIFYING') && (

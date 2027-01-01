@@ -158,6 +158,13 @@ type JobSupport struct {
 	Restore   bool
 }
 
+// DailyTransferLimits declares documented per-day transfer quotas for a
+// provider (in bytes per day). Zero means no known daily limit.
+type DailyTransferLimits struct {
+	DownloadBytesPerDay int64 `json:"download_bytes_per_day,omitempty"`
+	UploadBytesPerDay   int64 `json:"upload_bytes_per_day,omitempty"`
+}
+
 func (j JobSupport) any() bool {
 	return j.Migration || j.Sync || j.Backup || j.Restore
 }
@@ -247,6 +254,7 @@ type providerRegistration struct {
 	SupportsAtomicRename         bool
 	OnlySkipConflictStrategy     bool
 	VerifiesByTargetResourceID   bool
+	DailyLimits                  DailyTransferLimits
 	// AcceptsTargetFile reports whether the provider accepts a file with the
 	// given name as a migration target. Nil means all file names are accepted.
 	AcceptsTargetFile         func(name string) bool
@@ -1026,7 +1034,11 @@ var providerCatalogueEntries = []providerRegistration{
 		SupportedResourceTypes:   map[string]bool{"mails": true},
 		SupportsAtomicRename:     false,
 		OnlySkipConflictStrategy: true,
-		VerificationMode:         VerificationSizeOnly,
+		DailyLimits: DailyTransferLimits{
+			DownloadBytesPerDay: 2500 * 1000 * 1000, // 2,500 MB/day documented Gmail IMAP download limit
+			UploadBytesPerDay:   500 * 1000 * 1000,  // 500 MB/day documented Gmail IMAP upload limit
+		},
+		VerificationMode: VerificationSizeOnly,
 		ConstructWithOptions: func(_ context.Context, urlStr, username, password string, opts ProviderOptions) (StorageProvider, error) {
 			return NewGmailProvider(urlStr, username, password, opts.OAuthTokenRefresher)
 		},
@@ -1114,6 +1126,43 @@ func NameRulesFor(providerType string) (NameRules, bool) {
 // JobSupportFor returns which background job types providerType supports.
 func JobSupportFor(providerType string) JobSupport {
 	return defaultProviderCatalogue.jobSupportFor(providerType)
+}
+
+// DailyLimitsFor returns the documented daily transfer limits for providerType.
+// Providers without known daily limits return the zero DailyTransferLimits.
+func DailyLimitsFor(providerType string) DailyTransferLimits {
+	entry, ok := defaultProviderCatalogue.lookup(providerType)
+	if !ok {
+		return DailyTransferLimits{}
+	}
+	return entry.DailyLimits
+}
+
+// EstimateDailyTransferDays estimates how many days a transfer of totalBytes
+// from sourceProvider to targetProvider will take under known daily provider
+// limits. It returns (0, false) when neither endpoint has a known daily limit
+// for its direction. When a limit applies and totalBytes > 0, it rounds up to
+// whole days (minimum 1 day).
+func EstimateDailyTransferDays(sourceProvider, targetProvider string, totalBytes int64) (int, bool) {
+	srcLimit := DailyLimitsFor(sourceProvider).DownloadBytesPerDay
+	tgtLimit := DailyLimitsFor(targetProvider).UploadBytesPerDay
+
+	var bottleneck int64
+	switch {
+	case srcLimit > 0 && tgtLimit > 0:
+		bottleneck = min(srcLimit, tgtLimit)
+	case srcLimit > 0:
+		bottleneck = srcLimit
+	case tgtLimit > 0:
+		bottleneck = tgtLimit
+	default:
+		return 0, false
+	}
+	if totalBytes <= 0 {
+		return 0, true
+	}
+	days := (totalBytes + bottleneck - 1) / bottleneck
+	return int(days), true
 }
 
 // ProviderSupportsJob reports whether providerType can be used for kind.

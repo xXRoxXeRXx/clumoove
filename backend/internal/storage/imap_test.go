@@ -565,6 +565,56 @@ func TestIMAPAppendErrorsAndKeywordFallback(t *testing.T) {
 			t.Fatalf("err = %v, want ErrIMAPMessageRejected/ErrPermanentTransfer", err)
 		}
 	})
+
+	t.Run("temporary rate limit on append returns ErrIMAPRateLimit and RetryAfterError", func(t *testing.T) {
+		srv := imaptest.New(t, imaptest.Options{
+			TLSMode:     imaptest.ModeImplicitTLS,
+			ServerNames: []string{"target.example.test"},
+			Users:       map[string]string{"bob@example.test": "secret"},
+			RateLimited: true,
+			Mailboxes:   []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/'}},
+		})
+		p := newTestIMAPProvider(t, "imaps://target.example.test:"+srv.Port(), "bob@example.test", "secret", srv)
+		_, _ = p.Connect(ctx)
+		_, err := p.AppendMailMessage(ctx, "/INBOX", bytes.NewReader(rawMsg), int64(len(rawMsg)), MailAppendOptions{})
+		if !errors.Is(err, ErrIMAPRateLimit) {
+			t.Fatalf("err = %v, want ErrIMAPRateLimit", err)
+		}
+		if errors.Is(err, ErrIMAPMailboxFull) || errors.Is(err, ErrIMAPAuth) || errors.Is(err, ErrIMAPMessageRejected) {
+			t.Fatalf("rate limit error %v must not match mailbox-full, auth, or permanent rejection", err)
+		}
+		var retryAfter *RetryAfterError
+		if !errors.As(err, &retryAfter) || retryAfter.After <= 0 {
+			t.Fatalf("err = %v, want positive RetryAfterError", err)
+		}
+	})
+
+	t.Run("temporary rate limit on fetch returns ErrIMAPRateLimit", func(t *testing.T) {
+		srv := imaptest.New(t, imaptest.Options{
+			TLSMode:     imaptest.ModeImplicitTLS,
+			ServerNames: []string{"source.example.test"},
+			Users:       map[string]string{"alice@example.test": "secret"},
+			RateLimited: true,
+			Mailboxes: []imaptest.Mailbox{{
+				Name:      "INBOX",
+				Delimiter: '/',
+				Messages:  []imaptest.Message{{UID: 1, Body: rawMsg}},
+			}},
+		})
+		p := newTestIMAPProvider(t, "imaps://source.example.test:"+srv.Port(), "alice@example.test", "secret", srv)
+		_, _ = p.Connect(ctx)
+		if _, err := p.ListMailMessages(ctx, "/INBOX"); !errors.Is(err, ErrIMAPRateLimit) {
+			t.Fatalf("ListMailMessages err = %v, want ErrIMAPRateLimit", err)
+		}
+		rc, err := p.StreamMailMessage(ctx, "INBOX", 1, 1)
+		if err == nil {
+			_, err = io.ReadAll(rc)
+			_ = rc.Close()
+		}
+		if !errors.Is(err, ErrIMAPRateLimit) {
+			t.Fatalf("StreamMailMessage err = %v, want ErrIMAPRateLimit", err)
+		}
+	})
 }
 
 func newTestOutlookProvider(t *testing.T, username, token string, srv *imaptest.Server, refresher func(context.Context, bool) (string, error)) *IMAPProvider {

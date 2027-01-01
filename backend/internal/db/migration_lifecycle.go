@@ -36,7 +36,7 @@ var migrationTransitions = map[MigrationEvent]migrationTransition{
 // finishes or is cancelled. Cancelling and failing are legal from any of them,
 // and from none of the terminal states: because no source state is terminal,
 // a transition never needs to bump notification_generation.
-var unfinishedMigrationStates = []string{"PENDING", "SCHEDULED", "INDEXING", "RUNNING", "VERIFYING", "PAUSED", "PAUSED_CONNECTION_LOSS"}
+var unfinishedMigrationStates = []string{"PENDING", "SCHEDULED", "INDEXING", "RUNNING", "VERIFYING", "PAUSED", "PAUSED_CONNECTION_LOSS", "WAITING_RATE_LIMIT"}
 
 // Source states of the two recovery operations on a finished migration. Like
 // migrationTransitions, they are bound into the UPDATE that performs the
@@ -65,7 +65,7 @@ func transitionMigration(ctx context.Context, database *sql.DB, id string, event
 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE migrations
-		SET status = $1, error_message = $2, updated_at = CURRENT_TIMESTAMP
+		SET status = $1, error_message = $2, resume_after = NULL, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $3 AND status = ANY($4::text[])
 	`, transition.to, errMsg, id, pq.Array(transition.from))
 	if err != nil {

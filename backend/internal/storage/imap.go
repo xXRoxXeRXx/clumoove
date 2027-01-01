@@ -923,9 +923,8 @@ func (p *IMAPProvider) ListMailMessages(ctx context.Context, folderPath string) 
 
 	buffers, err := p.client.Fetch(seqSet, fetchOpts).Collect()
 	if err != nil {
-		if isConnectionFailure(err) {
-			p.closeLocked()
-			return nil, ErrServerUnreachable
+		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
+			return nil, classified
 		}
 		return nil, fmt.Errorf("imap fetch headers failed: %w", err)
 	}
@@ -1019,12 +1018,13 @@ func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, ui
 		if closeErr := fetchCmd.Close(); closeErr != nil && fetchErr == nil {
 			fetchErr = closeErr
 		}
+		if fetchErr != nil {
+			if classified := p.classifyIMAPErrorLocked(fetchErr); classified != nil {
+				fetchErr = classified
+			}
+		}
 		if fetchErr == nil && !found {
 			fetchErr = ErrNotFound
-		}
-		if fetchErr != nil && isConnectionFailure(fetchErr) {
-			p.closeLocked()
-			fetchErr = ErrServerUnreachable
 		}
 		_ = pw.CloseWithError(fetchErr)
 	}()
@@ -1077,9 +1077,8 @@ func (p *IMAPProvider) FindMailDuplicate(ctx context.Context, targetFolder strin
 		BodySection: []*imap.FetchItemBodySection{headerSection},
 	}).Collect()
 	if err != nil {
-		if isConnectionFailure(err) {
-			p.closeLocked()
-			return false, ErrServerUnreachable
+		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
+			return false, classified
 		}
 		return false, fmt.Errorf("imap duplicate check fetch failed: %w", err)
 	}
@@ -1221,6 +1220,59 @@ func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder strin
 	}, nil
 }
 
+// classifyIMAPErrorLocked maps common IMAP command errors (temporary provider
+// rate/bandwidth limits, auth failures, connection failures) to typed sentinel
+// errors. Returns nil when err should be handled by the caller's operation-
+// specific fallback.
+func (p *IMAPProvider) classifyIMAPErrorLocked(err error) error {
+	if err == nil {
+		return nil
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		lower := strings.ToLower(imapErr.Text)
+		if isIMAPRateLimitError(imapErr.Code, lower) {
+			return fmt.Errorf("%w: %w", ErrIMAPRateLimit, &RetryAfterError{After: DefaultIMAPRateLimitDelay})
+		}
+		if imapErr.Code == imap.ResponseCodeAuthenticationFailed ||
+			strings.Contains(lower, "authentication failed") ||
+			strings.Contains(lower, "invalid credentials") {
+			return ErrIMAPAuth
+		}
+		return nil
+	}
+	if isConnectionFailure(err) {
+		p.closeLocked()
+		return ErrServerUnreachable
+	}
+	return nil
+}
+
+func isIMAPRateLimitError(code imap.ResponseCode, lowerText string) bool {
+	if code == imap.ResponseCodeLimit {
+		return true
+	}
+	if code == imap.ResponseCodeOverQuota {
+		return false
+	}
+	for _, marker := range []string{
+		"bandwidth",
+		"rate limit",
+		"daily limit",
+		"limit exceeded",
+		"too many simultaneous",
+		"too many requests",
+		"throttl",
+		"try again later",
+		"temporarily unavailable",
+	} {
+		if strings.Contains(lowerText, marker) {
+			return true
+		}
+	}
+	return code == imap.ResponseCodeUnavailable && strings.Contains(lowerText, "limit")
+}
+
 func (p *IMAPProvider) classifyAppendErrorLocked(err error) error {
 	if err == nil {
 		return nil
@@ -1228,6 +1280,9 @@ func (p *IMAPProvider) classifyAppendErrorLocked(err error) error {
 	var imapErr *imap.Error
 	if errors.As(err, &imapErr) {
 		lower := strings.ToLower(imapErr.Text)
+		if isIMAPRateLimitError(imapErr.Code, lower) {
+			return fmt.Errorf("%w: %w", ErrIMAPRateLimit, &RetryAfterError{After: DefaultIMAPRateLimitDelay})
+		}
 		if imapErr.Code == imap.ResponseCodeOverQuota ||
 			strings.Contains(lower, "overquota") ||
 			strings.Contains(lower, "quota") ||

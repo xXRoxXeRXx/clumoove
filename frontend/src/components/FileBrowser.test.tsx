@@ -687,3 +687,91 @@ describe("FileBrowser backup encryption", () => {
     expect(field("Passphrase")!.value).toBe(generated);
   });
 });
+
+describe("FileBrowser provider daily limit estimate", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    await i18n.changeLanguage("en");
+    vi.stubGlobal("fetch", apiFetch);
+    configureApiClient({
+      apiUrl: "https://api.example.test",
+      getAccessToken: () => "token",
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
+    vi.mocked(apiFetch).mockReset();
+    vi.mocked(apiFetch).mockResolvedValue(jsonResponse({ success: true, items: [] }));
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    container?.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows a daily limit notice and duration estimate when migrating into Gmail", async () => {
+    const gmailTargetCreds: MigrationConfig = {
+      ...credentials,
+      source_provider: "imap",
+      source_url: "imaps://mail.example.test:993",
+      target_provider: "gmail",
+      target_url: "oauth://gmail",
+    };
+    const mailFolders: CloudFile[] = [{
+      path: "/INBOX",
+      name: "INBOX",
+      size: 2_000_000_000, // 2,000 MB -> 4 days at 500 MB/day
+      is_dir: true,
+      hash: "",
+      last_modified: "2026-01-01T00:00:00Z",
+    }];
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={mailFolders}
+          credentials={gmailTargetCreds}
+          onBack={vi.fn()}
+          onStartSuccess={vi.fn()}
+        />,
+      );
+      await flush();
+    });
+
+    expect(container.textContent).toContain("500 MB");
+    expect(container.textContent).toContain("4");
+  });
+
+  it("does not show a daily limit notice when neither provider has a known limit", async () => {
+    const imapCreds: MigrationConfig = {
+      ...credentials,
+      source_provider: "imap",
+      source_url: "imaps://src.example.test:993",
+      target_provider: "imap",
+      target_url: "imaps://tgt.example.test:993",
+    };
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={initialFiles}
+          credentials={imapCreds}
+          onBack={vi.fn()}
+          onStartSuccess={vi.fn()}
+        />,
+      );
+      await flush();
+    });
+
+    expect(container.textContent).not.toContain("500 MB");
+    expect(container.textContent).not.toContain("2,500 MB");
+  });
+});

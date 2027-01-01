@@ -338,6 +338,11 @@
     "scheduleHint": "Die Übertragung wird automatisch zum gewählten Zeitpunkt gestartet. Bis dahin kannst du den Vorgang jederzeit abbrechen.",
     "bandwidth": "Geschwindigkeitsbegrenzung",
     "bandwidthUnlimited": "Keine Begrenzung – maximale Geschwindigkeit.",
+    "providerLimitTitle": "Tageslimit des Anbieters aktiv",
+    "providerLimitDownloadNotice": "{{provider}} begrenzt IMAP-Downloads auf {{limitMB}} MB pro Tag. Bei Erreichen des Limits pausiert die Migration automatisch und läuft selbstständig weiter.",
+    "providerLimitUploadNotice": "{{provider}} begrenzt IMAP-Uploads auf {{limitMB}} MB pro Tag. Bei Erreichen des Limits pausiert die Migration automatisch und läuft selbstständig weiter.",
+    "providerLimitDownloadEstimate": "{{provider}} begrenzt IMAP-Downloads auf {{limitMB}} MB pro Tag (geschätzte Dauer: ca. {{days}} Tag(e)). Die Migration pausiert am Limit automatisch und läuft selbstständig weiter.",
+    "providerLimitUploadEstimate": "{{provider}} begrenzt IMAP-Uploads auf {{limitMB}} MB pro Tag (geschätzte Dauer: ca. {{days}} Tag(e)). Die Migration pausiert am Limit automatisch und läuft selbstständig weiter.",
     "bandwidthHint": "Begrenzt auf {{limit}}. Kann während der laufenden Übertragung geändert werden.",
     "targetSelectTitle": "Ziel-Ordner auswählen",
     "targetSelectSubtitle": "Wähle einen Ordner auf dem Zielsystem aus",
@@ -418,6 +423,9 @@
     "bandwidthFailed": "Die Geschwindigkeitsbegrenzung konnte nicht geändert werden.",
     "threadsFailed": "Die Anzahl der gleichzeitigen Übertragungen konnte nicht geändert werden.",
     "retryFailedMsg": "Erneuter Versuch fehlgeschlagen.",
+    "waitingRateLimitTitle": "Wartet auf Anbieterlimit",
+    "waitingRateLimitNextAttempt": "Nächster Versuch: {{time}}. Der Fortschritt bleibt erhalten und die Migration läuft automatisch weiter.",
+    "waitingRateLimitAutoResume": "Der Fortschritt bleibt erhalten und die Migration läuft automatisch weiter, sobald das Anbieterlimit zurückgesetzt wurde.",
     "eta": {
       "computing": "Berechnung...",
       "done": "Fertig",
@@ -426,7 +434,8 @@
       "indexing": "Dateien werden erfasst...",
       "pending": "Warte auf Start...",
       "verifying": "Integrität wird geprüft...",
-      "waitingConn": "Warte auf Verbindung..."
+      "waitingConn": "Warte auf Verbindung...",
+      "waitingRateLimit": "Wartet auf Anbieterlimit..."
     }
   },
   "migrations": {
@@ -454,6 +463,7 @@
     "openDashboard": "Dashboard öffnen",
     "deleteMigration": "Übertragung löschen",
     "mailMigration": "E-Mail-Migration",
+    "nextAttempt": "Nächster Versuch: {{time}}",
     "deleteConfirm": "Möchtest du diese Übertragung wirklich löschen? Alle Berichte und gespeicherten Zugangsdaten werden dauerhaft entfernt.",
     "deleteFailed": "Löschen fehlgeschlagen.",
     "deleteError": "Fehler beim Löschen",
@@ -810,6 +820,7 @@
     "running": "AKTIV",
     "indexing": "DATEIEN ERFASSEN",
     "paused": "PAUSIERT",
+    "waitingRateLimit": "WARTET AUF ANBIETERLIMIT",
     "active": "AKTIV",
     "transfer": "ÜBERTRAGUNG",
     "pending": "AUSSTEHEND",

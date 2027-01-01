@@ -91,4 +91,15 @@ describe('Dashboard migration controls', () => {
     expect(control(i18n.t('dashboard.resume'))?.disabled).toBe(false);
     expect(control(i18n.t('dashboard.pause'))).toBeUndefined();
   });
+
+  it('shows waiting for provider limit, next attempt time, and cancel action', async () => {
+    const resumeAfter = '2026-03-15T14:30:00Z';
+    await renderDashboard({
+      ...migrationPayload('WAITING_RATE_LIMIT', ['cancel']),
+      resume_after: resumeAfter,
+    } as ReturnType<typeof migrationPayload>);
+    expect(container.textContent).toContain('Waiting for provider limit');
+    expect(container.textContent).toContain('Next attempt');
+    expect(control(i18n.t('dashboard.cancel'))?.disabled).toBe(false);
+  });
 });

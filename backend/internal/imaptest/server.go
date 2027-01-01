@@ -70,6 +70,8 @@ type Options struct {
 	DefaultDelimiter    rune
 	NoKeywords          bool
 	MailboxFull         bool
+	RateLimited         bool
+	RateLimitMessage    string
 	RejectMessageFunc   func(mailbox string, body []byte) (reject bool, reason string)
 	RewriteBodyFunc     func(mailbox string, body []byte) []byte
 	FailAfterAppend     func(mailbox string, uid uint32)
@@ -95,6 +97,8 @@ type Server struct {
 	mailboxes              []Mailbox
 	oauthTokens            map[string]string
 	dropNextCommand        bool
+	rateLimited            bool
+	rateLimitMessage       string
 	commands               []CommandRecord
 	receivedPlaintextLogin bool
 	nextUIDValidity        uint32
@@ -178,6 +182,8 @@ func New(t testing.TB, opts Options) *Server {
 		oauthTokens:     oauthTokens,
 		nextUIDValidity: maxUIDVal + 1,
 		expiredTokens:   make(map[string]bool),
+		rateLimited:     opts.RateLimited,
+		rateLimitMessage: opts.RateLimitMessage,
 	}
 
 	s.wg.Add(1)
@@ -245,6 +251,28 @@ func (s *Server) consumeDropNextCommand() bool {
 	}
 	s.dropNextCommand = false
 	return true
+}
+
+// SetRateLimit toggles a simulated provider rate/bandwidth limit on FETCH and
+// APPEND commands. When message is empty, a default Gmail-style [LIMIT]
+// bandwidth limit response is sent.
+func (s *Server) SetRateLimit(limited bool, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rateLimited = limited
+	s.rateLimitMessage = message
+}
+
+func (s *Server) currentRateLimit() (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.rateLimited {
+		return false, ""
+	}
+	if strings.TrimSpace(s.rateLimitMessage) != "" {
+		return true, s.rateLimitMessage
+	}
+	return true, "[LIMIT] Bandwidth limits exceeded, try again later"
 }
 
 func (s *Server) checkOAuthToken(user, token string) bool {
@@ -730,6 +758,10 @@ func (s *Server) serveConn(conn net.Conn) {
 					_ = writeLine(tag + " BAD No mailbox selected")
 					continue
 				}
+				if limited, msg := s.currentRateLimit(); limited {
+					_ = writeLine(tag + " NO " + msg)
+					continue
+				}
 				seqSet, itemsStr := splitFirstWord(subRest)
 				nonPeek := fetchIsNonPeek(itemsStr)
 				s.mu.Lock()
@@ -773,6 +805,10 @@ func (s *Server) serveConn(conn net.Conn) {
 				continue
 			}
 			mbName = DecodeModifiedUTF7(mbName)
+			if limited, msg := s.currentRateLimit(); limited {
+				_ = writeLine(tag + " NO " + msg)
+				continue
+			}
 			if s.opts.MailboxFull {
 				_ = writeLine(tag + " NO [OVERQUOTA] Mailbox is full")
 				continue

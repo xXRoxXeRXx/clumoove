@@ -1122,6 +1122,10 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"active_files":         activeFiles,
 		"threads":              mig.Threads,
 		"bandwidth_limit_mbps": mig.BandwidthLimitMbps,
+		"resume_after":         nil,
+	}
+	if mig.ResumeAfter.Valid {
+		payload["resume_after"] = mig.ResumeAfter.Time.UTC()
 	}
 	if mig.ErrorMessage.Valid {
 		payload["error_message"] = sanitize.SanitizeError(mig.ErrorMessage.String)

@@ -338,6 +338,11 @@
     "scheduleHint": "The transfer will start automatically at the selected time. You can cancel the process at any time before then.",
     "bandwidth": "Speed limit",
     "bandwidthUnlimited": "No limit – maximum speed.",
+    "providerLimitTitle": "Provider daily transfer limit applies",
+    "providerLimitDownloadNotice": "{{provider}} limits IMAP downloads to {{limitMB}} MB per day. If the limit is reached, the migration pauses automatically and continues on its own.",
+    "providerLimitUploadNotice": "{{provider}} limits IMAP uploads to {{limitMB}} MB per day. If the limit is reached, the migration pauses automatically and continues on its own.",
+    "providerLimitDownloadEstimate": "{{provider}} limits IMAP downloads to {{limitMB}} MB per day (estimated duration: ~{{days}} day(s)). The migration pauses automatically at the limit and continues on its own.",
+    "providerLimitUploadEstimate": "{{provider}} limits IMAP uploads to {{limitMB}} MB per day (estimated duration: ~{{days}} day(s)). The migration pauses automatically at the limit and continues on its own.",
     "bandwidthHint": "Limited to {{limit}}. Can be adjusted during the active transfer.",
     "targetSelectTitle": "Select target folder",
     "targetSelectSubtitle": "Choose a folder on the target system",
@@ -418,6 +423,9 @@
     "bandwidthFailed": "Could not change the speed limit.",
     "threadsFailed": "Could not change the number of simultaneous transfers.",
     "retryFailedMsg": "Retry failed.",
+    "waitingRateLimitTitle": "Waiting for provider limit",
+    "waitingRateLimitNextAttempt": "Next attempt: {{time}}. Progress is preserved and the migration will resume automatically.",
+    "waitingRateLimitAutoResume": "Progress is preserved and the migration will resume automatically once the provider limit resets.",
     "eta": {
       "computing": "Calculating...",
       "done": "Finished",
@@ -426,7 +434,8 @@
       "indexing": "Scanning files...",
       "pending": "Waiting to start...",
       "verifying": "Verifying integrity...",
-      "waitingConn": "Waiting for connection..."
+      "waitingConn": "Waiting for connection...",
+      "waitingRateLimit": "Waiting for provider limit..."
     }
   },
   "migrations": {
@@ -454,6 +463,7 @@
     "openDashboard": "Open dashboard",
     "deleteMigration": "Delete transfer",
     "mailMigration": "Mail migration",
+    "nextAttempt": "Next attempt: {{time}}",
     "deleteConfirm": "Are you sure you want to permanently delete this transfer? All reports and saved credentials will be permanently removed.",
     "deleteFailed": "Deletion failed.",
     "deleteError": "Error during deletion",
@@ -810,6 +820,7 @@
     "running": "ACTIVE",
     "indexing": "SCANNING FILES",
     "paused": "PAUSED",
+    "waitingRateLimit": "WAITING FOR PROVIDER LIMIT",
     "active": "ACTIVE",
     "transfer": "TRANSFER",
     "pending": "PENDING",
