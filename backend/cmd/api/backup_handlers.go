@@ -35,6 +35,7 @@ type backupScheduleAndTuning struct {
 type createBackupRequest struct {
 	SourceProfileID string   `json:"source_profile_id"`
 	TargetProfileID string   `json:"target_profile_id"`
+	ResourceType    string   `json:"resource_type"`
 	SelectedPaths   []string `json:"selected_paths"`
 	TargetDir       string   `json:"target_dir"`
 	backupScheduleAndTuning
@@ -198,7 +199,7 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		return
 	}
 	targetProfileID := targetSnap.ProfileID
-	if targetSnap.Provider == "" || !storage.IsValidProvider(targetSnap.Provider) || !storage.ProviderSupportsResourceType(targetSnap.Provider, "files") {
+	if targetSnap.Provider == "" || !storage.IsValidProvider(targetSnap.Provider) {
 		writeValidationError(w, ErrProviderUnsupported)
 		return
 	}
@@ -240,6 +241,10 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 	if err != nil {
 		api.logf(r, "load backup job failed: %v", err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	if !storage.ProviderSupportsResourceType(targetSnap.Provider, backupJob.EffectiveResourceType()) {
+		writeValidationError(w, ErrProviderUnsupported)
 		return
 	}
 	// The paths are compared first, because comparing OAuth accounts can need a
@@ -645,6 +650,7 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 	rules, nextRun, err := jobrules.NewBackup(jobrules.Backup{
 		Source:        jobrules.Endpoint{Provider: source.Provider, HasRefreshToken: sourcePersisted.RefreshTokenEncrypted.Valid},
 		Target:        jobrules.Endpoint{Provider: target.Provider, HasRefreshToken: targetPersisted.RefreshTokenEncrypted.Valid},
+		ResourceType:  req.ResourceType,
 		SameAccount:   backup.SameAccountForOverlap(connectionFromProfile(source), connectionFromProfile(target)),
 		SelectedPaths: req.SelectedPaths,
 		TargetDir:     req.TargetDir,
@@ -701,6 +707,7 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 			MegaSessionIDEncrypted: nullableEncrypted(targetPersisted.MegaSessionIDEncrypted),
 			MegaMasterKeyEncrypted: nullableEncrypted(targetPersisted.MegaMasterKeyEncrypted),
 		},
+		ResourceType:   rules.ResourceType,
 		SelectedPaths:  db.StringArray(rules.SelectedPaths),
 		TargetDir:      rules.TargetDir,
 		CronExpression: rules.CronExpression,

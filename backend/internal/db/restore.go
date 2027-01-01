@@ -89,6 +89,7 @@ type RestorePreview struct {
 	UserID                       string          `json:"-"`
 	BackupJobID                  string          `json:"backup_job_id"`
 	BackupSnapshotID             string          `json:"backup_snapshot_id"`
+	ResourceType                 string          `json:"-"`
 	RetryRestoreJobID            sql.NullString  `json:"retry_restore_job_id,omitempty"`
 	TargetProfileID              sql.NullString  `json:"target_profile_id,omitempty"`
 	SelectedPaths                StringArray     `json:"selected_paths"`
@@ -134,6 +135,7 @@ type RestoreJob struct {
 	UserID                   string         `json:"-"`
 	BackupJobID              sql.NullString `json:"backup_job_id,omitempty"`
 	BackupSnapshotID         sql.NullString `json:"backup_snapshot_id,omitempty"`
+	ResourceType             string         `json:"-"`
 	TargetProfileID          sql.NullString `json:"target_profile_id,omitempty"`
 	SelectedPaths            StringArray    `json:"selected_paths"`
 	TargetProvider           string         `json:"target_provider"`
@@ -633,6 +635,7 @@ func getRestoreRunCredentialSnapshotContext(ctx context.Context, database *sql.D
 // backup job whose repository is read. Secrets stay encrypted.
 type RestoreRunTargetConnection struct {
 	BackupJobID                  string
+	ResourceType                 string
 	TargetProvider               string
 	TargetURL                    string
 	TargetUsername               string
@@ -652,11 +655,14 @@ type RestoreRunTargetConnection struct {
 func getRestoreRunTargetConnectionContext(ctx context.Context, database *sql.DB, runID string) (*RestoreRunTargetConnection, error) {
 	c := &RestoreRunTargetConnection{}
 	err := database.QueryRowContext(ctx, `
-		SELECT j.backup_job_id, j.target_provider, j.target_url, j.target_username, j.target_root, j.conflict_strategy,
+		SELECT j.backup_job_id, COALESCE(b.resource_type, 'files'), j.target_provider, j.target_url, j.target_username, j.target_root, j.conflict_strategy,
 			r.bandwidth_mbps, COALESCE(r.target_password_encrypted, ''), r.target_refresh_token_encrypted,
 			r.target_token_expires_at, r.target_mega_session_id_encrypted, r.target_mega_master_key_encrypted, r.target_case_sensitive
-		FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1`, runID).Scan(
-		&c.BackupJobID, &c.TargetProvider, &c.TargetURL, &c.TargetUsername, &c.TargetRoot, &c.ConflictStrategy, &c.BandwidthMbps,
+		FROM restore_runs r
+		JOIN restore_jobs j ON j.id = r.restore_job_id
+		LEFT JOIN backup_jobs b ON b.id = j.backup_job_id
+		WHERE r.id = $1`, runID).Scan(
+		&c.BackupJobID, &c.ResourceType, &c.TargetProvider, &c.TargetURL, &c.TargetUsername, &c.TargetRoot, &c.ConflictStrategy, &c.BandwidthMbps,
 		&c.TargetPasswordEncrypted, &c.TargetRefreshEncrypted, &c.TargetTokenExpiresAt, &c.TargetMegaSessionEncrypted, &c.TargetMegaMasterKeyEncrypted, &c.TargetCaseSensitive)
 	if err != nil {
 		return nil, err
@@ -929,12 +935,14 @@ func claimNextQueuedRestoreRunForWorkerContext(ctx context.Context, database *sq
 	job := &RestoreJob{}
 	run := &RestoreRun{}
 	err = tx.QueryRowContext(ctx, `
-		SELECT j.id, j.user_id, j.backup_job_id, j.backup_snapshot_id, j.target_profile_id, j.selected_paths, j.target_provider, j.target_root, j.conflict_strategy, j.threads, j.bandwidth_mbps, j.created_at, j.updated_at,
+		SELECT j.id, j.user_id, j.backup_job_id, j.backup_snapshot_id, COALESCE(b.resource_type, 'files'), j.target_profile_id, j.selected_paths, j.target_provider, j.target_root, j.conflict_strategy, j.threads, j.bandwidth_mbps, j.created_at, j.updated_at,
 			r.id, r.restore_job_id, r.generation, r.status, r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at, r.target_case_sensitive, r.coordinator_generation
-		FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id
+		FROM restore_runs r
+		JOIN restore_jobs j ON j.id = r.restore_job_id
+		LEFT JOIN backup_jobs b ON b.id = j.backup_job_id
 		WHERE r.status = 'QUEUED'
 		ORDER BY r.created_at FOR UPDATE OF r SKIP LOCKED LIMIT 1`).Scan(
-		&job.ID, &job.UserID, &job.BackupJobID, &job.BackupSnapshotID, &job.TargetProfileID, &job.SelectedPaths, &job.TargetProvider, &job.TargetRoot, &job.ConflictStrategy, &job.Threads, &job.BandwidthMbps, &job.CreatedAt, &job.UpdatedAt,
+		&job.ID, &job.UserID, &job.BackupJobID, &job.BackupSnapshotID, &job.ResourceType, &job.TargetProfileID, &job.SelectedPaths, &job.TargetProvider, &job.TargetRoot, &job.ConflictStrategy, &job.Threads, &job.BandwidthMbps, &job.CreatedAt, &job.UpdatedAt,
 		&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt, &run.TargetCaseSensitive, &run.CoordinatorGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
@@ -1209,9 +1217,11 @@ func claimNextRestorePreviewForWorkerContext(ctx context.Context, database *sql.
 	defer tx.Rollback()
 	preview := &RestorePreview{}
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, user_id, backup_job_id, backup_snapshot_id, retry_restore_job_id, target_profile_id, selected_paths, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, target_connection_identity, target_root, conflict_strategy, threads, bandwidth_mbps, config_fingerprint, status, total_files, total_directories, total_bytes, existing_file_conflicts, mergeable_directories, type_conflicts, unavailable_items, expected_skips, expected_renames, metadata_warnings, conflict_examples, error_code, coordinator_generation, coordinator_lease_until, worker_hash, ready_at, expires_at, created_at, updated_at
-		FROM restore_previews WHERE status = 'QUEUED' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`).Scan(
-		&preview.ID, &preview.UserID, &preview.BackupJobID, &preview.BackupSnapshotID, &preview.RetryRestoreJobID, &preview.TargetProfileID, &preview.SelectedPaths, &preview.TargetProvider, &preview.TargetURL, &preview.TargetUsername, &preview.TargetPasswordEncrypted, &preview.TargetRefreshTokenEncrypted, &preview.TargetTokenExpiresAt, &preview.TargetMegaSessionIDEncrypted, &preview.TargetMegaMasterKeyEncrypted, &preview.TargetConnectionIdentity, &preview.TargetRoot, &preview.ConflictStrategy, &preview.Threads, &preview.BandwidthMbps, &preview.ConfigFingerprint, &preview.Status, &preview.TotalFiles, &preview.TotalDirectories, &preview.TotalBytes, &preview.ExistingFileConflicts, &preview.MergeableDirectories, &preview.TypeConflicts, &preview.UnavailableItems, &preview.ExpectedSkips, &preview.ExpectedRenames, &preview.MetadataWarnings, &preview.ConflictExamples, &preview.ErrorCode, &preview.CoordinatorGeneration, &preview.CoordinatorLeaseUntil, &preview.WorkerHash, &preview.ReadyAt, &preview.ExpiresAt, &preview.CreatedAt, &preview.UpdatedAt)
+		SELECT p.id, p.user_id, p.backup_job_id, p.backup_snapshot_id, b.resource_type, p.retry_restore_job_id, p.target_profile_id, p.selected_paths, p.target_provider, p.target_url, p.target_username, p.target_password_encrypted, p.target_refresh_token_encrypted, p.target_token_expires_at, p.target_mega_session_id_encrypted, p.target_mega_master_key_encrypted, p.target_connection_identity, p.target_root, p.conflict_strategy, p.threads, p.bandwidth_mbps, p.config_fingerprint, p.status, p.total_files, p.total_directories, p.total_bytes, p.existing_file_conflicts, p.mergeable_directories, p.type_conflicts, p.unavailable_items, p.expected_skips, p.expected_renames, p.metadata_warnings, p.conflict_examples, p.error_code, p.coordinator_generation, p.coordinator_lease_until, p.worker_hash, p.ready_at, p.expires_at, p.created_at, p.updated_at
+		FROM restore_previews p
+		JOIN backup_jobs b ON b.id = p.backup_job_id
+		WHERE p.status = 'QUEUED' ORDER BY p.created_at FOR UPDATE OF p SKIP LOCKED LIMIT 1`).Scan(
+		&preview.ID, &preview.UserID, &preview.BackupJobID, &preview.BackupSnapshotID, &preview.ResourceType, &preview.RetryRestoreJobID, &preview.TargetProfileID, &preview.SelectedPaths, &preview.TargetProvider, &preview.TargetURL, &preview.TargetUsername, &preview.TargetPasswordEncrypted, &preview.TargetRefreshTokenEncrypted, &preview.TargetTokenExpiresAt, &preview.TargetMegaSessionIDEncrypted, &preview.TargetMegaMasterKeyEncrypted, &preview.TargetConnectionIdentity, &preview.TargetRoot, &preview.ConflictStrategy, &preview.Threads, &preview.BandwidthMbps, &preview.ConfigFingerprint, &preview.Status, &preview.TotalFiles, &preview.TotalDirectories, &preview.TotalBytes, &preview.ExistingFileConflicts, &preview.MergeableDirectories, &preview.TypeConflicts, &preview.UnavailableItems, &preview.ExpectedSkips, &preview.ExpectedRenames, &preview.MetadataWarnings, &preview.ConflictExamples, &preview.ErrorCode, &preview.CoordinatorGeneration, &preview.CoordinatorLeaseUntil, &preview.WorkerHash, &preview.ReadyAt, &preview.ExpiresAt, &preview.CreatedAt, &preview.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
