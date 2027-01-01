@@ -416,7 +416,7 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 
 	// 4. Index mails
 	if len(mails) > 0 && storage.ProviderSupportsSourceResourceType(mig.SourceProvider, "mails") && storage.ProviderSupportsTargetResourceType(mig.TargetProvider, "mails") {
-		if err := indexMailFoldersClaim(ctx, idx.migrations, sourceClient, mails, mig.MailFolderMapping, migID, &totalFiles, &totalDirs, &totalBytes, indexedPaths, &indexErrors, discoveryGeneration); err != nil {
+		if err := indexMailFoldersClaim(ctx, idx.migrations, sourceClient, mig.TargetProvider, mails, mig.MailFolderMapping, migID, &totalFiles, &totalDirs, &totalBytes, indexedPaths, &indexErrors, discoveryGeneration); err != nil {
 			if claimLost(err) {
 				return
 			}
