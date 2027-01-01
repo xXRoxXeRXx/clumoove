@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS migrations (
     selected_calendars JSONB,
     selected_contacts JSONB,
     selected_mails JSONB,
+    mail_folder_mapping JSONB,
     picker_session_id TEXT,
     total_files INT NOT NULL DEFAULT 0,
     total_bytes BIGINT NOT NULL DEFAULT 0,

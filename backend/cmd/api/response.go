@@ -145,6 +145,7 @@ const (
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
 	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
 	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)
+	ErrMailFolderMappingInvalid                  = APIErrorCode(jobrules.ErrMailFolderMappingInvalid)
 	ErrFolderCreateFailed           APIErrorCode = "FOLDER_CREATE_FAILED"
 	ErrInvalidResourceType                       = APIErrorCode(jobrules.ErrInvalidResourceType)
 	ErrOauthProviderMissing         APIErrorCode = "OAUTH_PROVIDER_MISSING"

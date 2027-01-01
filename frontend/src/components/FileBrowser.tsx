@@ -24,10 +24,11 @@ import { getTransferLimitEstimate } from "../utils/providerLimits";
 import { useTranslation } from "react-i18next";
 import { useApiError } from "../utils/apiError";
 import { hasOutlookPermissions } from "../utils/oauth";
-import { browseMigrationSource } from '../api/migrations';
+import { browseMigrationSource, fetchMailFolderMapping, type MailFolder } from '../api/migrations';
 import { buildJobRequest, INCOMPLETE_ENCRYPTION, submitJob } from './fileBrowser/jobWorkflow';
 import { DEFAULT_BACKUP_ENCRYPTION } from '../utils/passphrase';
 import { connectionDirectorySource, sortEntries } from './fileBrowser/directorySource';
+import { MailFolderMappingPanel } from './fileBrowser/MailFolderMappingPanel';
 import { SourceTree } from './fileBrowser/SourceTree';
 import { TargetFolderDialog } from './fileBrowser/TargetFolderDialog';
 import { createInitialSelectedPaths, deriveSyncSelectedPaths } from './fileBrowser/treeSelection';
@@ -74,6 +75,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const isImmichTarget = credentials.target_provider === "immich";
   const isMailSource = isMailProvider(credentials.source_provider);
   const isMailTarget = isMailProvider(credentials.target_provider);
+  const isMailToMail = isMailSource && isMailTarget;
   const hasMailEndpoint = isMailSource || isMailTarget;
   const hasImmichEndpoint = isImmichSource || isImmichTarget;
   const backupAvailable = !hasImmichEndpoint
@@ -114,6 +116,12 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const [selectedContacts, setSelectedContacts] = useState<
     Record<string, boolean>
   >({});
+  const [mailSourceFolders, setMailSourceFolders] = useState<MailFolder[]>([]);
+  const [mailTargetFolders, setMailTargetFolders] = useState<MailFolder[]>([]);
+  const [mailSelectedFolders, setMailSelectedFolders] = useState<Record<string, boolean>>({});
+  const [mailFolderMapping, setMailFolderMapping] = useState<Record<string, string>>({});
+  const [loadingMailFolders, setLoadingMailFolders] = useState(false);
+  const [mailFoldersError, setMailFoldersError] = useState<string | null>(null);
 
   const [conflictStrategy, setConflictStrategy] = useState("SKIP");
   const [threads, setThreads] = useState<number>(() => (isMailProvider(credentials.source_provider) ? 4 : 8));
@@ -137,7 +145,13 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     initialFiles,
     isImmich: isImmichSource,
   });
-  const { contents: directoryContents, selection: selectedPaths, selectedPaths: pathsToMigrate } = sourceTree;
+  const { contents: directoryContents, selection: selectedPaths, selectedPaths: treeSelectedPaths } = sourceTree;
+  const pathsToMigrate = useMemo(() => {
+    if (!isMailToMail) return treeSelectedPaths;
+    return mailSourceFolders
+      .filter((f) => !f.no_select && mailSelectedFolders[f.path])
+      .map((f) => f.path);
+  }, [isMailToMail, mailSelectedFolders, mailSourceFolders, treeSelectedPaths]);
   const selectedTotalBytes = useMemo(() => {
     const selectedSet = new Set(pathsToMigrate);
     let sum = 0;
@@ -168,6 +182,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const contactsRef = useRef(contacts);
   const hasFetchedCalendarsRef = useRef(false);
   const hasFetchedContactsRef = useRef(false);
+  const hasFetchedMailFoldersRef = useRef(false);
   const requestControllersRef = useRef(new Set<AbortController>());
 
   useEffect(() => {
@@ -400,10 +415,87 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     }
   };
 
+  const loadMailFolders = useCallback(async () => {
+    if (!isMailToMail) return;
+    const controller = createRequestController();
+    setLoadingMailFolders(true);
+    setMailFoldersError(null);
+    try {
+      const result = await fetchMailFolderMapping({
+        signal: controller.signal,
+        payload: {
+          source_url: credentials.source_url,
+          source_username: credentials.source_username,
+          source_password: credentials.source_password,
+          source_provider: credentials.source_provider,
+          source_profile_id: credentials.source_profile_id,
+          target_url: credentials.target_url,
+          target_username: credentials.target_username,
+          target_password: credentials.target_password,
+          target_provider: credentials.target_provider,
+          target_profile_id: credentials.target_profile_id,
+        },
+      });
+      if (controller.signal.aborted) return;
+      if (result.ok === false || !result.data.success) {
+        const errorCode = result.ok === false
+          ? (!result.networkError ? result.errorCode : undefined)
+          : result.data.error_code;
+        setMailFoldersError(
+          errorCode
+            ? translateApiError(errorCode)
+            : t("fileBrowser.mailMapping.loadError"),
+        );
+        return;
+      }
+      const srcFolders = result.data.source_folders || [];
+      const tgtFolders = result.data.target_folders || [];
+      const defaultMap = result.data.default_mapping || {};
+      const defaultSel = new Set(result.data.default_selected || []);
+      const nextSelected: Record<string, boolean> = {};
+      for (const f of srcFolders) {
+        if (!f.no_select) {
+          nextSelected[f.path] = defaultSel.has(f.path);
+        }
+      }
+      setMailSourceFolders(srcFolders);
+      setMailTargetFolders(tgtFolders);
+      setMailFolderMapping(defaultMap);
+      setMailSelectedFolders(nextSelected);
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) return;
+      logger.error("Failed to load mail folders", err);
+      setMailFoldersError(t("fileBrowser.mailMapping.loadError"));
+    } finally {
+      releaseRequestController(controller);
+      if (!controller.signal.aborted) setLoadingMailFolders(false);
+    }
+  }, [
+    createRequestController,
+    credentials,
+    isMailToMail,
+    releaseRequestController,
+    t,
+    translateApiError,
+  ]);
+
+  useEffect(() => {
+    if (!isMailToMail || hasFetchedMailFoldersRef.current) return;
+    const timer = setTimeout(() => {
+      if (hasFetchedMailFoldersRef.current) return;
+      hasFetchedMailFoldersRef.current = true;
+      void loadMailFolders();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [isMailToMail, loadMailFolders]);
+
   const deselectAll = () => {
     sourceTree.clearSelection();
     setSelectedCalendars({});
     setSelectedContacts({});
+    if (isMailToMail) {
+      setMailSelectedFolders({});
+    }
   };
 
   const handleStartMigration = async () => {
@@ -444,6 +536,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         backupTimezone,
         backupRetentionCount,
         backupEncryption,
+        mailFolderMapping: isMailToMail ? mailFolderMapping : undefined,
       },
     );
 
@@ -549,7 +642,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 {t("migrations.target")}
               </h3>
             </div>
-            {!isImmichTarget && (
+            {!isImmichTarget && !isMailTarget && (
               <button
                 type="button"
                 onClick={targetPicker.open}
@@ -802,14 +895,18 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             {(() => {
               const isRefreshing =
                 effectiveActiveTab === "files"
-                  ? !!sourceTree.loading["/"]
+                  ? (isMailToMail ? loadingMailFolders : !!sourceTree.loading["/"])
                   : effectiveActiveTab === "calendars"
                     ? loadingCalendars
                     : loadingContacts;
 
               const handleRefresh = () => {
                 if (effectiveActiveTab === "files") {
-                  void sourceTree.refresh();
+                  if (isMailToMail) {
+                    void loadMailFolders();
+                  } else {
+                    void sourceTree.refresh();
+                  }
                 } else if (effectiveActiveTab === "calendars") {
                   void fetchCalendars(true);
                 } else {
@@ -841,7 +938,27 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           tabIndex={0}
           className="flex-grow overflow-y-auto rounded-lg"
         >
-          {effectiveActiveTab === "files" && <SourceTree tree={sourceTree} />}
+          {effectiveActiveTab === "files" && (
+            isMailToMail ? (
+              <MailFolderMappingPanel
+                sourceFolders={mailSourceFolders}
+                targetFolders={mailTargetFolders}
+                selectedFolders={mailSelectedFolders}
+                mapping={mailFolderMapping}
+                loading={loadingMailFolders}
+                error={mailFoldersError}
+                onToggleFolder={(path) =>
+                  setMailSelectedFolders((prev) => ({ ...prev, [path]: !prev[path] }))
+                }
+                onChangeMapping={(sourcePath, targetPath) =>
+                  setMailFolderMapping((prev) => ({ ...prev, [sourcePath]: targetPath }))
+                }
+                onRetry={() => void loadMailFolders()}
+              />
+            ) : (
+              <SourceTree tree={sourceTree} />
+            )
+          )}
 
           {effectiveActiveTab === "calendars" &&
             (loadingCalendars ? (

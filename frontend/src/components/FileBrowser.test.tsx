@@ -688,6 +688,157 @@ describe("FileBrowser backup encryption", () => {
   });
 });
 
+describe("FileBrowser mail folder mapping", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const mailCredentials: MigrationConfig = {
+    source_url: "imaps://src.example.test:993",
+    source_username: "alice@example.test",
+    source_password: "secret",
+    source_refresh_token: "",
+    source_token_expires_in: 0,
+    target_url: "imaps://tgt.example.test:993",
+    target_username: "bob@example.test",
+    target_password: "secret",
+    target_refresh_token: "",
+    target_token_expires_in: 0,
+    source_provider: "imap",
+    target_provider: "imap",
+  };
+
+  beforeEach(async () => {
+    await i18n.changeLanguage("en");
+    vi.stubGlobal("fetch", apiFetch);
+    configureApiClient({
+      apiUrl: "https://api.example.test",
+      getAccessToken: () => "token",
+      setAccessToken: vi.fn(),
+      onAuthFailure: vi.fn(),
+    });
+    vi.mocked(apiFetch).mockReset();
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    container?.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("loads special folder mapping, deselects spam and trash by default, and submits user edits", async () => {
+    let startPayload: Record<string, unknown> | null = null;
+    vi.mocked(apiFetch).mockImplementation(async (url, init) => {
+      const path = String(url);
+      if (path.endsWith("/api/migration/mail-folders")) {
+        return jsonResponse({
+          success: true,
+          source_folders: [
+            { path: "/INBOX", name: "INBOX", mailbox: "INBOX", role: "inbox" },
+            { path: "/Gesendete Objekte", name: "Gesendete Objekte", mailbox: "Gesendete Objekte", special_use: "sent", role: "sent" },
+            { path: "/Projects/2025", name: "2025", mailbox: "Projects.2025" },
+            { path: "/Werbung", name: "Werbung", mailbox: "Werbung", special_use: "junk", role: "junk" },
+            { path: "/Papierkorb", name: "Papierkorb", mailbox: "Papierkorb", role: "trash" },
+          ],
+          target_folders: [
+            { path: "/INBOX", name: "INBOX", mailbox: "INBOX", role: "inbox" },
+            { path: "/Sent Items", name: "Sent Items", mailbox: "Sent Items", special_use: "sent", role: "sent" },
+            { path: "/Archive", name: "Archive", mailbox: "Archive", special_use: "archive", role: "archive" },
+            { path: "/Junk", name: "Junk", mailbox: "Junk", special_use: "junk", role: "junk" },
+            { path: "/Trash", name: "Trash", mailbox: "Trash", role: "trash" },
+          ],
+          default_mapping: {
+            "/INBOX": "/INBOX",
+            "/Gesendete Objekte": "/Sent Items",
+            "/Projects/2025": "/Projects/2025",
+            "/Werbung": "/Junk",
+            "/Papierkorb": "/Trash",
+          },
+          default_selected: ["/INBOX", "/Gesendete Objekte", "/Projects/2025"],
+        });
+      }
+      if (path.endsWith("/api/migration/start")) {
+        startPayload = JSON.parse(String(init?.body || "{}"));
+        return jsonResponse({ success: true, migration_id: "mig-mail-209" });
+      }
+      return jsonResponse({ success: true, items: [] });
+    });
+
+    const onStartSuccess = vi.fn();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={[]}
+          credentials={mailCredentials}
+          onBack={vi.fn()}
+          onStartSuccess={onStartSuccess}
+        />,
+      );
+    });
+    await act(async () => {
+      await flush();
+      await flush();
+    });
+
+    const checkboxFor = (folder: string) =>
+      container.querySelector(`input[type="checkbox"][aria-label="Select folder ${folder}"]`) as HTMLInputElement;
+    const selectFor = (folder: string) =>
+      container.querySelector(`select[aria-label="Target folder for ${folder}"]`) as HTMLSelectElement;
+    const chooseSelect = async (sel: HTMLSelectElement, value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, value);
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+
+    // Special folders matched automatically; spam and trash deselected by default.
+    expect(checkboxFor("/INBOX").checked).toBe(true);
+    expect(checkboxFor("/Gesendete Objekte").checked).toBe(true);
+    expect(checkboxFor("/Projects/2025").checked).toBe(true);
+    expect(checkboxFor("/Werbung").checked).toBe(false);
+    expect(checkboxFor("/Papierkorb").checked).toBe(false);
+    expect(selectFor("/Gesendete Objekte").value).toBe("/Sent Items");
+    expect(selectFor("/Projects/2025").value).toBe("/Projects/2025");
+
+    // User selects Trash and changes /Projects/2025 target to /Archive.
+    await act(async () => {
+      checkboxFor("/Papierkorb").click();
+    });
+    expect(checkboxFor("/Papierkorb").checked).toBe(true);
+
+    await chooseSelect(selectFor("/Projects/2025"), "/Archive");
+    expect(selectFor("/Projects/2025").value).toBe("/Archive");
+
+    // User also merges /Gesendete Objekte into /Archive and sees the merged badge.
+    await chooseSelect(selectFor("/Gesendete Objekte"), "/Archive");
+    expect(container.textContent).toContain("Merged");
+
+    // Start migration and verify payload contains updated selection and mapping.
+    const startBtn = Array.from(container.querySelectorAll("button"))
+      .find((b) => b.textContent?.trim() === "Start transfer") as HTMLButtonElement;
+    await act(async () => {
+      startBtn.click();
+      await flush();
+    });
+
+    expect(onStartSuccess).toHaveBeenCalledWith("mig-mail-209", false);
+    expect(startPayload).toMatchObject({
+      mails: ["/INBOX", "/Gesendete Objekte", "/Projects/2025", "/Papierkorb"],
+      conflict_strategy: "SKIP",
+      mail_folder_mapping: {
+        "/INBOX": "/INBOX",
+        "/Gesendete Objekte": "/Archive",
+        "/Projects/2025": "/Archive",
+        "/Werbung": "/Junk",
+        "/Papierkorb": "/Trash",
+      },
+    });
+  });
+});
+
 describe("FileBrowser provider daily limit estimate", () => {
   let container: HTMLDivElement;
   let root: Root;

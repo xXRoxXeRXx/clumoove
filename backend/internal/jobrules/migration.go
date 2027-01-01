@@ -13,6 +13,7 @@ type Migration struct {
 	Calendars          []string
 	Contacts           []string
 	Mails              []string
+	MailFolderMapping  map[string]string
 	ConflictStrategy   string
 	TargetDir          string
 	Threads            int
@@ -41,7 +42,7 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 			return fail(ErrInvalidResourceType)
 		}
 	} else {
-		if targetIsMail || len(m.Mails) > 0 {
+		if targetIsMail || len(m.Mails) > 0 || len(m.MailFolderMapping) > 0 {
 			return fail(ErrInvalidResourceType)
 		}
 	}
@@ -60,6 +61,19 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	}
 	if len(m.Mails) > 0 && !supportsResource(m.Source, m.Target, "mails") {
 		return fail(ErrInvalidResourceType)
+	}
+	if len(m.MailFolderMapping) > 0 {
+		normalized := make(map[string]string, len(m.MailFolderMapping))
+		for src, tgt := range m.MailFolderMapping {
+			if err := storage.ValidateMailFolderPath(src); err != nil {
+				return fail(ErrMailFolderMappingInvalid)
+			}
+			if err := storage.ValidateMailFolderPath(tgt); err != nil {
+				return fail(ErrMailFolderMappingInvalid)
+			}
+			normalized[storage.NormalizeMailFolderPath(src)] = storage.NormalizeMailFolderPath(tgt)
+		}
+		m.MailFolderMapping = normalized
 	}
 
 	var err error

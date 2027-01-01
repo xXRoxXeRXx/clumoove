@@ -47,6 +47,7 @@ type MigrationStore interface {
 	ListAllMigrationsContext(ctx context.Context, p MigrationListParams) ([]AdminMigrationView, int, error)
 	CountActiveMigrationsForUser(userID string) (int, error)
 	GetMigrationResourceStats(id string) (*MigrationResourceStats, error)
+	GetMigrationMailFolderReportContext(ctx context.Context, id string) ([]MailFolderReport, error)
 	ListFileManagerTransfers(ctx context.Context, userID, profileID, markerPrefix string) ([]FileManagerTransfer, error)
 
 	// Lifecycle. TransitionMigration and ResumeMigration report false when the
@@ -62,6 +63,7 @@ type MigrationStore interface {
 	CancelPendingTasks(id string) error
 	ResetFailedTasksForRetry(ctx context.Context, id string) (int, error)
 	ResetMigrationForReindex(ctx context.Context, id string) error
+	StartMigrationCatchUp(ctx context.Context, id string) error
 	GetFailedTasksForReport(id string) ([]Task, error)
 	GetIndexingErrorsForReport(id string) ([]IndexingError, error)
 	GetMigrationErrorsContext(ctx context.Context, id string, limit, offset int) ([]ErrorListItem, int, error)
@@ -186,6 +188,10 @@ func (s postgresMigrationStore) GetMigrationResourceStats(id string) (*Migration
 	return getMigrationResourceStats(s.db, id)
 }
 
+func (s postgresMigrationStore) GetMigrationMailFolderReportContext(ctx context.Context, id string) ([]MailFolderReport, error) {
+	return getMigrationMailFolderReportContext(ctx, s.db, id)
+}
+
 func (s postgresMigrationStore) ListFileManagerTransfers(ctx context.Context, userID, profileID, markerPrefix string) ([]FileManagerTransfer, error) {
 	return listFileManagerTransfers(ctx, s.db, userID, profileID, markerPrefix)
 }
@@ -224,6 +230,10 @@ func (s postgresMigrationStore) ResetFailedTasksForRetry(ctx context.Context, id
 
 func (s postgresMigrationStore) ResetMigrationForReindex(ctx context.Context, id string) error {
 	return resetMigrationForReindex(s.db, ctx, id)
+}
+
+func (s postgresMigrationStore) StartMigrationCatchUp(ctx context.Context, id string) error {
+	return startMigrationCatchUp(s.db, ctx, id)
 }
 
 func (s postgresMigrationStore) GetFailedTasksForReport(id string) ([]Task, error) {

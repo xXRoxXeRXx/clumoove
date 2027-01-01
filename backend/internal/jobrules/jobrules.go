@@ -29,9 +29,10 @@ const (
 	ErrThreadsOutOfRange       Error = "THREADS_OUT_OF_RANGE"
 	ErrBandwidthOutOfRange     Error = "BANDWIDTH_OUT_OF_RANGE"
 
-	ErrImmichConflictStrategy Error = "IMMICH_CONFLICT_STRATEGY_INVALID"
-	ErrMailConflictStrategy   Error = "MAIL_CONFLICT_STRATEGY_INVALID"
-	ErrInvalidScheduledTime   Error = "INVALID_SCHEDULED_TIME"
+	ErrImmichConflictStrategy   Error = "IMMICH_CONFLICT_STRATEGY_INVALID"
+	ErrMailConflictStrategy     Error = "MAIL_CONFLICT_STRATEGY_INVALID"
+	ErrMailFolderMappingInvalid Error = "MAIL_FOLDER_MAPPING_INVALID"
+	ErrInvalidScheduledTime     Error = "INVALID_SCHEDULED_TIME"
 	ErrScheduledTimePast      Error = "SCHEDULED_TIME_PAST"
 
 	ErrImmichSyncUnsupported Error = "IMMICH_SYNC_UNSUPPORTED"

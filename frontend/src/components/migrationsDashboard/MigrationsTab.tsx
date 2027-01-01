@@ -9,8 +9,8 @@ import { useApiError } from '../../utils/apiError';
 import { useConfirm } from '../../contexts/useConfirm';
 import { useToast } from '../../contexts/useToast';
 import { apiErrorMessage } from '../../utils/apiClient';
-import { controlMigration, deleteMigration } from '../../api/migrations';
-import { pauseResumeAction } from '../../utils/jobActions';
+import { controlMigration, deleteMigration, startMigrationCatchUp } from '../../api/migrations';
+import { canPerform, pauseResumeAction } from '../../utils/jobActions';
 import { Button } from '../Button';
 import { StatusBadge } from '../StatusBadge';
 import { LoadingIndicator } from '../LoadingIndicator';
@@ -61,7 +61,7 @@ export function MigrationsTab({
   const [controlLoading, setControlLoading] = useState<string | null>(null);
 
   const { t } = useTranslation();
-  const { formatBytes, formatDateTime } = useFormat();
+  const { formatBytes, formatDate, formatDateTime } = useFormat();
   const translateApiError = useApiError();
   const confirm = useConfirm();
   const toast = useToast();
@@ -157,6 +157,22 @@ export function MigrationsTab({
       setMigrationStatus(migration.id, action === 'pause' ? 'PAUSED' : 'RUNNING');
     } catch (err) {
       toast(err instanceof Error ? err.message : t('dashboard.actionFailedMsg', { action }), 'error');
+    } finally {
+      setControlLoading(null);
+    }
+  };
+
+  const handleCatchUp = async (migration: Migration, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!canPerform(migration, 'catch_up')) return;
+    setControlLoading(migration.id);
+    try {
+      const result = await startMigrationCatchUp({ migrationId: migration.id });
+      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.catchUpFailed')));
+      setMigrationStatus(migration.id, 'INDEXING');
+      toast(t('dashboard.catchUpStarted'), 'info');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t('dashboard.catchUpFailed'), 'error');
     } finally {
       setControlLoading(null);
     }
@@ -271,6 +287,11 @@ export function MigrationsTab({
                         {t('migrations.nextAttempt', { time: formatDateTime(mig.resume_after) })}
                       </span>
                     )}
+                    {canPerform(mig, 'catch_up') && mig.catch_up_available_until && (
+                      <span className="text-[10px] text-[var(--color-text-muted)]">
+                        {t('dashboard.catchUpAvailableUntil', { date: formatDate(mig.catch_up_available_until) })}
+                      </span>
+                    )}
                   </div>
                 </td>
 
@@ -302,6 +323,17 @@ export function MigrationsTab({
 
                 <td data-label={t('migrations.actions')} className="py-4 px-4 text-right whitespace-nowrap">
                   <div className="flex justify-end items-center gap-2">
+                    {canPerform(mig, 'catch_up') && (
+                      <Button
+                        variant="icon"
+                        size="sm"
+                        onClick={(e) => void handleCatchUp(mig, e)}
+                        disabled={controlLoading === mig.id}
+                        ariaLabel={t('dashboard.catchUp')}
+                      >
+                        <ArrowPathIcon className={`size-4 ${controlLoading === mig.id ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      </Button>
+                    )}
                     <PauseResumeIconButton
                       toggleAction={pauseResumeAction(mig)}
                       loading={controlLoading === mig.id}

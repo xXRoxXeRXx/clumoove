@@ -93,6 +93,7 @@ func (api *migrationAPI) routes() []routeSpec {
 		{pattern: "POST /api/migration/connect", access: routeAuthenticated, handler: api.handleConnect},
 		{pattern: "POST /api/migration/connect/test", access: routeAuthenticated, handler: api.handleConnectTest},
 		{pattern: "POST /api/migration/browse", access: routeAuthenticated, handler: api.handleBrowse},
+		{pattern: "POST /api/migration/mail-folders", access: routeAuthenticated, handler: api.handleMailFolders},
 		{pattern: "POST /api/migration/target/browse", access: routeAuthenticated, handler: api.handleTargetBrowse},
 		{pattern: "POST /api/migration/target/mkdir", access: routeAuthenticated, handler: api.handleTargetMkdir},
 		{pattern: "POST /api/migration/start", access: routeAuthenticated, handler: api.handleStart},
@@ -107,6 +108,7 @@ func (api *migrationAPI) routes() []routeSpec {
 		{pattern: "POST /api/migration/{id}/retry-failed", access: routeAuthenticated, handler: api.handleRetryFailed},
 		{pattern: "POST /api/migration/{id}/reauth", access: routeAuthenticated, handler: api.handleMigrationReauth},
 		{pattern: "POST /api/migration/{id}/reindex", access: routeAuthenticated, handler: api.handleReindex},
+		{pattern: "POST /api/migration/{id}/catch-up", access: routeAuthenticated, handler: api.handleCatchUp},
 		{pattern: "PUT /api/migration/{id}/bandwidth", access: routeAuthenticated, handler: api.handleSetBandwidth},
 		{pattern: "PUT /api/migration/{id}/threads", access: routeAuthenticated, handler: api.handleSetThreads},
 	}

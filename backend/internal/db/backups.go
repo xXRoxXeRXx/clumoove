@@ -187,13 +187,32 @@ type BackupSnapshot struct {
 
 // BackupSnapshotItem describes one direct child in the read-only snapshot tree.
 type BackupSnapshotItem struct {
-	RelativePath string     `json:"relative_path"`
-	Name         string     `json:"name"`
-	IsDir        bool       `json:"is_dir"`
-	SizeBytes    int64      `json:"size_bytes"`
-	Mtime        *time.Time `json:"mtime,omitempty"`
-	State        string     `json:"state"`
-	ErrorCode    *string    `json:"error_code,omitempty"`
+	RelativePath string          `json:"relative_path"`
+	Name         string          `json:"name"`
+	IsDir        bool            `json:"is_dir"`
+	SizeBytes    int64           `json:"size_bytes"`
+	Mtime        *time.Time      `json:"mtime,omitempty"`
+	Metadata     json.RawMessage `json:"metadata,omitempty"`
+	State        string          `json:"state"`
+	ErrorCode    *string         `json:"error_code,omitempty"`
+}
+
+// MailSnapshotMetadata records the per-message mail metadata stored in
+// backup_snapshot_items.metadata (readable in the catalog, per ADR 0001).
+type MailSnapshotMetadata struct {
+	Folder      string     `json:"folder"`
+	Mailbox     string     `json:"mailbox,omitempty"`
+	UIDValidity uint32     `json:"uid_validity"`
+	UID         uint32     `json:"uid"`
+	ReceivedAt  *time.Time `json:"received_at,omitempty"`
+	Flags       []string   `json:"flags,omitempty"`
+	Keywords    []string   `json:"keywords,omitempty"`
+	Labels      []string   `json:"labels,omitempty"`
+	MessageID   string     `json:"message_id,omitempty"`
+	Subject     string     `json:"subject,omitempty"`
+	Sender      string     `json:"sender,omitempty"`
+	SentDate    string     `json:"sent_date,omitempty"`
+	SentAt      *time.Time `json:"sent_at,omitempty"`
 }
 
 type BackupPack struct {
@@ -843,10 +862,18 @@ type BatchSnapshotItem struct {
 	IsDir        bool
 	SizeBytes    int64
 	Mtime        time.Time
+	Metadata     json.RawMessage
 	FileSHA256   []byte
 	State        string
 	ErrorCode    string
 	BlockIDs     []string
+}
+
+func nullableBackupJSON(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return []byte(raw)
 }
 
 func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, database *sql.DB, snapshotID string, items []BatchSnapshotItem) error {
@@ -862,8 +889,8 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 
 	stmtItem, err := tx.PrepareContext(ctx, `
 		INSERT INTO backup_snapshot_items (
-			backup_snapshot_id, relative_path, is_dir, size_bytes, mtime, file_sha256, state, error_code
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))
+			backup_snapshot_id, relative_path, is_dir, size_bytes, mtime, metadata, file_sha256, state, error_code
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
 		RETURNING id
 	`)
 	if err != nil {
@@ -894,6 +921,7 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 			item.IsDir,
 			item.SizeBytes,
 			mtimeVal,
+			nullableBackupJSON(item.Metadata),
 			item.FileSHA256,
 			item.State,
 			item.ErrorCode,
@@ -933,6 +961,7 @@ type BackupSnapshotCatalogItem struct {
 	RelativePath string
 	SizeBytes    int64
 	Mtime        time.Time
+	Metadata     json.RawMessage
 	FileSHA256   [sha256.Size]byte
 	BlockIDs     []string
 }
@@ -946,7 +975,7 @@ type BackupSnapshotCatalogItem struct {
 // allocation and could be adapted in the future to stream/chunk rows or utilize DB-side set joins.
 func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, snapshotID string) (map[string]BackupSnapshotCatalogItem, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT i.relative_path, i.size_bytes, i.mtime, i.file_sha256,
+		SELECT i.relative_path, i.size_bytes, i.mtime, i.metadata, i.file_sha256,
 			COALESCE(ib.ordinal, -1), COALESCE(ib.backup_block_id::text, ''), COALESCE(p.state, '')
 		FROM backup_snapshot_items i
 		LEFT JOIN backup_snapshot_item_blocks ib ON ib.backup_snapshot_item_id = i.id
@@ -963,6 +992,7 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 	type catalogAcc struct {
 		sizeBytes   int64
 		mtime       sql.NullTime
+		metadata    json.RawMessage
 		fileSHA256  [sha256.Size]byte
 		hasSHA      bool
 		blockIDs    []string
@@ -976,12 +1006,13 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 			relPath   string
 			size      int64
 			mtime     sql.NullTime
+			metadata  []byte
 			fileSHA   []byte
 			ordinal   int
 			blockID   string
 			packState string
 		)
-		if err := rows.Scan(&relPath, &size, &mtime, &fileSHA, &ordinal, &blockID, &packState); err != nil {
+		if err := rows.Scan(&relPath, &size, &mtime, &metadata, &fileSHA, &ordinal, &blockID, &packState); err != nil {
 			return nil, err
 		}
 		acc, ok := accs[relPath]
@@ -989,6 +1020,7 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 			acc = &catalogAcc{
 				sizeBytes:   size,
 				mtime:       mtime,
+				metadata:    append(json.RawMessage(nil), metadata...),
 				blockIDs:    make([]string, 0),
 				expectedOrd: 0,
 				invalid:     false,
@@ -1020,16 +1052,24 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 
 	result := make(map[string]BackupSnapshotCatalogItem, len(accs))
 	for relPath, acc := range accs {
-		if acc.invalid || !acc.mtime.Valid || acc.mtime.Time.IsZero() || !acc.hasSHA {
+		if acc.invalid || !acc.hasSHA {
+			continue
+		}
+		if len(acc.metadata) == 0 && (!acc.mtime.Valid || acc.mtime.Time.IsZero()) {
 			continue
 		}
 		if acc.sizeBytes > 0 && len(acc.blockIDs) == 0 {
 			continue
 		}
+		var mtimeVal time.Time
+		if acc.mtime.Valid {
+			mtimeVal = acc.mtime.Time
+		}
 		result[relPath] = BackupSnapshotCatalogItem{
 			RelativePath: relPath,
 			SizeBytes:    acc.sizeBytes,
-			Mtime:        acc.mtime.Time,
+			Mtime:        mtimeVal,
+			Metadata:     acc.metadata,
 			FileSHA256:   acc.fileSHA256,
 			BlockIDs:     acc.blockIDs,
 		}

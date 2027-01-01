@@ -104,6 +104,7 @@ var expectedRouteContracts = []routeContract{
 	{pattern: "POST /api/migration/connect", access: routeAuthenticated},
 	{pattern: "POST /api/migration/connect/test", access: routeAuthenticated},
 	{pattern: "POST /api/migration/browse", access: routeAuthenticated},
+	{pattern: "POST /api/migration/mail-folders", access: routeAuthenticated},
 	{pattern: "POST /api/migration/target/browse", access: routeAuthenticated},
 	{pattern: "POST /api/migration/target/mkdir", access: routeAuthenticated},
 	{pattern: "POST /api/migration/start", access: routeAuthenticated},
@@ -118,6 +119,7 @@ var expectedRouteContracts = []routeContract{
 	{pattern: "POST /api/migration/{id}/retry-failed", access: routeAuthenticated},
 	{pattern: "POST /api/migration/{id}/reauth", access: routeAuthenticated},
 	{pattern: "POST /api/migration/{id}/reindex", access: routeAuthenticated},
+	{pattern: "POST /api/migration/{id}/catch-up", access: routeAuthenticated},
 	{pattern: "PUT /api/migration/{id}/bandwidth", access: routeAuthenticated},
 	{pattern: "PUT /api/migration/{id}/threads", access: routeAuthenticated},
 

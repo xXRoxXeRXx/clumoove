@@ -76,6 +76,7 @@ type MailAppendOptions struct {
 // MailAppendResult reports the outcome of storing a message in a target mailbox.
 type MailAppendResult struct {
 	TargetResourceID string
+	Mailbox          string
 	UIDValidity      uint32
 	UID              uint32
 	StoredSize       int64

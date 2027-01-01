@@ -100,6 +100,7 @@ type Server struct {
 	rateLimited            bool
 	rateLimitMessage       string
 	commands               []CommandRecord
+	bodyFetchCount         int
 	receivedPlaintextLogin bool
 	nextUIDValidity        uint32
 	expiredTokens          map[string]bool
@@ -377,6 +378,77 @@ func (s *Server) AddMessage(mailbox string, msg Message) uint32 {
 	return msg.UID
 }
 
+// AddMailbox registers a new mailbox on the running test server (e.g. to
+// simulate folders created between backup runs).
+func (s *Server) AddMailbox(mb Mailbox) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mb.Delimiter == 0 {
+		if s.opts.DefaultDelimiter != 0 {
+			mb.Delimiter = s.opts.DefaultDelimiter
+		} else {
+			mb.Delimiter = '/'
+		}
+	}
+	if mb.UIDValidity == 0 {
+		mb.UIDValidity = s.nextUIDValidity
+		s.nextUIDValidity++
+	} else if mb.UIDValidity >= s.nextUIDValidity {
+		s.nextUIDValidity = mb.UIDValidity + 1
+	}
+	msgs := make([]Message, len(mb.Messages))
+	copy(msgs, mb.Messages)
+	var maxUID uint32
+	for i := range msgs {
+		if msgs[i].UID == 0 {
+			msgs[i].UID = uint32(i + 1)
+		}
+		if msgs[i].UID > maxUID {
+			maxUID = msgs[i].UID
+		}
+		if msgs[i].InternalDate.IsZero() {
+			msgs[i].InternalDate = time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+		}
+	}
+	mb.Messages = msgs
+	if mb.NextUID <= maxUID {
+		mb.NextUID = maxUID + 1
+	}
+	s.mailboxes = append(s.mailboxes, mb)
+}
+
+// SetMessageFlags replaces the flags/keywords of a message in mailbox for test setup.
+func (s *Server) SetMessageFlags(mailbox string, uid uint32, flags []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.findMailboxLocked(mailbox)
+	if idx < 0 {
+		return false
+	}
+	mb := &s.mailboxes[idx]
+	for i := range mb.Messages {
+		if mb.Messages[i].UID == uid {
+			mb.Messages[i].Flags = append([]string(nil), flags...)
+			return true
+		}
+	}
+	return false
+}
+
+// BodyFetchCount returns how many full message body fetches (BODY[] / BODY.PEEK[])
+// the server has served.
+func (s *Server) BodyFetchCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bodyFetchCount
+}
+
+// ResetBodyFetchCount resets the full message body fetch counter to zero.
+func (s *Server) ResetBodyFetchCount() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bodyFetchCount = 0
+}
 func (s *Server) findMailboxLocked(name string) int {
 	for i, mb := range s.mailboxes {
 		if strings.EqualFold(name, "INBOX") && strings.EqualFold(mb.Name, "INBOX") {
@@ -785,7 +857,7 @@ func (s *Server) serveConn(conn net.Conn) {
 					if !uidInSet(msg.UID, seqSet) {
 						continue
 					}
-					if err := writeFetchResponse(bw, i+1, msg, itemsStr); err != nil {
+					if err := s.writeFetchResponse(bw, i+1, msg, itemsStr); err != nil {
 						return
 					}
 				}
@@ -941,7 +1013,7 @@ func uidInSet(uid uint32, seqSet string) bool {
 	return false
 }
 
-func writeFetchResponse(bw *bufio.Writer, seqNum int, msg Message, itemsStr string) error {
+func (s *Server) writeFetchResponse(bw *bufio.Writer, seqNum int, msg Message, itemsStr string) error {
 	upper := strings.ToUpper(itemsStr)
 	var parts []string
 	var bodyLiterals []struct {
@@ -971,6 +1043,9 @@ func writeFetchResponse(bw *bufio.Writer, seqNum int, msg Message, itemsStr stri
 		}{label: label, data: hdrBytes})
 	}
 	if strings.Contains(upper, "BODY.PEEK[]") || strings.Contains(upper, "BODY[]") {
+		s.mu.Lock()
+		s.bodyFetchCount++
+		s.mu.Unlock()
 		bodyLiterals = append(bodyLiterals, struct {
 			label string
 			data  []byte

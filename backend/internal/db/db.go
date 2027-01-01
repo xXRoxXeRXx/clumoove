@@ -53,6 +53,41 @@ func (s *StringArray) Scan(src interface{}) error {
 	return json.Unmarshal(b, s)
 }
 
+// StringMap is a map[string]string that implements sql.Scanner and driver.Valuer
+// for seamless JSONB <-> Go string map conversion with lib/pq.
+type StringMap map[string]string
+
+// Value implements driver.Valuer, encoding the map as a JSON byte slice
+// suitable for PostgreSQL JSONB columns.
+func (m StringMap) Value() (driver.Value, error) {
+	if len(m) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("StringMap.Value: %w", err)
+	}
+	return b, nil
+}
+
+// Scan implements sql.Scanner, decoding a JSONB column value into the string map.
+func (m *StringMap) Scan(src interface{}) error {
+	if src == nil {
+		*m = nil
+		return nil
+	}
+	var b []byte
+	switch v := src.(type) {
+	case []byte:
+		b = v
+	case string:
+		b = []byte(v)
+	default:
+		return fmt.Errorf("StringMap.Scan: unsupported type %T", src)
+	}
+	return json.Unmarshal(b, m)
+}
+
 // ValidRoles enumerates the roles a user may hold.
 var ValidRoles = map[string]bool{
 	"USER":  true,
@@ -615,6 +650,11 @@ $$ language 'plpgsql'`)
 			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_mails JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (selected_mails): %v\n", err)
+			}
+
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS mail_folder_mapping JSONB`)
+			if err != nil {
+				log.Printf("Failed schema migration (mail_folder_mapping): %v\n", err)
 			}
 
 			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`)
