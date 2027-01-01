@@ -108,7 +108,9 @@ type MigrationStore interface {
 
 	// Task processing and verification.
 	PauseMigrationForConnectionLoss(ctx context.Context, id string) (bool, error)
+	PauseMigrationForRateLimit(ctx context.Context, id string, resumeAfter time.Time) (bool, error)
 	RecoverConnectionLostMigration(id string) (recovered, needsDiscovery bool, err error)
+	ResumeDueRateLimitedMigrations(ctx context.Context, now time.Time) ([]ResumedMigration, error)
 	MaybeRetryFailedMigrationTasks(ctx context.Context, id string) (bool, error)
 	AddLiveBytes(ctx context.Context, id string, bytesDelta int64) error
 	ResetLiveBytes(ctx context.Context, id string) error
@@ -330,8 +332,16 @@ func (s postgresMigrationStore) PauseMigrationForConnectionLoss(ctx context.Cont
 	return pauseMigrationForConnectionLoss(ctx, s.db, id)
 }
 
+func (s postgresMigrationStore) PauseMigrationForRateLimit(ctx context.Context, id string, resumeAfter time.Time) (bool, error) {
+	return pauseMigrationForRateLimit(ctx, s.db, id, resumeAfter)
+}
+
 func (s postgresMigrationStore) RecoverConnectionLostMigration(id string) (bool, bool, error) {
 	return recoverConnectionLostMigration(s.db, id)
+}
+
+func (s postgresMigrationStore) ResumeDueRateLimitedMigrations(ctx context.Context, now time.Time) ([]ResumedMigration, error) {
+	return resumeDueRateLimitedMigrations(ctx, s.db, now)
 }
 
 func (s postgresMigrationStore) MaybeRetryFailedMigrationTasks(ctx context.Context, id string) (bool, error) {
@@ -416,7 +426,7 @@ func listFileManagerTransfers(ctx context.Context, database *sql.DB, userID, pro
 		WHERE m.user_id = $1 AND (m.source_profile_id = $2 OR m.target_profile_id = $2)
 		  AND m.picker_session_id LIKE $3 || '%'
 		  AND (
-		       m.status IN ('PENDING', 'INDEXING', 'RUNNING', 'VERIFYING', 'PAUSED', 'PAUSED_CONNECTION_LOSS')
+		       m.status IN ('PENDING', 'INDEXING', 'RUNNING', 'VERIFYING', 'PAUSED', 'PAUSED_CONNECTION_LOSS', 'WAITING_RATE_LIMIT')
 		       OR (m.status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS', 'FAILED') AND m.updated_at > NOW() - INTERVAL '1 minute')
 		  )
 		ORDER BY m.created_at DESC LIMIT 20`, userID, profileID, markerPrefix)

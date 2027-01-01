@@ -566,6 +566,7 @@ $$ language 'plpgsql'`)
 				threads INT NOT NULL DEFAULT 8,
 				bandwidth_limit_mbps INT NOT NULL DEFAULT 0,
 				indexing_lease_until TIMESTAMP WITH TIME ZONE,
+				resume_after TIMESTAMP WITH TIME ZONE,
 				email_sent BOOLEAN NOT NULL DEFAULT FALSE,
 				error_message TEXT,
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -654,6 +655,11 @@ $$ language 'plpgsql'`)
 			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS mail_folder_mapping JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (mail_folder_mapping): %v\n", err)
+			}
+
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`)
+			if err != nil {
+				log.Printf("Failed schema migration (migrations resume_after): %v\n", err)
 			}
 
 			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verification_generation INT NOT NULL DEFAULT 0`)

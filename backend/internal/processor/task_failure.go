@@ -49,6 +49,9 @@ const (
 	actionRefreshToken
 	// actionPauseJob pauses the job until the connection is back.
 	actionPauseJob
+	// actionWaitRateLimit pauses the job until the provider's temporary transfer
+	// limit window has elapsed, without consuming the task's retry attempts.
+	actionWaitRateLimit
 	// actionFailJob stops the job, because its credentials are not accepted.
 	actionFailJob
 )
@@ -109,6 +112,14 @@ func (t *taskFailures) decide(f taskFailure) failureDecision {
 			return failureDecision{Action: actionPauseJob, ConnectionLost: true}
 		}
 		return failureDecision{Action: actionRetryTask, RetryAfter: retryBackoff(taskLosses), ConnectionLost: true}
+	}
+	if !fromDatabase && errors.Is(f.Err, storage.ErrIMAPRateLimit) {
+		wait := storage.DefaultIMAPRateLimitDelay
+		var retryAfterErr *storage.RetryAfterError
+		if errors.As(f.Err, &retryAfterErr) && retryAfterErr.After > 0 {
+			wait = retryAfterErr.After
+		}
+		return failureDecision{Action: actionWaitRateLimit, RetryAfter: wait}
 	}
 	if !fromDatabase && errors.Is(f.Err, storage.ErrIMAPMailboxFull) {
 		return failureDecision{Action: actionFailJob, FailJobErrorCode: "IMAP_MAILBOX_FULL"}

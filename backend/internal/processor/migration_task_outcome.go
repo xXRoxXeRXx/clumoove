@@ -87,6 +87,11 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 		p.retryMigrationTask(ctx, outcome, task, decision.RetryAfter)
 	case actionPauseJob:
 		p.pauseMigrationForConnectionLoss(ctx, outcome, payload, task)
+	case actionWaitRateLimit:
+		task.Attempts--
+		task.ErrorMessage = sql.NullString{}
+		task.NextRetryAt = sql.NullTime{}
+		p.pauseMigrationForRateLimit(ctx, outcome, payload, task, time.Now().Add(decision.RetryAfter))
 	case actionFailJob:
 		p.failMigrationForFatalError(ctx, outcome, payload, task, decision.FailJobErrorCode)
 	case actionFailTask:
@@ -161,6 +166,41 @@ func (p *Processor) pauseMigrationForConnectionLoss(ctx context.Context, outcome
 	task.Status = "PENDING"
 	if err := p.recordMigrationTask(ctx, outcome, task); err != nil {
 		processorLogf("[Worker %s] Failed to requeue task %s after pausing migration: %v", p.workerID, task.ID, err)
+	}
+}
+
+// pauseMigrationForRateLimit moves the migration into WAITING_RATE_LIMIT with
+// resumeAfter and requeues the interrupted task to PENDING without consuming a
+// retry attempt. If the migration was cancelled in the meantime, the task is
+// left untouched.
+func (p *Processor) pauseMigrationForRateLimit(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task, resumeAfter time.Time) {
+	var paused bool
+	err := outcome.recordForJob(ctx, func(ctx context.Context) (bool, error) {
+		return p.tasks.HeartbeatTaskClaim(ctx, task.Lease())
+	}, func(ctx context.Context, retry bool) (err error) {
+		paused, err = p.migrations.PauseMigrationForRateLimit(ctx, payload.MigrationID, resumeAfter)
+		if err == nil && !paused && retry {
+			mig, loadErr := p.migrations.GetMigration(payload.MigrationID)
+			if loadErr != nil {
+				return loadErr
+			}
+			paused = mig.Status == "WAITING_RATE_LIMIT"
+		}
+		return err
+	})
+	if err != nil {
+		processorLogf("[Worker %s] Failed to pause migration %s for provider rate limit: %v", p.workerID, payload.MigrationID, err)
+		return
+	}
+	if !paused {
+		processorLogf("[Worker %s] Did not pause migration %s for provider rate limit because its status changed", p.workerID, payload.MigrationID)
+		return
+	}
+	processorLogf("[Worker %s] Provider limit reached for migration %s; waiting until %s\n", p.workerID, payload.MigrationID, resumeAfter.UTC().Format(time.RFC3339))
+	p.failures.jobStopped(payload.MigrationID, task.ID)
+	task.Status = "PENDING"
+	if err := p.recordMigrationTask(ctx, outcome, task); err != nil {
+		processorLogf("[Worker %s] Failed to requeue task %s after rate-limit pause: %v", p.workerID, task.ID, err)
 	}
 }
 

@@ -6,6 +6,7 @@ import React, {
   useId,
   useRef,
 } from "react";
+import { Banner } from "@astryxdesign/core/Banner";
 import { Card } from "@astryxdesign/core/Card";
 import {
   ArrowLeftIcon as ArrowLeft,
@@ -19,6 +20,7 @@ import {
   XMarkIcon as X,
 } from "./icons";
 import { isMailProvider, type CloudFile, type MigrationConfig } from "../types";
+import { getTransferLimitEstimate } from "../utils/providerLimits";
 import { useTranslation } from "react-i18next";
 import { useApiError } from "../utils/apiError";
 import { hasOutlookPermissions } from "../utils/oauth";
@@ -150,6 +152,26 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       .filter((f) => !f.no_select && mailSelectedFolders[f.path])
       .map((f) => f.path);
   }, [isMailToMail, mailSelectedFolders, mailSourceFolders, treeSelectedPaths]);
+  const selectedTotalBytes = useMemo(() => {
+    const selectedSet = new Set(pathsToMigrate);
+    let sum = 0;
+    for (const items of Object.values(directoryContents)) {
+      for (const item of items) {
+        if (selectedSet.has(item.path) && item.size > 0) {
+          sum += item.size;
+        }
+      }
+    }
+    return sum;
+  }, [directoryContents, pathsToMigrate]);
+  const providerLimitEstimate = useMemo(
+    () => getTransferLimitEstimate(
+      credentials.source_provider,
+      credentials.target_provider,
+      selectedTotalBytes,
+    ),
+    [credentials.source_provider, credentials.target_provider, selectedTotalBytes],
+  );
   const targetPicker = useTargetFolderPicker({ source: directorySource, targetDir, onSelect: setTargetDir });
   const sourcePanelId = useId();
   const calendarsPanelId = useId();
@@ -717,7 +739,35 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         </div>
 
         {/* Settings body */}
-        <div className="p-5 sm:p-6">
+        <div className="p-5 sm:p-6 space-y-4">
+          {effectiveJobType === "migration" && providerLimitEstimate && (
+            <Banner
+              status="info"
+              title={t("fileBrowser.providerLimitTitle")}
+              description={
+                providerLimitEstimate.estimatedDays !== null
+                  ? t(
+                      providerLimitEstimate.direction === "upload"
+                        ? "fileBrowser.providerLimitUploadEstimate"
+                        : "fileBrowser.providerLimitDownloadEstimate",
+                      {
+                        provider: providerLimitEstimate.limitingProvider,
+                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                        days: providerLimitEstimate.estimatedDays,
+                      },
+                    )
+                  : t(
+                      providerLimitEstimate.direction === "upload"
+                        ? "fileBrowser.providerLimitUploadNotice"
+                        : "fileBrowser.providerLimitDownloadNotice",
+                      {
+                        provider: providerLimitEstimate.limitingProvider,
+                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                      },
+                    )
+              }
+            />
+          )}
           {effectiveJobType === "backup" ? (
             <BackupOptionsForm
               cronExpression={backupCronExpression}

@@ -188,7 +188,7 @@ func TestNextSyncRunAtRejectsInvalidInterval(t *testing.T) {
 }
 
 func TestIsJobActiveStatus(t *testing.T) {
-	active := []string{"RUNNING", "INDEXING", "VERIFYING", "PAUSED_CONNECTION_LOSS"}
+	active := []string{"RUNNING", "INDEXING", "VERIFYING", "PAUSED_CONNECTION_LOSS", "WAITING_RATE_LIMIT"}
 	for _, s := range active {
 		if !isJobActiveStatus(s) {
 			t.Errorf("status %q should be considered active (overlap protection)", s)

@@ -53,6 +53,9 @@ func TestTaskFailureDecision(t *testing.T) {
 		{name: "Google authError", source: "nextcloud", target: "nextcloud", attempt: 1, err: errors.New("googleapi: authError"), want: failureDecision{Action: actionFailJob}},
 		{name: "Google Invalid Credentials", source: "nextcloud", target: "nextcloud", attempt: 1, err: errors.New("googleapi: Invalid Credentials"), want: failureDecision{Action: actionFailJob}},
 		{name: "Google invalid authentication credentials", source: "nextcloud", target: "nextcloud", attempt: 1, err: errors.New("Request had invalid authentication credentials."), want: failureDecision{Action: actionFailJob}},
+		{name: "IMAP provider rate limit pauses migration without failing", source: "gmail", target: "imap", attempt: 1, err: fmt.Errorf("%w: %w", storage.ErrIMAPRateLimit, &storage.RetryAfterError{After: 2 * time.Hour}), want: failureDecision{Action: actionWaitRateLimit, RetryAfter: 2 * time.Hour}},
+		{name: "IMAP mailbox full fails job with typed code", source: "imap", target: "imap", attempt: 1, err: storage.ErrIMAPMailboxFull, want: failureDecision{Action: actionFailJob, FailJobErrorCode: "IMAP_MAILBOX_FULL"}},
+		{name: "IMAP invalid credentials fails job with typed code", source: "imap", target: "imap", attempt: 1, err: storage.ErrIMAPAuth, want: failureDecision{Action: actionFailJob, FailJobErrorCode: "IMAP_AUTH_FAILED"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
