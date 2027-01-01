@@ -448,6 +448,7 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     target_account_id TEXT,
     source_provider TEXT NOT NULL,
     target_provider TEXT NOT NULL,
+    resource_type TEXT NOT NULL DEFAULT 'files',
     selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb,
     target_dir TEXT NOT NULL,
     repository_id UUID NOT NULL DEFAULT gen_random_uuid(),

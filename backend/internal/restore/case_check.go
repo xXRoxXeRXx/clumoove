@@ -99,10 +99,11 @@ func lookUpSwapped(ctx context.Context, target storage.FileExister, existing str
 }
 
 // nearestFolder returns root, or the folder in which the restore will create it.
-func nearestFolder(ctx context.Context, target storage.FileExister, root string) (string, error) {
+func nearestFolder(ctx context.Context, target storage.FileExister, resourceType, root string) (string, error) {
+	resourceType = restoreResourceType(resourceType)
 	dir := path.Clean("/" + root)
 	for dir != "/" {
-		exists, _, err := target.FileExists(ctx, "files", dir)
+		exists, _, err := target.FileExists(ctx, resourceType, dir)
 		if err != nil {
 			return "", err
 		}
@@ -114,8 +115,8 @@ func nearestFolder(ctx context.Context, target storage.FileExister, root string)
 	return dir, nil
 }
 
-func listNames(ctx context.Context, target previewTreeReader, dir string) ([]string, error) {
-	entries, err := target.GetDirectoryListing(ctx, "files", dir)
+func listNames(ctx context.Context, target previewTreeReader, resourceType, dir string) ([]string, error) {
+	entries, err := target.GetDirectoryListing(ctx, restoreResourceType(resourceType), dir)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +133,7 @@ func listNames(ctx context.Context, target previewTreeReader, dir string) ([]str
 //
 // An empty target folder is the exception: there, the preview goes by the name of the
 // folder itself, and confirmKeepsCase has to check it before the run relies on it.
-func previewKeepsCase(ctx context.Context, target previewTreeReader, preview *db.RestorePreview, items []db.RestorePreviewItem, tree map[string]storage.CloudResource) (bool, error) {
+func previewKeepsCase(ctx context.Context, target previewTreeReader, resourceType string, preview *db.RestorePreview, items []db.RestorePreviewItem, tree map[string]storage.CloudResource) (bool, error) {
 	if rules, _ := storage.NameRulesFor(preview.TargetProvider); !rules.CaseDependsOnServer {
 		return false, nil
 	}
@@ -146,7 +147,7 @@ func previewKeepsCase(ctx context.Context, target previewTreeReader, preview *db
 		return false, nil // Nothing depends on the answer.
 	}
 
-	base, err := nearestFolder(ctx, target, root)
+	base, err := nearestFolder(ctx, target, resourceType, root)
 	if err != nil {
 		return false, nil
 	}
@@ -155,7 +156,7 @@ func previewKeepsCase(ctx context.Context, target previewTreeReader, preview *db
 		names[path.Dir(entry)] = append(names[path.Dir(entry)], path.Base(entry))
 	}
 	if base != root {
-		if names[base], err = listNames(ctx, target, base); err != nil {
+		if names[base], err = listNames(ctx, target, resourceType, base); err != nil {
 			return false, nil
 		}
 	}
@@ -252,32 +253,34 @@ func (c *Coordinator) checkCaseForRun(ctx context.Context, job *db.RestoreJob, r
 	if ok, err := target.Connect(ctx); err != nil || !ok {
 		return caseUnclear, errors.New("restore target connection failed")
 	}
-	base, err := nearestFolder(ctx, target, connection.TargetRoot)
+	resourceType := restoreResourceType(connection.ResourceType)
+	base, err := nearestFolder(ctx, target, resourceType, connection.TargetRoot)
 	if err != nil {
 		return caseUnclear, err
 	}
-	names, err := listNames(ctx, target, base)
+	names, err := listNames(ctx, target, resourceType, base)
 	if err != nil {
 		return caseUnclear, err
 	}
 	if answer := checkCaseByLookup(ctx, target, base, names); answer != caseUnclear {
 		return answer, nil
 	}
-	return checkCaseByWriting(ctx, target, base)
+	return checkCaseByWriting(ctx, target, resourceType, base)
 }
 
 // checkCaseByWriting looks up a temporary file in another case.
-func checkCaseByWriting(ctx context.Context, target RestoreTarget, dir string) (caseAnswer, error) {
+func checkCaseByWriting(ctx context.Context, target RestoreTarget, resourceType, dir string) (caseAnswer, error) {
+	resourceType = restoreResourceType(resourceType)
 	file := path.Join(dir, ".clumoove-case-check-"+strings.ToLower(rand.Text()))
 	defer func() {
 		// Even a failed upload can leave a file behind.
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		if err := target.DeleteFile(cleanup, "files", file); err != nil {
+		if err := target.DeleteFile(cleanup, resourceType, file); err != nil {
 			slog.WarnContext(cleanup, "restore_case_check_file_not_deleted", observability.Error(err))
 		}
 	}()
-	if err := target.StreamUpload(ctx, "files", file, strings.NewReader("x"), 1); err != nil {
+	if err := target.StreamUpload(ctx, resourceType, file, strings.NewReader("x"), 1); err != nil {
 		return caseUnclear, fmt.Errorf("write case check file: %w", err)
 	}
 	return lookUpSwapped(ctx, target, file), nil

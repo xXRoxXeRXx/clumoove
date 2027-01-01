@@ -88,6 +88,8 @@ time, description, tags, etc.) after a successful upload.
 | `seafile` | `seafile.go` | Seafile Web API v2.1 | server URL + user/pass (or Personal Access Token) | files only |
 | `mega` | `mega.go` | MEGA Cloud Drive API over HTTPS | email/password; encrypted reusable session | files only |
 | `box` | `box.go` | Box Content API v2 | OAuth2 (single-use rotating refresh tokens) | files only |
+| `imap` | `imap.go` | IMAP4rev1 (implicit TLS or enforced STARTTLS) | user/pass or app password | mails only |
+| `outlook` | `imap.go` | IMAP4rev1 over implicit TLS (fixed host `outlook.office365.com:993`) | OAuth2 SASL XOAUTH2 (reuses `onedrive` app credentials, `IMAP.AccessAsUser.All`) | mails only |
 
 SMB clients require SMB message signing, so an SMB server that cannot negotiate signing is rejected. The
 current `go-smb2` API enables SMB3 encryption when the server or mounted share requires it, but does not expose
@@ -280,6 +282,23 @@ supports only the `mails` resource type.
   subjects, or message contents are written to server logs.
 - **Folder browsing:** Folders are listed with their nesting and Modified UTF-7 / non-ASCII names decoded
   to UTF-8. Sync and the Cloud File Manager reject `imap` with typed error codes.
+
+### Outlook / Microsoft 365 Mailbox (`outlook`)
+
+`outlook` connects to the signed-in user's own Microsoft 365 or Outlook.com mailbox over IMAP
+(`outlook.office365.com:993`, implicit TLS) using SASL XOAUTH2 and shares the `IMAPProvider` implementation.
+
+- **OAuth credentials & scopes:** Reuses the operator's existing Microsoft (`onedrive`) app registration
+  and respects `MICROSOFT_OAUTH_TENANT` (including `/consumers` retry on `AADSTS9002331`). Requests only
+  `openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All`, keeping existing
+  OneDrive and SharePoint scopes unchanged.
+- **Identity without Graph:** Because Microsoft access tokens are scoped to a single resource, mail
+  tokens cannot call Microsoft Graph. The mailbox address is extracted from the OIDC `id_token` returned
+  by the token endpoint during sign-in; shared and delegated mailboxes cannot be selected.
+- **Token refresh & long sessions:** Token refreshes preserve the IMAP scope, and long-lived IMAP
+  sessions automatically refresh and reconnect on token expiry. Missing admin consent maps to
+  `OAUTH_ADMIN_CONSENT_REQUIRED`, and disabled IMAP (including Exchange Online's
+  `User is authenticated but not connected.`) maps to `IMAP_DISABLED`.
 
 ---
 

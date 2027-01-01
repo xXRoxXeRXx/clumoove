@@ -458,6 +458,28 @@ describe('prepareProfilePayload', () => {
     });
 
     expect(prepareProfilePayload(draft({
+      provider: 'outlook',
+      oauthUser: 'alice@contoso.test',
+      password: 'imap-access-tok',
+      refreshToken: 'imap-refresh-tok',
+      tokenExpiresIn: 3600,
+      oauthScopes: ['https://outlook.office.com/IMAP.AccessAsUser.All'],
+    }), 'Work Mailbox')).toEqual({
+      ok: true,
+      payload: {
+        name: 'Work Mailbox',
+        provider: 'outlook',
+        url: 'oauth://outlook',
+        username: 'alice@contoso.test',
+        password: 'imap-access-tok',
+        refresh_token: 'imap-refresh-tok',
+        refresh_token_expires_in: 3600,
+        oauth_user: 'alice@contoso.test',
+        oauth_scopes: ['https://outlook.office.com/IMAP.AccessAsUser.All'],
+      },
+    });
+
+    expect(prepareProfilePayload(draft({
       provider: 'sftp',
       username: 'deploy',
       sftp: { host: 'sftp.example.com', port: '2222', hostKey: VALID_SFTP_KEY, authMode: 'key', privateKey: 'PEM-KEY' },

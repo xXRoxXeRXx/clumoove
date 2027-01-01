@@ -145,7 +145,7 @@ function resolveUrl(draft: ConnectionDraft): string {
   if (provider === 'imap') return buildImapUrl(draft.imap.host, draft.imap.port, draft.imap.tlsMode);
   if (FIXED_ENDPOINT_PROVIDERS.includes(provider)) return '';
   if (provider === 'sharepoint') return draft.url.trim();
-  if (isOAuthProvider(provider)) return provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`;
+  if (isOAuthProvider(provider)) return provider === 'onedrive' || provider === 'outlook' ? `oauth://${provider}` : `https://api.${provider}.com`;
   return draft.url;
 }
 

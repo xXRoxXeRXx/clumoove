@@ -13,6 +13,7 @@ var (
 	immich  = Endpoint{Provider: "immich"}
 	dropbox = Endpoint{Provider: "dropbox"}
 	imapEP  = Endpoint{Provider: "imap"}
+	outlook = Endpoint{Provider: "outlook", HasRefreshToken: true}
 )
 
 func assertRule(t *testing.T, got, want error) {
@@ -53,6 +54,8 @@ func TestNewMigration(t *testing.T) {
 		"valid":                       {func(*Migration) {}, nil},
 		"unknown provider":            {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
 		"imap to imap valid":          {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"outlook to imap valid":       {func(m *Migration) { m.Source = outlook; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"outlook without refresh":     {func(m *Migration) { m.Source = Endpoint{Provider: "outlook"}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrRefreshTokenMissing},
 		"imap to file target invalid": {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
 		"file source to imap invalid": {func(m *Migration) { m.Source = webdav; m.Target = imapEP }, ErrInvalidResourceType},
 		"imap with files paths":       {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = []string{"/a"}; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
@@ -119,6 +122,8 @@ func TestNewSync(t *testing.T) {
 		"immich":             {func(s *Sync) { s.Source = immich }, ErrImmichSyncUnsupported},
 		"imap source":        {func(s *Sync) { s.Source = imapEP }, ErrProviderUnsupported},
 		"imap target":        {func(s *Sync) { s.Target = imapEP }, ErrProviderUnsupported},
+		"outlook source":     {func(s *Sync) { s.Source = outlook }, ErrProviderUnsupported},
+		"outlook target":     {func(s *Sync) { s.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":    {func(s *Sync) { s.Source = dropbox }, ErrRefreshTokenMissing},
 		"with refresh":       {func(s *Sync) { s.Source = Endpoint{Provider: "dropbox", HasRefreshToken: true} }, nil},
 		"unlisted interval":  {func(s *Sync) { s.IntervalMinutes = 90 }, ErrSyncIntervalInvalid},
@@ -197,6 +202,8 @@ func TestNewBackup(t *testing.T) {
 		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported},
 		"imap source":            {func(b *Backup) { b.Source = imapEP }, ErrProviderUnsupported},
 		"imap target":            {func(b *Backup) { b.Target = imapEP }, ErrProviderUnsupported},
+		"outlook source":         {func(b *Backup) { b.Source = outlook }, ErrProviderUnsupported},
+		"outlook target":         {func(b *Backup) { b.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":        {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing},
 		"no paths":               {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid},
 		"relative path":          {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid},
@@ -211,6 +218,9 @@ func TestNewBackup(t *testing.T) {
 		"source in target":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap},
 		"other account":          {func(b *Backup) { b.TargetDir = "/docs/x" }, nil},
 		"invalid tuning":         {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange},
+		"explicit files":         {func(b *Backup) { b.ResourceType = "files" }, nil},
+		"non-files resource":     {func(b *Backup) { b.ResourceType = "mails" }, ErrInvalidResourceType},
+		"unknown resource":       {func(b *Backup) { b.ResourceType = "notes" }, ErrInvalidResourceType},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := Backup{
@@ -218,8 +228,11 @@ func TestNewBackup(t *testing.T) {
 				BackupTuning: BackupTuning{CronExpression: "0 4 * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2},
 			}
 			tc.change(&b)
-			_, _, err := NewBackup(b, now)
+			got, _, err := NewBackup(b, now)
 			assertRule(t, err, tc.want)
+			if tc.want == nil && got.ResourceType != "files" {
+				t.Errorf("ResourceType = %q, want %q", got.ResourceType, "files")
+			}
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math/big"
@@ -55,20 +56,22 @@ type Message struct {
 
 // Options configures a fake IMAP server instance.
 type Options struct {
-	TLSMode           TLSMode
-	ServerNames       []string
-	InvalidCert       bool
-	Users             map[string]string
-	IMAPDisabled      bool
-	LoginDisabled     bool
-	Mailboxes         []Mailbox
-	Capabilities      []string
-	DefaultDelimiter  rune
-	NoKeywords        bool
-	MailboxFull       bool
-	RejectMessageFunc func(mailbox string, body []byte) (reject bool, reason string)
-	RewriteBodyFunc   func(mailbox string, body []byte) []byte
-	FailAfterAppend   func(mailbox string, uid uint32)
+	TLSMode             TLSMode
+	ServerNames         []string
+	InvalidCert         bool
+	Users               map[string]string
+	OAuthTokens         map[string]string
+	IMAPDisabled        bool
+	IMAPDisabledMessage string
+	LoginDisabled       bool
+	Mailboxes           []Mailbox
+	Capabilities        []string
+	DefaultDelimiter    rune
+	NoKeywords          bool
+	MailboxFull         bool
+	RejectMessageFunc   func(mailbox string, body []byte) (reject bool, reason string)
+	RewriteBodyFunc     func(mailbox string, body []byte) []byte
+	FailAfterAppend     func(mailbox string, uid uint32)
 }
 
 // CommandRecord records a single IMAP command received by the server.
@@ -89,6 +92,8 @@ type Server struct {
 
 	mu                     sync.Mutex
 	mailboxes              []Mailbox
+	oauthTokens            map[string]string
+	dropNextCommand        bool
 	commands               []CommandRecord
 	receivedPlaintextLogin bool
 	nextUIDValidity        uint32
@@ -157,12 +162,18 @@ func New(t testing.TB, opts Options) *Server {
 		}
 	}
 
+	oauthTokens := make(map[string]string, len(opts.OAuthTokens))
+	for user, token := range opts.OAuthTokens {
+		oauthTokens[user] = token
+	}
+
 	s := &Server{
 		ln:              ln,
 		tlsConfig:       tlsCfg,
 		certPool:        caPool,
 		opts:            opts,
 		mailboxes:       mailboxes,
+		oauthTokens:     oauthTokens,
 		nextUIDValidity: maxUIDVal + 1,
 	}
 
@@ -203,6 +214,47 @@ func (s *Server) Commands() []CommandRecord {
 	out := make([]CommandRecord, len(s.commands))
 	copy(out, s.commands)
 	return out
+}
+
+// SetOAuthToken updates the expected XOAUTH2 bearer token for user.
+func (s *Server) SetOAuthToken(user, token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.oauthTokens == nil {
+		s.oauthTokens = map[string]string{}
+	}
+	s.oauthTokens[user] = token
+}
+
+// SetDropNextCommand causes the next authenticated command on any connection to
+// send an untagged BYE and close the socket, simulating an expired session.
+func (s *Server) SetDropNextCommand(drop bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropNextCommand = drop
+}
+
+func (s *Server) consumeDropNextCommand() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dropNextCommand {
+		return false
+	}
+	s.dropNextCommand = false
+	return true
+}
+
+func (s *Server) checkOAuthToken(user, token string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	expected, ok := s.oauthTokens[user]
+	return ok && expected != "" && expected == token
+}
+
+func (s *Server) hasOAuthTokens() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.oauthTokens) > 0
 }
 
 // ReceivedPlaintextLogin reports whether any LOGIN or AUTHENTICATE command was
@@ -339,6 +391,9 @@ func (s *Server) capabilities(isTLS bool) string {
 	} else {
 		caps = append(caps, "AUTH=PLAIN")
 	}
+	if isTLS && s.hasOAuthTokens() {
+		caps = append(caps, "AUTH=XOAUTH2", "SASL-IR")
+	}
 	caps = append(caps, s.opts.Capabilities...)
 	return strings.Join(caps, " ")
 }
@@ -463,7 +518,11 @@ func (s *Server) serveConn(conn net.Conn) {
 				continue
 			}
 			if s.opts.IMAPDisabled {
-				_ = writeLine(tag + " NO [ALERT] IMAP access is disabled for this account")
+				msg := s.opts.IMAPDisabledMessage
+				if msg == "" {
+					msg = "IMAP access is disabled for this account"
+				}
+				_ = writeLine(tag + " NO [ALERT] " + msg)
 				continue
 			}
 			username, password := args[0], args[1]
@@ -475,10 +534,56 @@ func (s *Server) serveConn(conn net.Conn) {
 			authenticated = true
 			_ = writeLine(tag + " OK [CAPABILITY " + s.capabilities(isTLS) + "] LOGIN completed")
 
+		case "AUTHENTICATE":
+			fields := strings.Fields(rest)
+			if len(fields) == 0 || !strings.EqualFold(fields[0], "XOAUTH2") {
+				_ = writeLine(tag + " NO unsupported SASL mechanism")
+				continue
+			}
+			var encoded string
+			if len(fields) >= 2 {
+				encoded = fields[1]
+			} else {
+				if err := writeLine("+ "); err != nil {
+					return
+				}
+				respLine, readErr := br.ReadString('\n')
+				if readErr != nil {
+					return
+				}
+				encoded = strings.TrimSpace(respLine)
+			}
+			if s.opts.IMAPDisabled {
+				msg := s.opts.IMAPDisabledMessage
+				if msg == "" {
+					msg = "IMAP access is disabled for this account"
+				}
+				_ = writeLine(tag + " NO " + msg)
+				continue
+			}
+			user, token, ok := parseXOAUTH2Payload(encoded)
+			if !ok || !s.checkOAuthToken(user, token) {
+				errPayload := base64.StdEncoding.EncodeToString([]byte(`{"status":"401","schemes":"Bearer"}`))
+				if err := writeLine("+ " + errPayload); err != nil {
+					return
+				}
+				if _, readErr := br.ReadString('\n'); readErr != nil {
+					return
+				}
+				_ = writeLine(tag + " NO [AUTHENTICATIONFAILED] AUTHENTICATE failed.")
+				continue
+			}
+			authenticated = true
+			_ = writeLine(tag + " OK [CAPABILITY " + s.capabilities(isTLS) + "] AUTHENTICATE completed")
+
 		case "LIST":
 			if !authenticated {
 				_ = writeLine(tag + " NO Not authenticated")
 				continue
+			}
+			if s.consumeDropNextCommand() {
+				_ = writeLine("* BYE Session expired")
+				return
 			}
 			s.mu.Lock()
 			mbs := make([]Mailbox, len(s.mailboxes))
@@ -973,6 +1078,22 @@ func parseAppendCommand(br *bufio.Reader, bw *bufio.Writer, rest string) (mailbo
 		return "", nil, time.Time{}, nil, err
 	}
 	return mailbox, flags, internalDate, body, nil
+}
+
+func parseXOAUTH2Payload(encoded string) (user, token string, ok bool) {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", "", false
+	}
+	parts := strings.Split(string(raw), "\x01")
+	for _, part := range parts {
+		if strings.HasPrefix(part, "user=") {
+			user = strings.TrimPrefix(part, "user=")
+		} else if strings.HasPrefix(part, "auth=Bearer ") {
+			token = strings.TrimPrefix(part, "auth=Bearer ")
+		}
+	}
+	return user, token, user != "" && token != ""
 }
 
 func splitCommand(line string) (tag, cmd, rest string) {

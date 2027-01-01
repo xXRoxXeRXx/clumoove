@@ -257,3 +257,94 @@ func TestIMAPMigrationStartValidation(t *testing.T) {
 		assertAPIError(t, rec, http.StatusBadRequest, ErrInvalidResourceType)
 	})
 }
+
+func TestOutlookConnectionTestBrowseAndFileManagerRejection(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	accessEnc, err := crypto.EncryptWithDomain("access-token", key, crypto.ConnectionCredentialDomain(true))
+	if err != nil {
+		t.Fatalf("encrypt access token: %v", err)
+	}
+
+	t.Run("profile test maps disabled IMAP error", func(t *testing.T) {
+		database, _ := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
+			"outlook-1": profileTestRow("outlook-1", "user-1", "outlook", "oauth://outlook", "alice@contoso.test", accessEnc),
+		})
+		server := &APIServer{
+			db:            database,
+			encryptionKey: key,
+			rateLimiter:   allowAllFileRateLimiter{},
+			providerFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error) {
+				return &stubIMAPConnectProvider{connectErr: storage.ErrIMAPDisabled}, nil
+			},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/profiles/outlook-1/test", nil)
+		req.SetPathValue("id", "outlook-1")
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+		rec := httptest.NewRecorder()
+
+		server.connectionProfiles().handleTestProfile(rec, req)
+
+		var resp struct {
+			Success   bool         `json:"success"`
+			ErrorCode APIErrorCode `json:"error_code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if rec.Code != http.StatusOK || resp.Success || resp.ErrorCode != ErrIMAPDisabled {
+			t.Fatalf("response = (%d, %t, %q), want (200, false, %q)", rec.Code, resp.Success, resp.ErrorCode, ErrIMAPDisabled)
+		}
+	})
+
+	t.Run("browse lists mails and rejects files on outlook", func(t *testing.T) {
+		server := &APIServer{
+			rateLimiter: allowAllFileRateLimiter{},
+			providerFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error) {
+				return &stubIMAPConnectProvider{
+					items: []storage.CloudResource{
+						{Path: "/INBOX", Name: "INBOX", IsDir: true},
+					},
+				}, nil
+			},
+		}
+		body, _ := json.Marshal(BrowseRequest{
+			SourceProvider: "outlook",
+			SourceURL:      "oauth://outlook",
+			SourceUsername: "alice@contoso.test",
+			SourcePassword: "access-token",
+			ResourceType:   "mails",
+			Path:           "/",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/migration/browse", bytes.NewReader(body))
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+		rec := httptest.NewRecorder()
+		server.migrations().handleBrowse(rec, req)
+
+		var resp struct {
+			Success bool                    `json:"success"`
+			Items   []storage.CloudResource `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if rec.Code != http.StatusOK || !resp.Success || len(resp.Items) != 1 || resp.Items[0].Name != "INBOX" {
+			t.Fatalf("browse response = (%d, %t, %+v)", rec.Code, resp.Success, resp.Items)
+		}
+
+		// File Manager rejects outlook profile.
+		database, _ := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
+			"outlook-1": profileTestRow("outlook-1", "user-1", "outlook", "oauth://outlook", "alice@contoso.test", accessEnc),
+		})
+		fmServer := &APIServer{
+			db:            database,
+			encryptionKey: key,
+			rateLimiter:   allowAllFileRateLimiter{},
+		}
+		fmReq := httptest.NewRequest(http.MethodPost, "/api/files/outlook-1/list", bytes.NewBufferString(`{"resource_type":"files"}`))
+		fmReq.SetPathValue("profileID", "outlook-1")
+		fmReq = fmReq.WithContext(context.WithValue(fmReq.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+		fmRec := httptest.NewRecorder()
+		fmServer.files().handleFileEntriesList(fmRec, fmReq)
+		assertAPIError(t, fmRec, http.StatusNotImplemented, ErrFilesUnsupportedOperation)
+	})
+}

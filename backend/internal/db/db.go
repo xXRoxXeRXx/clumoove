@@ -1167,7 +1167,7 @@ $$ language 'plpgsql'`)
 				lock_id BIGSERIAL UNIQUE NOT NULL, source_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL,
 				source_url TEXT NOT NULL, source_username TEXT NOT NULL, source_password_encrypted TEXT NOT NULL, source_refresh_token_encrypted TEXT, source_token_expires_at TIMESTAMP WITH TIME ZONE, source_mega_session_id_encrypted TEXT, source_mega_master_key_encrypted TEXT,
 				target_url TEXT NOT NULL, target_username TEXT NOT NULL, target_password_encrypted TEXT NOT NULL, target_refresh_token_encrypted TEXT, target_token_expires_at TIMESTAMP WITH TIME ZONE, target_mega_session_id_encrypted TEXT, target_mega_master_key_encrypted TEXT,
-				source_provider TEXT NOT NULL, target_provider TEXT NOT NULL, selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_dir TEXT NOT NULL,
+				source_provider TEXT NOT NULL, target_provider TEXT NOT NULL, resource_type TEXT NOT NULL DEFAULT 'files', selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_dir TEXT NOT NULL,
 				repository_id UUID NOT NULL DEFAULT gen_random_uuid(), repository_root TEXT NOT NULL, format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1), cron_expression TEXT NOT NULL, timezone TEXT NOT NULL,
 				retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
 				status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')), run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
@@ -1181,6 +1181,11 @@ $$ language 'plpgsql'`)
 			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs.format_version): %v\n", err)
+			}
+			// Jobs created before resource_type existed back up files.
+			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS resource_type TEXT NOT NULL DEFAULT 'files'`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs.resource_type): %v\n", err)
 			}
 			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS catalog_copy_sequence BIGINT NOT NULL DEFAULT 0 CHECK (catalog_copy_sequence >= 0), ADD COLUMN IF NOT EXISTS catalog_copied_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS imported BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS import_copies JSONB, ADD COLUMN IF NOT EXISTS catalog_copy_hash BYTEA, ADD COLUMN IF NOT EXISTS catalog_copy_omitted INT NOT NULL DEFAULT 0 CHECK (catalog_copy_omitted >= 0), ADD COLUMN IF NOT EXISTS catalog_copy_outdated_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS import_size BIGINT NOT NULL DEFAULT 0 CHECK (import_size >= 0)`)
 			if err != nil {

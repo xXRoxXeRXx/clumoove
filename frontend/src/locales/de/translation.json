@@ -155,6 +155,7 @@
       "google": "Google",
       "onedrive": "OneDrive",
       "sharepoint": "SharePoint",
+      "outlook": "Outlook / Microsoft 365",
       "dropbox": "Dropbox",
       "hidrive": "HiDrive",
       "box": "Box"
@@ -229,6 +230,7 @@
     "onedriveConnect": "OneDrive Verbindung",
     "microsoft365Connect": "Microsoft 365 (OneDrive & Outlook)",
     "sharepointConnect": "SharePoint Verbindung",
+    "outlookConnect": "Outlook / Microsoft 365 Postfach",
     "dropboxConnect": "Dropbox Verbindung",
     "hidriveConnect": "HiDrive Verbindung",
     "boxConnect": "Box Verbindung",
@@ -236,6 +238,7 @@
 
     "onedriveAccount": "OneDrive-Konto",
     "sharepointAccount": "SharePoint-Konto",
+    "outlookAccount": "Outlook / Microsoft 365-Konto",
     "dropboxAccount": "Dropbox-Konto",
     "hidriveAccount": "HiDrive-Konto",
     "boxAccount": "Box-Konto",
