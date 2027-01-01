@@ -1008,7 +1008,7 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresEgressValidation: true,
 		RejectsURLUserinfo:       true,
 		ValidateURL:              ValidateIMAPConnectionURL,
-		Jobs:                     JobSupport{Migration: true},
+		Jobs:                     JobSupport{Migration: true, Backup: true},
 		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"mails": true},
 		SupportsAtomicRename:     false,
@@ -1020,7 +1020,7 @@ var providerCatalogueEntries = []providerRegistration{
 	},
 	{
 		Type:                     "outlook",
-		Jobs:                     JobSupport{Migration: true},
+		Jobs:                     JobSupport{Migration: true, Backup: true},
 		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"mails": true},
 		SupportsAtomicRename:     false,

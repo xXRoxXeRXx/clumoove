@@ -1333,8 +1333,10 @@ func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
 			jobs := JobSupportFor(providerType)
 			wantJobs := JobSupport{Migration: true, Sync: true, Backup: true, Restore: true}
 			switch providerType {
-			case "immich", "imap", "outlook":
+			case "immich":
 				wantJobs = JobSupport{Migration: true}
+			case "imap", "outlook":
+				wantJobs = JobSupport{Migration: true, Backup: true}
 			}
 			if jobs != wantJobs {
 				t.Fatalf("JobSupportFor(%q) = %+v, want %+v", providerType, jobs, wantJobs)
