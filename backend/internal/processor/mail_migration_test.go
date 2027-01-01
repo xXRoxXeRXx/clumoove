@@ -772,6 +772,461 @@ func TestMailMigrationLogsDroppedKeywordsAndSizeMismatch(t *testing.T) {
 	}
 }
 
+func TestMailMigrationCatchUpTransfersOnlyMissingAndPreservesTargetState(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, err := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("EncryptWithDomain: %v", err)
+	}
+
+	msg1 := []byte("Message-ID: <catchup-1@example.test>\r\nDate: Mon, 01 Mar 2026 09:00:00 +0000\r\nFrom: alice@example.test\r\nSubject: Initial 1\r\n\r\nFirst message\r\n")
+	msg2NoID := []byte("Date: Mon, 01 Mar 2026 10:00:00 +0000\r\nFrom: bob@example.test\r\nSubject: Initial No ID\r\n\r\nSecond message without Message-ID\r\n")
+	msg3Late := []byte("Message-ID: <catchup-3@example.test>\r\nDate: Tue, 02 Mar 2026 11:00:00 +0000\r\nFrom: carol@example.test\r\nSubject: Arrived after MX switch\r\n\r\nCatch-up message\r\n")
+	msg4After30d := []byte("Message-ID: <catchup-4@example.test>\r\nDate: Wed, 03 Mar 2026 12:00:00 +0000\r\nFrom: dave@example.test\r\nSubject: Arrived after 30 days\r\n\r\nFresh migration message\r\n")
+	targetOnlyMsg := []byte("Message-ID: <target-only@example.test>\r\nDate: Tue, 02 Mar 2026 08:00:00 +0000\r\nFrom: news@example.test\r\nSubject: Received directly on target\r\n\r\nMust not be deleted\r\n")
+
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"src.example.test"},
+		Users:       map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 10, Messages: []imaptest.Message{
+				{UID: 1, InternalDate: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), Flags: nil, Body: msg1},
+				{UID: 2, InternalDate: time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), Flags: []string{`\Seen`}, Body: msg2NoID},
+			}},
+		},
+	})
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"tgt.example.test"},
+		Users:       map[string]string{"bob@example.test": "secret"},
+		Mailboxes:   []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/', UIDValidity: 1}},
+	})
+
+	newStore := func(id string) *memMailWorkflowStore {
+		return &memMailWorkflowStore{
+			mig: &db.Migration{
+				ID:                      id,
+				UserID:                  sql.NullString{String: "user-1", Valid: true},
+				SourceProvider:          "imap",
+				TargetProvider:          "imap",
+				SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+				SourceUsername:          "alice@example.test",
+				SourcePasswordEncrypted: encPass,
+				Status:                  "INDEXING",
+				ConflictStrategy:        "SKIP",
+				Threads:                 4,
+				DiscoveryGeneration:     1,
+				SelectedMails:           db.StringArray{"/INBOX"},
+			},
+		}
+	}
+
+	runPass := func(store *memMailWorkflowStore) {
+		idx, err := indexer.NewIndexer(indexer.Config{
+			Migrations:    store,
+			EncryptionKey: encKey,
+			Timeout:       time.Minute,
+			SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+				return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+					var d net.Dialer
+					return d.DialContext(ctx, network, srcSrv.Addr())
+				}, srcSrv.CertPool())
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewIndexer: %v", err)
+		}
+		idx.Start(context.Background(), store.mig.ID)
+
+		proc, err := NewProcessor(Config{
+			Migrations:    store,
+			Tasks:         store,
+			WorkerID:      "worker-test",
+			SecretKey:     encKey,
+			MaxThreads:    4,
+			ProviderSlots: make(chan struct{}, 4),
+		})
+		if err != nil {
+			t.Fatalf("NewProcessor: %v", err)
+		}
+		srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+		tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+		runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+		store.mig.Status = "COMPLETED"
+	}
+
+	// 1. Initial migration transfers msg1 and msg2NoID.
+	store := newStore("mig-catchup-1")
+	runPass(store)
+
+	inbox, ok := tgtSrv.GetMailbox("INBOX")
+	if !ok || len(inbox.Messages) != 2 {
+		t.Fatalf("initial target INBOX messages = %d, want 2", len(inbox.Messages))
+	}
+
+	// 2. User works in the new mailbox: marks msg1 as \Seen + \Flagged and receives a new mail directly on target.
+	msg1TargetUID := inbox.Messages[0].UID
+	if !tgtSrv.SetMessageFlags("INBOX", msg1TargetUID, []string{`\Seen`, `\Flagged`}) {
+		t.Fatal("failed to update target message flags")
+	}
+	tgtSrv.AddMessage("INBOX", imaptest.Message{
+		InternalDate: time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC),
+		Flags:        []string{`\Seen`},
+		Body:         targetOnlyMsg,
+	})
+
+	// 3. A new message arrives at the old source mailbox after MX switch.
+	srcSrv.AddMessage("INBOX", imaptest.Message{
+		UID:          3,
+		InternalDate: time.Date(2026, 3, 2, 11, 0, 0, 0, time.UTC),
+		Flags:        nil,
+		Body:         msg3Late,
+	})
+
+	// 4. Start catch-up run on the same completed migration (preserving existing tasks).
+	store.mig.Status = "INDEXING"
+	store.mig.DiscoveryComplete = false
+	store.mig.DiscoveryGeneration++
+	tasksBeforeCatchUp := len(store.tasks)
+	runPass(store)
+
+	if len(store.tasks) != tasksBeforeCatchUp+1 {
+		t.Fatalf("tasks after catch-up = %d, want %d (only 1 new message)", len(store.tasks), tasksBeforeCatchUp+1)
+	}
+	inbox, _ = tgtSrv.GetMailbox("INBOX")
+	if len(inbox.Messages) != 4 {
+		t.Fatalf("target INBOX messages after catch-up = %d, want 4", len(inbox.Messages))
+	}
+	// Verify target message flags on msg1 were NOT reset and targetOnlyMsg was NOT deleted.
+	var foundTargetOnly, foundMsg1WithFlags bool
+	for _, m := range inbox.Messages {
+		if m.UID == msg1TargetUID && slices.Contains(m.Flags, `\Seen`) && slices.Contains(m.Flags, `\Flagged`) {
+			foundMsg1WithFlags = true
+		}
+		if bytes.Equal(m.Body, targetOnlyMsg) {
+			foundTargetOnly = true
+		}
+	}
+	if !foundMsg1WithFlags {
+		t.Fatalf("msg1 flags on target were altered during catch-up")
+	}
+	if !foundTargetOnly {
+		t.Fatalf("target-only message was deleted during catch-up")
+	}
+
+	// 5. Repeated catch-up run with no new messages creates 0 tasks and 0 duplicates.
+	store.mig.Status = "INDEXING"
+	store.mig.DiscoveryComplete = false
+	store.mig.DiscoveryGeneration++
+	runPass(store)
+
+	if len(store.tasks) != tasksBeforeCatchUp+1 {
+		t.Fatalf("repeated catch-up created unexpected tasks: got %d, want %d", len(store.tasks), tasksBeforeCatchUp+1)
+	}
+	inbox, _ = tgtSrv.GetMailbox("INBOX")
+	if len(inbox.Messages) != 4 {
+		t.Fatalf("target INBOX messages after repeated catch-up = %d, want 4", len(inbox.Messages))
+	}
+
+	// 6. Simulate a brand-new migration after the 30-day retention window removed the old migration.
+	srcSrv.AddMessage("INBOX", imaptest.Message{
+		UID:          4,
+		InternalDate: time.Date(2026, 3, 3, 12, 0, 0, 0, time.UTC),
+		Flags:        nil,
+		Body:         msg4After30d,
+	})
+	freshStore := newStore("mig-after-30d")
+	runPass(freshStore)
+
+	inbox, _ = tgtSrv.GetMailbox("INBOX")
+	if len(inbox.Messages) != 5 {
+		t.Fatalf("target INBOX messages after fresh migration = %d, want 5", len(inbox.Messages))
+	}
+	var skippedCount, completedCount int
+	for _, task := range freshStore.tasks {
+		switch task.Status {
+		case "SKIPPED":
+			skippedCount++
+		case "COMPLETED":
+			completedCount++
+		}
+	}
+	if skippedCount != 3 || completedCount != 1 {
+		t.Fatalf("fresh migration task outcomes: skipped=%d completed=%d, want skipped=3 completed=1", skippedCount, completedCount)
+	}
+	if srcSrv.HasMutatingCommands() {
+		t.Fatalf("source mailbox received mutating commands: %v", srcSrv.MutatingCommands())
+	}
+}
+
+func TestMailMigration_DoesNotReadBackWhenSizeMatches(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, err := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+
+	rawMsg := []byte("From: alice@example.test\r\nTo: bob@example.test\r\nSubject: Exact Match\r\nDate: Mon, 05 Jan 2026 10:00:00 +0000\r\nMessage-ID: <exact-1@example.test>\r\n\r\nHello world.\r\n")
+
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"src.example.test"},
+		Users:       map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: rawMsg},
+			}},
+		},
+	})
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"tgt.example.test"},
+		Users:       map[string]string{"bob@example.test": "secret"},
+		Mailboxes:   []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/'}},
+	})
+
+	store := &memMailWorkflowStore{
+		mig: &db.Migration{
+			ID:                      "mig-exact-1",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			ConflictStrategy:        "SKIP",
+			Threads:                 4,
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/INBOX"},
+		},
+	}
+
+	idx, _ := indexer.NewIndexer(indexer.Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, srcSrv.Addr())
+			}, srcSrv.CertPool())
+		},
+	})
+	idx.Start(context.Background(), store.mig.ID)
+
+	proc, _ := NewProcessor(Config{
+		Migrations:    store,
+		Tasks:         store,
+		WorkerID:      "worker-test",
+		SecretKey:     encKey,
+		MaxThreads:    4,
+		ProviderSlots: make(chan struct{}, 4),
+	})
+	srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+	tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+	runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+
+	if store.tasks[0].Status != "COMPLETED" {
+		t.Fatalf("task status = %q (err=%v), want COMPLETED", store.tasks[0].Status, store.tasks[0].ErrorMessage)
+	}
+	if got := tgtSrv.BodyFetchCount(); got != 0 {
+		t.Fatalf("target BodyFetchCount() = %d, want 0 when existence and size match", got)
+	}
+	if muts := srcSrv.MutatingCommands(); len(muts) > 0 {
+		t.Fatalf("source server received mutating commands: %+v", muts)
+	}
+}
+
+func TestMailMigration_HarmlessRewriteReadBackAndCountsAsTransferred(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, err := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+
+	rawMsg := []byte("From: alice@example.test\nTo: bob@example.test\nSubject: Rewrite Me\nDate: Mon, 05 Jan 2026 10:00:00 +0000\nMessage-ID: <rw-1@example.test>\n\nHello harmless rewrite.\n")
+
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"src.example.test"},
+		Users:       map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: rawMsg},
+			}},
+		},
+	})
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"tgt.example.test"},
+		Users:       map[string]string{"bob@example.test": "secret"},
+		Mailboxes:   []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/'}},
+		RewriteBodyFunc: func(_ string, body []byte) []byte {
+			// Harmless rewrite: add Received header and convert LF to CRLF.
+			normalized := bytes.ReplaceAll(body, []byte("\n"), []byte("\r\n"))
+			return append([]byte("Received: from target.example.test; Mon, 5 Jan 2026 10:00:02 +0000\r\n"), normalized...)
+		},
+	})
+
+	store := &memMailWorkflowStore{
+		mig: &db.Migration{
+			ID:                      "mig-rw-1",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			ConflictStrategy:        "SKIP",
+			Threads:                 4,
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/INBOX"},
+		},
+	}
+
+	idx, _ := indexer.NewIndexer(indexer.Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, srcSrv.Addr())
+			}, srcSrv.CertPool())
+		},
+	})
+	idx.Start(context.Background(), store.mig.ID)
+
+	proc, _ := NewProcessor(Config{
+		Migrations:    store,
+		Tasks:         store,
+		WorkerID:      "worker-test",
+		SecretKey:     encKey,
+		MaxThreads:    4,
+		ProviderSlots: make(chan struct{}, 4),
+	})
+	srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+	tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+	runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+
+	if store.tasks[0].Status != "COMPLETED" {
+		t.Fatalf("task status = %q (err=%v), want COMPLETED", store.tasks[0].Status, store.tasks[0].ErrorMessage)
+	}
+	if got := tgtSrv.BodyFetchCount(); got != 1 {
+		t.Fatalf("target BodyFetchCount() = %d, want 1 after size mismatch", got)
+	}
+	var meta storage.FileMetadata
+	if err := json.Unmarshal(store.tasks[0].Metadata, &meta); err != nil {
+		t.Fatalf("unmarshal metadata: %v", err)
+	}
+	if meta.CustomProps["mail_content_verified"] != "harmless_rewrite" {
+		t.Fatalf("mail_content_verified = %q, want harmless_rewrite", meta.CustomProps["mail_content_verified"])
+	}
+	if muts := srcSrv.MutatingCommands(); len(muts) > 0 {
+		t.Fatalf("source server received mutating commands: %+v", muts)
+	}
+}
+
+func TestMailMigration_DamagedContentFailsTaskWhileOtherMessagesContinue(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, err := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+
+	damagedMsg := []byte("From: alice@example.test\r\nTo: bob@example.test\r\nSubject: Damaged Mail\r\nDate: Mon, 05 Jan 2026 10:00:00 +0000\r\nMessage-ID: <dmg-1@example.test>\r\n\r\nImportant original message body that will be truncated.\r\n")
+	intactMsg := []byte("From: alice@example.test\r\nTo: bob@example.test\r\nSubject: Intact Mail\r\nDate: Mon, 05 Jan 2026 10:05:00 +0000\r\nMessage-ID: <ok-1@example.test>\r\n\r\nThis message stays intact.\r\n")
+
+	srcSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"src.example.test"},
+		Users:       map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/', UIDValidity: 1, Messages: []imaptest.Message{
+				{UID: 1, Flags: []string{`\Seen`}, Body: damagedMsg},
+				{UID: 2, Flags: []string{`\Seen`}, Body: intactMsg},
+			}},
+		},
+	})
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		TLSMode:     imaptest.ModeImplicitTLS,
+		ServerNames: []string{"tgt.example.test"},
+		Users:       map[string]string{"bob@example.test": "secret"},
+		Mailboxes:   []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/'}},
+		RewriteBodyFunc: func(_ string, body []byte) []byte {
+			if bytes.Contains(body, []byte("Damaged Mail")) {
+				// Simulate server truncating the message body.
+				return body[:len(body)-25]
+			}
+			return body
+		},
+	})
+
+	store := &memMailWorkflowStore{
+		mig: &db.Migration{
+			ID:                      "mig-dmg-1",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:" + srcSrv.Port(),
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			ConflictStrategy:        "SKIP",
+			Threads:                 4,
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/INBOX"},
+		},
+	}
+
+	idx, _ := indexer.NewIndexer(indexer.Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(_ context.Context, _ string, urlStr, username, password string, _ ...storage.ProviderOption) (indexer.IndexSource, error) {
+			return storage.NewIMAPProviderWithTransport(urlStr, username, password, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, srcSrv.Addr())
+			}, srcSrv.CertPool())
+		},
+	})
+	idx.Start(context.Background(), store.mig.ID)
+
+	proc, _ := NewProcessor(Config{
+		Migrations:    store,
+		Tasks:         store,
+		WorkerID:      "worker-test",
+		SecretKey:     encKey,
+		MaxThreads:    4,
+		ProviderSlots: make(chan struct{}, 4),
+	})
+	srcClient := newTestIMAPClientForServer(t, srcSrv, "src.example.test", "alice@example.test", "secret")
+	tgtClient := newTestIMAPClientForServer(t, tgtSrv, "tgt.example.test", "bob@example.test", "secret")
+	runAllPendingMailTasks(t, proc, store, srcClient, tgtClient)
+
+	if len(store.tasks) != 2 {
+		t.Fatalf("tasks = %d, want 2", len(store.tasks))
+	}
+	if store.tasks[0].Status != "FAILED" {
+		t.Fatalf("damaged task status = %q, want FAILED", store.tasks[0].Status)
+	}
+	if !strings.Contains(store.tasks[0].ErrorMessage.String, "Damaged Mail") || !strings.Contains(store.tasks[0].ErrorMessage.String, "/INBOX") {
+		t.Fatalf("damaged task error = %q, want folder and subject", store.tasks[0].ErrorMessage.String)
+	}
+	if store.tasks[1].Status != "COMPLETED" {
+		t.Fatalf("intact task status = %q (err=%v), want COMPLETED", store.tasks[1].Status, store.tasks[1].ErrorMessage)
+	}
+	if got := tgtSrv.BodyFetchCount(); got != 1 {
+		t.Fatalf("target BodyFetchCount() = %d, want 1 (only damaged size-mismatch message read back)", got)
+	}
+	if muts := srcSrv.MutatingCommands(); len(muts) > 0 {
+		t.Fatalf("source server received mutating commands: %+v", muts)
+	}
+}
+
 func TestMailMigrationSpecialFolderMappingAndDelimiterConversion(t *testing.T) {
 	encKey := "0123456789abcdef0123456789abcdef"
 	encPass, _ := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))

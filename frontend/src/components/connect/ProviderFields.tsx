@@ -26,6 +26,7 @@ export interface ProviderFieldsProps {
   providerChoice?: string;
   editing?: boolean;
   editingProfileId?: string;
+  gmailOAuthEnabled?: boolean;
   onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
   onToggleHelp?: () => void;
 }
@@ -37,6 +38,7 @@ interface InternalFieldsProps {
   providerChoice?: string;
   editing: boolean;
   editingProfileId?: string;
+  gmailOAuthEnabled: boolean;
   onOpenOAuthPopup: (options?: OAuthPopupOptions) => void;
   onToggleHelp?: () => void;
 }
@@ -50,14 +52,28 @@ export function ProviderFields({
   providerChoice,
   editing = false,
   editingProfileId,
+  gmailOAuthEnabled = false,
   onOpenOAuthPopup,
   onToggleHelp,
 }: ProviderFieldsProps) {
   const { provider } = draft;
-  const props: InternalFieldsProps = { draft, onChange, idPrefix, providerChoice, editing, editingProfileId, onOpenOAuthPopup, onToggleHelp };
+  const props: InternalFieldsProps = {
+    draft,
+    onChange,
+    idPrefix,
+    providerChoice,
+    editing,
+    editingProfileId,
+    gmailOAuthEnabled,
+    onOpenOAuthPopup,
+    onToggleHelp,
+  };
 
   if (provider === 'local') {
     return <LocalFields />;
+  }
+  if (provider === 'gmail') {
+    return <GmailFields {...props} />;
   }
   if (isOAuthProvider(provider)) {
     return <OAuthFields {...props} />;
@@ -505,6 +521,113 @@ function ImapFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps)
         <input id={fieldId(idPrefix, 'password')} type="password" autoComplete={passwordAutoComplete(editing)} value={password} onChange={(e) => onChange({ password: e.target.value })} className={inputCls} placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.imapPasswordPlaceholder')} required={!editing} />
         {editing && <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('settings.connections.saveProfileHint')}</p>}
       </div>
+    </>
+  );
+}
+
+function GmailFields(props: InternalFieldsProps) {
+  const { t } = useTranslation();
+  const { draft, editing, gmailOAuthEnabled, onChange, idPrefix } = props;
+  const effectiveMode = gmailOAuthEnabled ? draft.gmailAuthMode : 'app_password';
+
+  const selectAuthMode = (mode: 'oauth' | 'app_password') => {
+    onChange({
+      gmailAuthMode: mode,
+      url: mode === 'oauth' ? 'oauth://gmail' : 'imaps://imap.gmail.com:993',
+      password: '',
+      refreshToken: '',
+      tokenExpiresIn: 0,
+      oauthUser: '',
+      oauthScopes: [],
+    });
+  };
+
+  const handleAuthModeKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const nextMode = event.key === 'ArrowLeft' || event.key === 'ArrowUp' || event.key === 'Home'
+      ? 'oauth'
+      : 'app_password';
+    selectAuthMode(nextMode);
+    const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    buttons?.[nextMode === 'oauth' ? 0 : 1]?.focus();
+  };
+
+  return (
+    <>
+      {gmailOAuthEnabled && (
+        <fieldset className="space-y-1.5">
+          <legend className={labelCls}>{t('connect.gmailAuthMethod')}</legend>
+          <div className="flex gap-2" role="radiogroup" aria-label={t('connect.gmailAuthMethod')}>
+            <button
+              type="button"
+              onClick={() => selectAuthMode('oauth')}
+              onKeyDown={handleAuthModeKeyDown}
+              role="radio"
+              aria-checked={effectiveMode === 'oauth'}
+              tabIndex={effectiveMode === 'oauth' ? 0 : -1}
+              className={`flex-1 py-1.5 px-3 text-xs font-medium rounded-[var(--radius-element)] border cursor-pointer transition-colors ${
+                effectiveMode === 'oauth'
+                  ? 'bg-[var(--color-background-inverted)] text-[var(--color-on-accent)] border-transparent'
+                  : 'bg-[var(--color-background-surface)] text-[var(--color-text-secondary)] border-[var(--color-border)] hover:bg-[var(--color-overlay-hover)]'
+              }`}
+            >
+              {t('connect.gmailAuthOAuth')}
+            </button>
+            <button
+              type="button"
+              onClick={() => selectAuthMode('app_password')}
+              onKeyDown={handleAuthModeKeyDown}
+              role="radio"
+              aria-checked={effectiveMode === 'app_password'}
+              tabIndex={effectiveMode === 'app_password' ? 0 : -1}
+              className={`flex-1 py-1.5 px-3 text-xs font-medium rounded-[var(--radius-element)] border cursor-pointer transition-colors ${
+                effectiveMode === 'app_password'
+                  ? 'bg-[var(--color-background-inverted)] text-[var(--color-on-accent)] border-transparent'
+                  : 'bg-[var(--color-background-surface)] text-[var(--color-text-secondary)] border-[var(--color-border)] hover:bg-[var(--color-overlay-hover)]'
+              }`}
+            >
+              {t('connect.gmailAuthAppPassword')}
+            </button>
+          </div>
+        </fieldset>
+      )}
+
+      {effectiveMode === 'oauth' ? (
+        <OAuthFields {...props} />
+      ) : (
+        <>
+          <div className="space-y-1.5">
+            <label htmlFor={fieldId(idPrefix, 'username')} className={labelCls}>{t('connect.gmailEmail')}</label>
+            <input
+              id={fieldId(idPrefix, 'username')}
+              type="email"
+              autoComplete="username"
+              required
+              value={draft.username}
+              onChange={(e) => onChange({ username: e.target.value })}
+              className={inputCls}
+              placeholder="name@gmail.com"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor={fieldId(idPrefix, 'password')} className={labelCls}>{t('connect.gmailAppPassword')}</label>
+            <input
+              id={fieldId(idPrefix, 'password')}
+              type="password"
+              autoComplete={passwordAutoComplete(editing)}
+              value={draft.password}
+              onChange={(e) => onChange({ password: e.target.value })}
+              className={inputCls}
+              placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.gmailAppPasswordPlaceholder')}
+              required={!editing}
+            />
+            {editing && <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('settings.connections.saveProfileHint')}</p>}
+          </div>
+        </>
+      )}
+
+      <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('connect.gmailFixedHostHint')}</p>
     </>
   );
 }

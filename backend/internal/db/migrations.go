@@ -13,10 +13,14 @@ import (
 )
 
 var (
-	ErrMigrationNotFailed         = errors.New("migration is not in a failed state")
-	ErrMigrationNotRetryable      = errors.New("migration is not in a finished state")
-	ErrMigrationIndexingClaimLost = errors.New("migration indexing claim lost")
+	ErrMigrationNotFailed          = errors.New("migration is not in a failed state")
+	ErrMigrationNotRetryable       = errors.New("migration is not in a finished state")
+	ErrMigrationNotCatchUpEligible = errors.New("migration is not eligible for a catch-up run")
+	ErrMigrationIndexingClaimLost  = errors.New("migration indexing claim lost")
 )
+
+// migrationRetentionWindow matches deleteOldMigrations' 30-day retention window.
+const migrationRetentionWindow = 30 * 24 * time.Hour
 
 // indexingLeaseDuration matches the maximum lease used by the indexer heartbeat.
 // The heartbeat immediately derives a shorter duration from INDEXING_TIMEOUT_MINUTES.
@@ -43,6 +47,16 @@ type MigrationResourceStats struct {
 	Calendars ResourceStats `json:"calendars"`
 	Contacts  ResourceStats `json:"contacts"`
 	Mails     ResourceStats `json:"mails"`
+}
+
+// MailFolderReport summarizes message counts for a single folder in a mail
+// migration so the user can verify whether the source account can be closed.
+type MailFolderReport struct {
+	Folder      string `json:"folder"`
+	Found       int    `json:"found"`
+	Transferred int    `json:"transferred"`
+	Skipped     int    `json:"skipped"`
+	Failed      int    `json:"failed"`
 }
 
 type Migration struct {
@@ -105,22 +119,40 @@ func ValidConflictStrategy(strategy string) bool {
 	}
 }
 
+// SupportsCatchUp reports whether a catch-up run can be started on this migration.
+func (m Migration) SupportsCatchUp() bool {
+	return len(m.SelectedMails) > 0 && (m.Status == "COMPLETED" || m.Status == "COMPLETED_WITH_ERRORS")
+}
+
+// CatchUpAvailableUntil returns the timestamp until which this migration remains
+// available for a catch-up run before garbage collection removes it (30 days
+// after completion). Returns nil when catch-up is not currently available.
+func (m Migration) CatchUpAvailableUntil() *time.Time {
+	if !m.SupportsCatchUp() || m.UpdatedAt.IsZero() {
+		return nil
+	}
+	until := m.UpdatedAt.Add(migrationRetentionWindow)
+	return &until
+}
+
 func (m Migration) MarshalJSON() ([]byte, error) {
 	type Alias Migration
 	return json.Marshal(&struct {
 		Alias
-		UserID          *string     `json:"user_id"`
-		SourceProfileID *string     `json:"source_profile_id"`
-		TargetProfileID *string     `json:"target_profile_id"`
-		ErrorMessage    *string     `json:"error_message"`
-		AllowedActions  []JobAction `json:"allowed_actions"`
+		UserID                *string     `json:"user_id"`
+		SourceProfileID       *string     `json:"source_profile_id"`
+		TargetProfileID       *string     `json:"target_profile_id"`
+		ErrorMessage          *string     `json:"error_message"`
+		AllowedActions        []JobAction `json:"allowed_actions"`
+		CatchUpAvailableUntil *time.Time  `json:"catch_up_available_until,omitempty"`
 	}{
-		Alias:           Alias(m),
-		UserID:          nullStringPtr(m.UserID),
-		SourceProfileID: nullStringPtr(m.SourceProfileID),
-		TargetProfileID: nullStringPtr(m.TargetProfileID),
-		ErrorMessage:    nullStringPtr(m.ErrorMessage),
-		AllowedActions:  AllowedMigrationActions(m.Status),
+		Alias:                 Alias(m),
+		UserID:                nullStringPtr(m.UserID),
+		SourceProfileID:       nullStringPtr(m.SourceProfileID),
+		TargetProfileID:       nullStringPtr(m.TargetProfileID),
+		ErrorMessage:          nullStringPtr(m.ErrorMessage),
+		AllowedActions:        AllowedMigrationActionsFor(m),
+		CatchUpAvailableUntil: m.CatchUpAvailableUntil(),
 	})
 }
 
@@ -1164,6 +1196,44 @@ func getMigrationResourceStats(db *sql.DB, migrationID string) (*MigrationResour
 		}
 	}
 	return stats, rows.Err()
+}
+
+func getMigrationMailFolderReportContext(ctx context.Context, db *sql.DB, migrationID string) ([]MailFolderReport, error) {
+	query := `
+		SELECT
+			COALESCE(
+				NULLIF(metadata->'custom_props'->>'imap_folder', ''),
+				CASE
+					WHEN COALESCE(metadata->>'action', '') = 'mkdir' THEN file_path
+					WHEN POSITION('/' IN file_path) > 0 THEN REGEXP_REPLACE(file_path, '/[^/]+$', '')
+					ELSE '/INBOX'
+				END
+			) AS folder,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir') AS found,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'COMPLETED') AS transferred,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'SKIPPED') AS skipped,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'FAILED') AS failed
+		FROM tasks
+		WHERE migration_id = $1
+		  AND resource_type = 'mails'
+		GROUP BY folder
+		ORDER BY folder ASC
+	`
+	rows, err := db.QueryContext(ctx, query, migrationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	report := make([]MailFolderReport, 0)
+	for rows.Next() {
+		var row MailFolderReport
+		if err := rows.Scan(&row.Folder, &row.Found, &row.Transferred, &row.Skipped, &row.Failed); err != nil {
+			return nil, err
+		}
+		report = append(report, row)
+	}
+	return report, rows.Err()
 }
 
 func getExpiringOAuthMigrations(db *sql.DB) ([]ExpiringOAuthMigration, error) {

@@ -13,10 +13,13 @@ const (
 	// JobActionEditScope is changing what a sync job transfers (paths, target,
 	// strategy). It is only offered while no pass is, or is about to be, active.
 	JobActionEditScope JobAction = "edit_scope"
+	// JobActionCatchUp starts a follow-up scan on a completed mail migration to
+	// transfer messages that arrived after the previous run.
+	JobActionCatchUp JobAction = "catch_up"
 )
 
 // jobActionOrder fixes the order actions are listed in, so responses are stable.
-var jobActionOrder = []JobAction{JobActionStart, JobActionPause, JobActionResume, JobActionCancel, JobActionEditScope}
+var jobActionOrder = []JobAction{JobActionStart, JobActionPause, JobActionResume, JobActionCancel, JobActionEditScope, JobActionCatchUp}
 
 // actionSources maps every user action to the statuses it may start from.
 // The same slices are bound into the SQL predicate that guards each
@@ -77,6 +80,16 @@ var backupActionSources = actionSources{
 // AllowedMigrationActions lists the actions a migration in status allows.
 func AllowedMigrationActions(status string) []JobAction {
 	return migrationActionSources.allowed(status)
+}
+
+// AllowedMigrationActionsFor lists the actions a specific migration allows,
+// including catch-up for completed mail migrations.
+func AllowedMigrationActionsFor(m Migration) []JobAction {
+	actions := AllowedMigrationActions(m.Status)
+	if m.SupportsCatchUp() {
+		actions = append(actions, JobActionCatchUp)
+	}
+	return actions
 }
 
 // AllowedSyncActions lists the actions a sync job in status allows.

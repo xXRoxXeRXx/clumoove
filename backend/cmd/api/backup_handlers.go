@@ -211,7 +211,7 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		writeValidationError(w, providerURLErrorCode(err, ErrProviderUnsupported))
 		return
 	}
-	if oauth.IsProvider(targetSnap.Provider) && !targetSnap.HasRefreshToken {
+	if oauth.UsesOAuth(targetSnap.Provider, targetSnap.URL) && !targetSnap.HasRefreshToken {
 		writeValidationError(w, ErrRefreshTokenMissing)
 		return
 	}
@@ -648,8 +648,8 @@ func (api *backupAPI) handleCreateBackup(w http.ResponseWriter, r *http.Request)
 	source, sourcePersisted := sourceSnap.Profile, sourceSnap.Creds
 	target, targetPersisted := targetSnap.Profile, targetSnap.Creds
 	rules, nextRun, err := jobrules.NewBackup(jobrules.Backup{
-		Source:        jobrules.Endpoint{Provider: source.Provider, HasRefreshToken: sourcePersisted.RefreshTokenEncrypted.Valid},
-		Target:        jobrules.Endpoint{Provider: target.Provider, HasRefreshToken: targetPersisted.RefreshTokenEncrypted.Valid},
+		Source:        jobrules.Endpoint{Provider: source.Provider, URL: source.URL, HasRefreshToken: sourcePersisted.RefreshTokenEncrypted.Valid},
+		Target:        jobrules.Endpoint{Provider: target.Provider, URL: target.URL, HasRefreshToken: targetPersisted.RefreshTokenEncrypted.Valid},
 		ResourceType:  req.ResourceType,
 		SameAccount:   backup.SameAccountForOverlap(connectionFromProfile(source), connectionFromProfile(target)),
 		SelectedPaths: req.SelectedPaths,

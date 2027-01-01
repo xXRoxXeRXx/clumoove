@@ -266,6 +266,50 @@ func TestIMAPMigrationStartValidation(t *testing.T) {
 	})
 }
 
+func TestGmailAppPasswordWorksWithoutConfiguredGoogleOAuth(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	password, err := crypto.EncryptWithDomain("abcd efgh ijkl mnop", key, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("encrypt app password: %v", err)
+	}
+
+	var gotProvider, gotURL, gotUser, gotPass string
+	database, _ := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
+		"gmail-app-1": profileTestRow("gmail-app-1", "user-1", "gmail", "imaps://imap.gmail.com:993", "ada@gmail.com", password),
+	})
+	// Deliberately leave oauthCredentials nil (no Google client configured).
+	server := &APIServer{
+		db:            database,
+		encryptionKey: key,
+		rateLimiter:   allowAllFileRateLimiter{},
+		providerFactory: func(_ context.Context, provider, urlStr, username, pass string, _ ...storage.ProviderOption) (profileProvider, error) {
+			gotProvider, gotURL, gotUser, gotPass = provider, urlStr, username, pass
+			return &stubIMAPConnectProvider{}, nil
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/profiles/gmail-app-1/test", nil)
+	req.SetPathValue("id", "gmail-app-1")
+	req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+	rec := httptest.NewRecorder()
+
+	server.connectionProfiles().handleTestProfile(rec, req)
+
+	var resp struct {
+		Success   bool         `json:"success"`
+		ErrorCode APIErrorCode `json:"error_code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if rec.Code != http.StatusOK || !resp.Success {
+		t.Fatalf("profile test = (%d, %t, %q), want (200, true, \"\")", rec.Code, resp.Success, resp.ErrorCode)
+	}
+	if gotProvider != "gmail" || gotURL != "imaps://imap.gmail.com:993" || gotUser != "ada@gmail.com" || gotPass != "abcd efgh ijkl mnop" {
+		t.Fatalf("factory args = (%q, %q, %q, %q), want gmail app password args", gotProvider, gotURL, gotUser, gotPass)
+	}
+}
+
 func TestOutlookConnectionTestBrowseAndFileManagerRejection(t *testing.T) {
 	const key = "01234567890123456789012345678901"
 	accessEnc, err := crypto.EncryptWithDomain("access-token", key, crypto.ConnectionCredentialDomain(true))

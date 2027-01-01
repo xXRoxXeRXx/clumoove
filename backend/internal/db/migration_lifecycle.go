@@ -47,6 +47,8 @@ var (
 	migrationRetryFailedFrom = []string{"COMPLETED", "COMPLETED_WITH_ERRORS", "FAILED"}
 	// migrationReindexFrom: discard the queue and discover again.
 	migrationReindexFrom = []string{"FAILED", "COMPLETED_WITH_ERRORS"}
+	// migrationCatchUpFrom: scan source again for missing messages while keeping existing tasks.
+	migrationCatchUpFrom = []string{"COMPLETED", "COMPLETED_WITH_ERRORS"}
 )
 
 // transitionMigration applies event to the migration if, and only if, its

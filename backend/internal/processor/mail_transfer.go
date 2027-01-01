@@ -177,8 +177,12 @@ func (p *Processor) executeMailMigrationTransfer(
 		processorLogf("[Worker %s] Mail task %s: target does not support custom keywords (%d dropped)\n", p.workerID, task.ID, len(res.DroppedKeywords))
 	}
 	if res.StoredSize != task.FileSize {
-		props["mail_size_mismatch"] = fmt.Sprintf("Stored size (%d bytes) differs from source size (%d bytes)", res.StoredSize, task.FileSize)
-		processorLogf("[Worker %s] Mail task %s: stored size (%d) differs from source size (%d)\n", p.workerID, task.ID, res.StoredSize, task.FileSize)
+		if verifyErr := p.verifyMailContentAfterSizeMismatch(ctx, task, sourceMail, mailbox, uint32(uidValidity64), uint32(uid64), targetClient, targetFolder, res, props); verifyErr != nil {
+			return verifyErr
+		}
+		props["mail_content_verified"] = "harmless_rewrite"
+		props["mail_size_mismatch"] = fmt.Sprintf("Stored size (%d bytes) differs from source size (%d bytes); content verified identical", res.StoredSize, task.FileSize)
+		processorLogf("[Worker %s] Mail task %s: stored size (%d) differs from source size (%d); verified harmless server rewrite\n", p.workerID, task.ID, res.StoredSize, task.FileSize)
 	}
 
 	if updatedMeta, marshalErr := json.Marshal(transferMeta); marshalErr == nil {
@@ -196,6 +200,67 @@ func (p *Processor) executeMailMigrationTransfer(
 		return err
 	}
 	return p.completeMigrationTask(ctx, mig, task)
+}
+
+func (p *Processor) verifyMailContentAfterSizeMismatch(
+	ctx context.Context,
+	task *db.Task,
+	sourceMail storage.MailSource,
+	sourceMailbox string,
+	sourceUIDValidity, sourceUID uint32,
+	targetClient migrationTarget,
+	targetFolder string,
+	res storage.MailAppendResult,
+	props map[string]string,
+) error {
+	targetMailSrc, ok := targetClient.(storage.MailSource)
+	if !ok {
+		return fmt.Errorf("%w: target provider cannot read back message for content verification", storage.ErrIMAPContentMismatch)
+	}
+
+	targetMailbox := res.Mailbox
+	if targetMailbox == "" && res.TargetResourceID != "" {
+		if idx := strings.IndexByte(res.TargetResourceID, 0); idx > 0 {
+			targetMailbox = res.TargetResourceID[:idx]
+		}
+	}
+	if targetMailbox == "" {
+		targetMailbox = strings.Trim(targetFolder, "/")
+	}
+
+	dstStream, err := targetMailSrc.StreamMailMessage(ctx, targetMailbox, res.UIDValidity, res.UID)
+	if err != nil {
+		return fmt.Errorf("failed to read back target mail message for verification: %w", err)
+	}
+	dstDigest, dstDigestErr := storage.DigestMailContent(dstStream)
+	_ = dstStream.Close()
+
+	subject := props["mail_subject"]
+	if subject == "" {
+		subject = "(no subject)"
+	}
+
+	if dstDigestErr != nil {
+		processorLogf("[Worker %s] Mail task %s: target message content unreadable after size mismatch (%d vs %d)\n", p.workerID, task.ID, res.StoredSize, task.FileSize)
+		return fmt.Errorf("%w: folder=%s subject=%q reason=stored message content is malformed", storage.ErrIMAPContentMismatch, targetFolder, subject)
+	}
+
+	srcStream, err := sourceMail.StreamMailMessage(ctx, sourceMailbox, sourceUIDValidity, sourceUID)
+	if err != nil {
+		return fmt.Errorf("failed to stream source mail message for verification: %w", err)
+	}
+	srcDigest, srcDigestErr := storage.DigestMailContent(srcStream)
+	_ = srcStream.Close()
+	if srcDigestErr != nil {
+		return fmt.Errorf("failed to digest source mail message for verification: %w", srcDigestErr)
+	}
+
+	diff := storage.CompareMailContent(srcDigest, dstDigest)
+	if !diff.Equal {
+		processorLogf("[Worker %s] Mail task %s: content verification failed after size mismatch (%d vs %d): %s\n", p.workerID, task.ID, res.StoredSize, task.FileSize, diff.Reason)
+		return fmt.Errorf("%w: folder=%s subject=%q reason=%s", storage.ErrIMAPContentMismatch, targetFolder, subject, diff.Reason)
+	}
+	return nil
 }
 
 func splitCommaList(raw string) []string {

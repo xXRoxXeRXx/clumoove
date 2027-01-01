@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"backend/internal/auth"
@@ -42,6 +43,9 @@ type migrationDirectoryCreator interface {
 func normalizeProviderURL(provider, urlStr string) string {
 	if provider == "magentacloud" {
 		return "https://magentacloud.de/remote.php/webdav"
+	}
+	if provider == "gmail" && strings.TrimSpace(urlStr) == "" {
+		return "imaps://imap.gmail.com:993"
 	}
 	return urlStr
 }
@@ -454,6 +458,39 @@ func (api *migrationAPI) handleReindex(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{"success": true, "migration_id": id})
 }
 
+func (api *migrationAPI) handleCatchUp(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "migration-sync-mutation", jobMutationRateLimit, jobMutationRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+
+	mig, userID, ok := api.requireOwnedMigration(w, r)
+	if !ok {
+		return
+	}
+	id := mig.ID
+
+	// The status and mail-selection guard is part of the SQL UPDATE, so a
+	// preceding read can never race with an active run or another catch-up.
+	if err := api.store.StartMigrationCatchUp(r.Context(), id); err != nil {
+		if errors.Is(err, db.ErrMigrationNotCatchUpEligible) {
+			writeError(w, http.StatusConflict, ErrMigrationInvalidState)
+			return
+		}
+		api.logf(r, "Catch-up error for migration %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+
+	if api.startIndexer != nil {
+		go api.startIndexer(api.backgroundCtx, id)
+	}
+
+	api.writeAudit(r, db.AuditMigrationStarted, id, userID, map[string]interface{}{"catch_up": true})
+	api.infof(r, "Migration %s catch-up run triggered", id)
+	writeJSON(w, http.StatusAccepted, map[string]interface{}{"success": true, "migration_id": id})
+}
+
 func (api *migrationAPI) handleCancel(w http.ResponseWriter, r *http.Request) {
 	owned, userID, ok := api.requireOwnedMigration(w, r)
 	if !ok {
@@ -839,8 +876,8 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rules, scheduledAt, err := jobrules.NewMigration(jobrules.Migration{
-		Source:             jobrules.Endpoint{Provider: src.Provider, HasRefreshToken: src.HasRefreshToken},
-		Target:             jobrules.Endpoint{Provider: tgt.Provider, HasRefreshToken: tgt.HasRefreshToken},
+		Source:             jobrules.Endpoint{Provider: src.Provider, URL: src.URL, HasRefreshToken: src.HasRefreshToken},
+		Target:             jobrules.Endpoint{Provider: tgt.Provider, URL: tgt.URL, HasRefreshToken: tgt.HasRefreshToken},
 		Paths:              req.Paths,
 		Calendars:          req.Calendars,
 		Contacts:           req.Contacts,
@@ -1104,6 +1141,37 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
 
+	isMail := storage.IsMailProvider(mig.SourceProvider)
+	if isMail {
+		folderReport, folderErr := api.store.GetMigrationMailFolderReportContext(r.Context(), id)
+		if folderErr != nil {
+			api.logf(r, "Download report error: failed to get mail folder report: %v\n", folderErr)
+		} else if len(folderReport) > 0 {
+			_ = writer.Write([]string{"Folder", "Found", "Transferred", "Skipped", "Failed"})
+			for _, row := range folderReport {
+				_ = writer.Write([]string{
+					csvCell(row.Folder),
+					fmt.Sprintf("%d", row.Found),
+					fmt.Sprintf("%d", row.Transferred),
+					fmt.Sprintf("%d", row.Skipped),
+					fmt.Sprintf("%d", row.Failed),
+				})
+			}
+		}
+	}
+
+	indexErrs, indexErr := api.store.GetIndexingErrorsForReport(id)
+	if indexErr != nil {
+		api.logf(r, "Download report error: failed to get indexing errors: %v\n", indexErr)
+	}
+
+	if isMail && len(tasks) == 0 && len(indexErrs) == 0 {
+		return
+	}
+	if isMail {
+		_ = writer.Write([]string{})
+	}
+
 	_ = writer.Write([]string{"File Path", "Size (Bytes)", "Retries", "WebDAV Error Message"})
 
 	for _, task := range tasks {
@@ -1123,10 +1191,7 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 		})
 	}
 
-	indexErrs, err := api.store.GetIndexingErrorsForReport(id)
-	if err != nil {
-		api.logf(r, "Download report error: failed to get indexing errors: %v\n", err)
-	} else {
+	if indexErr == nil {
 		for _, ie := range indexErrs {
 			_ = writer.Write([]string{
 				csvCell(ie.Path),
@@ -1200,7 +1265,7 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 	payload := map[string]interface{}{
 		"id":                   mig.ID,
 		"status":               mig.Status,
-		"allowed_actions":      db.AllowedMigrationActions(mig.Status),
+		"allowed_actions":      db.AllowedMigrationActionsFor(*mig),
 		"source_provider":      mig.SourceProvider,
 		"source_url":           mig.SourceURL,
 		"target_provider":      mig.TargetProvider,
@@ -1209,6 +1274,7 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"selected_paths":       mig.SelectedPaths,
 		"selected_calendars":   mig.SelectedCalendars,
 		"selected_contacts":    mig.SelectedContacts,
+		"selected_mails":       mig.SelectedMails,
 		"created_at":           mig.CreatedAt,
 		"total_files":          mig.TotalFiles,
 		"total_bytes":          mig.TotalBytes,
@@ -1224,6 +1290,9 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"threads":              mig.Threads,
 		"bandwidth_limit_mbps": mig.BandwidthLimitMbps,
 	}
+	if until := mig.CatchUpAvailableUntil(); until != nil {
+		payload["catch_up_available_until"] = until
+	}
 	if mig.ErrorMessage.Valid {
 		payload["error_message"] = sanitize.SanitizeError(mig.ErrorMessage.String)
 	}
@@ -1231,9 +1300,21 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 	stats, err := api.store.GetMigrationResourceStats(mig.ID)
 	if err != nil {
 		api.logfContext(ctx, "Migration detail resource stats error for %s: %v", mig.ID, err)
-		return payload
+	} else {
+		payload["resource_stats"] = stats
 	}
-	payload["resource_stats"] = stats
+
+	if storage.IsMailProvider(mig.SourceProvider) || (stats != nil && stats.Mails.Total > 0) {
+		folderReport, folderErr := api.store.GetMigrationMailFolderReportContext(ctx, mig.ID)
+		if folderErr != nil {
+			api.logfContext(ctx, "Migration detail mail folder report error for %s: %v", mig.ID, folderErr)
+		} else {
+			if folderReport == nil {
+				folderReport = []db.MailFolderReport{}
+			}
+			payload["mail_folder_report"] = folderReport
+		}
+	}
 	return payload
 }
 

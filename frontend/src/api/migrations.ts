@@ -78,6 +78,10 @@ export function retryFailedMigration(request: MigrationRequest): Promise<ApiJson
   return apiJson(url(request, '/retry-failed'), { method: 'POST' });
 }
 
+export function startMigrationCatchUp(request: MigrationRequest): Promise<ApiJsonResult<{ success?: boolean; migration_id?: string }>> {
+  return apiJson(url(request, '/catch-up'), { method: 'POST' });
+}
+
 export function reauthenticateMigration(request: MigrationRequest & {
   role: 'source' | 'target';
   accessToken: string;

@@ -1019,6 +1019,19 @@ var providerCatalogueEntries = []providerRegistration{
 		},
 	},
 	{
+		Type:                     "gmail",
+		ValidateURL:              ValidateGmailConnectionURL,
+		Jobs:                     JobSupport{Migration: true},
+		NameRules:                posixNameRules,
+		SupportedResourceTypes:   map[string]bool{"mails": true},
+		SupportsAtomicRename:     false,
+		OnlySkipConflictStrategy: true,
+		VerificationMode:         VerificationSizeOnly,
+		ConstructWithOptions: func(_ context.Context, urlStr, username, password string, opts ProviderOptions) (StorageProvider, error) {
+			return NewGmailProvider(urlStr, username, password, opts.OAuthTokenRefresher)
+		},
+	},
+	{
 		Type:                     "outlook",
 		Jobs:                     JobSupport{Migration: true},
 		NameRules:                posixNameRules,
