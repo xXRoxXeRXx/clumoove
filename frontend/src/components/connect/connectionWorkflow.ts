@@ -15,15 +15,18 @@ import { createConnectionProfile, listConnectionProfiles } from '../../api/profi
 import { hasOutlookPermissions } from '../../utils/oauth';
 import {
   buildFtpUrl,
+  buildImapUrl,
   buildS3Url,
   buildSftpUrl,
   buildSmbUrl,
   parseFtpUrl,
+  parseImapUrl,
   parseS3Url,
   parseSftpUrl,
   parseSmbUrl,
   sftpHostKeyFingerprintPattern,
   type FtpTlsMode,
+  type ImapTlsMode,
 } from '../../utils/providerUrls';
 
 export type ConnectionRole = 'source' | 'target';
@@ -44,6 +47,7 @@ export interface ConnectionDraft {
   s3: { endpoint: string; region: string; bucket: string };
   sftp: { host: string; port: string; hostKey: string; authMode: 'password' | 'key'; privateKey: string };
   ftp: { host: string; port: string; tlsMode: FtpTlsMode };
+  imap: { host: string; port: string; tlsMode: ImapTlsMode };
 }
 
 export interface ResolvedConnection {
@@ -93,6 +97,7 @@ export function createConnectionDraft(): ConnectionDraft {
     s3: { endpoint: '', region: 'us-east-1', bucket: '' },
     sftp: { host: '', port: '22', hostKey: '', authMode: 'password', privateKey: '' },
     ftp: { host: '', port: '21', tlsMode: 'explicit' },
+    imap: { host: '', port: '993', tlsMode: 'implicit' },
   };
 }
 
@@ -106,6 +111,7 @@ export function hydrateConnectionDraft(
   const s3 = parseS3Url(provider === 's3' ? url : '');
   const sftp = parseSftpUrl(provider === 'sftp' ? url : '');
   const ftp = parseFtpUrl(provider === 'ftp' ? url : '');
+  const imap = parseImapUrl(provider === 'imap' ? url : '');
   const oauthScopes = fields.oauthScopes ?? [];
   return {
     ...base,
@@ -119,6 +125,7 @@ export function hydrateConnectionDraft(
     s3: { bucket: s3.bucket, region: s3.region || 'us-east-1', endpoint: s3.endpoint },
     sftp: { ...base.sftp, host: sftp.host, port: sftp.port || '22', hostKey: sftp.hostKey },
     ftp: { host: ftp.host, port: ftp.port, tlsMode: ftp.tlsMode },
+    imap: { host: imap.host, port: imap.port, tlsMode: imap.tlsMode },
   };
 }
 
@@ -135,6 +142,7 @@ function resolveUrl(draft: ConnectionDraft): string {
   if (provider === 's3') return buildS3Url(draft.s3.bucket, draft.s3.region, draft.s3.endpoint);
   if (provider === 'sftp') return buildSftpUrl(draft.sftp.host, draft.sftp.port, draft.sftp.hostKey);
   if (provider === 'ftp') return buildFtpUrl(draft.ftp.host, draft.ftp.port, draft.ftp.tlsMode);
+  if (provider === 'imap') return buildImapUrl(draft.imap.host, draft.imap.port, draft.imap.tlsMode);
   if (FIXED_ENDPOINT_PROVIDERS.includes(provider)) return '';
   if (provider === 'sharepoint') return draft.url.trim();
   if (isOAuthProvider(provider)) return provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`;
@@ -182,6 +190,9 @@ export function prepareProfilePayload(draft: ConnectionDraft, name: string): Pre
   } else if (provider === 'ftp') {
     if (!draft.ftp.host.trim()) return { ok: false, messageKey: 'connect.errors.ftpHost' };
     if (!resolved.url) return { ok: false, messageKey: 'connect.errors.ftpPort' };
+  } else if (provider === 'imap') {
+    if (!draft.imap.host.trim()) return { ok: false, messageKey: 'connect.errors.imapHost' };
+    if (!resolved.url) return { ok: false, messageKey: 'connect.errors.imapPort' };
   } else if (provider === 'sharepoint') {
     if (!isValidSharePointLibraryUrl(draft.url)) return { ok: false, messageKey: 'errors.SHAREPOINT_LIBRARY_INVALID' };
   } else if (!FIXED_ENDPOINT_PROVIDERS.includes(provider) && !isOAuth) {
@@ -226,6 +237,9 @@ const sftpFtpError: ValidationPhase = (role, draft) => {
   } else if (provider === 'ftp') {
     if (!draft.ftp.host.trim()) return `connect.errors.${role}FtpHost`;
     if (!resolveUrl(draft)) return 'connect.errors.ftpPort';
+  } else if (provider === 'imap') {
+    if (!draft.imap.host.trim()) return `connect.errors.${role}ImapHost`;
+    if (!resolveUrl(draft)) return 'connect.errors.imapPort';
   }
   return null;
 };

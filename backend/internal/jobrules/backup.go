@@ -47,7 +47,11 @@ func NewBackup(b Backup, now time.Time) (Backup, time.Time, error) {
 	if b.ResourceType != "files" {
 		return fail(ErrInvalidResourceType)
 	}
-	if err := checkProviders(b.Source, b.Target, storage.JobKindBackup, ErrImmichBackupUnsupported); err != nil {
+	unsupported := ErrProviderUnsupported
+	if b.Source.Provider == "immich" || b.Target.Provider == "immich" {
+		unsupported = ErrImmichBackupUnsupported
+	}
+	if err := checkProviders(b.Source, b.Target, storage.JobKindBackup, unsupported); err != nil {
 		return fail(err)
 	}
 	if !storage.ProviderSupportsResourceType(b.Source.Provider, b.ResourceType) || !storage.ProviderSupportsResourceType(b.Target.Provider, "files") {

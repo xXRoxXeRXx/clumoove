@@ -57,7 +57,7 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.ResourceType != "calendars" && req.ResourceType != "contacts" && req.ResourceType != "files" {
+	if req.ResourceType != "calendars" && req.ResourceType != "contacts" && req.ResourceType != "files" && req.ResourceType != "mails" {
 		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
 		return
 	}
@@ -84,11 +84,7 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	ok, err := sourceClient.Connect(ctx)
 	if !ok {
 		api.logf(r, "handleBrowse: source connection failed for provider %s: %v", sourceConn.Provider, err)
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrSourceConnectionFailed})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
 		return
 	}
 
@@ -100,16 +96,20 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	items, err := sourceClient.GetDirectoryListing(ctx, req.ResourceType, reqPath)
 	if err != nil {
 		api.logf(r, "handleBrowse: failed to list %s for path %s (provider %s): %v", req.ResourceType, reqPath, sourceConn.Provider, err)
+		code := ErrListFailed
+		if errors.Is(err, storage.ErrUnsupportedResourceType) {
+			code = ErrInvalidResourceType
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"success":    false,
-			"error_code": ErrListFailed,
+			"error_code": code,
 		})
 		return
 	}
 
 	var collections []storage.CloudResource
 	for _, item := range items {
-		if req.ResourceType == "files" || req.ResourceType == "calendars" || req.ResourceType == "contacts" || item.IsDir {
+		if req.ResourceType == "files" || req.ResourceType == "calendars" || req.ResourceType == "contacts" || req.ResourceType == "mails" || item.IsDir {
 			collections = append(collections, item)
 		}
 	}
@@ -555,15 +555,11 @@ func (api *migrationAPI) handleConnectTest(w http.ResponseWriter, r *http.Reques
 	ok, err := client.Connect(ctx)
 	if !ok {
 		api.logf(r, "handleConnectTest: %s connection failed for provider %s: %v", role, conn.Provider, err)
-		code := ErrSourceConnectionFailed
+		fallback := ErrSourceConnectionFailed
 		if role == "target" {
-			code = ErrTargetConnectionFailed
+			fallback = ErrTargetConnectionFailed
 		}
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": code})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, fallback)})
 		return
 	}
 
@@ -642,11 +638,7 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 	srcCancel()
 	if !sourceOK {
 		api.logf(r, "handleConnect: source connection failed for provider %s: %v", sourceConn.Provider, err)
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrSourceConnectionFailed})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
 		return
 	}
 

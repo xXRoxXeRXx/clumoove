@@ -16,8 +16,8 @@ func TestSharePointProviderWhitelistAndFactory(t *testing.T) {
 	if !IsValidProvider("sharepoint") {
 		t.Fatal("IsValidProvider(\"sharepoint\") = false, want true")
 	}
-	if len(ValidProviders) != 19 {
-		t.Fatalf("len(ValidProviders) = %d, want 19", len(ValidProviders))
+	if len(ValidProviders) != 20 {
+		t.Fatalf("len(ValidProviders) = %d, want 20", len(ValidProviders))
 	}
 	if !ProviderSupportsResourceType("sharepoint", "files") {
 		t.Fatal("sharepoint must support files")

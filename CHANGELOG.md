@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **IMAP Mailbox Connections (`imap`)**:
+  - Added `imap` as the 20th whitelisted provider (supporting the `mails` resource type) so users can connect any IMAP server with host, username, and password or app password, save it as a connection profile, test the connection, and browse nested folders including non-ASCII names.
+  - Enforced implicit TLS (`imaps://`) or STARTTLS (`imap://...?tls=starttls`) with valid certificates (credentials are never sent before TLS is established) and SSRF egress validation dialing the validated address.
+  - Added typed connection-test error codes (`IMAP_AUTH_FAILED`, `IMAP_DISABLED`, `IMAP_CERTIFICATE_INVALID`, `IMAP_SERVER_UNREACHABLE`) in German and English without logging email addresses, subjects, or message contents.
+  - Split connection selection and the saved profile list into separate **Storage** and **Mail** blocks; sync, file manager, migration, backup, and restore reject `imap` until subsequent mail tickets enable them.
 - **Encrypted Backups**:
   - New backups are encrypted by default with a passphrase that only the user holds. The server can write scheduled backups with a public key but cannot read stored ones, except while a restore runs. A lost passphrase cannot be reset.
   - After every backup, Clumoove stores an encrypted recovery copy of the catalog at the target. With access to the target and the passphrase, any Clumoove instance can import the backup and restore from it. Imports never change the target. Unencrypted backups can still be restored only with their original database.

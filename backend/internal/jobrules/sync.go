@@ -91,7 +91,11 @@ func CheckSyncInterval(minutes, current int) error {
 }
 
 func checkSyncProviders(source, target Endpoint) error {
-	return checkProviders(source, target, storage.JobKindSync, ErrImmichSyncUnsupported)
+	unsupported := ErrProviderUnsupported
+	if source.Provider == "immich" || target.Provider == "immich" {
+		unsupported = ErrImmichSyncUnsupported
+	}
+	return checkProviders(source, target, storage.JobKindSync, unsupported)
 }
 
 // checkSyncScope skips an empty direction or conflict strategy.
