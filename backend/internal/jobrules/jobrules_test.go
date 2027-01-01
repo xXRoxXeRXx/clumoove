@@ -13,6 +13,7 @@ var (
 	immich  = Endpoint{Provider: "immich"}
 	dropbox = Endpoint{Provider: "dropbox"}
 	imapEP  = Endpoint{Provider: "imap"}
+	outlook = Endpoint{Provider: "outlook", HasRefreshToken: true}
 )
 
 func assertRule(t *testing.T, got, want error) {
@@ -52,8 +53,10 @@ func TestNewMigration(t *testing.T) {
 	}{
 		"valid":                    {func(*Migration) {}, nil},
 		"unknown provider":         {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
-		"imap source unavailable":  {func(m *Migration) { m.Source = imapEP }, ErrProviderUnsupported},
-		"imap target unavailable":  {func(m *Migration) { m.Target = imapEP }, ErrProviderUnsupported},
+		"imap source unavailable":     {func(m *Migration) { m.Source = imapEP }, ErrProviderUnsupported},
+		"imap target unavailable":     {func(m *Migration) { m.Target = imapEP }, ErrProviderUnsupported},
+		"outlook source unavailable":  {func(m *Migration) { m.Source = outlook }, ErrProviderUnsupported},
+		"outlook target unavailable":  {func(m *Migration) { m.Target = outlook }, ErrProviderUnsupported},
 		"nothing selected":         {func(m *Migration) { m.Paths = nil }, ErrNoSourcePaths},
 		"source without refresh":   {func(m *Migration) { m.Source = dropbox }, ErrRefreshTokenMissing},
 		"target without refresh":   {func(m *Migration) { m.Target = dropbox }, ErrRefreshTokenMissing},
@@ -101,6 +104,8 @@ func TestNewSync(t *testing.T) {
 		"immich":             {func(s *Sync) { s.Source = immich }, ErrImmichSyncUnsupported},
 		"imap source":        {func(s *Sync) { s.Source = imapEP }, ErrProviderUnsupported},
 		"imap target":        {func(s *Sync) { s.Target = imapEP }, ErrProviderUnsupported},
+		"outlook source":     {func(s *Sync) { s.Source = outlook }, ErrProviderUnsupported},
+		"outlook target":     {func(s *Sync) { s.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":    {func(s *Sync) { s.Source = dropbox }, ErrRefreshTokenMissing},
 		"with refresh":       {func(s *Sync) { s.Source = Endpoint{Provider: "dropbox", HasRefreshToken: true} }, nil},
 		"unlisted interval":  {func(s *Sync) { s.IntervalMinutes = 90 }, ErrSyncIntervalInvalid},
@@ -179,6 +184,8 @@ func TestNewBackup(t *testing.T) {
 		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported},
 		"imap source":            {func(b *Backup) { b.Source = imapEP }, ErrProviderUnsupported},
 		"imap target":            {func(b *Backup) { b.Target = imapEP }, ErrProviderUnsupported},
+		"outlook source":         {func(b *Backup) { b.Source = outlook }, ErrProviderUnsupported},
+		"outlook target":         {func(b *Backup) { b.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":        {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing},
 		"no paths":               {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid},
 		"relative path":          {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid},

@@ -308,3 +308,142 @@ func TestIMAPFolderListingDotDelimiter(t *testing.T) {
 		t.Fatalf("INBOX children = %v, want Gesendet and Archiv", names)
 	}
 }
+
+func newTestOutlookProvider(t *testing.T, username, token string, srv *imaptest.Server, refresher func(context.Context, bool) (string, error)) *IMAPProvider {
+	t.Helper()
+	p, err := NewOutlookIMAPProvider(username, token, refresher)
+	if err != nil {
+		t.Fatalf("NewOutlookIMAPProvider: %v", err)
+	}
+	p.tlsConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: OutlookIMAPHost,
+		RootCAs:    srv.CertPool(),
+	}
+	p.dialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, srv.Addr())
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	return p
+}
+
+func TestOutlookIMAPFixedHostXOAUTH2AndListing(t *testing.T) {
+	srv := imaptest.New(t, imaptest.Options{
+		TLSMode:       imaptest.ModeImplicitTLS,
+		ServerNames:   []string{OutlookIMAPHost},
+		LoginDisabled: true,
+		OAuthTokens:   map[string]string{"alice@contoso.test": "ms-access-token-1"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/'},
+			{Name: "Sent Items", Delimiter: '/', Attrs: []string{`\Sent`}},
+		},
+	})
+
+	p := newTestOutlookProvider(t, "alice@contoso.test", "ms-access-token-1", srv, nil)
+	if p.Host != OutlookIMAPHost || p.Port != OutlookIMAPPort {
+		t.Fatalf("Outlook host:port = %s:%s, want %s:%s", p.Host, p.Port, OutlookIMAPHost, OutlookIMAPPort)
+	}
+
+	ok, err := p.Connect(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Connect() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if srv.ReceivedPlaintextLogin() {
+		t.Fatal("XOAUTH2 credentials sent before TLS")
+	}
+
+	items, err := p.GetDirectoryListing(context.Background(), "mails", "/")
+	if err != nil {
+		t.Fatalf("GetDirectoryListing(/) error = %v", err)
+	}
+	if len(items) != 2 || items[0].Name != "INBOX" || items[1].Name != "Sent Items" {
+		t.Fatalf("items = %+v, want [INBOX, Sent Items]", items)
+	}
+
+	// Non-mails resource types must still be rejected.
+	if _, err := p.GetDirectoryListing(context.Background(), "files", "/"); !errors.Is(err, ErrUnsupportedResourceType) {
+		t.Fatalf("GetDirectoryListing(files) err = %v, want ErrUnsupportedResourceType", err)
+	}
+}
+
+func TestOutlookIMAPDisabledErrorClassification(t *testing.T) {
+	srv := imaptest.New(t, imaptest.Options{
+		TLSMode:             imaptest.ModeImplicitTLS,
+		ServerNames:         []string{OutlookIMAPHost},
+		LoginDisabled:       true,
+		OAuthTokens:         map[string]string{"alice@contoso.test": "ms-access-token-1"},
+		IMAPDisabled:        true,
+		IMAPDisabledMessage: "User is authenticated but not connected.",
+	})
+
+	p := newTestOutlookProvider(t, "alice@contoso.test", "ms-access-token-1", srv, nil)
+	ok, err := p.Connect(context.Background())
+	if ok || !errors.Is(err, ErrIMAPDisabled) {
+		t.Fatalf("Connect() = (%v, %v), want (false, ErrIMAPDisabled)", ok, err)
+	}
+}
+
+func TestOutlookIMAPSessionSurvivesTokenExpiry(t *testing.T) {
+	srv := imaptest.New(t, imaptest.Options{
+		TLSMode:       imaptest.ModeImplicitTLS,
+		ServerNames:   []string{OutlookIMAPHost},
+		LoginDisabled: true,
+		OAuthTokens:   map[string]string{"alice@contoso.test": "ms-token-v1"},
+		Mailboxes: []imaptest.Mailbox{
+			{Name: "INBOX", Delimiter: '/'},
+			{Name: "Archive", Delimiter: '/'},
+		},
+	})
+
+	refreshCalls := 0
+	refresher := func(_ context.Context, force bool) (string, error) {
+		refreshCalls++
+		if force {
+			return "ms-token-v2", nil
+		}
+		return "ms-token-v1", nil
+	}
+
+	p := newTestOutlookProvider(t, "alice@contoso.test", "ms-token-v1", srv, refresher)
+	if ok, err := p.Connect(context.Background()); err != nil || !ok {
+		t.Fatalf("initial Connect() = (%v, %v)", ok, err)
+	}
+
+	// Simulate token expiry mid-session: server requires v2 token and drops the
+	// existing connection with BYE on the next command.
+	srv.SetOAuthToken("alice@contoso.test", "ms-token-v2")
+	srv.SetDropNextCommand(true)
+
+	items, err := p.GetDirectoryListing(context.Background(), "mails", "/")
+	if err != nil {
+		t.Fatalf("GetDirectoryListing after token expiry failed: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items after reconnect = %+v, want 2 folders", items)
+	}
+	if refreshCalls == 0 {
+		t.Fatal("expected token refresher to be called on expired session")
+	}
+}
+
+func TestOutlookFactoryIgnoresURLAndRequiresCredentials(t *testing.T) {
+	p, err := NewProvider(context.Background(), "outlook", "oauth://outlook", "alice@contoso.test", "access-token")
+	if err != nil {
+		t.Fatalf("NewProvider(outlook) error = %v", err)
+	}
+	defer p.Close()
+	imapProv, ok := p.(*IMAPProvider)
+	if !ok {
+		t.Fatalf("NewProvider(outlook) type = %T, want *IMAPProvider", p)
+	}
+	if imapProv.Host != OutlookIMAPHost || imapProv.Port != OutlookIMAPPort {
+		t.Fatalf("host:port = %s:%s, want %s:%s", imapProv.Host, imapProv.Port, OutlookIMAPHost, OutlookIMAPPort)
+	}
+	if _, err := NewProvider(context.Background(), "outlook", "", "", ""); err == nil {
+		t.Fatal("NewProvider(outlook) without credentials succeeded, want error")
+	}
+	if _, err := NewProvider(context.Background(), "outlook", "", "alice@contoso.test", ""); err == nil {
+		t.Fatal("NewProvider(outlook) without token succeeded, want error")
+	}
+}
