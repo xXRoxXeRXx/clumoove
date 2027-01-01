@@ -12,6 +12,7 @@ type Migration struct {
 	Paths              []string
 	Calendars          []string
 	Contacts           []string
+	Mails              []string
 	ConflictStrategy   string
 	TargetDir          string
 	Threads            int
@@ -29,7 +30,23 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	if err := checkProviders(m.Source, m.Target, storage.JobKindMigration, ErrProviderUnsupported); err != nil {
 		return fail(err)
 	}
-	if len(m.Paths) == 0 && len(m.Calendars) == 0 && len(m.Contacts) == 0 {
+	sourceIsMail := storage.IsMailProvider(m.Source.Provider)
+	targetIsMail := storage.IsMailProvider(m.Target.Provider)
+
+	if sourceIsMail {
+		if !targetIsMail {
+			return fail(ErrInvalidResourceType)
+		}
+		if len(m.Paths) > 0 || len(m.Calendars) > 0 || len(m.Contacts) > 0 {
+			return fail(ErrInvalidResourceType)
+		}
+	} else {
+		if targetIsMail || len(m.Mails) > 0 {
+			return fail(ErrInvalidResourceType)
+		}
+	}
+
+	if len(m.Paths) == 0 && len(m.Calendars) == 0 && len(m.Contacts) == 0 && len(m.Mails) == 0 {
 		return fail(ErrNoSourcePaths)
 	}
 	if err := checkRefreshTokens(m.Source, m.Target); err != nil {
@@ -41,6 +58,9 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	if len(m.Contacts) > 0 && !supportsResource(m.Source, m.Target, "contacts") {
 		return fail(ErrInvalidResourceType)
 	}
+	if len(m.Mails) > 0 && !supportsResource(m.Source, m.Target, "mails") {
+		return fail(ErrInvalidResourceType)
+	}
 
 	var err error
 	if m.ConflictStrategy, err = ConflictStrategyOrDefault(m.ConflictStrategy, "SKIP"); err != nil {
@@ -49,10 +69,18 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	// The strategy controls writes at the target, so a provider with restricted
 	// target strategies stays a valid source with any of them.
 	if !storage.ProviderSupportsTargetConflictStrategy(m.Target.Provider, m.ConflictStrategy) {
+		if targetIsMail {
+			return fail(ErrMailConflictStrategy)
+		}
 		return fail(ErrImmichConflictStrategy)
 	}
 	m.TargetDir = orDefault(m.TargetDir, defaultTargetDir)
-	if m.Threads, err = ThreadsOrDefault(m.Threads); err != nil {
+	if sourceIsMail {
+		m.Threads = orDefault(m.Threads, defaultMailThreads)
+		if err = CheckThreads(m.Threads); err != nil {
+			return fail(err)
+		}
+	} else if m.Threads, err = ThreadsOrDefault(m.Threads); err != nil {
 		return fail(err)
 	}
 	if err := CheckBandwidth(m.BandwidthLimitMbps); err != nil {

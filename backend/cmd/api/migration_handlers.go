@@ -633,6 +633,14 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 	defer targetConn.Close()
 	targetClient := targetConn.Client
 
+	if storage.IsMailProvider(sourceConn.Provider) != storage.IsMailProvider(targetConn.Provider) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrInvalidResourceType})
+		return
+	}
+	if storage.IsMailProvider(sourceConn.Provider) && (req.ResourceType == "" || req.ResourceType == "files") {
+		req.ResourceType = "mails"
+	}
+
 	srcCtx, srcCancel := context.WithTimeout(r.Context(), 15*time.Second)
 	sourceOK, err := sourceClient.Connect(srcCtx)
 	srcCancel()
@@ -647,11 +655,7 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 	tgtCancel()
 	if !targetOK {
 		api.logf(r, "handleConnect: target connection failed for provider %s: %v", targetConn.Provider, err)
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrTargetConnectionFailed})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrTargetConnectionFailed)})
 		return
 	}
 
@@ -680,6 +684,7 @@ type StartRequest struct {
 	Paths              []string `json:"paths"`
 	Calendars          []string `json:"calendars"`
 	Contacts           []string `json:"contacts"`
+	Mails              []string `json:"mails"`
 	TargetDir          string   `json:"target_dir"`
 	Threads            int      `json:"threads"`
 	ScheduledTime      string   `json:"scheduled_time"`
@@ -736,6 +741,7 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		Paths:              req.Paths,
 		Calendars:          req.Calendars,
 		Contacts:           req.Contacts,
+		Mails:              req.Mails,
 		ConflictStrategy:   req.ConflictStrategy,
 		TargetDir:          req.TargetDir,
 		Threads:            req.Threads,
@@ -804,6 +810,7 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		SelectedPaths:                db.StringArray(rules.Paths),
 		SelectedCalendars:            db.StringArray(rules.Calendars),
 		SelectedContacts:             db.StringArray(rules.Contacts),
+		SelectedMails:                db.StringArray(rules.Mails),
 		Threads:                      rules.Threads,
 		BandwidthLimitMbps:           rules.BandwidthLimitMbps,
 		PickerSessionID:              req.SourcePickerSessionID,

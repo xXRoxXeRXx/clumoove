@@ -840,9 +840,9 @@ func (c fileModuleTestConn) QueryContext(_ context.Context, query string, args [
 		m := c.state.migrations[id]
 		c.state.mu.Unlock()
 		if m == nil {
-			return &backupProfileConnectionRows{columns: 43}, nil
+			return &backupProfileConnectionRows{columns: 44}, nil
 		}
-		row := make([]driver.Value, 43)
+		row := make([]driver.Value, 44)
 		for _, idx := range []int{4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 18, 19, 36} {
 			row[idx] = ""
 		}
@@ -859,7 +859,7 @@ func (c fileModuleTestConn) QueryContext(_ context.Context, query string, args [
 		row[34] = m.createdAt
 		row[35] = m.updatedAt
 		row[39] = m.marker
-		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 43}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 44}, nil
 	}
 	return nil, driver.ErrSkip
 }

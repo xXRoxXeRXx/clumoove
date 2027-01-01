@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS migrations (
     selected_paths JSONB,
     selected_calendars JSONB,
     selected_contacts JSONB,
+    selected_mails JSONB,
     picker_session_id TEXT,
     total_files INT NOT NULL DEFAULT 0,
     total_bytes BIGINT NOT NULL DEFAULT 0,
@@ -114,7 +115,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     prerequisite_task_id UUID REFERENCES tasks(id),
     target_hash TEXT,
     status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING, RUNNING, COMPLETED, FAILED, SKIPPED, CANCELLED
-    resource_type TEXT NOT NULL DEFAULT 'files', -- files, calendars, contacts
+    resource_type TEXT NOT NULL DEFAULT 'files', -- files, calendars, contacts, mails
     metadata JSONB,
     error_message TEXT,
     attempts INT NOT NULL DEFAULT 0,

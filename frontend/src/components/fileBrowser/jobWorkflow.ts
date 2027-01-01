@@ -1,4 +1,4 @@
-import type { MigrationConfig } from '../../types';
+import { isMailProvider, type MigrationConfig } from '../../types';
 import type { ApiJsonResult } from '../../utils/apiClient';
 import { createBackup } from '../../api/backups';
 import { startMigration } from '../../api/migrations';
@@ -145,12 +145,14 @@ export function buildJobRequest(
     scheduledTimeISO = scheduledDate.toISOString();
   }
 
+  const mailSource = isMailProvider(options.credentials.source_provider);
   const payload: Record<string, unknown> = {
     ...options.credentials,
-    conflict_strategy: options.conflictStrategy,
-    paths: selection.paths,
-    calendars,
-    contacts,
+    conflict_strategy: mailSource ? 'SKIP' : options.conflictStrategy,
+    paths: mailSource ? [] : selection.paths,
+    ...(mailSource ? { mails: selection.paths } : {}),
+    calendars: mailSource ? [] : calendars,
+    contacts: mailSource ? [] : contacts,
     target_dir: options.targetDir,
     threads: options.threads,
     bandwidth_limit_mbps: options.bandwidthLimit,

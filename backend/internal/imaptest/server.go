@@ -4,6 +4,7 @@ package imaptest
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -64,22 +66,29 @@ type Options struct {
 	LoginDisabled       bool
 	Mailboxes           []Mailbox
 	Capabilities        []string
+	DefaultDelimiter    rune
+	NoKeywords          bool
+	MailboxFull         bool
+	RejectMessageFunc   func(mailbox string, body []byte) (reject bool, reason string)
+	RewriteBodyFunc     func(mailbox string, body []byte) []byte
+	FailAfterAppend     func(mailbox string, uid uint32)
 }
 
 // CommandRecord records a single IMAP command received by the server.
 type CommandRecord struct {
-	Name string
-	TLS  bool
+	Name     string
+	TLS      bool
+	Mutating bool
 }
 
 // Server is an in-process IMAP test server.
 type Server struct {
-	ln          net.Listener
-	tlsConfig   *tls.Config
-	certPool    *x509.CertPool
-	opts        Options
-	closeOnce   sync.Once
-	wg          sync.WaitGroup
+	ln        net.Listener
+	tlsConfig *tls.Config
+	certPool  *x509.CertPool
+	opts      Options
+	closeOnce sync.Once
+	wg        sync.WaitGroup
 
 	mu                     sync.Mutex
 	mailboxes              []Mailbox
@@ -87,6 +96,7 @@ type Server struct {
 	dropNextCommand        bool
 	commands               []CommandRecord
 	receivedPlaintextLogin bool
+	nextUIDValidity        uint32
 }
 
 // New starts an in-process IMAP server listening on 127.0.0.1:0 and registers
@@ -117,12 +127,38 @@ func New(t testing.TB, opts Options) *Server {
 
 	mailboxes := make([]Mailbox, len(opts.Mailboxes))
 	copy(mailboxes, opts.Mailboxes)
+	var maxUIDVal uint32
 	for i := range mailboxes {
 		if mailboxes[i].Delimiter == 0 {
-			mailboxes[i].Delimiter = '/'
+			if opts.DefaultDelimiter != 0 {
+				mailboxes[i].Delimiter = opts.DefaultDelimiter
+			} else {
+				mailboxes[i].Delimiter = '/'
+			}
 		}
 		if mailboxes[i].UIDValidity == 0 {
 			mailboxes[i].UIDValidity = uint32(i + 1)
+		}
+		if mailboxes[i].UIDValidity > maxUIDVal {
+			maxUIDVal = mailboxes[i].UIDValidity
+		}
+		msgs := make([]Message, len(mailboxes[i].Messages))
+		copy(msgs, mailboxes[i].Messages)
+		var maxUID uint32
+		for j := range msgs {
+			if msgs[j].UID == 0 {
+				msgs[j].UID = uint32(j + 1)
+			}
+			if msgs[j].UID > maxUID {
+				maxUID = msgs[j].UID
+			}
+			if msgs[j].InternalDate.IsZero() {
+				msgs[j].InternalDate = time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+			}
+		}
+		mailboxes[i].Messages = msgs
+		if mailboxes[i].NextUID <= maxUID {
+			mailboxes[i].NextUID = maxUID + 1
 		}
 	}
 
@@ -132,12 +168,13 @@ func New(t testing.TB, opts Options) *Server {
 	}
 
 	s := &Server{
-		ln:          ln,
-		tlsConfig:   tlsCfg,
-		certPool:    caPool,
-		opts:        opts,
-		mailboxes:   mailboxes,
-		oauthTokens: oauthTokens,
+		ln:              ln,
+		tlsConfig:       tlsCfg,
+		certPool:        caPool,
+		opts:            opts,
+		mailboxes:       mailboxes,
+		oauthTokens:     oauthTokens,
+		nextUIDValidity: maxUIDVal + 1,
 	}
 
 	s.wg.Add(1)
@@ -228,6 +265,99 @@ func (s *Server) ReceivedPlaintextLogin() bool {
 	return s.receivedPlaintextLogin
 }
 
+// HasMutatingCommands reports whether the server received any state-changing
+// IMAP command (SELECT, STORE, COPY, MOVE, EXPUNGE, CREATE, DELETE, RENAME,
+// APPEND, SUBSCRIBE, UNSUBSCRIBE, or non-PEEK FETCH).
+func (s *Server) HasMutatingCommands() bool {
+	return len(s.MutatingCommands()) > 0
+}
+
+// MutatingCommands returns the names of all state-changing commands received.
+func (s *Server) MutatingCommands() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, c := range s.commands {
+		if c.Mutating {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
+// GetMailbox returns a snapshot copy of the named mailbox if it exists.
+func (s *Server) GetMailbox(name string) (Mailbox, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.findMailboxLocked(name)
+	if idx < 0 {
+		return Mailbox{}, false
+	}
+	mb := s.mailboxes[idx]
+	mb.Messages = append([]Message(nil), mb.Messages...)
+	mb.Attrs = append([]string(nil), mb.Attrs...)
+	return mb, true
+}
+
+// Mailboxes returns a snapshot copy of all mailboxes on the server.
+func (s *Server) Mailboxes() []Mailbox {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Mailbox, len(s.mailboxes))
+	for i, mb := range s.mailboxes {
+		mb.Messages = append([]Message(nil), mb.Messages...)
+		mb.Attrs = append([]string(nil), mb.Attrs...)
+		out[i] = mb
+	}
+	return out
+}
+
+// SetUIDValidity updates the UIDVALIDITY of a mailbox (e.g. to simulate a server rebuild).
+func (s *Server) SetUIDValidity(name string, uidValidity uint32) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.findMailboxLocked(name)
+	if idx < 0 {
+		return false
+	}
+	s.mailboxes[idx].UIDValidity = uidValidity
+	return true
+}
+
+// AddMessage appends a message directly to the named mailbox for test setup.
+func (s *Server) AddMessage(mailbox string, msg Message) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.findMailboxLocked(mailbox)
+	if idx < 0 {
+		return 0
+	}
+	mb := &s.mailboxes[idx]
+	if msg.UID == 0 {
+		msg.UID = mb.NextUID
+	}
+	if msg.UID >= mb.NextUID {
+		mb.NextUID = msg.UID + 1
+	}
+	if msg.InternalDate.IsZero() {
+		msg.InternalDate = time.Now().UTC()
+	}
+	mb.Messages = append(mb.Messages, msg)
+	return msg.UID
+}
+
+func (s *Server) findMailboxLocked(name string) int {
+	for i, mb := range s.mailboxes {
+		if strings.EqualFold(name, "INBOX") && strings.EqualFold(mb.Name, "INBOX") {
+			return i
+		}
+		if mb.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
 // Close shuts down the listener and waits for active connections to exit.
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
@@ -253,7 +383,7 @@ func (s *Server) acceptLoop() {
 }
 
 func (s *Server) capabilities(isTLS bool) string {
-	caps := []string{"IMAP4rev1"}
+	caps := []string{"IMAP4rev1", "UIDPLUS", "LITERAL+"}
 	if s.opts.TLSMode == ModeStartTLS && !isTLS {
 		caps = append(caps, "STARTTLS", "LOGINDISABLED")
 	} else if s.opts.LoginDisabled {
@@ -268,13 +398,22 @@ func (s *Server) capabilities(isTLS bool) string {
 	return strings.Join(caps, " ")
 }
 
-func (s *Server) recordCommand(name string, isTLS bool) {
+func (s *Server) recordCommand(name string, isTLS, mutating bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	upper := strings.ToUpper(name)
-	s.commands = append(s.commands, CommandRecord{Name: upper, TLS: isTLS})
+	s.commands = append(s.commands, CommandRecord{Name: upper, TLS: isTLS, Mutating: mutating})
 	if !isTLS && (upper == "LOGIN" || upper == "AUTHENTICATE") {
 		s.receivedPlaintextLogin = true
+	}
+}
+
+func isMutatingCommand(upperCmd string) bool {
+	switch upperCmd {
+	case "SELECT", "STORE", "COPY", "MOVE", "EXPUNGE", "CREATE", "DELETE", "RENAME", "APPEND", "SUBSCRIBE", "UNSUBSCRIBE":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -303,6 +442,8 @@ func (s *Server) serveConn(conn net.Conn) {
 	}
 
 	authenticated := false
+	selectedMailbox := ""
+	selectedReadOnly := false
 
 	for {
 		line, err := br.ReadString('\n')
@@ -321,7 +462,20 @@ func (s *Server) serveConn(conn net.Conn) {
 		}
 
 		upperCmd := strings.ToUpper(cmd)
-		s.recordCommand(upperCmd, isTLS)
+		mutating := isMutatingCommand(upperCmd)
+		if upperCmd == "UID" {
+			subCmd, _ := splitFirstWord(rest)
+			upperSub := strings.ToUpper(subCmd)
+			if isMutatingCommand(upperSub) {
+				mutating = true
+			}
+			if upperSub == "FETCH" && fetchIsNonPeek(rest) {
+				mutating = true
+			}
+		} else if upperCmd == "FETCH" && fetchIsNonPeek(rest) {
+			mutating = true
+		}
+		s.recordCommand(upperCmd, isTLS, mutating)
 
 		switch upperCmd {
 		case "CAPABILITY":
@@ -447,10 +601,483 @@ func (s *Server) serveConn(conn net.Conn) {
 			}
 			_ = writeLine(tag + " OK LIST completed")
 
+		case "EXAMINE", "SELECT":
+			if !authenticated {
+				_ = writeLine(tag + " NO Not authenticated")
+				continue
+			}
+			args, parseErr := parseIMAPArgs(br, bw, rest)
+			if parseErr != nil || len(args) < 1 {
+				_ = writeLine(tag + " BAD mailbox name required")
+				continue
+			}
+			mbName := DecodeModifiedUTF7(args[0])
+			s.mu.Lock()
+			idx := s.findMailboxLocked(mbName)
+			var mb Mailbox
+			if idx >= 0 {
+				mb = s.mailboxes[idx]
+			}
+			s.mu.Unlock()
+			if idx < 0 {
+				_ = writeLine(tag + " NO Mailbox does not exist")
+				continue
+			}
+			selectedMailbox = mb.Name
+			selectedReadOnly = upperCmd == "EXAMINE"
+			permFlags := `\Answered \Flagged \Deleted \Seen \Draft \*`
+			if s.opts.NoKeywords {
+				permFlags = `\Answered \Flagged \Deleted \Seen \Draft`
+			}
+			_ = writeLine(fmt.Sprintf("* %d EXISTS", len(mb.Messages)))
+			_ = writeLine(`* FLAGS (\Answered \Flagged \Deleted \Seen \Draft)`)
+			_ = writeLine(fmt.Sprintf("* OK [PERMANENTFLAGS (%s)] Flags permitted", permFlags))
+			_ = writeLine(fmt.Sprintf("* OK [UIDVALIDITY %d] UIDs valid", mb.UIDValidity))
+			_ = writeLine(fmt.Sprintf("* OK [UIDNEXT %d] Predicted next UID", mb.NextUID))
+			if selectedReadOnly {
+				_ = writeLine(tag + " OK [READ-ONLY] EXAMINE completed")
+			} else {
+				_ = writeLine(tag + " OK [READ-WRITE] SELECT completed")
+			}
+
+		case "CREATE":
+			if !authenticated {
+				_ = writeLine(tag + " NO Not authenticated")
+				continue
+			}
+			args, parseErr := parseIMAPArgs(br, bw, rest)
+			if parseErr != nil || len(args) < 1 {
+				_ = writeLine(tag + " BAD CREATE requires mailbox name")
+				continue
+			}
+			mbName := DecodeModifiedUTF7(args[0])
+			s.mu.Lock()
+			if s.findMailboxLocked(mbName) >= 0 {
+				s.mu.Unlock()
+				_ = writeLine(tag + " NO [ALREADYEXISTS] Mailbox already exists")
+				continue
+			}
+			delim := s.opts.DefaultDelimiter
+			if delim == 0 {
+				delim = '/'
+				if len(s.mailboxes) > 0 && s.mailboxes[0].Delimiter != 0 {
+					delim = s.mailboxes[0].Delimiter
+				}
+			}
+			uidVal := s.nextUIDValidity
+			s.nextUIDValidity++
+			s.mailboxes = append(s.mailboxes, Mailbox{
+				Name:        mbName,
+				Delimiter:   delim,
+				UIDValidity: uidVal,
+				NextUID:     1,
+			})
+			s.mu.Unlock()
+			_ = writeLine(tag + " OK CREATE completed")
+
+		case "UID":
+			if !authenticated {
+				_ = writeLine(tag + " NO Not authenticated")
+				continue
+			}
+			subCmd, subRest := splitFirstWord(rest)
+			switch strings.ToUpper(subCmd) {
+			case "FETCH":
+				if selectedMailbox == "" {
+					_ = writeLine(tag + " BAD No mailbox selected")
+					continue
+				}
+				seqSet, itemsStr := splitFirstWord(subRest)
+				nonPeek := fetchIsNonPeek(itemsStr)
+				s.mu.Lock()
+				idx := s.findMailboxLocked(selectedMailbox)
+				var msgs []Message
+				if idx >= 0 {
+					msgs = append([]Message(nil), s.mailboxes[idx].Messages...)
+					if nonPeek && !selectedReadOnly {
+						for i := range s.mailboxes[idx].Messages {
+							if uidInSet(s.mailboxes[idx].Messages[i].UID, seqSet) {
+								if !hasFlag(s.mailboxes[idx].Messages[i].Flags, `\Seen`) {
+									s.mailboxes[idx].Messages[i].Flags = append(s.mailboxes[idx].Messages[i].Flags, `\Seen`)
+								}
+							}
+						}
+						msgs = append([]Message(nil), s.mailboxes[idx].Messages...)
+					}
+				}
+				s.mu.Unlock()
+				for i, msg := range msgs {
+					if !uidInSet(msg.UID, seqSet) {
+						continue
+					}
+					if err := writeFetchResponse(bw, i+1, msg, itemsStr); err != nil {
+						return
+					}
+				}
+				_ = writeLine(tag + " OK UID FETCH completed")
+			default:
+				_ = writeLine(tag + " BAD UID subcommand not implemented")
+			}
+
+		case "APPEND":
+			if !authenticated {
+				_ = writeLine(tag + " NO Not authenticated")
+				continue
+			}
+			mbName, flags, internalDate, body, parseErr := parseAppendCommand(br, bw, rest)
+			if parseErr != nil {
+				_ = writeLine(tag + " BAD malformed APPEND: " + parseErr.Error())
+				continue
+			}
+			mbName = DecodeModifiedUTF7(mbName)
+			if s.opts.MailboxFull {
+				_ = writeLine(tag + " NO [OVERQUOTA] Mailbox is full")
+				continue
+			}
+			if s.opts.RejectMessageFunc != nil {
+				if reject, reason := s.opts.RejectMessageFunc(mbName, body); reject {
+					if reason == "" {
+						reason = "Message rejected"
+					}
+					_ = writeLine(tag + " NO [TOOBIG] " + reason)
+					continue
+				}
+			}
+			if s.opts.NoKeywords {
+				var filtered []string
+				for _, f := range flags {
+					if strings.HasPrefix(f, `\`) {
+						filtered = append(filtered, f)
+					}
+				}
+				flags = filtered
+			}
+			if s.opts.RewriteBodyFunc != nil {
+				body = s.opts.RewriteBodyFunc(mbName, body)
+			}
+			if internalDate.IsZero() {
+				internalDate = time.Now().UTC()
+			}
+			s.mu.Lock()
+			idx := s.findMailboxLocked(mbName)
+			if idx < 0 {
+				s.mu.Unlock()
+				_ = writeLine(tag + " NO [TRYCREATE] Mailbox does not exist")
+				continue
+			}
+			mb := &s.mailboxes[idx]
+			uid := mb.NextUID
+			mb.NextUID++
+			mb.Messages = append(mb.Messages, Message{
+				UID:          uid,
+				Flags:        flags,
+				InternalDate: internalDate,
+				Body:         body,
+			})
+			uidVal := mb.UIDValidity
+			s.mu.Unlock()
+			if s.opts.FailAfterAppend != nil {
+				s.opts.FailAfterAppend(mbName, uid)
+			}
+			_ = writeLine(fmt.Sprintf("%s OK [APPENDUID %d %d] APPEND completed", tag, uidVal, uid))
+
 		default:
 			_ = writeLine(tag + " BAD command not implemented")
 		}
 	}
+}
+
+func splitFirstWord(s string) (string, string) {
+	s = strings.TrimLeft(s, " ")
+	i := strings.IndexByte(s, ' ')
+	if i < 0 {
+		return s, ""
+	}
+	return s[:i], strings.TrimLeft(s[i+1:], " ")
+}
+
+func fetchIsNonPeek(items string) bool {
+	upper := strings.ToUpper(items)
+	if strings.Contains(upper, "RFC822") && !strings.Contains(upper, "RFC822.SIZE") && !strings.Contains(upper, "RFC822.HEADER") {
+		return true
+	}
+	// Look for BODY[ without .PEEK before it.
+	idx := 0
+	for {
+		pos := strings.Index(upper[idx:], "BODY[")
+		if pos < 0 {
+			return false
+		}
+		return true
+	}
+}
+
+func hasFlag(flags []string, target string) bool {
+	for _, f := range flags {
+		if strings.EqualFold(f, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func uidInSet(uid uint32, seqSet string) bool {
+	for _, part := range strings.Split(seqSet, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if colon := strings.IndexByte(part, ':'); colon >= 0 {
+			loStr, hiStr := part[:colon], part[colon+1:]
+			lo, err1 := strconv.ParseUint(loStr, 10, 32)
+			if err1 != nil {
+				continue
+			}
+			if hiStr == "*" {
+				if uid >= uint32(lo) {
+					return true
+				}
+				continue
+			}
+			hi, err2 := strconv.ParseUint(hiStr, 10, 32)
+			if err2 != nil {
+				continue
+			}
+			if lo > hi {
+				lo, hi = hi, lo
+			}
+			if uid >= uint32(lo) && uid <= uint32(hi) {
+				return true
+			}
+		} else {
+			if part == "*" {
+				return true
+			}
+			v, err := strconv.ParseUint(part, 10, 32)
+			if err == nil && uid == uint32(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func writeFetchResponse(bw *bufio.Writer, seqNum int, msg Message, itemsStr string) error {
+	upper := strings.ToUpper(itemsStr)
+	var parts []string
+	var bodyLiterals []struct {
+		label string
+		data  []byte
+	}
+
+	// Always include UID for UID FETCH.
+	parts = append(parts, fmt.Sprintf("UID %d", msg.UID))
+	if strings.Contains(upper, "FLAGS") {
+		parts = append(parts, fmt.Sprintf("FLAGS (%s)", strings.Join(msg.Flags, " ")))
+	}
+	if strings.Contains(upper, "INTERNALDATE") {
+		parts = append(parts, fmt.Sprintf("INTERNALDATE %q", msg.InternalDate.UTC().Format("02-Jan-2006 15:04:05 -0700")))
+	}
+	if strings.Contains(upper, "RFC822.SIZE") {
+		parts = append(parts, fmt.Sprintf("RFC822.SIZE %d", len(msg.Body)))
+	}
+	if strings.Contains(upper, "HEADER.FIELDS") {
+		// Extract requested header field names between HEADER.FIELDS ( ... )
+		fields := extractHeaderFieldNames(itemsStr)
+		hdrBytes := filterHeaders(msg.Body, fields)
+		label := fmt.Sprintf("BODY[HEADER.FIELDS (%s)]", strings.Join(fields, " "))
+		bodyLiterals = append(bodyLiterals, struct {
+			label string
+			data  []byte
+		}{label: label, data: hdrBytes})
+	}
+	if strings.Contains(upper, "BODY.PEEK[]") || strings.Contains(upper, "BODY[]") {
+		bodyLiterals = append(bodyLiterals, struct {
+			label string
+			data  []byte
+		}{label: "BODY[]", data: msg.Body})
+	}
+
+	if _, err := fmt.Fprintf(bw, "* %d FETCH (%s", seqNum, strings.Join(parts, " ")); err != nil {
+		return err
+	}
+	for _, lit := range bodyLiterals {
+		if _, err := fmt.Fprintf(bw, " %s {%d}\r\n", lit.label, len(lit.data)); err != nil {
+			return err
+		}
+		if _, err := bw.Write(lit.data); err != nil {
+			return err
+		}
+	}
+	if _, err := bw.WriteString(")\r\n"); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+func extractHeaderFieldNames(itemsStr string) []string {
+	upper := strings.ToUpper(itemsStr)
+	idx := strings.Index(upper, "HEADER.FIELDS")
+	if idx < 0 {
+		return nil
+	}
+	sub := itemsStr[idx+len("HEADER.FIELDS"):]
+	open := strings.IndexByte(sub, '(')
+	if open < 0 {
+		return nil
+	}
+	closeIdx := strings.IndexByte(sub[open+1:], ')')
+	if closeIdx < 0 {
+		return nil
+	}
+	rawFields := strings.Fields(sub[open+1 : open+1+closeIdx])
+	out := make([]string, 0, len(rawFields))
+	for _, f := range rawFields {
+		f = strings.Trim(f, `"`)
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func filterHeaders(rawBody []byte, fields []string) []byte {
+	want := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		want[strings.ToLower(f)] = true
+	}
+	// Split header block from body.
+	hdrBlock := rawBody
+	if idx := bytes.Index(rawBody, []byte("\r\n\r\n")); idx >= 0 {
+		hdrBlock = rawBody[:idx]
+	} else if idx := bytes.Index(rawBody, []byte("\n\n")); idx >= 0 {
+		hdrBlock = rawBody[:idx]
+	}
+	lines := strings.Split(strings.ReplaceAll(string(hdrBlock), "\r\n", "\n"), "\n")
+	var out bytes.Buffer
+	include := false
+	for _, line := range lines {
+		if line == "" {
+			continue
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if include {
+				out.WriteString(line)
+				out.WriteString("\r\n")
+			}
+			continue
+		}
+		colon := strings.IndexByte(line, ':')
+		if colon < 0 {
+			include = false
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(line[:colon]))
+		include = want[name]
+		if include {
+			out.WriteString(line)
+			out.WriteString("\r\n")
+		}
+	}
+	out.WriteString("\r\n")
+	return out.Bytes()
+}
+
+func parseAppendCommand(br *bufio.Reader, bw *bufio.Writer, rest string) (mailbox string, flags []string, internalDate time.Time, body []byte, err error) {
+	cur := strings.TrimLeft(rest, " ")
+	// 1. Mailbox name (quoted, literal, or atom)
+	if len(cur) == 0 {
+		return "", nil, time.Time{}, nil, fmt.Errorf("missing mailbox")
+	}
+	if cur[0] == '"' {
+		var b strings.Builder
+		i := 1
+		for i < len(cur) {
+			if cur[i] == '\\' && i+1 < len(cur) {
+				b.WriteByte(cur[i+1])
+				i += 2
+				continue
+			}
+			if cur[i] == '"' {
+				i++
+				break
+			}
+			b.WriteByte(cur[i])
+			i++
+		}
+		mailbox = b.String()
+		cur = strings.TrimLeft(cur[i:], " ")
+	} else {
+		i := strings.IndexByte(cur, ' ')
+		if i < 0 {
+			return "", nil, time.Time{}, nil, fmt.Errorf("missing literal")
+		}
+		mailbox = cur[:i]
+		cur = strings.TrimLeft(cur[i+1:], " ")
+	}
+
+	// 2. Optional flags list (...)
+	if len(cur) > 0 && cur[0] == '(' {
+		end := strings.IndexByte(cur, ')')
+		if end < 0 {
+			return "", nil, time.Time{}, nil, fmt.Errorf("unterminated flags")
+		}
+		flags = strings.Fields(cur[1:end])
+		cur = strings.TrimLeft(cur[end+1:], " ")
+	}
+
+	// 3. Optional internal date "..."
+	if len(cur) > 0 && cur[0] == '"' {
+		end := strings.IndexByte(cur[1:], '"')
+		if end < 0 {
+			return "", nil, time.Time{}, nil, fmt.Errorf("unterminated date")
+		}
+		dateStr := cur[1 : 1+end]
+		for _, layout := range []string{
+			"02-Jan-2006 15:04:05 -0700",
+			"_2-Jan-2006 15:04:05 -0700",
+			"2-Jan-2006 15:04:05 -0700",
+		} {
+			if t, parseErr := time.Parse(layout, dateStr); parseErr == nil {
+				internalDate = t
+				break
+			}
+		}
+		cur = strings.TrimLeft(cur[2+end:], " ")
+	}
+
+	// 4. Message literal {N} or {N+}
+	if len(cur) == 0 || cur[0] != '{' {
+		return "", nil, time.Time{}, nil, fmt.Errorf("expected literal")
+	}
+	end := strings.IndexByte(cur, '}')
+	if end < 0 {
+		return "", nil, time.Time{}, nil, fmt.Errorf("unterminated literal")
+	}
+	spec := cur[1:end]
+	nonSync := strings.HasSuffix(spec, "+")
+	spec = strings.TrimSuffix(spec, "+")
+	n, err := strconv.Atoi(spec)
+	if err != nil || n < 0 {
+		return "", nil, time.Time{}, nil, fmt.Errorf("invalid literal size")
+	}
+	if !nonSync {
+		if _, err := bw.WriteString("+ Ready for literal data\r\n"); err != nil {
+			return "", nil, time.Time{}, nil, err
+		}
+		if err := bw.Flush(); err != nil {
+			return "", nil, time.Time{}, nil, err
+		}
+	}
+	body = make([]byte, n)
+	if _, err := io.ReadFull(br, body); err != nil {
+		return "", nil, time.Time{}, nil, err
+	}
+	// Consume trailing CRLF after literal.
+	if _, err := br.ReadString('\n'); err != nil {
+		return "", nil, time.Time{}, nil, err
+	}
+	return mailbox, flags, internalDate, body, nil
 }
 
 func parseXOAUTH2Payload(encoded string) (user, token string, ok bool) {

@@ -11,7 +11,7 @@ import {
 } from './icons';
 import { Button } from './Button';
 import { useTranslation } from 'react-i18next';
-import type { CloudFile, MigrationConfig, ProviderId } from '../types';
+import { isMailProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../types';
 
 import { useApiError } from '../utils/apiError';
 import { useOAuthPopup, type OAuthPopupOptions } from '../hooks/useOAuthPopup';
@@ -220,6 +220,18 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
         return;
       }
       setSourceVerified(true);
+      const srcIsMail = isMailProvider(sourceDraft.provider);
+      if (srcIsMail && !isMailProvider(targetDraft.provider)) {
+        setTargetChoice('imap');
+        setTargetDraft(resetDraftForProvider('imap'));
+        setTargetSaveProfile(false);
+        setTargetProfileName('');
+      } else if (!srcIsMail && isMailProvider(targetDraft.provider)) {
+        setTargetChoice('nextcloud');
+        setTargetDraft(resetDraftForProvider('nextcloud'));
+        setTargetSaveProfile(false);
+        setTargetProfileName('');
+      }
       setSubStep(2);
     } finally {
       setLoading(false);
@@ -229,6 +241,16 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
   const providerOptions = useMemo(
     () => buildProviderOptions({ localStorageEnabled, oauthProviders }),
     [localStorageEnabled, oauthProviders],
+  );
+
+  const sourceIsMail = isMailProvider(sourceDraft.provider);
+  const targetProviderOptions = useMemo(
+    () => providerOptions.filter((opt) => (sourceIsMail ? opt.category === 'mail' : opt.category !== 'mail')),
+    [providerOptions, sourceIsMail],
+  );
+  const targetProfiles = useMemo(
+    () => profiles.filter((p) => isMailProvider(p.provider) === sourceIsMail),
+    [profiles, sourceIsMail],
   );
 
   return (
@@ -376,14 +398,14 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
               <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border-light)] md:pr-6 space-y-5">
                 <ProfileSelect
                   idPrefix="target"
-                  profiles={profiles}
+                  profiles={targetProfiles}
                   selectedId={targetDraft.profileId}
                   onSelect={(id) => applyProfile('target', id)}
                   onClear={() => { patchTarget({ profileId: '' }); setTargetSaveProfile(false); setTargetProfileName(''); }}
                 />
 
                 <ProviderSelector<ProviderChoiceId>
-                  providers={providerOptions}
+                  providers={targetProviderOptions}
                   selectedProvider={targetChoice}
                   onSelectProvider={(val) => {
                     setTargetChoice(val);

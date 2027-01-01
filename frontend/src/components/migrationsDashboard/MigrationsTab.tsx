@@ -3,7 +3,7 @@ import type React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
-import type { Migration } from '../../types';
+import { isMailProvider, type Migration } from '../../types';
 import { useFormat } from '../../utils/format';
 import { useApiError } from '../../utils/apiError';
 import { useConfirm } from '../../contexts/useConfirm';
@@ -20,6 +20,7 @@ import {
   CalendarDaysIcon,
   CloudArrowDownIcon,
   CloudArrowUpIcon,
+  EnvelopeIcon,
   TrashIcon,
 } from '../icons';
 import { commonParentPath } from './paths';
@@ -228,6 +229,9 @@ export function MigrationsTab({
 
                 <td data-label={t('migrations.sourceTarget')} className="py-4 px-4">
                   <button type="button" onClick={() => onSelectActiveMigration(mig.id)} className="flex w-full items-center gap-2.5 text-left" aria-label={t('migrations.sourceTarget')}>
+                    {(isMailProvider(mig.source_provider) || (mig.selected_mails?.length ?? 0) > 0) && (
+                      <EnvelopeIcon className="size-4 text-[var(--color-text-secondary)] shrink-0" aria-label={t('migrations.mailMigration')} />
+                    )}
                     <div className="flex flex-col text-left">
                       <span className="text-xs font-bold text-[var(--color-text-primary)] capitalize leading-snug">
                         {mig.source_provider}
@@ -235,8 +239,11 @@ export function MigrationsTab({
                       <span className="text-[10px] text-[var(--color-text-muted)] max-w-[120px] truncate block">
                         {mig.source_url || t('migrations.oauth')}
                       </span>
-                      <span className="text-[10px] text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.selected_paths?.join(', ') || '/'}>
-                        {t('sync.sourcePath')}: {mig.selected_paths?.length ? mig.selected_paths.join(', ') : '/'}
+                      <span
+                        className="text-[10px] text-[var(--color-text-secondary)] max-w-[120px] truncate block"
+                        title={(mig.selected_mails?.length ? mig.selected_mails : mig.selected_paths)?.join(', ') || '/'}
+                      >
+                        {t('sync.sourcePath')}: {(mig.selected_mails?.length ? mig.selected_mails : mig.selected_paths)?.length ? (mig.selected_mails?.length ? mig.selected_mails : mig.selected_paths)?.join(', ') : '/'}
                       </span>
                     </div>
 

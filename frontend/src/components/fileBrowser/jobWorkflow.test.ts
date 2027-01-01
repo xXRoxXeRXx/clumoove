@@ -94,6 +94,38 @@ describe('buildJobRequest', () => {
     });
   });
 
+  it('builds a mail migration request with mails, empty paths, and SKIP strategy', () => {
+    const mailCredentials = {
+      ...baseCredentials,
+      source_provider: 'imap' as const,
+      target_provider: 'imap' as const,
+      source_url: 'imaps://src.example.test:993',
+      target_url: 'imaps://tgt.example.test:993',
+    };
+    const result = buildJobRequest(
+      'migration',
+      makeSelection({ paths: ['/INBOX', '/Work'] }),
+      makeOptions({ credentials: mailCredentials, conflictStrategy: 'OVERWRITE', threads: 4 }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      request: {
+        jobType: 'migration',
+        payload: {
+          ...mailCredentials,
+          conflict_strategy: 'SKIP',
+          paths: [],
+          mails: ['/INBOX', '/Work'],
+          calendars: [],
+          contacts: [],
+          target_dir: '/Target',
+          threads: 4,
+          bandwidth_limit_mbps: 0,
+        },
+      },
+    });
+  });
+
   it('validates migration scheduling time and includes ISO scheduled_time when valid', () => {
     const now = new Date('2026-11-27T12:00:00.000Z');
     expect(buildJobRequest('migration', makeSelection(), makeOptions({ enableScheduling: true, scheduledTime: '' }), now))

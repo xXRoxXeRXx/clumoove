@@ -1,4 +1,4 @@
-import type { CloudFile, MigrationConfig } from '../../types';
+import { isMailProvider, type CloudFile, type MigrationConfig } from '../../types';
 import {
   browseMigrationSource,
   browseMigrationTarget,
@@ -54,7 +54,7 @@ export function connectionDirectorySource(credentials: MigrationConfig): Directo
         source_password: credentials.source_password,
         source_provider: credentials.source_provider,
         source_profile_id: credentials.source_profile_id,
-        resource_type: 'files',
+        resource_type: isMailProvider(credentials.source_provider) ? 'mails' : 'files',
         path,
       },
     }),

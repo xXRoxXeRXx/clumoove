@@ -46,8 +46,9 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 		moveDeleter = deleter
 	}
 
-	// Skip read-only system or app-generated calendar/contact collections
-	if task.ResourceType != "files" && storage.IsSystemOrAppGeneratedPath(task.FilePath) {
+	// Skip read-only system or app-generated calendar/contact collections.
+	// Never apply this check to mails, where INBOX/Trash are valid mail folders.
+	if (task.ResourceType == "calendars" || task.ResourceType == "contacts") && storage.IsSystemOrAppGeneratedPath(task.FilePath) {
 		return p.skipMigrationTask(ctx, task, "Skipped read-only system or app-generated collection (SKIP)")
 	}
 	// Existing jobs may have been indexed before non-transferable item exclusion
@@ -100,6 +101,10 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 			return fmt.Errorf("failed to create directory %s on target: %w", targetPath, err)
 		}
 		return p.completeMigrationDirectoryTask(ctx, mig, task)
+	}
+
+	if task.ResourceType == "mails" {
+		return p.executeMailMigrationTransfer(ctx, mig, task, sourceClient, targetClient, migrationThrottler)
 	}
 
 	// 3. Target Path & Conflict Resolution

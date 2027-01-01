@@ -18,7 +18,7 @@ import {
   PlayIcon as Play,
   XMarkIcon as X,
 } from "./icons";
-import type { CloudFile, MigrationConfig } from "../types";
+import { isMailProvider, type CloudFile, type MigrationConfig } from "../types";
 import { useTranslation } from "react-i18next";
 import { useApiError } from "../utils/apiError";
 import { hasOutlookPermissions } from "../utils/oauth";
@@ -70,8 +70,12 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const translateApiError = useApiError();
   const isImmichSource = credentials.source_provider === "immich";
   const isImmichTarget = credentials.target_provider === "immich";
+  const isMailSource = isMailProvider(credentials.source_provider);
+  const isMailTarget = isMailProvider(credentials.target_provider);
+  const hasMailEndpoint = isMailSource || isMailTarget;
   const hasImmichEndpoint = isImmichSource || isImmichTarget;
   const backupAvailable = !hasImmichEndpoint
+    && !hasMailEndpoint
     && Boolean(credentials.source_profile_id)
     && Boolean(credentials.target_profile_id);
 
@@ -110,7 +114,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   >({});
 
   const [conflictStrategy, setConflictStrategy] = useState("SKIP");
-  const [threads, setThreads] = useState<number>(8);
+  const [threads, setThreads] = useState<number>(() => (isMailProvider(credentials.source_provider) ? 4 : 8));
   const [targetDir, setTargetDir] = useState("/");
   const [starting, setStarting] = useState(false);
   // A sync is persisted before its first pass is triggered. Keep its ID and
@@ -174,7 +178,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   // A profile change can introduce Immich after sync was selected. Deriving the
   // active mode keeps the UI and request path migration-only without a stateful
   // effect that would cause an unnecessary render.
-  const effectiveJobType = hasImmichEndpoint ? "migration" : jobType;
+  const effectiveJobType = (hasImmichEndpoint || hasMailEndpoint) ? "migration" : jobType;
   // Calendar and contact transfers are implemented by the one-off migration
   // endpoint. Sync jobs only persist file paths, so never expose resource
   // selections while creating a sync.
@@ -571,7 +575,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               >
                 {t("sync.modeMigration")}
               </button>
-              {!hasImmichEndpoint && (
+              {!hasImmichEndpoint && !hasMailEndpoint && (
                 <button
                   type="button"
                   onClick={() => setJobType("sync")}
@@ -662,6 +666,8 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               setScheduledTime={setScheduledTime}
               minScheduledTime={minScheduledTime}
               isImmichTarget={isImmichTarget}
+              isMailTarget={isMailTarget}
+              hideTargetDirConfig={isMailSource}
               targetDir={targetDir}
               openTargetBrowser={targetPicker.open}
               error={error}
@@ -690,7 +696,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                   : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
               }`}
             >
-              {t("fileBrowser.files")} ({pathsToMigrate.length})
+              {isMailSource ? t("fileBrowser.mailFolders") : t("fileBrowser.files")} ({pathsToMigrate.length})
             </button>
             {canSelectCalendars && (
               <button
