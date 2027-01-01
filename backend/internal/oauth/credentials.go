@@ -146,6 +146,8 @@ func credentialProviderKey(provider string) string {
 	switch provider {
 	case "sharepoint", "outlook":
 		return "onedrive"
+	case "gmail":
+		return "google"
 	default:
 		return provider
 	}

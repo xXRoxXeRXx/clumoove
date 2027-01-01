@@ -188,8 +188,8 @@ func (api *syncAPI) handleCreateSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rules, err := jobrules.NewSync(jobrules.Sync{
-		Source: jobrules.Endpoint{Provider: src.Provider, HasRefreshToken: src.HasRefreshToken},
-		Target: jobrules.Endpoint{Provider: tgt.Provider, HasRefreshToken: tgt.HasRefreshToken},
+		Source: jobrules.Endpoint{Provider: src.Provider, URL: src.URL, HasRefreshToken: src.HasRefreshToken},
+		Target: jobrules.Endpoint{Provider: tgt.Provider, URL: tgt.URL, HasRefreshToken: tgt.HasRefreshToken},
 		SyncScope: jobrules.SyncScope{
 			SelectedPaths:    req.SelectedPaths,
 			TargetDir:        req.TargetDir,

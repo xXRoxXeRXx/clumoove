@@ -49,6 +49,7 @@ export function buildProviderOptions({
     ...(oauthProviders.box ? [{ id: 'box' as const, name: 'Box', category: 'storage' as const }] : []),
     ...(localStorageEnabled ? [{ id: 'local' as const, name: 'Local', category: 'storage' as const }] : []),
     { id: 'imap', name: 'IMAP', category: 'mail' },
+    { id: 'gmail', name: 'Gmail', category: 'mail' },
     ...(oauthProviders.outlook ? [{ id: 'outlook' as const, name: 'Outlook / Microsoft 365', category: 'mail' as const }] : []),
   ];
 }
