@@ -137,6 +137,10 @@ const (
 	ErrSourceConnectionFailed       APIErrorCode = "SOURCE_CONNECTION_FAILED"
 	ErrTargetConnectionFailed       APIErrorCode = "TARGET_CONNECTION_FAILED"
 	ErrMegaMFAUnsupported           APIErrorCode = "MEGA_MFA_UNSUPPORTED"
+	ErrIMAPAuthFailed               APIErrorCode = "IMAP_AUTH_FAILED"
+	ErrIMAPDisabled                 APIErrorCode = "IMAP_DISABLED"
+	ErrIMAPCertificateInvalid       APIErrorCode = "IMAP_CERTIFICATE_INVALID"
+	ErrIMAPServerUnreachable        APIErrorCode = "IMAP_SERVER_UNREACHABLE"
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
 	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
 	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)
@@ -332,6 +336,26 @@ func providerURLErrorCode(err error, fallback APIErrorCode) APIErrorCode {
 		return ErrURLContainsCredentials
 	}
 	return fallback
+}
+
+// connectionErrorCode maps typed storage connection errors to machine-readable
+// API error codes so connection tests distinguish wrong credentials, disabled
+// IMAP, invalid certificates, and unreachable servers without leaking raw text.
+func connectionErrorCode(err error, fallback APIErrorCode) APIErrorCode {
+	switch {
+	case errors.Is(err, storage.ErrMegaMFARequired):
+		return ErrMegaMFAUnsupported
+	case errors.Is(err, storage.ErrIMAPAuth):
+		return ErrIMAPAuthFailed
+	case errors.Is(err, storage.ErrIMAPDisabled):
+		return ErrIMAPDisabled
+	case errors.Is(err, storage.ErrTLSCertificate):
+		return ErrIMAPCertificateInvalid
+	case errors.Is(err, storage.ErrServerUnreachable):
+		return ErrIMAPServerUnreachable
+	default:
+		return fallback
+	}
 }
 
 func writeValidationError(w http.ResponseWriter, code APIErrorCode) {

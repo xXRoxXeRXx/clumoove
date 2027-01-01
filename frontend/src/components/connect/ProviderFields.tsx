@@ -10,7 +10,7 @@ import { Button } from '../Button';
 import { isOAuthProvider } from '../../types';
 import type { OAuthPopupOptions } from '../../hooks/useOAuthPopup';
 import { hasOutlookPermissions } from '../../utils/oauth';
-import type { FtpTlsMode } from '../../utils/providerUrls';
+import type { FtpTlsMode, ImapTlsMode } from '../../utils/providerUrls';
 import type { ConnectionDraft } from './connectionWorkflow';
 import { FixedCredentialsFields as SharedFixedCredentialsFields } from './FixedCredentialsFields';
 import { SharePointLibraryPicker } from './SharePointLibraryPicker';
@@ -73,6 +73,9 @@ export function ProviderFields({
   }
   if (provider === 'ftp') {
     return <FtpFields {...props} />;
+  }
+  if (provider === 'imap') {
+    return <ImapFields {...props} />;
   }
   if (provider === 'immich') {
     return <ImmichFields {...props} />;
@@ -458,6 +461,48 @@ function FtpFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps) 
       <div className="space-y-1.5">
         <label htmlFor={fieldId(idPrefix, 'password')} className={labelCls}>{t('connect.password')}</label>
         <input id={fieldId(idPrefix, 'password')} type="password" autoComplete={passwordAutoComplete(editing)} value={password} onChange={(e) => onChange({ password: e.target.value })} className={inputCls} placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.password')} required={!editing} />
+        {editing && <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('settings.connections.saveProfileHint')}</p>}
+      </div>
+    </>
+  );
+}
+
+function ImapFields({ draft, editing, onChange, idPrefix }: InternalFieldsProps) {
+  const { t } = useTranslation();
+  const { imap, username, password } = draft;
+  const updateImap = (patch: Partial<ConnectionDraft['imap']>) => onChange({ imap: { ...imap, ...patch } });
+
+  const selectTlsMode = (tlsMode: ImapTlsMode) => {
+    updateImap({ tlsMode, port: tlsMode === 'implicit' ? '993' : '143' });
+  };
+
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="space-y-1.5 sm:col-span-2">
+          <label htmlFor={fieldId(idPrefix, 'imap-host')} className={labelCls}>{t('connect.serverHost')}</label>
+          <input id={fieldId(idPrefix, 'imap-host')} type="text" required value={imap.host} onChange={(e) => updateImap({ host: e.target.value })} className={inputCls} placeholder="imap.example.com" />
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor={fieldId(idPrefix, 'imap-port')} className={labelCls}>{t('connect.port')}</label>
+          <input id={fieldId(idPrefix, 'imap-port')} type="number" min="1" max="65535" step="1" inputMode="numeric" required value={imap.port} onChange={(e) => updateImap({ port: e.target.value })} className={inputCls} placeholder={imap.tlsMode === 'implicit' ? '993' : '143'} />
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <label htmlFor={fieldId(idPrefix, 'imap-tls-mode')} className={labelCls}>{t('connect.imapTlsMode')}</label>
+        <select id={fieldId(idPrefix, 'imap-tls-mode')} value={imap.tlsMode} onChange={(e) => selectTlsMode(e.target.value as ImapTlsMode)} className={inputCls}>
+          <option value="implicit">{t('connect.imapImplicitTls')}</option>
+          <option value="starttls">{t('connect.imapStartTls')}</option>
+        </select>
+        <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('connect.imapTlsHint')}</p>
+      </div>
+      <div className="space-y-1.5">
+        <label htmlFor={fieldId(idPrefix, 'username')} className={labelCls}>{t('connect.username')}</label>
+        <input id={fieldId(idPrefix, 'username')} type="text" autoComplete="username" required value={username} onChange={(e) => onChange({ username: e.target.value })} className={inputCls} placeholder={t('connect.imapUsernamePlaceholder')} />
+      </div>
+      <div className="space-y-1.5">
+        <label htmlFor={fieldId(idPrefix, 'password')} className={labelCls}>{t('connect.imapPassword')}</label>
+        <input id={fieldId(idPrefix, 'password')} type="password" autoComplete={passwordAutoComplete(editing)} value={password} onChange={(e) => onChange({ password: e.target.value })} className={inputCls} placeholder={editing ? `•••• (${t('settings.smtpPasswordUnchanged')})` : t('connect.imapPasswordPlaceholder')} required={!editing} />
         {editing && <p className="text-[10px] text-[var(--color-text-muted)] font-sans">{t('settings.connections.saveProfileHint')}</p>}
       </div>
     </>

@@ -1,0 +1,518 @@
+// Package imaptest provides an in-process IMAP4rev1 test server for storage,
+// indexer, processor, backup, restore, and API tests without external services.
+package imaptest
+
+import (
+	"bufio"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TLSMode controls how the test server negotiates TLS.
+type TLSMode int
+
+const (
+	// ModeImplicitTLS serves IMAP over TLS from the first byte (port 993 style).
+	ModeImplicitTLS TLSMode = iota
+	// ModeStartTLS accepts plain TCP and upgrades via STARTTLS (port 143 style).
+	ModeStartTLS
+	// ModePlainOnly accepts plain TCP and refuses STARTTLS.
+	ModePlainOnly
+)
+
+// Mailbox represents a folder in the fake IMAP server.
+type Mailbox struct {
+	Name        string
+	Delimiter   rune
+	Attrs       []string
+	UIDValidity uint32
+	NextUID     uint32
+	Messages    []Message
+}
+
+// Message represents an email message in a fake IMAP mailbox.
+type Message struct {
+	UID          uint32
+	Flags        []string
+	InternalDate time.Time
+	Body         []byte
+	Labels       []string
+}
+
+// Options configures a fake IMAP server instance.
+type Options struct {
+	TLSMode       TLSMode
+	ServerNames   []string
+	InvalidCert   bool
+	Users         map[string]string
+	IMAPDisabled  bool
+	LoginDisabled bool
+	Mailboxes     []Mailbox
+	Capabilities  []string
+}
+
+// CommandRecord records a single IMAP command received by the server.
+type CommandRecord struct {
+	Name string
+	TLS  bool
+}
+
+// Server is an in-process IMAP test server.
+type Server struct {
+	ln          net.Listener
+	tlsConfig   *tls.Config
+	certPool    *x509.CertPool
+	opts        Options
+	closeOnce   sync.Once
+	wg          sync.WaitGroup
+
+	mu                     sync.Mutex
+	mailboxes              []Mailbox
+	commands               []CommandRecord
+	receivedPlaintextLogin bool
+}
+
+// New starts an in-process IMAP server listening on 127.0.0.1:0 and registers
+// cleanup with t.
+func New(t testing.TB, opts Options) *Server {
+	t.Helper()
+
+	names := append([]string{"localhost"}, opts.ServerNames...)
+	leafCert, caPool, err := generateTestCerts(names, opts.InvalidCert)
+	if err != nil {
+		t.Fatalf("imaptest: failed to generate test certificates: %v", err)
+	}
+
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{leafCert},
+		MinVersion:   tls.VersionTLS12,
+	}
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("imaptest: failed to listen: %v", err)
+	}
+
+	ln := rawLn
+	if opts.TLSMode == ModeImplicitTLS {
+		ln = tls.NewListener(rawLn, tlsCfg)
+	}
+
+	mailboxes := make([]Mailbox, len(opts.Mailboxes))
+	copy(mailboxes, opts.Mailboxes)
+	for i := range mailboxes {
+		if mailboxes[i].Delimiter == 0 {
+			mailboxes[i].Delimiter = '/'
+		}
+		if mailboxes[i].UIDValidity == 0 {
+			mailboxes[i].UIDValidity = uint32(i + 1)
+		}
+	}
+
+	s := &Server{
+		ln:        ln,
+		tlsConfig: tlsCfg,
+		certPool:  caPool,
+		opts:      opts,
+		mailboxes: mailboxes,
+	}
+
+	s.wg.Add(1)
+	go s.acceptLoop()
+	t.Cleanup(s.Close)
+	return s
+}
+
+// Addr returns the host:port address of the test server.
+func (s *Server) Addr() string {
+	return s.ln.Addr().String()
+}
+
+// Host returns the listener host (127.0.0.1).
+func (s *Server) Host() string {
+	host, _, _ := net.SplitHostPort(s.Addr())
+	return host
+}
+
+// Port returns the listener port.
+func (s *Server) Port() string {
+	_, port, _ := net.SplitHostPort(s.Addr())
+	return port
+}
+
+// CertPool returns the root CA pool that trusts the server's valid certificate.
+// When Options.InvalidCert is true, the server presents a certificate NOT
+// signed by this pool.
+func (s *Server) CertPool() *x509.CertPool {
+	return s.certPool
+}
+
+// Commands returns a snapshot of all IMAP commands received so far.
+func (s *Server) Commands() []CommandRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]CommandRecord, len(s.commands))
+	copy(out, s.commands)
+	return out
+}
+
+// ReceivedPlaintextLogin reports whether any LOGIN or AUTHENTICATE command was
+// received before TLS was established.
+func (s *Server) ReceivedPlaintextLogin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.receivedPlaintextLogin
+}
+
+// Close shuts down the listener and waits for active connections to exit.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() {
+		_ = s.ln.Close()
+		s.wg.Wait()
+	})
+}
+
+func (s *Server) acceptLoop() {
+	defer s.wg.Done()
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		s.wg.Add(1)
+		go func(c net.Conn) {
+			defer s.wg.Done()
+			defer c.Close()
+			s.serveConn(c)
+		}(conn)
+	}
+}
+
+func (s *Server) capabilities(isTLS bool) string {
+	caps := []string{"IMAP4rev1"}
+	if s.opts.TLSMode == ModeStartTLS && !isTLS {
+		caps = append(caps, "STARTTLS", "LOGINDISABLED")
+	} else if s.opts.LoginDisabled {
+		caps = append(caps, "LOGINDISABLED")
+	} else {
+		caps = append(caps, "AUTH=PLAIN")
+	}
+	caps = append(caps, s.opts.Capabilities...)
+	return strings.Join(caps, " ")
+}
+
+func (s *Server) recordCommand(name string, isTLS bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	upper := strings.ToUpper(name)
+	s.commands = append(s.commands, CommandRecord{Name: upper, TLS: isTLS})
+	if !isTLS && (upper == "LOGIN" || upper == "AUTHENTICATE") {
+		s.receivedPlaintextLogin = true
+	}
+}
+
+func (s *Server) serveConn(conn net.Conn) {
+	isTLS := s.opts.TLSMode == ModeImplicitTLS
+	if isTLS {
+		if tc, ok := conn.(*tls.Conn); ok {
+			if err := tc.Handshake(); err != nil {
+				return
+			}
+		}
+	}
+
+	br := bufio.NewReader(conn)
+	bw := bufio.NewWriter(conn)
+
+	writeLine := func(line string) error {
+		if _, err := bw.WriteString(line + "\r\n"); err != nil {
+			return err
+		}
+		return bw.Flush()
+	}
+
+	if err := writeLine(fmt.Sprintf("* OK [CAPABILITY %s] imaptest ready", s.capabilities(isTLS))); err != nil {
+		return
+	}
+
+	authenticated := false
+
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			continue
+		}
+
+		tag, cmd, rest := splitCommand(line)
+		if tag == "" || cmd == "" {
+			_ = writeLine("* BAD malformed command")
+			continue
+		}
+
+		upperCmd := strings.ToUpper(cmd)
+		s.recordCommand(upperCmd, isTLS)
+
+		switch upperCmd {
+		case "CAPABILITY":
+			_ = writeLine("* CAPABILITY " + s.capabilities(isTLS))
+			_ = writeLine(tag + " OK CAPABILITY completed")
+
+		case "NOOP":
+			_ = writeLine(tag + " OK NOOP completed")
+
+		case "LOGOUT":
+			_ = writeLine("* BYE imaptest logging out")
+			_ = writeLine(tag + " OK LOGOUT completed")
+			return
+
+		case "STARTTLS":
+			if s.opts.TLSMode != ModeStartTLS || isTLS {
+				_ = writeLine(tag + " NO STARTTLS not available")
+				continue
+			}
+			if err := writeLine(tag + " OK Begin TLS negotiation now"); err != nil {
+				return
+			}
+			tlsConn := tls.Server(conn, s.tlsConfig)
+			if err := tlsConn.Handshake(); err != nil {
+				return
+			}
+			conn = tlsConn
+			br = bufio.NewReader(conn)
+			bw = bufio.NewWriter(conn)
+			isTLS = true
+
+		case "LOGIN":
+			args, parseErr := parseIMAPArgs(br, bw, rest)
+			if parseErr != nil || len(args) < 2 {
+				_ = writeLine(tag + " BAD LOGIN requires username and password")
+				continue
+			}
+			if s.opts.LoginDisabled {
+				_ = writeLine(tag + " NO [ALERT] LOGIN is disabled")
+				continue
+			}
+			if s.opts.IMAPDisabled {
+				_ = writeLine(tag + " NO [ALERT] IMAP access is disabled for this account")
+				continue
+			}
+			username, password := args[0], args[1]
+			expected, ok := s.opts.Users[username]
+			if !ok || expected != password {
+				_ = writeLine(tag + " NO [AUTHENTICATIONFAILED] Invalid credentials")
+				continue
+			}
+			authenticated = true
+			_ = writeLine(tag + " OK [CAPABILITY " + s.capabilities(isTLS) + "] LOGIN completed")
+
+		case "LIST":
+			if !authenticated {
+				_ = writeLine(tag + " NO Not authenticated")
+				continue
+			}
+			s.mu.Lock()
+			mbs := make([]Mailbox, len(s.mailboxes))
+			copy(mbs, s.mailboxes)
+			s.mu.Unlock()
+
+			for _, mb := range mbs {
+				attrs := strings.Join(mb.Attrs, " ")
+				delim := "NIL"
+				if mb.Delimiter != 0 {
+					delim = fmt.Sprintf("%q", string(mb.Delimiter))
+				}
+				encodedName := EncodeModifiedUTF7(mb.Name)
+				_ = writeLine(fmt.Sprintf("* LIST (%s) %s %s", attrs, delim, quoteIMAPString(encodedName)))
+			}
+			_ = writeLine(tag + " OK LIST completed")
+
+		default:
+			_ = writeLine(tag + " BAD command not implemented")
+		}
+	}
+}
+
+func splitCommand(line string) (tag, cmd, rest string) {
+	i := strings.IndexByte(line, ' ')
+	if i < 0 {
+		return "", "", ""
+	}
+	tag = line[:i]
+	rem := strings.TrimLeft(line[i+1:], " ")
+	j := strings.IndexByte(rem, ' ')
+	if j < 0 {
+		return tag, rem, ""
+	}
+	return tag, rem[:j], strings.TrimLeft(rem[j+1:], " ")
+}
+
+func quoteIMAPString(s string) string {
+	escaped := strings.ReplaceAll(s, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	return `"` + escaped + `"`
+}
+
+// parseIMAPArgs parses atoms, quoted strings, and synchronizing/non-synchronizing literals.
+func parseIMAPArgs(br *bufio.Reader, bw *bufio.Writer, rest string) ([]string, error) {
+	var args []string
+	cur := rest
+	for {
+		cur = strings.TrimLeft(cur, " ")
+		if cur == "" {
+			return args, nil
+		}
+		if cur[0] == '"' {
+			var b strings.Builder
+			i := 1
+			for i < len(cur) {
+				if cur[i] == '\\' && i+1 < len(cur) {
+					b.WriteByte(cur[i+1])
+					i += 2
+					continue
+				}
+				if cur[i] == '"' {
+					i++
+					break
+				}
+				b.WriteByte(cur[i])
+				i++
+			}
+			args = append(args, b.String())
+			cur = cur[i:]
+			continue
+		}
+		if cur[0] == '{' {
+			end := strings.IndexByte(cur, '}')
+			if end < 0 {
+				return nil, fmt.Errorf("malformed literal")
+			}
+			spec := cur[1:end]
+			nonSync := strings.HasSuffix(spec, "+")
+			spec = strings.TrimSuffix(spec, "+")
+			var n int
+			if _, err := fmt.Sscanf(spec, "%d", &n); err != nil || n < 0 {
+				return nil, fmt.Errorf("invalid literal length")
+			}
+			if !nonSync {
+				if _, err := bw.WriteString("+ Ready for literal data\r\n"); err != nil {
+					return nil, err
+				}
+				if err := bw.Flush(); err != nil {
+					return nil, err
+				}
+			}
+			buf := make([]byte, n)
+			if _, err := io.ReadFull(br, buf); err != nil {
+				return nil, err
+			}
+			args = append(args, string(buf))
+			nextLine, err := br.ReadString('\n')
+			if err != nil {
+				return nil, err
+			}
+			cur = strings.TrimRight(nextLine, "\r\n")
+			continue
+		}
+		i := strings.IndexByte(cur, ' ')
+		if i < 0 {
+			args = append(args, cur)
+			return args, nil
+		}
+		args = append(args, cur[:i])
+		cur = cur[i+1:]
+	}
+}
+
+func generateTestCerts(dnsNames []string, invalidCert bool) (tls.Certificate, *x509.CertPool, error) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "imaptest-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+
+	// Sign leaf with either the trusted CA or a separate untrusted CA.
+	signerCert := caCert
+	signerKey := caKey
+	if invalidCert {
+		otherKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return tls.Certificate{}, nil, err
+		}
+		otherTmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(99),
+			Subject:               pkix.Name{CommonName: "untrusted-ca"},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(24 * time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+		}
+		otherDER, err := x509.CreateCertificate(rand.Reader, otherTmpl, otherTmpl, &otherKey.PublicKey, otherKey)
+		if err != nil {
+			return tls.Certificate{}, nil, err
+		}
+		signerCert, err = x509.ParseCertificate(otherDER)
+		if err != nil {
+			return tls.Certificate{}, nil, err
+		}
+		signerKey = otherKey
+	}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "imaptest-server"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     dnsNames,
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, signerCert, &leafKey.PublicKey, signerKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+
+	return tls.Certificate{
+		Certificate: [][]byte{leafDER},
+		PrivateKey:  leafKey,
+	}, pool, nil
+}

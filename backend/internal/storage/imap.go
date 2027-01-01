@@ -1,0 +1,599 @@
+package storage
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+)
+
+const imapConnectTimeout = 30 * time.Second
+
+// Typed sentinel errors for IMAP connection diagnostics. None of these ever
+// embed email addresses, subjects, passwords, or raw server text.
+var (
+	// ErrIMAPAuth reports rejected IMAP credentials. It wraps ErrAuth.
+	ErrIMAPAuth = fmt.Errorf("imap authentication failed: %w", ErrAuth)
+	// ErrIMAPDisabled reports that the mail server explicitly refused access
+	// because IMAP is disabled for the account.
+	ErrIMAPDisabled = errors.New("imap access is disabled")
+	// ErrTLSCertificate reports an invalid, untrusted, or mismatched TLS
+	// certificate, or a server that refuses required TLS/STARTTLS negotiation.
+	ErrTLSCertificate = errors.New("tls certificate validation failed")
+	// ErrServerUnreachable reports a network-level failure reaching the mail
+	// server (DNS error, connection refused, timeout, or premature disconnect).
+	ErrServerUnreachable = errors.New("mail server unreachable")
+)
+
+type imapTLSMode int
+
+const (
+	imapImplicitTLS imapTLSMode = iota
+	imapStartTLS
+)
+
+// IMAPProvider connects to an IMAP mailbox over implicit TLS (imaps://) or
+// enforced STARTTLS (imap://...?tls=starttls). Plaintext connections and
+// unverified certificates are never permitted.
+type IMAPProvider struct {
+	catalogueTraits
+	Host      string
+	Port      string
+	Username  string
+	Password  string
+	mode      imapTLSMode
+	tlsConfig *tls.Config
+
+	// dialContext defaults to egressDialer(Host) in production and may be
+	// overridden in package tests to reach an in-process imaptest.Server.
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	mu     sync.Mutex
+	client *imapclient.Client
+	conn   net.Conn
+}
+
+var _ StorageProvider = (*IMAPProvider)(nil)
+
+// ValidateIMAPConnectionURL validates an IMAP connection URL before saving or
+// dialing. Only implicit TLS (imaps://host[:port]) and enforced STARTTLS
+// (imap://host[:port]?tls=starttls) are accepted.
+func ValidateIMAPConnectionURL(rawURL string) error {
+	_, _, _, err := parseIMAPURL(rawURL)
+	return err
+}
+
+func parseIMAPURL(rawURL string) (string, string, imapTLSMode, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !u.IsAbs() || u.Hostname() == "" {
+		return "", "", 0, errors.New("invalid IMAP URL")
+	}
+	if u.User != nil {
+		return "", "", 0, ErrURLContainsCredentials
+	}
+	if u.Fragment != "" || u.Path != "" || u.RawPath != "" || u.ForceQuery {
+		return "", "", 0, errors.New("IMAP URL must not contain a path or fragment")
+	}
+	port := u.Port()
+	if port != "" {
+		value, parseErr := strconv.Atoi(port)
+		if parseErr != nil || value < 1 || value > 65535 {
+			return "", "", 0, errors.New("invalid IMAP port")
+		}
+	}
+	query := u.Query()
+	if len(query) > 1 {
+		return "", "", 0, errors.New("invalid IMAP URL parameters")
+	}
+
+	switch u.Scheme {
+	case "imaps":
+		if len(query) != 0 {
+			return "", "", 0, errors.New("implicit IMAPS URL must not contain parameters")
+		}
+		if port == "" {
+			port = "993"
+		}
+		return u.Hostname(), port, imapImplicitTLS, nil
+	case "imap":
+		values, ok := query["tls"]
+		if !ok || len(values) != 1 || values[0] != "starttls" {
+			return "", "", 0, errors.New("IMAP URL must specify tls=starttls")
+		}
+		if port == "" {
+			port = "143"
+		}
+		return u.Hostname(), port, imapStartTLS, nil
+	default:
+		return "", "", 0, errors.New("IMAP URL must use imaps or imap scheme")
+	}
+}
+
+// NewIMAPProvider constructs an IMAPProvider after validating the URL and
+// running SSRF egress checks on the host.
+func NewIMAPProvider(ctx context.Context, rawURL, username, password string) (*IMAPProvider, error) {
+	host, port, mode, err := parseIMAPURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateEgressHostContext(ctx, host); err != nil {
+		return nil, err
+	}
+	return &IMAPProvider{
+		Host:     host,
+		Port:     port,
+		Username: username,
+		Password: password,
+		mode:     mode,
+		tlsConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: host,
+		},
+	}, nil
+}
+
+func (p *IMAPProvider) dial(ctx context.Context) (net.Conn, error) {
+	dialFn := p.dialContext
+	if dialFn == nil {
+		dialFn = egressDialer(p.Host)
+	}
+	return dialFn(ctx, "tcp", net.JoinHostPort(p.Host, p.Port))
+}
+
+func (p *IMAPProvider) effectiveTLSConfig() *tls.Config {
+	if p.tlsConfig != nil {
+		cfg := p.tlsConfig.Clone()
+		cfg.InsecureSkipVerify = false
+		if cfg.MinVersion < tls.VersionTLS12 {
+			cfg.MinVersion = tls.VersionTLS12
+		}
+		if cfg.ServerName == "" {
+			cfg.ServerName = p.Host
+		}
+		return cfg
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ServerName: p.Host,
+	}
+}
+
+func (p *IMAPProvider) closeLocked() {
+	if p.client != nil {
+		_ = p.client.Close()
+		p.client = nil
+	}
+	if p.conn != nil {
+		_ = p.conn.Close()
+		p.conn = nil
+	}
+}
+
+// Close closes any open IMAP connection.
+func (p *IMAPProvider) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.client != nil {
+		_ = p.client.Logout().Wait()
+	}
+	p.closeLocked()
+	return nil
+}
+
+// Connect establishes a TLS-verified IMAP session and authenticates with
+// username and password. Credentials are never sent before TLS is established.
+func (p *IMAPProvider) Connect(ctx context.Context) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.connectLocked(ctx)
+}
+
+func (p *IMAPProvider) connectLocked(ctx context.Context) (bool, error) {
+	if p.client != nil {
+		if err := p.client.Noop().Wait(); err == nil {
+			return true, nil
+		}
+		p.closeLocked()
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, imapConnectTimeout)
+		defer cancel()
+	}
+
+	rawConn, err := p.dial(ctx)
+	if err != nil {
+		return false, ErrServerUnreachable
+	}
+
+	// Abort blocking reads/handshakes if ctx is cancelled.
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = rawConn.Close()
+	})
+	defer stopCancel()
+
+	tlsCfg := p.effectiveTLSConfig()
+	var client *imapclient.Client
+
+	switch p.mode {
+	case imapImplicitTLS:
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
+			return false, classifyIMAPTLSError(err)
+		}
+		p.conn = tlsConn
+		client = imapclient.New(tlsConn, nil)
+		if err := client.WaitGreeting(); err != nil {
+			_ = client.Close()
+			p.conn = nil
+			return false, ErrServerUnreachable
+		}
+
+	case imapStartTLS:
+		p.conn = rawConn
+		var startErr error
+		client, startErr = imapclient.NewStartTLS(rawConn, &imapclient.Options{
+			TLSConfig: tlsCfg,
+		})
+		if startErr != nil {
+			_ = rawConn.Close()
+			p.conn = nil
+			return false, classifyIMAPStartTLSError(startErr)
+		}
+
+	default:
+		_ = rawConn.Close()
+		return false, ErrTLSCertificate
+	}
+
+	p.client = client
+
+	// Only authenticate after TLS has been established and verified.
+	if err := client.Login(p.Username, p.Password).Wait(); err != nil {
+		p.closeLocked()
+		return false, classifyIMAPLoginError(err)
+	}
+
+	return true, nil
+}
+
+func classifyIMAPTLSError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var unknownAuth x509.UnknownAuthorityError
+	var certInvalid x509.CertificateInvalidError
+	var hostErr x509.HostnameError
+	var recordErr tls.RecordHeaderError
+	var alertErr tls.AlertError
+	if errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &recordErr) ||
+		errors.As(err, &alertErr) {
+		return ErrTLSCertificate
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return ErrServerUnreachable
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return ErrServerUnreachable
+	}
+	return ErrTLSCertificate
+}
+
+func classifyIMAPStartTLSError(err error) error {
+	if err == nil {
+		return nil
+	}
+	// If the server explicitly rejected STARTTLS or does not advertise it,
+	// treat it as a TLS error so callers know TLS could not be negotiated.
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		return ErrTLSCertificate
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "starttls") || strings.Contains(lower, "tls") || strings.Contains(lower, "certificate") || strings.Contains(lower, "x509") {
+		return ErrTLSCertificate
+	}
+	return classifyIMAPTLSError(err)
+}
+
+func classifyIMAPLoginError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		lower := strings.ToLower(imapErr.Text)
+		if imapErr.Code == imap.ResponseCodeUnavailable ||
+			strings.Contains(lower, "logindisabled") ||
+			strings.Contains(lower, "login is disabled") ||
+			(strings.Contains(lower, "imap") && (strings.Contains(lower, "disabled") || strings.Contains(lower, "not enabled") || strings.Contains(lower, "enable imap"))) {
+			return ErrIMAPDisabled
+		}
+		return ErrIMAPAuth
+	}
+	if isConnectionFailure(err) {
+		return ErrServerUnreachable
+	}
+	return ErrIMAPAuth
+}
+
+// GetDirectoryListing lists IMAP mailboxes under dirPath when resourceType is
+// "mails". Hierarchy delimiters are normalized into slash-separated paths while
+// preserving the raw server mailbox name in Metadata.CustomProps["imap_mailbox"].
+func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, dirPath string) ([]CloudResource, error) {
+	if resourceType != "mails" {
+		return nil, ErrUnsupportedResourceType
+	}
+	if err := validateStoragePath(dirPath); err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.client == nil {
+		if ok, err := p.connectLocked(ctx); !ok || err != nil {
+			return nil, err
+		}
+	}
+
+	mailboxes, err := p.client.List("", "*", nil).Collect()
+	if err != nil {
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return nil, ErrServerUnreachable
+		}
+		return nil, errors.New("imap folder listing failed")
+	}
+
+	return buildIMAPDirectoryListing(mailboxes, dirPath), nil
+}
+
+func buildIMAPDirectoryListing(mailboxes []*imap.ListData, dirPath string) []CloudResource {
+	trimmed := strings.Trim(strings.TrimSpace(dirPath), "/")
+	var prefix []string
+	if trimmed != "" {
+		prefix = strings.Split(trimmed, "/")
+	}
+
+	type childEntry struct {
+		resource    CloudResource
+		hasChildren bool
+		explicit    bool
+	}
+	children := make(map[string]*childEntry)
+
+	for _, mb := range mailboxes {
+		if mb == nil || mb.Mailbox == "" {
+			continue
+		}
+		segs := splitIMAPMailbox(mb.Mailbox, mb.Delim)
+		if len(segs) <= len(prefix) {
+			continue
+		}
+		if !segmentsMatchPrefix(segs, prefix) {
+			continue
+		}
+
+		childName := segs[len(prefix)]
+		childPath := "/" + strings.Join(append(append([]string(nil), prefix...), childName), "/")
+		entry, exists := children[childName]
+		if !exists {
+			entry = &childEntry{
+				resource: CloudResource{
+					Path:  childPath,
+					Name:  childName,
+					IsDir: true,
+					Metadata: FileMetadata{
+						CustomProps: map[string]string{},
+					},
+				},
+			}
+			children[childName] = entry
+		}
+
+		if len(segs) == len(prefix)+1 {
+			entry.explicit = true
+			entry.resource.Metadata.CustomProps["imap_mailbox"] = mb.Mailbox
+			if mb.Delim != 0 {
+				entry.resource.Metadata.CustomProps["imap_delimiter"] = string(mb.Delim)
+			}
+			if role := specialUseAttr(mb.Attrs); role != "" {
+				entry.resource.Metadata.CustomProps["imap_special_use"] = role
+			}
+			if hasMailboxAttr(mb.Attrs, imap.MailboxAttrNoSelect) || hasMailboxAttr(mb.Attrs, imap.MailboxAttrNonExistent) {
+				entry.resource.Metadata.CustomProps["imap_noselect"] = "true"
+			} else {
+				delete(entry.resource.Metadata.CustomProps, "imap_noselect")
+			}
+			if hasMailboxAttr(mb.Attrs, imap.MailboxAttrHasChildren) {
+				entry.hasChildren = true
+			}
+		} else {
+			entry.hasChildren = true
+			if !entry.explicit {
+				entry.resource.Metadata.CustomProps["imap_noselect"] = "true"
+			}
+		}
+	}
+
+	result := make([]CloudResource, 0, len(children))
+	for _, entry := range children {
+		if entry.hasChildren {
+			entry.resource.Metadata.CustomProps["imap_has_children"] = "true"
+		}
+		result = append(result, entry.resource)
+	}
+
+	sort.Slice(result, func(i, j int) bool {
+		if len(prefix) == 0 {
+			iInbox := strings.EqualFold(result[i].Name, "INBOX")
+			jInbox := strings.EqualFold(result[j].Name, "INBOX")
+			if iInbox != jInbox {
+				return iInbox
+			}
+		}
+		return strings.ToLower(result[i].Name) < strings.ToLower(result[j].Name)
+	})
+
+	return result
+}
+
+func splitIMAPMailbox(mailbox string, delim rune) []string {
+	if delim == 0 {
+		return []string{mailbox}
+	}
+	raw := strings.Split(mailbox, string(delim))
+	out := make([]string, 0, len(raw))
+	for _, seg := range raw {
+		if seg != "" {
+			out = append(out, seg)
+		}
+	}
+	return out
+}
+
+func segmentsMatchPrefix(segs, prefix []string) bool {
+	for i := range prefix {
+		if segs[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasMailboxAttr(attrs []imap.MailboxAttr, target imap.MailboxAttr) bool {
+	for _, attr := range attrs {
+		if strings.EqualFold(string(attr), string(target)) {
+			return true
+		}
+	}
+	return false
+}
+
+func specialUseAttr(attrs []imap.MailboxAttr) string {
+	for _, attr := range attrs {
+		switch strings.ToLower(string(attr)) {
+		case `\sent`:
+			return "sent"
+		case `\drafts`:
+			return "drafts"
+		case `\trash`:
+			return "trash"
+		case `\junk`:
+			return "junk"
+		case `\archive`:
+			return "archive"
+		case `\all`:
+			return "all"
+		case `\flagged`:
+			return "flagged"
+		}
+	}
+	return ""
+}
+
+func (p *IMAPProvider) InspectResource(_ context.Context, resourceType, _ string) (CloudResource, error) {
+	if resourceType != "mails" {
+		return CloudResource{}, ErrUnsupportedResourceType
+	}
+	return CloudResource{}, ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) StreamDownload(_ context.Context, resourceType, _ string) (io.ReadCloser, error) {
+	if resourceType != "mails" {
+		return nil, ErrUnsupportedResourceType
+	}
+	return nil, ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) StreamUpload(_ context.Context, resourceType, _ string, _ io.Reader, _ int64) error {
+	if resourceType != "mails" {
+		return ErrUnsupportedResourceType
+	}
+	return ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) StreamUploadChunked(_ context.Context, resourceType, _ string, _ io.Reader, _ int64, _ chan<- int64) error {
+	if resourceType != "mails" {
+		return ErrUnsupportedResourceType
+	}
+	return ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) DeleteFile(_ context.Context, resourceType, _ string) error {
+	if resourceType != "mails" {
+		return ErrUnsupportedResourceType
+	}
+	return ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) CreateDirectory(_ context.Context, resourceType, _ string) error {
+	if resourceType != "mails" {
+		return ErrUnsupportedResourceType
+	}
+	return ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) RenameFile(_ context.Context, resourceType, _, _ string) error {
+	if resourceType != "mails" {
+		return ErrUnsupportedResourceType
+	}
+	return ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) FileExists(_ context.Context, resourceType, _ string) (bool, int64, error) {
+	if resourceType != "mails" {
+		return false, 0, ErrUnsupportedResourceType
+	}
+	return false, 0, ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) GetFileHash(_ context.Context, resourceType, _ string) (string, error) {
+	if resourceType != "mails" {
+		return "", ErrUnsupportedResourceType
+	}
+	return "", ErrHashNotSupported
+}
+
+func (p *IMAPProvider) CreateParentDirectories(_ context.Context, resourceType, _ string) error {
+	if resourceType != "mails" {
+		return ErrUnsupportedResourceType
+	}
+	return ErrCapabilityUnsupported
+}
+
+func (p *IMAPProvider) SupportsAtomicRename() bool {
+	if p == nil {
+		return defaultProviderCatalogue.supportsAtomicRename("imap")
+	}
+	return p.supportsAtomicRename("imap")
+}
+
+func (p *IMAPProvider) VerificationMode() VerificationMode {
+	if p == nil {
+		return defaultProviderCatalogue.verificationMode("imap")
+	}
+	return p.verificationMode("imap")
+}

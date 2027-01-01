@@ -325,10 +325,8 @@ func (api *profileAPI) handleTestProfile(w http.ResponseWriter, r *http.Request)
 		}
 		if errors.Is(err, errProfileConnectFailed) {
 			api.logf(r, "handleTestProfile: connection failed for profile %s (provider %s): %v", id, provider, err)
-			if errors.Is(err, storage.ErrMegaMFARequired) {
-				writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-				return
-			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrSourceConnectionFailed})
 		return

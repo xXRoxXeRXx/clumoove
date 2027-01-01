@@ -227,6 +227,9 @@ type providerRegistration struct {
 	ValidateURL                  func(urlStr string) error
 	IsVirtual                    bool
 	Jobs                         JobSupport
+	// AllowNoJobs marks providers whose connection/browsing support has landed
+	// before their background job workflows are enabled in subsequent tickets.
+	AllowNoJobs                  bool
 	NameRules                    NameRules
 	SupportedResourceTypes       map[string]bool
 	SupportedSourceResourceTypes map[string]bool
@@ -304,7 +307,7 @@ func newProviderCatalogue(entries []providerRegistration) (*providerCatalogue, e
 		if err := validateNameRules(entry.NameRules); err != nil {
 			return nil, fmt.Errorf("provider %q registration requires valid name rules: %w", entry.Type, err)
 		}
-		if !entry.Jobs.any() {
+		if !entry.Jobs.any() && !entry.AllowNoJobs {
 			return nil, fmt.Errorf("provider %q registration requires at least one supported job type", entry.Type)
 		}
 		entry.NameRules = cloneNameRules(entry.NameRules)
@@ -986,6 +989,23 @@ var providerCatalogueEntries = []providerRegistration{
 		ManagerRootNativeID:    "0",
 		Construct: func(_ context.Context, _, _, password string) (StorageProvider, error) {
 			return NewBoxProvider(password)
+		},
+	},
+	{
+		Type:                     "imap",
+		RequiresHost:             true,
+		RequiresEgressValidation: true,
+		RejectsURLUserinfo:       true,
+		ValidateURL:              ValidateIMAPConnectionURL,
+		Jobs:                     JobSupport{},
+		AllowNoJobs:              true,
+		NameRules:                posixNameRules,
+		SupportedResourceTypes:   map[string]bool{"mails": true},
+		SupportsAtomicRename:     false,
+		OnlySkipConflictStrategy: true,
+		VerificationMode:         VerificationSizeOnly,
+		Construct: func(ctx context.Context, urlStr, username, password string) (StorageProvider, error) {
+			return NewIMAPProvider(ctx, urlStr, username, password)
 		},
 	},
 }

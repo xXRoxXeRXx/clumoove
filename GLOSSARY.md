@@ -57,3 +57,13 @@ _Avoid_: Master key
 **Data Key**:
 A random secret that protects the blocks written by one backup run. It can be recovered only with the repository's private key, except from the temporary copy that a running restore keeps.
 _Avoid_: Repository key
+
+### Mail
+
+**Mailbox**:
+An email account accessed over IMAP, organized into folders containing messages.
+_Avoid_: Inbox, mail storage
+
+**Message**:
+A single email stored in a mailbox folder in its original RFC 5322 format, together with its received date, flags, keywords, and labels.
+_Avoid_: File, mail item
