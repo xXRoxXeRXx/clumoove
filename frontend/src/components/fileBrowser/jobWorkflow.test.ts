@@ -257,6 +257,40 @@ describe('buildJobRequest', () => {
       expect(build({ ...complete, ...incomplete })).toEqual({ ok: false, messageKey: 'backup.encryptionIncomplete' });
     }
   });
+
+  it('includes mail_folder_mapping in mail migration payloads including scheduled runs', () => {
+    const built = buildJobRequest(
+      'migration',
+      makeSelection({ paths: ['/INBOX', '/Gesendete Objekte'] }),
+      makeOptions({
+        credentials: {
+          ...makeOptions().credentials,
+          source_provider: 'imap',
+          target_provider: 'imap',
+        },
+        threads: 4,
+        enableScheduling: true,
+        scheduledTime: '2026-01-03T10:00:00Z',
+        mailFolderMapping: {
+          '/INBOX': '/INBOX',
+          '/Gesendete Objekte': '/Sent Items',
+        },
+      }),
+      new Date('2026-01-02T00:00:00Z'),
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.request.payload).toMatchObject({
+      mails: ['/INBOX', '/Gesendete Objekte'],
+      paths: [],
+      conflict_strategy: 'SKIP',
+      mail_folder_mapping: {
+        '/INBOX': '/INBOX',
+        '/Gesendete Objekte': '/Sent Items',
+      },
+      scheduled_time: '2026-01-03T10:00:00.000Z',
+    });
+  });
 });
 
 describe('submitJob', () => {

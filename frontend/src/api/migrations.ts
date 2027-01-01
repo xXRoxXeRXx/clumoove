@@ -23,6 +23,24 @@ export type ConnectMigrationResponse = {
   files?: CloudFile[];
   error_code?: string;
 };
+export type MailFolder = {
+  path: string;
+  name: string;
+  mailbox: string;
+  delimiter?: string;
+  special_use?: string;
+  role?: string;
+  no_select?: boolean;
+  has_children?: boolean;
+};
+export type MailFoldersResponse = {
+  success?: boolean;
+  source_folders?: MailFolder[];
+  target_folders?: MailFolder[];
+  default_mapping?: Record<string, string>;
+  default_selected?: string[];
+  error_code?: string;
+};
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
 const url = ({ migrationId }: MigrationRequest, suffix = '') =>
@@ -94,6 +112,15 @@ type FeatureRequest = { payload: Record<string, unknown>; signal?: AbortSignal }
 
 export function browseMigrationSource(request: FeatureRequest): Promise<ApiJsonResult<MigrationBrowseResponse>> {
   return apiJson<MigrationBrowseResponse>('/api/migration/browse', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
+  });
+}
+
+export function fetchMailFolderMapping(request: FeatureRequest): Promise<ApiJsonResult<MailFoldersResponse>> {
+  return apiJson<MailFoldersResponse>('/api/migration/mail-folders', {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify(request.payload),

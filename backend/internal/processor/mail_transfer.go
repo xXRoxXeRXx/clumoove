@@ -54,17 +54,23 @@ func (p *Processor) executeMailMigrationTransfer(
 	props := transferMeta.CustomProps
 
 	mailbox := props["imap_mailbox"]
-	targetFolder := props["imap_folder"]
-	if targetFolder == "" {
+	sourceFolder := props["imap_folder"]
+	if sourceFolder == "" {
 		// Derive folder from task.FilePath (<folder>/<uidvalidity>:<uid>)
 		if idx := strings.LastIndex(task.FilePath, "/"); idx > 0 {
-			targetFolder = task.FilePath[:idx]
+			sourceFolder = task.FilePath[:idx]
 		} else {
-			targetFolder = "/INBOX"
+			sourceFolder = "/INBOX"
 		}
 	}
 	if mailbox == "" {
-		mailbox = strings.Trim(targetFolder, "/")
+		mailbox = strings.Trim(sourceFolder, "/")
+	}
+	targetFolder := props["imap_target_folder"]
+	if strings.TrimSpace(targetFolder) == "" {
+		targetFolder = storage.ResolveMailTargetFolder(sourceFolder, mig.MailFolderMapping)
+	} else {
+		targetFolder = storage.NormalizeMailFolderPath(targetFolder)
 	}
 
 	uidValidity64, _ := strconv.ParseUint(props["imap_uid_validity"], 10, 32)

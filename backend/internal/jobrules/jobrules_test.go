@@ -113,6 +113,62 @@ func TestNewMigrationDefaultsAndStartTime(t *testing.T) {
 	}
 }
 
+func TestNewMigrationMailFolderMapping(t *testing.T) {
+	// Valid mapping (including two source folders mapped to the same target) is normalized.
+	mailIn := Migration{
+		Source: imapEP,
+		Target: imapEP,
+		Mails:  []string{"/INBOX", "/Gesendete Objekte", "/OldSent"},
+		MailFolderMapping: map[string]string{
+			"Gesendete Objekte": "Sent Items",
+			"/OldSent":          "/Sent Items",
+		},
+		ScheduledTime: "2026-01-02T04:00:00Z",
+	}
+	got, startAt, err := NewMigration(mailIn, now)
+	if err != nil {
+		t.Fatalf("NewMigration(mail mapping) error = %v", err)
+	}
+	if startAt.IsZero() {
+		t.Fatalf("expected non-zero scheduled start time")
+	}
+	wantMap := map[string]string{
+		"/Gesendete Objekte": "/Sent Items",
+		"/OldSent":           "/Sent Items",
+	}
+	if !reflect.DeepEqual(got.MailFolderMapping, wantMap) {
+		t.Fatalf("MailFolderMapping = %v, want %v", got.MailFolderMapping, wantMap)
+	}
+
+	// Non-mail migration with mail_folder_mapping is rejected.
+	_, _, err = NewMigration(Migration{
+		Source:            webdav,
+		Target:            webdav,
+		Paths:             []string{"/a"},
+		MailFolderMapping: map[string]string{"/Sent": "/Sent Items"},
+	}, now)
+	assertRule(t, err, ErrInvalidResourceType)
+
+	// Invalid folder paths in mail_folder_mapping are rejected.
+	for name, badMap := range map[string]map[string]string{
+		"empty target":     {"/Sent": ""},
+		"root target":      {"/Sent": "/"},
+		"traversal target": {"/Sent": "/../Secret"},
+		"empty source":     {"": "/Sent"},
+		"root source":      {"/": "/Sent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := NewMigration(Migration{
+				Source:            imapEP,
+				Target:            imapEP,
+				Mails:             []string{"/INBOX"},
+				MailFolderMapping: badMap,
+			}, now)
+			assertRule(t, err, ErrMailFolderMappingInvalid)
+		})
+	}
+}
+
 func TestNewSync(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*Sync)
