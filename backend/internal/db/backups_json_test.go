@@ -192,8 +192,16 @@ func TestBackupCatalogImportJobResourceTypeCompatibility(t *testing.T) {
 		t.Errorf("explicit jobResourceType = %q, want %q", explicit.jobResourceType, DefaultBackupResourceType)
 	}
 
+	mails := &catalogImport{}
+	if err := mails.addJob(&BackupCatalogJob{SourceProvider: "imap", ResourceType: MailBackupResourceType, SelectedPaths: []string{"/INBOX"}}); err != nil {
+		t.Fatalf("addJob(mails) error = %v, want nil", err)
+	}
+	if mails.jobResourceType != MailBackupResourceType {
+		t.Errorf("mails jobResourceType = %q, want %q", mails.jobResourceType, MailBackupResourceType)
+	}
+
 	unsupported := &catalogImport{}
-	if err := unsupported.addJob(&BackupCatalogJob{SourceProvider: "imap", ResourceType: "mails", SelectedPaths: []string{"/INBOX"}}); err != ErrBackupCatalogInvalid {
-		t.Errorf("addJob(mails) error = %v, want ErrBackupCatalogInvalid", err)
+	if err := unsupported.addJob(&BackupCatalogJob{SourceProvider: "nextcloud", ResourceType: "calendars", SelectedPaths: []string{"/cal"}}); err != ErrBackupCatalogInvalid {
+		t.Errorf("addJob(calendars) error = %v, want ErrBackupCatalogInvalid", err)
 	}
 }

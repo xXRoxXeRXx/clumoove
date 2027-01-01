@@ -407,3 +407,179 @@ func TestImportsOfOneUserShareALimit(t *testing.T) {
 		t.Errorf("second import at the common limit: %v", err)
 	}
 }
+
+// testMailCatalog returns a valid mail backup catalog with folders and messages
+// carrying all recorded mail fields.
+func testMailCatalog(t *testing.T) []BackupCatalogRecord {
+	t.Helper()
+	format, err := backuprepo.FormatForVersion(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const keyID = "bbbbbbbb-0000-4000-8000-000000000001"
+	hash := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+	length := format.PayloadLength(15)
+	receivedAt := time.Date(2026, 5, 12, 14, 20, 0, 0, time.UTC)
+	sentAt := time.Date(2026, 5, 12, 14, 19, 30, 0, time.UTC)
+	metaJSON, err := json.Marshal(MailSnapshotMetadata{
+		Folder:      "/INBOX",
+		Mailbox:     "INBOX",
+		UIDValidity: 42,
+		UID:         7,
+		ReceivedAt:  &receivedAt,
+		Flags:       []string{`\Flagged`, `\Seen`},
+		Keywords:    []string{"$Important", "work"},
+		Labels:      []string{"INBOX", "Projects"},
+		MessageID:   "<msg-7@example.test>",
+		Subject:     "Quarterly report",
+		Sender:      "Alice <alice@example.test>",
+		SentDate:    "Tue, 12 May 2026 14:19:30 +0000",
+		SentAt:      &sentAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []BackupCatalogRecord{
+		{Job: &BackupCatalogJob{SourceProvider: "gmail", ResourceType: MailBackupResourceType, SelectedPaths: []string{"/INBOX"}}},
+		{Key: &BackupCatalogKey{ID: keyID, Wrapped: []byte("wrapped")}},
+		{Pack: &BackupCatalogPack{SHA256: hash(11), Size: 1000}},
+		{Block: &BackupCatalogBlock{Offset: 52, Length: length, PlaintextSize: 15, SHA256: hash(12), PackBlockID: bytes.Repeat([]byte{3}, 16), DataKeyID: keyID}},
+		{Snapshot: &BackupCatalogSnapshot{State: "READY", CreatedAt: receivedAt, SelectedRoots: []string{"/INBOX"}, TotalFiles: 1, TotalDirs: 1, TotalBytes: 15}},
+		{Item: &BackupCatalogItem{Path: "INBOX", IsDir: true, State: "AVAILABLE"}},
+		{Item: &BackupCatalogItem{Path: "INBOX/42-7.eml", Size: 15, Mtime: &receivedAt, Metadata: metaJSON, SHA256: hash(13), State: "AVAILABLE", Blocks: []int{0}}},
+	}
+}
+
+func TestCatalogImportValidatesMailRecords(t *testing.T) {
+	newImporter := func(resourceType string) *catalogImport {
+		imp := &catalogImport{
+			jobID:    uuid.NewString(),
+			root:     "/backup/.clumoove-backup/repo",
+			keys:     map[string]bool{},
+			packIDs:  uuid.New(),
+			blockIDs: uuid.New(),
+			limit:    BackupCatalogSizeLimit,
+			snapshot: uuid.NewString(),
+			blocks:   []int32{15},
+		}
+		if resourceType != "" {
+			imp.jobResourceType = resourceType
+		}
+		return imp
+	}
+
+	// Job resource_type acceptance: empty -> files, files -> files, mails -> mails, others -> invalid.
+	for _, tc := range []struct {
+		name         string
+		job          BackupCatalogJob
+		wantType     string
+		wantInvalid  bool
+	}{
+		{name: "legacy omitted resource_type", job: BackupCatalogJob{SourceProvider: "nextcloud", SelectedPaths: []string{"/docs"}}, wantType: DefaultBackupResourceType},
+		{name: "explicit files", job: BackupCatalogJob{SourceProvider: "nextcloud", ResourceType: DefaultBackupResourceType, SelectedPaths: []string{"/docs"}}, wantType: DefaultBackupResourceType},
+		{name: "mails whole mailbox", job: BackupCatalogJob{SourceProvider: "gmail", ResourceType: MailBackupResourceType}, wantType: MailBackupResourceType},
+		{name: "mails selected folders", job: BackupCatalogJob{SourceProvider: "imap", ResourceType: MailBackupResourceType, SelectedPaths: []string{"/INBOX"}}, wantType: MailBackupResourceType},
+		{name: "unsupported resource_type", job: BackupCatalogJob{SourceProvider: "nextcloud", ResourceType: "calendars"}, wantInvalid: true},
+		{name: "selected path with nul byte", job: BackupCatalogJob{SourceProvider: "imap", ResourceType: MailBackupResourceType, SelectedPaths: []string{"/IN\x00BOX"}}, wantInvalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			imp := newImporter("")
+			err := imp.addJob(&tc.job)
+			if tc.wantInvalid {
+				if !errors.Is(err, ErrBackupCatalogInvalid) {
+					t.Fatalf("addJob() = %v, want ErrBackupCatalogInvalid", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("addJob() = %v", err)
+			}
+			if imp.jobResourceType != tc.wantType {
+				t.Errorf("jobResourceType = %q, want %q", imp.jobResourceType, tc.wantType)
+			}
+		})
+	}
+
+	// Mail item validation.
+	records := testMailCatalog(t)
+	validDir := *records[5].Item
+	validMsg := *records[6].Item
+
+	imp := newImporter(MailBackupResourceType)
+	if err := imp.addItem(&validDir); err != nil {
+		t.Fatalf("valid mail dir: %v", err)
+	}
+	if err := imp.addItem(&validMsg); err != nil {
+		t.Fatalf("valid mail msg: %v", err)
+	}
+	if err := imp.finishItem(); err != nil {
+		t.Fatalf("finishItem(): %v", err)
+	}
+
+	for name, mutate := range map[string]func(*BackupCatalogItem){
+		"missing metadata on available mail": func(it *BackupCatalogItem) { it.Metadata = nil },
+		"non-object metadata":                func(it *BackupCatalogItem) { it.Metadata = json.RawMessage(`["not","object"]`) },
+		"wrong field type in metadata":       func(it *BackupCatalogItem) { it.Metadata = json.RawMessage(`{"folder":"/INBOX","uid_validity":"bad","uid":1}`) },
+		"missing folder in metadata":         func(it *BackupCatalogItem) { it.Metadata = json.RawMessage(`{"uid_validity":1,"uid":1}`) },
+		"zero uid_validity in metadata":      func(it *BackupCatalogItem) { it.Metadata = json.RawMessage(`{"folder":"/INBOX","uid_validity":0,"uid":1}`) },
+		"zero uid in metadata":               func(it *BackupCatalogItem) { it.Metadata = json.RawMessage(`{"folder":"/INBOX","uid_validity":1,"uid":0}`) },
+		"nul byte in metadata":               func(it *BackupCatalogItem) { it.Metadata = json.RawMessage("{\"folder\":\"/INBOX\",\"uid_validity\":1,\"uid\":1,\"subject\":\"a\x00b\"}") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			copyItem := validMsg
+			mutate(&copyItem)
+			if err := newImporter(MailBackupResourceType).addItem(&copyItem); !errors.Is(err, ErrBackupCatalogInvalid) {
+				t.Errorf("%s: addItem() = %v, want ErrBackupCatalogInvalid", name, err)
+			}
+		})
+	}
+}
+
+func TestImportedMailCatalogRoundTripsResourceTypeAndMailFields(t *testing.T) {
+	database := newBackupTestDatabase(t)
+	ctx := context.Background()
+	jobID, lease := database.createImport(t)
+	records := testMailCatalog(t)
+	if err := importBackupCatalogContext(ctx, database.DB, lease, jobID, BackupCatalogSizeLimit, recordReader(records)); err != nil {
+		t.Fatal(err)
+	}
+	job, err := getBackupJobForOwnerContext(ctx, database.DB, jobID, database.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.EffectiveResourceType() != MailBackupResourceType || job.SourceProvider != "gmail" || !job.Imported || job.Status != "IMPORTED" {
+		t.Fatalf("job = %+v", job)
+	}
+	exported, omitted := database.export(t, jobID, BackupCatalogSizeLimit)
+	if omitted != 0 {
+		t.Fatalf("omitted = %d, want 0", omitted)
+	}
+	if len(exported) == 0 || exported[0].Job == nil || exported[0].Job.ResourceType != MailBackupResourceType {
+		t.Fatalf("exported job = %+v, want resource_type=%q", exported[0].Job, MailBackupResourceType)
+	}
+	var gotMeta MailSnapshotMetadata
+	foundMsg := false
+	for _, rec := range exported {
+		if rec.Item != nil && !rec.Item.IsDir {
+			foundMsg = true
+			if err := json.Unmarshal(rec.Item.Metadata, &gotMeta); err != nil {
+				t.Fatalf("unmarshal exported mail metadata: %v", err)
+			}
+		}
+	}
+	if !foundMsg {
+		t.Fatal("exported catalog did not include mail message item")
+	}
+	var wantMeta MailSnapshotMetadata
+	if err := json.Unmarshal(records[6].Item.Metadata, &wantMeta); err != nil {
+		t.Fatal(err)
+	}
+	if gotMeta.Folder != wantMeta.Folder || gotMeta.Mailbox != wantMeta.Mailbox ||
+		gotMeta.UIDValidity != wantMeta.UIDValidity || gotMeta.UID != wantMeta.UID ||
+		gotMeta.Subject != wantMeta.Subject || gotMeta.Sender != wantMeta.Sender ||
+		gotMeta.MessageID != wantMeta.MessageID || gotMeta.SentDate != wantMeta.SentDate ||
+		len(gotMeta.Flags) != len(wantMeta.Flags) || len(gotMeta.Keywords) != len(wantMeta.Keywords) ||
+		len(gotMeta.Labels) != len(wantMeta.Labels) {
+		t.Errorf("exported mail metadata = %+v, want %+v", gotMeta, wantMeta)
+	}
+}
