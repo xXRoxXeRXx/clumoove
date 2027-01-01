@@ -102,7 +102,7 @@ export type JobStatus =
   | 'IDLE';
 
 /** User actions the backend allows for a job in its current status. */
-export type JobAction = 'start' | 'pause' | 'resume' | 'cancel' | 'edit_scope';
+export type JobAction = 'start' | 'pause' | 'resume' | 'cancel' | 'edit_scope' | 'catch_up';
 
 export interface User {
   id?: string;
@@ -130,6 +130,7 @@ export interface Migration {
   target_profile_id?: string | null;
   selected_paths?: string[];
   selected_mails?: string[];
+  catch_up_available_until?: string | null;
   processed_files: number;
   total_files: number;
   processed_bytes: number;

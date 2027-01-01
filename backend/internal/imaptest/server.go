@@ -346,6 +346,24 @@ func (s *Server) AddMessage(mailbox string, msg Message) uint32 {
 	return msg.UID
 }
 
+// SetMessageFlags replaces the flags of a message in the named mailbox for test setup.
+func (s *Server) SetMessageFlags(mailbox string, uid uint32, flags []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.findMailboxLocked(mailbox)
+	if idx < 0 {
+		return false
+	}
+	mb := &s.mailboxes[idx]
+	for i := range mb.Messages {
+		if mb.Messages[i].UID == uid {
+			mb.Messages[i].Flags = append([]string(nil), flags...)
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) findMailboxLocked(name string) int {
 	for i, mb := range s.mailboxes {
 		if strings.EqualFold(name, "INBOX") && strings.EqualFold(mb.Name, "INBOX") {
