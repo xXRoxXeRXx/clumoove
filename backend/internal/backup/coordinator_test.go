@@ -571,7 +571,7 @@ func TestScanFilesAvoidsRedundantInspectCalls(t *testing.T) {
 	source.files["/root/sub/file2.txt"] = mockFileRecord{data: []byte("file2-longer"), mtime: now}
 	source.files["/root/standalone.txt"] = mockFileRecord{data: []byte("standalone"), mtime: now}
 
-	files, dirs, stats, err := scanFiles(ctx, source, []string{"/root"}, "")
+	files, dirs, stats, err := scanFiles(ctx, source, "files", []string{"/root"}, "")
 	if err != nil {
 		t.Fatalf("scanFiles() error = %v", err)
 	}
@@ -608,7 +608,7 @@ func TestScanFilesSkipsDirectorySelfReferenceWithTrailingSlash(t *testing.T) {
 		{Path: "/root/file.txt", Size: 4, LastModified: now},
 	}
 
-	files, dirs, stats, err := scanFiles(ctx, source, []string{"/root"}, "")
+	files, dirs, stats, err := scanFiles(ctx, source, "files", []string{"/root"}, "")
 	if err != nil {
 		t.Fatalf("scanFiles() error = %v", err)
 	}
@@ -960,7 +960,7 @@ func TestCoordinatorAcceptsMinimalBackupSourceAndTarget(t *testing.T) {
 		t.Fatalf("providers() = (%v, %v, %v)", gotSrc, gotTgt, err)
 	}
 
-	files, _, _, err := scanFiles(context.Background(), src, []string{"/docs"}, "")
+	files, _, _, err := scanFiles(context.Background(), src, "files", []string{"/docs"}, "")
 	if err != nil || len(files) != 1 || files[0].sourcePath != "/docs/note.txt" {
 		t.Fatalf("scanFiles() = (%+v, %v), want 1 file", files, err)
 	}

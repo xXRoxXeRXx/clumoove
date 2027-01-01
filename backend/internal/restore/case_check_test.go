@@ -328,10 +328,10 @@ func TestCaseCheckOnRealLocalStorage(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "PROBE")); err == nil {
 		want = caseIgnored
 	}
-	if got, err := checkCaseByWriting(ctx, target, "/"); err != nil || got != want {
+	if got, err := checkCaseByWriting(ctx, target, "files", "/"); err != nil || got != want {
 		t.Errorf("checkCaseByWriting() = (%v, %v), want %v", got, err, want)
 	}
-	if names, err := listNames(ctx, target, "/"); err != nil || len(names) > 0 {
+	if names, err := listNames(ctx, target, "files", "/"); err != nil || len(names) > 0 {
 		t.Errorf("left %q (%v)", names, err)
 	}
 	if err := target.StreamUpload(ctx, "files", "/Report.txt", strings.NewReader("x"), 1); err != nil {

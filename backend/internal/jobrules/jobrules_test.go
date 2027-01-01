@@ -193,6 +193,9 @@ func TestNewBackup(t *testing.T) {
 		"source in target":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap},
 		"other account":          {func(b *Backup) { b.TargetDir = "/docs/x" }, nil},
 		"invalid tuning":         {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange},
+		"explicit files":         {func(b *Backup) { b.ResourceType = "files" }, nil},
+		"non-files resource":     {func(b *Backup) { b.ResourceType = "mails" }, ErrInvalidResourceType},
+		"unknown resource":       {func(b *Backup) { b.ResourceType = "notes" }, ErrInvalidResourceType},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := Backup{
@@ -200,8 +203,11 @@ func TestNewBackup(t *testing.T) {
 				BackupTuning: BackupTuning{CronExpression: "0 4 * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2},
 			}
 			tc.change(&b)
-			_, _, err := NewBackup(b, now)
+			got, _, err := NewBackup(b, now)
 			assertRule(t, err, tc.want)
+			if tc.want == nil && got.ResourceType != "files" {
+				t.Errorf("ResourceType = %q, want %q", got.ResourceType, "files")
+			}
 		})
 	}
 }

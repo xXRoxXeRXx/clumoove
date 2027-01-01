@@ -16,6 +16,10 @@ import (
 	"github.com/lib/pq"
 )
 
+// DefaultBackupResourceType is the resource type used by backup jobs that do
+// not specify one (including jobs created before resource_type existed).
+const DefaultBackupResourceType = "files"
+
 type BackupJob struct {
 	ID                           string         `json:"id"`
 	UserID                       string         `json:"user_id"`
@@ -40,6 +44,7 @@ type BackupJob struct {
 	TargetAccountID              sql.NullString `json:"-"`
 	SourceProvider               string         `json:"source_provider"`
 	TargetProvider               string         `json:"target_provider"`
+	ResourceType                 string         `json:"resource_type"`
 	SelectedPaths                StringArray    `json:"selected_paths"`
 	TargetDir                    string         `json:"target_dir"`
 	RepositoryID                 string         `json:"-"`
@@ -70,10 +75,20 @@ type BackupJob struct {
 	UpdatedAt                    time.Time      `json:"updated_at"`
 }
 
+// EffectiveResourceType returns the job's resource type, defaulting to "files"
+// for legacy rows or zero-valued structs.
+func (b BackupJob) EffectiveResourceType() string {
+	if b.ResourceType == "" {
+		return DefaultBackupResourceType
+	}
+	return b.ResourceType
+}
+
 // MarshalJSON serializes the backup job with nullable columns (sql.NullString,
 // sql.NullTime) resolved to plain JSON strings/null so frontend consumers don't
 // receive raw driver structs like {"String":"...","Valid":true}.
 func (b BackupJob) MarshalJSON() ([]byte, error) {
+	b.ResourceType = b.EffectiveResourceType()
 	type alias BackupJob
 	// null says that this version does not know the repository format.
 	var encrypted *bool
@@ -1926,7 +1941,7 @@ type backupJobScanner interface {
 const backupJobColumns = `j.id, j.user_id, j.lock_id, j.source_profile_id, j.target_profile_id, j.source_url, j.source_username, j.source_password_encrypted,
 			j.source_refresh_token_encrypted, j.source_token_expires_at, j.source_mega_session_id_encrypted, j.source_mega_master_key_encrypted,
 			j.target_url, j.target_username, j.target_password_encrypted, j.target_refresh_token_encrypted, j.target_token_expires_at,
-			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
+			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.resource_type, j.selected_paths,
 			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
 			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
@@ -1939,7 +1954,7 @@ func backupJobFields(job *BackupJob) []any {
 		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
 		&job.SourceRefreshTokenEncrypted, &job.SourceTokenExpiresAt, &job.SourceMegaSessionIDEncrypted, &job.SourceMegaMasterKeyEncrypted,
 		&job.TargetURL, &job.TargetUsername, &job.TargetPasswordEncrypted, &job.TargetRefreshTokenEncrypted, &job.TargetTokenExpiresAt,
-		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
+		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.ResourceType, &job.SelectedPaths,
 		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
 		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,

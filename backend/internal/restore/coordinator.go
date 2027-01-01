@@ -388,9 +388,17 @@ type conflictExample struct {
 	Outcome string `json:"outcome"`
 }
 
+func restoreResourceType(resourceType string) string {
+	if resourceType == "" {
+		return db.DefaultBackupResourceType
+	}
+	return resourceType
+}
+
 // previewTargetWithItems expects the items in the order of the run, as
 // ListRestorePreviewItemsContext returns them.
 func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.RestorePreview, items []db.RestorePreviewItem) (db.RestorePreviewStats, error) {
+	resourceType := restoreResourceType(preview.ResourceType)
 	if preview.TargetPasswordEncrypted.String == "" && preview.TargetProvider != "local" {
 		return db.RestorePreviewStats{}, errors.New("restore preview target credential is unavailable")
 	}
@@ -407,11 +415,11 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 		return db.RestorePreviewStats{}, errors.New("restore preview target connection failed")
 	}
 
-	targetTree, err := enumeratePreviewTargetTree(ctx, target, preview.TargetRoot)
+	targetTree, err := enumeratePreviewTargetTree(ctx, target, resourceType, preview.TargetRoot)
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
-	caseSensitive, err := previewKeepsCase(ctx, target, preview, items, targetTree)
+	caseSensitive, err := previewKeepsCase(ctx, target, resourceType, preview, items, targetTree)
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
@@ -517,14 +525,15 @@ func previewTargetPath(root, relative string) (string, error) {
 	return path.Join("/", root, relative), nil
 }
 
-func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, root string) (map[string]storage.CloudResource, error) {
+func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, resourceType, root string) (map[string]storage.CloudResource, error) {
+	resourceType = restoreResourceType(resourceType)
 	result := make(map[string]storage.CloudResource)
 	root = path.Clean(root)
 	if root == "." {
 		root = "/"
 	}
 	if root != "/" {
-		exists, _, err := target.FileExists(ctx, "files", root)
+		exists, _, err := target.FileExists(ctx, resourceType, root)
 		if err != nil {
 			return nil, err
 		}
@@ -541,7 +550,7 @@ func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, r
 			continue
 		}
 		visited[current] = struct{}{}
-		entries, err := target.GetDirectoryListing(ctx, "files", current)
+		entries, err := target.GetDirectoryListing(ctx, resourceType, current)
 		if err != nil {
 			return nil, err
 		}
@@ -756,14 +765,16 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 			}
 		}
 	}
+	resourceType := restoreResourceType(runTarget.ResourceType)
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
 	if !item.IsDir && item.ClaimEpoch > 1 && targetProvider.SupportsAtomicRename() {
 		// Before the conflict check, which may choose another target path.
-		if err := recoverInterruptedPromotion(ctx, targetProvider, item); err != nil {
+		if err := recoverInterruptedPromotion(ctx, targetProvider, resourceType, item); err != nil {
 			return err
 		}
 	}
 	pathRequest := restorePathRequest(runTarget.TargetProvider, runTarget.TargetRoot, runTarget.ConflictStrategy, item.TargetPath, item.IsDir)
+	pathRequest.ResourceType = resourceType
 	pathRequest.Target, pathRequest.Inspector = targetProvider, targetProvider
 	pathRequest.Reservations = itemReservations{coordinator: c, item: item, provider: runTarget.TargetProvider, caseSensitive: runTarget.TargetCaseSensitive}
 	res, err := targetpath.Resolve(ctx, pathRequest)
@@ -780,9 +791,9 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		return c.applyRestoreDirectory(heldCtx, targetProvider, item, res)
+		return c.applyRestoreDirectory(heldCtx, targetProvider, resourceType, item, res)
 	}
-	if err := targetProvider.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
+	if err := targetProvider.CreateParentDirectories(ctx, resourceType, item.TargetPath); err != nil {
 		return err
 	}
 	blocks, err := c.store.ListRestoreItemBlocksContext(ctx, item.ID, item.RestoreRunID)
@@ -831,7 +842,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		Source:          source,
 		Target:          targetProvider,
 		TargetProvider:  runTarget.TargetProvider,
-		ResourceType:    "files",
+		ResourceType:    resourceType,
 		TargetPath:      item.TargetPath,
 		UploadOptions:   opts,
 		FileSize:        item.SizeBytes,
@@ -859,7 +870,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	ctx = finishing
 	verificationKind := "SIZE_VERIFIED"
 	if targetProvider.VerificationMode() == storage.VerificationCryptographicHash {
-		targetHash, err := targetProvider.GetFileHash(ctx, "files", item.TargetPath)
+		targetHash, err := targetProvider.GetFileHash(ctx, resourceType, item.TargetPath)
 		if err != nil && !errors.Is(err, storage.ErrHashNotSupported) && !errors.Is(err, storage.ErrChecksumNotAvailable) {
 			return fmt.Errorf("verify restore target hash: %w", err)
 		}
@@ -889,10 +900,10 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	if !completed {
 		return claim.ErrLost
 	}
-	return c.applyItemMetadata(ctx, targetProvider, item)
+	return c.applyItemMetadata(ctx, targetProvider, resourceType, item)
 }
 
-func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *db.RestoreItem) error {
+func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, resourceType string, item *db.RestoreItem) error {
 	if !item.SourceMTime.Valid && len(item.SourceMetadata) == 0 {
 		return nil
 	}
@@ -905,7 +916,7 @@ func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *d
 	if item.SourceMTime.Valid {
 		metadata.ModifiedTime = item.SourceMTime.Time
 	}
-	if err := storage.ApplyMetadata(ctx, target, "files", item.TargetPath, metadata); err != nil {
+	if err := storage.ApplyMetadata(ctx, target, resourceType, item.TargetPath, metadata); err != nil {
 		if errors.Is(err, storage.ErrCapabilityUnsupported) {
 			return c.store.WarnRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, "RESTORE_METADATA_UNSUPPORTED")
 		}
@@ -1002,45 +1013,45 @@ func restoreBackupPath(item *db.RestoreItem) string {
 // original that was moved aside but not replaced goes back to its place, so that
 // it is neither lost nor missed by the conflict check. Old staging files are only
 // clutter, because every claim uses its own name.
-func recoverInterruptedPromotion(ctx context.Context, target transfer.Promoter, item *db.RestoreItem) error {
+func recoverInterruptedPromotion(ctx context.Context, target transfer.Promoter, resourceType string, item *db.RestoreItem) error {
 	backupPath := restoreBackupPath(item)
-	backupExists, _, err := target.FileExists(ctx, "files", backupPath)
+	backupExists, _, err := target.FileExists(ctx, resourceType, backupPath)
 	if err != nil {
 		return fmt.Errorf("look for an interrupted restore: %w", err)
 	}
 	if backupExists {
-		targetExists, _, err := target.FileExists(ctx, "files", item.TargetPath)
+		targetExists, _, err := target.FileExists(ctx, resourceType, item.TargetPath)
 		if err != nil {
 			return fmt.Errorf("look for an interrupted restore: %w", err)
 		}
 		if !targetExists {
-			if err := target.RenameFile(ctx, "files", backupPath, item.TargetPath); err != nil {
+			if err := target.RenameFile(ctx, resourceType, backupPath, item.TargetPath); err != nil {
 				return fmt.Errorf("put the original file back: %w", err)
 			}
 		}
 	}
 	for epoch := int64(1); epoch < item.ClaimEpoch; epoch++ {
 		stale := restoreStagingPath(item, epoch)
-		if exists, _, err := target.FileExists(ctx, "files", stale); err == nil && exists {
-			_ = target.DeleteFile(ctx, "files", stale)
+		if exists, _, err := target.FileExists(ctx, resourceType, stale); err == nil && exists {
+			_ = target.DeleteFile(ctx, resourceType, stale)
 		}
 	}
 	return nil
 }
 
-func (c *Coordinator) applyRestoreDirectory(ctx context.Context, target directoryRestorer, item *db.RestoreItem, res targetpath.Result) error {
+func (c *Coordinator) applyRestoreDirectory(ctx context.Context, target directoryRestorer, resourceType string, item *db.RestoreItem, res targetpath.Result) error {
 	if res.ExistingDirectory {
 		return c.store.CompleteRestoreDirectoryContext(ctx, item.Lease(), item.RestoreRunID)
 	}
 	if res.OverwriteExisting {
-		if err := target.DeleteFile(ctx, "files", item.TargetPath); err != nil {
+		if err := target.DeleteFile(ctx, resourceType, item.TargetPath); err != nil {
 			return err
 		}
 	}
-	if err := target.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
+	if err := target.CreateParentDirectories(ctx, resourceType, item.TargetPath); err != nil {
 		return err
 	}
-	if err := target.CreateDirectory(ctx, "files", item.TargetPath); err != nil {
+	if err := target.CreateDirectory(ctx, resourceType, item.TargetPath); err != nil {
 		return err
 	}
 	return c.store.CompleteRestoreDirectoryContext(ctx, item.Lease(), item.RestoreRunID)
@@ -1065,7 +1076,7 @@ func (c *Coordinator) restoreDirectory(ctx context.Context, target directoryRest
 			return err
 		}
 	}
-	return c.applyRestoreDirectory(ctx, target, item, res)
+	return c.applyRestoreDirectory(ctx, target, db.DefaultBackupResourceType, item, res)
 }
 
 type encryptedMegaSession struct {
