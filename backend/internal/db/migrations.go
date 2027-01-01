@@ -13,10 +13,14 @@ import (
 )
 
 var (
-	ErrMigrationNotFailed         = errors.New("migration is not in a failed state")
-	ErrMigrationNotRetryable      = errors.New("migration is not in a finished state")
-	ErrMigrationIndexingClaimLost = errors.New("migration indexing claim lost")
+	ErrMigrationNotFailed          = errors.New("migration is not in a failed state")
+	ErrMigrationNotRetryable       = errors.New("migration is not in a finished state")
+	ErrMigrationNotCatchUpEligible = errors.New("migration is not eligible for a catch-up run")
+	ErrMigrationIndexingClaimLost  = errors.New("migration indexing claim lost")
 )
+
+// migrationRetentionWindow matches deleteOldMigrations' 30-day retention window.
+const migrationRetentionWindow = 30 * 24 * time.Hour
 
 // indexingLeaseDuration matches the maximum lease used by the indexer heartbeat.
 // The heartbeat immediately derives a shorter duration from INDEXING_TIMEOUT_MINUTES.
@@ -104,22 +108,40 @@ func ValidConflictStrategy(strategy string) bool {
 	}
 }
 
+// SupportsCatchUp reports whether a catch-up run can be started on this migration.
+func (m Migration) SupportsCatchUp() bool {
+	return len(m.SelectedMails) > 0 && (m.Status == "COMPLETED" || m.Status == "COMPLETED_WITH_ERRORS")
+}
+
+// CatchUpAvailableUntil returns the timestamp until which this migration remains
+// available for a catch-up run before garbage collection removes it (30 days
+// after completion). Returns nil when catch-up is not currently available.
+func (m Migration) CatchUpAvailableUntil() *time.Time {
+	if !m.SupportsCatchUp() || m.UpdatedAt.IsZero() {
+		return nil
+	}
+	until := m.UpdatedAt.Add(migrationRetentionWindow)
+	return &until
+}
+
 func (m Migration) MarshalJSON() ([]byte, error) {
 	type Alias Migration
 	return json.Marshal(&struct {
 		Alias
-		UserID          *string     `json:"user_id"`
-		SourceProfileID *string     `json:"source_profile_id"`
-		TargetProfileID *string     `json:"target_profile_id"`
-		ErrorMessage    *string     `json:"error_message"`
-		AllowedActions  []JobAction `json:"allowed_actions"`
+		UserID                *string     `json:"user_id"`
+		SourceProfileID       *string     `json:"source_profile_id"`
+		TargetProfileID       *string     `json:"target_profile_id"`
+		ErrorMessage          *string     `json:"error_message"`
+		AllowedActions        []JobAction `json:"allowed_actions"`
+		CatchUpAvailableUntil *time.Time  `json:"catch_up_available_until,omitempty"`
 	}{
-		Alias:           Alias(m),
-		UserID:          nullStringPtr(m.UserID),
-		SourceProfileID: nullStringPtr(m.SourceProfileID),
-		TargetProfileID: nullStringPtr(m.TargetProfileID),
-		ErrorMessage:    nullStringPtr(m.ErrorMessage),
-		AllowedActions:  AllowedMigrationActions(m.Status),
+		Alias:                 Alias(m),
+		UserID:                nullStringPtr(m.UserID),
+		SourceProfileID:       nullStringPtr(m.SourceProfileID),
+		TargetProfileID:       nullStringPtr(m.TargetProfileID),
+		ErrorMessage:          nullStringPtr(m.ErrorMessage),
+		AllowedActions:        AllowedMigrationActionsFor(m),
+		CatchUpAvailableUntil: m.CatchUpAvailableUntil(),
 	})
 }
 

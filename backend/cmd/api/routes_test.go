@@ -118,6 +118,7 @@ var expectedRouteContracts = []routeContract{
 	{pattern: "POST /api/migration/{id}/retry-failed", access: routeAuthenticated},
 	{pattern: "POST /api/migration/{id}/reauth", access: routeAuthenticated},
 	{pattern: "POST /api/migration/{id}/reindex", access: routeAuthenticated},
+	{pattern: "POST /api/migration/{id}/catch-up", access: routeAuthenticated},
 	{pattern: "PUT /api/migration/{id}/bandwidth", access: routeAuthenticated},
 	{pattern: "PUT /api/migration/{id}/threads", access: routeAuthenticated},
 

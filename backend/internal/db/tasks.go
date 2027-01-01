@@ -727,6 +727,38 @@ func resetMigrationForReindex(db *sql.DB, ctx context.Context, migrationID strin
 	return tx.Commit()
 }
 
+// startMigrationCatchUp transitions a completed mail migration back to INDEXING
+// while keeping all previously recorded tasks intact, so the indexer scans the
+// source for newly arrived messages without re-transferring existing ones.
+func startMigrationCatchUp(database *sql.DB, ctx context.Context, migrationID string) error {
+	res, err := database.ExecContext(ctx, `
+		UPDATE migrations
+		SET status = 'INDEXING',
+		    discovery_complete = FALSE,
+		    discovery_generation = discovery_generation + 1,
+		    indexing_lease_until = NULL,
+		    failed_retry_done = FALSE,
+		    error_message = NULL,
+		    email_sent = FALSE,
+		    notification_generation = notification_generation + 1,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+		  AND status = ANY($2::text[])
+		  AND COALESCE(array_length(selected_mails, 1), 0) > 0
+	`, migrationID, pq.Array(migrationCatchUpFrom))
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrMigrationNotCatchUpEligible
+	}
+	return nil
+}
+
 func getFailedTasksForReport(db *sql.DB, migrationID string) ([]Task, error) {
 	query := `
 		SELECT id, migration_id, resource_type, file_path, COALESCE(resolved_target_path, ''), file_size, status, attempts, error_message, metadata, created_at, updated_at

@@ -15,7 +15,7 @@ import { StatusBadge } from './StatusBadge';
 import { BANDWIDTH_OPTIONS, valueToBandwidthIndex, bandwidthIndexToValue, getBandwidthLabel } from '../utils/bandwidth';
 import { apiErrorMessage } from '../utils/apiClient';
 import { downloadCsvReport } from '../utils/downloadReport';
-import { controlMigration, downloadMigrationReport, getMigration, migrationErrorsUrl, migrationStreamUrl, reauthenticateMigration, retryFailedMigration, updateMigrationBandwidth, updateMigrationThreads } from '../api/migrations';
+import { controlMigration, downloadMigrationReport, getMigration, migrationErrorsUrl, migrationStreamUrl, reauthenticateMigration, retryFailedMigration, startMigrationCatchUp, updateMigrationBandwidth, updateMigrationThreads } from '../api/migrations';
 import { ErrorOverview } from './ErrorOverview';
 import { LoadingIndicator } from './LoadingIndicator';
 import { TransferDetailHeader } from './TransferDetailHeader';
@@ -26,7 +26,7 @@ import { useOAuthPopup } from '../hooks/useOAuthPopup';
 import { logger } from '../utils/logger';
 import { isAuthFailureError } from '../utils/authFailure';
 import { isOAuthProvider, type JobAction } from '../types';
-import { pauseResumeAction } from '../utils/jobActions';
+import { canPerform, pauseResumeAction } from '../utils/jobActions';
 import {
   QueueListIcon,
   SignalIcon,
@@ -77,6 +77,8 @@ interface ProgressData {
   selected_paths?: string[];
   selected_calendars?: string[];
   selected_contacts?: string[];
+  selected_mails?: string[];
+  catch_up_available_until?: string | null;
   created_at?: string;
 }
 
@@ -140,7 +142,7 @@ const renderResourceSection = (title: string, stats: ResourceStats | undefined, 
 
 export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onReset }) => {
   const { t } = useTranslation();
-  const { formatBytes } = useFormat();
+  const { formatBytes, formatDate } = useFormat();
   const translateApiError = useApiError();
   const confirm = useConfirm();
   const toast = useToast();
@@ -281,6 +283,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
     }
   };
 
+  const handleCatchUp = async () => {
+    setControlLoading('catch_up');
+    try {
+      const result = await startMigrationCatchUp({ migrationId });
+      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.catchUpFailed')));
+      toast(t('dashboard.catchUpStarted'), 'info');
+      reconnect();
+    } catch (err) {
+      logger.error('Failed to start migration catch-up run', err);
+      toast(err instanceof Error ? err.message : t('dashboard.catchUpFailed'), 'error');
+    } finally {
+      setControlLoading(null);
+    }
+  };
+
   const threadsHandlers = useSliderCommit(threadsDraggingRef, (value) => void commitThreadsChange(value));
   const bandwidthHandlers = useSliderCommit(bandwidthDraggingRef, (index) => void commitBandwidthChange(bandwidthIndexToValue(index)));
 
@@ -342,6 +359,18 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
                 );
               })()}
 
+              {canPerform(data, 'catch_up') && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={controlLoading === 'catch_up'}
+                  disabled={controlLoading !== null}
+                  onClick={() => void handleCatchUp()}
+                >
+                  {t('dashboard.catchUp')}
+                </Button>
+              )}
+
               {(data.status === 'COMPLETED' || data.status === 'COMPLETED_WITH_ERRORS' || data.status === 'FAILED') && (data.failed_files > 0 || data.processed_files < data.total_files) && (canReauthenticate ? (
                 <>
                   {oauthReauthRoles.length > 1 && (
@@ -393,9 +422,14 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
             </>
           } />
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <StatusBadge status={data.status} />
           <Badge variant="muted" label={t('sync.oneWay')} />
+          {canPerform(data, 'catch_up') && data.catch_up_available_until && (
+            <span className="text-xs text-[var(--color-text-secondary)]">
+              {t('dashboard.catchUpAvailableUntil', { date: formatDate(data.catch_up_available_until) })}
+            </span>
+          )}
         </div>
 
         {/* Live Transfer Progress (rendered when RUNNING, INDEXING, or VERIFYING) */}

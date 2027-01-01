@@ -22,6 +22,11 @@ import (
 
 const (
 	imapConnectTimeout = 30 * time.Second
+
+	// GmailIMAPHost and GmailIMAPPort are the fixed IMAP endpoint for Gmail.
+	GmailIMAPHost = "imap.gmail.com"
+	GmailIMAPPort = "993"
+
 	// OutlookIMAPHost is Microsoft's fixed IMAP endpoint for Microsoft 365 and
 	// Outlook.com mailboxes.
 	OutlookIMAPHost = "outlook.office365.com"
@@ -85,6 +90,7 @@ func (c *xoauth2Client) Next(_ []byte) ([]byte, error) {
 // unverified certificates are never permitted.
 type IMAPProvider struct {
 	catalogueTraits
+	providerType   string
 	Host           string
 	Port           string
 	Username       string
@@ -164,6 +170,57 @@ func parseIMAPURL(rawURL string) (string, string, imapTLSMode, error) {
 	}
 }
 
+// ValidateGmailConnectionURL validates a Gmail connection URL. Gmail always
+// connects to the fixed host imap.gmail.com:993 over implicit TLS; only OAuth
+// ("oauth://gmail") or the fixed app-password endpoint
+// ("imaps://imap.gmail.com[:993]") are accepted.
+func ValidateGmailConnectionURL(rawURL string) error {
+	_, err := parseGmailAuthMode(rawURL)
+	return err
+}
+
+func parseGmailAuthMode(rawURL string) (imapAuthMode, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return 0, errors.New("Gmail URL must be oauth://gmail or imaps://imap.gmail.com:993")
+	}
+	if strings.EqualFold(trimmed, "oauth://gmail") {
+		return imapAuthXOAUTH2, nil
+	}
+	host, port, mode, err := parseIMAPURL(trimmed)
+	if err != nil {
+		return 0, err
+	}
+	if !strings.EqualFold(host, GmailIMAPHost) || port != GmailIMAPPort || mode != imapImplicitTLS {
+		return 0, errors.New("Gmail must use fixed host imap.gmail.com:993 over implicit TLS")
+	}
+	return imapAuthPassword, nil
+}
+
+// NewGmailProvider constructs an IMAPProvider pinned to imap.gmail.com:993 over
+// implicit TLS. OAuth connections (oauth://gmail) authenticate with SASL
+// XOAUTH2; app-password connections authenticate with LOGIN.
+func NewGmailProvider(rawURL, username, password string, tokenRefresher func(ctx context.Context, force bool) (string, error)) (*IMAPProvider, error) {
+	authMode, err := parseGmailAuthMode(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return &IMAPProvider{
+		providerType:   "gmail",
+		Host:           GmailIMAPHost,
+		Port:           GmailIMAPPort,
+		Username:       username,
+		Password:       password,
+		mode:           imapImplicitTLS,
+		authMode:       authMode,
+		tokenRefresher: tokenRefresher,
+		tlsConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: GmailIMAPHost,
+		},
+	}, nil
+}
+
 // NewIMAPProvider constructs an IMAPProvider after validating the URL and
 // running SSRF egress checks on the host.
 func NewIMAPProvider(ctx context.Context, rawURL, username, password string) (*IMAPProvider, error) {
@@ -175,11 +232,13 @@ func NewIMAPProvider(ctx context.Context, rawURL, username, password string) (*I
 		return nil, err
 	}
 	return &IMAPProvider{
-		Host:     host,
-		Port:     port,
-		Username: username,
-		Password: password,
-		mode:     mode,
+		providerType: "imap",
+		Host:         host,
+		Port:         port,
+		Username:     username,
+		Password:     password,
+		mode:         mode,
+		authMode:     imapAuthPassword,
 		tlsConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			ServerName: host,
@@ -380,7 +439,10 @@ func (p *IMAPProvider) connectWithRetryLocked(ctx context.Context, refreshed boo
 		classified := classifyIMAPLoginError(authErr)
 		if p.authMode == imapAuthXOAUTH2 && errors.Is(classified, ErrIMAPAuth) && !refreshed && p.tokenRefresher != nil {
 			tok, refreshErr := p.tokenRefresher(ctx, true)
-			if refreshErr == nil && tok != "" {
+			if refreshErr != nil {
+				return false, fmt.Errorf("%w: %w", ErrIMAPAuth, refreshErr)
+			}
+			if tok != "" {
 				p.Password = tok
 				return p.connectWithRetryLocked(ctx, true)
 			}
@@ -457,6 +519,21 @@ func classifyIMAPLoginError(err error) error {
 	return ErrIMAPAuth
 }
 
+func isIMAPSessionEnded(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isConnectionFailure(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) && imapErr.Type == imap.StatusResponseTypeBye {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "client closed") || strings.Contains(lower, "connection closed")
+}
+
 // withClientLocked executes fn against an active IMAP session. For OAuth2
 // sessions that outlive an access token, a dropped connection or expired-token
 // failure triggers one forced token refresh and reconnect before retrying fn.
@@ -470,10 +547,13 @@ func (p *IMAPProvider) withClientLocked(ctx context.Context, fn func(*imapclient
 	if err == nil {
 		return nil
 	}
-	if p.authMode == imapAuthXOAUTH2 && p.tokenRefresher != nil && (isConnectionFailure(err) || errors.Is(classifyIMAPLoginError(err), ErrIMAPAuth)) {
+	if p.authMode == imapAuthXOAUTH2 && p.tokenRefresher != nil && (isIMAPSessionEnded(err) || errors.Is(classifyIMAPLoginError(err), ErrIMAPAuth)) {
 		p.closeLocked()
 		tok, refreshErr := p.tokenRefresher(ctx, true)
-		if refreshErr != nil || tok == "" {
+		if refreshErr != nil {
+			return fmt.Errorf("%w: %w", ErrIMAPAuth, refreshErr)
+		}
+		if tok == "" {
 			return ErrIMAPAuth
 		}
 		p.Password = tok
@@ -509,7 +589,7 @@ func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, di
 		if errors.Is(err, ErrIMAPAuth) || errors.Is(err, ErrIMAPDisabled) || errors.Is(err, ErrTLSCertificate) || errors.Is(err, ErrServerUnreachable) {
 			return nil, err
 		}
-		if isConnectionFailure(err) {
+		if isIMAPSessionEnded(err) {
 			p.closeLocked()
 			return nil, ErrServerUnreachable
 		}
@@ -1224,16 +1304,23 @@ func (p *IMAPProvider) CreateParentDirectories(_ context.Context, resourceType, 
 	return ErrCapabilityUnsupported
 }
 
+func (p *IMAPProvider) effectiveProviderType() string {
+	if p != nil && p.providerType != "" {
+		return p.providerType
+	}
+	return "imap"
+}
+
 func (p *IMAPProvider) SupportsAtomicRename() bool {
 	if p == nil {
 		return defaultProviderCatalogue.supportsAtomicRename("imap")
 	}
-	return p.supportsAtomicRename("imap")
+	return p.supportsAtomicRename(p.effectiveProviderType())
 }
 
 func (p *IMAPProvider) VerificationMode() VerificationMode {
 	if p == nil {
 		return defaultProviderCatalogue.verificationMode("imap")
 	}
-	return p.verificationMode("imap")
+	return p.verificationMode(p.effectiveProviderType())
 }

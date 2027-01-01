@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"backend/internal/auth"
@@ -42,6 +43,9 @@ type migrationDirectoryCreator interface {
 func normalizeProviderURL(provider, urlStr string) string {
 	if provider == "magentacloud" {
 		return "https://magentacloud.de/remote.php/webdav"
+	}
+	if provider == "gmail" && strings.TrimSpace(urlStr) == "" {
+		return "imaps://imap.gmail.com:993"
 	}
 	return urlStr
 }
@@ -349,6 +353,39 @@ func (api *migrationAPI) handleReindex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	api.infof(r, "Migration %s re-index triggered", id)
+	writeJSON(w, http.StatusAccepted, map[string]interface{}{"success": true, "migration_id": id})
+}
+
+func (api *migrationAPI) handleCatchUp(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "migration-sync-mutation", jobMutationRateLimit, jobMutationRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+
+	mig, userID, ok := api.requireOwnedMigration(w, r)
+	if !ok {
+		return
+	}
+	id := mig.ID
+
+	// The status and mail-selection guard is part of the SQL UPDATE, so a
+	// preceding read can never race with an active run or another catch-up.
+	if err := api.store.StartMigrationCatchUp(r.Context(), id); err != nil {
+		if errors.Is(err, db.ErrMigrationNotCatchUpEligible) {
+			writeError(w, http.StatusConflict, ErrMigrationInvalidState)
+			return
+		}
+		api.logf(r, "Catch-up error for migration %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+
+	if api.startIndexer != nil {
+		go api.startIndexer(api.backgroundCtx, id)
+	}
+
+	api.writeAudit(r, db.AuditMigrationStarted, id, userID, map[string]interface{}{"catch_up": true})
+	api.infof(r, "Migration %s catch-up run triggered", id)
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{"success": true, "migration_id": id})
 }
 
@@ -736,8 +773,8 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rules, scheduledAt, err := jobrules.NewMigration(jobrules.Migration{
-		Source:             jobrules.Endpoint{Provider: src.Provider, HasRefreshToken: src.HasRefreshToken},
-		Target:             jobrules.Endpoint{Provider: tgt.Provider, HasRefreshToken: tgt.HasRefreshToken},
+		Source:             jobrules.Endpoint{Provider: src.Provider, URL: src.URL, HasRefreshToken: src.HasRefreshToken},
+		Target:             jobrules.Endpoint{Provider: tgt.Provider, URL: tgt.URL, HasRefreshToken: tgt.HasRefreshToken},
 		Paths:              req.Paths,
 		Calendars:          req.Calendars,
 		Contacts:           req.Contacts,
@@ -1095,7 +1132,7 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 	payload := map[string]interface{}{
 		"id":                   mig.ID,
 		"status":               mig.Status,
-		"allowed_actions":      db.AllowedMigrationActions(mig.Status),
+		"allowed_actions":      db.AllowedMigrationActionsFor(*mig),
 		"source_provider":      mig.SourceProvider,
 		"source_url":           mig.SourceURL,
 		"target_provider":      mig.TargetProvider,
@@ -1104,6 +1141,7 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"selected_paths":       mig.SelectedPaths,
 		"selected_calendars":   mig.SelectedCalendars,
 		"selected_contacts":    mig.SelectedContacts,
+		"selected_mails":       mig.SelectedMails,
 		"created_at":           mig.CreatedAt,
 		"total_files":          mig.TotalFiles,
 		"total_bytes":          mig.TotalBytes,
@@ -1118,6 +1156,9 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"active_files":         activeFiles,
 		"threads":              mig.Threads,
 		"bandwidth_limit_mbps": mig.BandwidthLimitMbps,
+	}
+	if until := mig.CatchUpAvailableUntil(); until != nil {
+		payload["catch_up_available_until"] = until
 	}
 	if mig.ErrorMessage.Valid {
 		payload["error_message"] = sanitize.SanitizeError(mig.ErrorMessage.String)

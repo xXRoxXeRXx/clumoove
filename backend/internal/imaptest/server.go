@@ -61,6 +61,7 @@ type Options struct {
 	InvalidCert         bool
 	Users               map[string]string
 	OAuthTokens         map[string]string
+	ValidateOAuth       func(user, token string) bool
 	IMAPDisabled        bool
 	IMAPDisabledMessage string
 	LoginDisabled       bool
@@ -98,6 +99,7 @@ type Server struct {
 	bodyFetchCount         int
 	receivedPlaintextLogin bool
 	nextUIDValidity        uint32
+	expiredTokens          map[string]bool
 }
 
 // New starts an in-process IMAP server listening on 127.0.0.1:0 and registers
@@ -176,6 +178,7 @@ func New(t testing.TB, opts Options) *Server {
 		mailboxes:       mailboxes,
 		oauthTokens:     oauthTokens,
 		nextUIDValidity: maxUIDVal + 1,
+		expiredTokens:   make(map[string]bool),
 	}
 
 	s.wg.Add(1)
@@ -394,9 +397,10 @@ func (s *Server) SetMessageFlags(mailbox string, uid uint32, flags []string) boo
 	if idx < 0 {
 		return false
 	}
-	for i := range s.mailboxes[idx].Messages {
-		if s.mailboxes[idx].Messages[i].UID == uid {
-			s.mailboxes[idx].Messages[i].Flags = append([]string(nil), flags...)
+	mb := &s.mailboxes[idx]
+	for i := range mb.Messages {
+		if mb.Messages[i].UID == uid {
+			mb.Messages[i].Flags = append([]string(nil), flags...)
 			return true
 		}
 	}
@@ -417,7 +421,6 @@ func (s *Server) ResetBodyFetchCount() {
 	defer s.mu.Unlock()
 	s.bodyFetchCount = 0
 }
-
 func (s *Server) findMailboxLocked(name string) int {
 	for i, mb := range s.mailboxes {
 		if strings.EqualFold(name, "INBOX") && strings.EqualFold(mb.Name, "INBOX") {
@@ -454,14 +457,47 @@ func (s *Server) acceptLoop() {
 	}
 }
 
+// ExpireToken marks an OAuth access token as expired. Any active session that
+// authenticated with this token is terminated on its next command, and future
+// AUTHENTICATE XOAUTH2 attempts using it are rejected.
+func (s *Server) ExpireToken(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expiredTokens[token] = true
+}
+
+func (s *Server) isTokenExpired(token string) bool {
+	if token == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.expiredTokens[token]
+}
+
+func (s *Server) validateOAuth(user, token string) bool {
+	if s.isTokenExpired(token) {
+		return false
+	}
+	if s.opts.ValidateOAuth != nil {
+		return s.opts.ValidateOAuth(user, token)
+	}
+	return s.checkOAuthToken(user, token)
+}
+
 func (s *Server) capabilities(isTLS bool) string {
 	caps := []string{"IMAP4rev1", "UIDPLUS", "LITERAL+"}
 	if s.opts.TLSMode == ModeStartTLS && !isTLS {
 		caps = append(caps, "STARTTLS", "LOGINDISABLED")
-	} else if s.opts.LoginDisabled {
-		caps = append(caps, "LOGINDISABLED")
 	} else {
-		caps = append(caps, "AUTH=PLAIN")
+		if s.opts.LoginDisabled {
+			caps = append(caps, "LOGINDISABLED")
+		} else {
+			caps = append(caps, "AUTH=PLAIN")
+		}
+		if len(s.opts.OAuthTokens) > 0 || s.opts.ValidateOAuth != nil {
+			caps = append(caps, "AUTH=XOAUTH2", "SASL-IR")
+		}
 	}
 	if isTLS && s.hasOAuthTokens() {
 		caps = append(caps, "AUTH=XOAUTH2", "SASL-IR")
@@ -516,6 +552,7 @@ func (s *Server) serveConn(conn net.Conn) {
 	authenticated := false
 	selectedMailbox := ""
 	selectedReadOnly := false
+	sessionToken := ""
 
 	for {
 		line, err := br.ReadString('\n')
@@ -548,6 +585,11 @@ func (s *Server) serveConn(conn net.Conn) {
 			mutating = true
 		}
 		s.recordCommand(upperCmd, isTLS, mutating)
+
+		if authenticated && sessionToken != "" && s.isTokenExpired(sessionToken) && upperCmd != "LOGOUT" {
+			_ = writeLine("* BYE [ALERT] Access token expired")
+			return
+		}
 
 		switch upperCmd {
 		case "CAPABILITY":
@@ -634,7 +676,7 @@ func (s *Server) serveConn(conn net.Conn) {
 				continue
 			}
 			user, token, ok := parseXOAUTH2Payload(encoded)
-			if !ok || !s.checkOAuthToken(user, token) {
+			if !ok || !s.validateOAuth(user, token) {
 				errPayload := base64.StdEncoding.EncodeToString([]byte(`{"status":"401","schemes":"Bearer"}`))
 				if err := writeLine("+ " + errPayload); err != nil {
 					return
@@ -646,6 +688,7 @@ func (s *Server) serveConn(conn net.Conn) {
 				continue
 			}
 			authenticated = true
+			sessionToken = token
 			_ = writeLine(tag + " OK [CAPABILITY " + s.capabilities(isTLS) + "] AUTHENTICATE completed")
 
 		case "LIST":

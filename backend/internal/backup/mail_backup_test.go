@@ -619,7 +619,7 @@ func TestMailBackupIdenticalContentAcrossFoldersStoredOnce(t *testing.T) {
 }
 
 func TestMailBackupRejectsMailboxAsTarget(t *testing.T) {
-	for _, targetProvider := range []string{"imap", "outlook"} {
+	for _, targetProvider := range []string{"imap", "gmail", "outlook"} {
 		t.Run(targetProvider, func(t *testing.T) {
 			job := formatTestJob(1)
 			job.SourceProvider = "imap"

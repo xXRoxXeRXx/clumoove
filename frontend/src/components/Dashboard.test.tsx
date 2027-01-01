@@ -50,7 +50,7 @@ describe('Dashboard migration controls', () => {
     container?.remove();
   });
 
-  async function renderDashboard(payload: ReturnType<typeof migrationPayload>): Promise<void> {
+  async function renderDashboard(payload: ReturnType<typeof migrationPayload> & { catch_up_available_until?: string | null }): Promise<void> {
     vi.mocked(apiJson).mockResolvedValue({ ok: true, status: 200, data: payload });
     container = document.createElement('div');
     document.body.append(container);
@@ -90,5 +90,34 @@ describe('Dashboard migration controls', () => {
     });
     expect(control(i18n.t('dashboard.resume'))?.disabled).toBe(false);
     expect(control(i18n.t('dashboard.pause'))).toBeUndefined();
+  });
+
+  it('shows the catch-up action and deadline for a completed mail migration and triggers catch-up', async () => {
+    const deadline = '2026-04-01T12:00:00Z';
+    await renderDashboard({
+      ...migrationPayload('COMPLETED', ['catch_up']),
+      source_provider: 'imap',
+      target_provider: 'imap',
+      catch_up_available_until: deadline,
+    });
+
+    const catchUpBtn = control(i18n.t('dashboard.catchUp'));
+    expect(catchUpBtn).toBeDefined();
+    expect(catchUpBtn?.disabled).toBe(false);
+    expect(container.textContent).toContain('2026');
+
+    await act(async () => {
+      catchUpBtn?.click();
+      await Promise.resolve();
+    });
+    expect(vi.mocked(apiJson)).toHaveBeenCalledWith(
+      '/api/migration/mig-1/catch-up',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('does not show catch-up when the backend does not allow it', async () => {
+    await renderDashboard(migrationPayload('RUNNING', ['pause', 'cancel']));
+    expect(control(i18n.t('dashboard.catchUp'))).toBeUndefined();
   });
 });
