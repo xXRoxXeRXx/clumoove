@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Outlook / Microsoft 365 Mailbox Connections (`outlook`)**:
+  - Added `outlook` as the 21st whitelisted provider (supporting the `mails` resource type) sharing the `IMAPProvider` implementation over implicit TLS on the fixed host `outlook.office365.com:993` with SASL XOAUTH2 authentication.
+  - Reuses the operator's existing Microsoft (`onedrive`) OAuth client credentials and `MICROSOFT_OAUTH_TENANT` setting, requesting `openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All` only for `outlook` connections while keeping OneDrive and SharePoint scopes unchanged.
+  - Extracts the signed-in user's mailbox address from the OIDC `id_token` without calling Microsoft Graph, preserves the mail scope on token refresh, automatically reconnects long sessions on token expiry, and maps missing admin consent (`OAUTH_ADMIN_CONSENT_REQUIRED`) and disabled IMAP (`IMAP_DISABLED`) to typed, translated errors.
 - **IMAP Mailbox Connections (`imap`)**:
   - Added `imap` as the 20th whitelisted provider (supporting the `mails` resource type) so users can connect any IMAP server with host, username, and password or app password, save it as a connection profile, test the connection, and browse nested folders including non-ASCII names.
   - Enforced implicit TLS (`imaps://`) or STARTTLS (`imap://...?tls=starttls`) with valid certificates (credentials are never sent before TLS is established) and SSRF egress validation dialing the validated address.

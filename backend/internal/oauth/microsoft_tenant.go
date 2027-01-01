@@ -56,7 +56,7 @@ func WithMicrosoftTenant(tenant string) CredentialSourceOption {
 }
 
 func isMicrosoftProvider(provider string) bool {
-	return provider == "onedrive" || provider == "sharepoint"
+	return provider == "onedrive" || provider == "sharepoint" || provider == "outlook"
 }
 
 func withMicrosoftTenant(endpoint, tenant string) string {

@@ -73,6 +73,10 @@ func TestWithMicrosoftTenant(t *testing.T) {
 	if err != nil || !strings.HasPrefix(authURL, "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?") {
 		t.Errorf("GetAuthURL() = %s, %v", authURL, err)
 	}
+	outlookURL, err := creds.GetAuthURL("outlook", "https://clumoove.example/cb", "state")
+	if err != nil || !strings.HasPrefix(outlookURL, "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?") {
+		t.Errorf("GetAuthURL(outlook) = %s, %v", outlookURL, err)
+	}
 	if !strings.Contains(providerConfigs["onedrive"].AuthURL, "/common/") {
 		t.Error("the option must not change the shared defaults")
 	}

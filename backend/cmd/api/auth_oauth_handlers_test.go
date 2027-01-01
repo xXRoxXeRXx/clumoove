@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -250,4 +252,139 @@ func TestRenderOAuthResultHTMLIncludesScopes(t *testing.T) {
 	if !strings.Contains(body, "scopes: oauthResult.scopes") {
 		t.Fatalf("callback postMessage missing scopes field")
 	}
+}
+
+func TestOutlookOAuthAuthAndCallback(t *testing.T) {
+	origAllowed := allowedOrigins
+	allowedOrigins = map[string]bool{"http://localhost:5173": true}
+	t.Cleanup(func() { allowedOrigins = origAllowed })
+
+	const key = "0123456789abcdef0123456789abcdef"
+	encSecret, err := crypto.EncryptWithDomain("secret", key, crypto.DomainOAuthClientSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds := oauth.NewCredentialSource(func() (map[string]oauth.Credentials, error) {
+		return map[string]oauth.Credentials{
+			"onedrive": {ClientID: "ms-client-id", ClientSecretEnc: encSecret},
+		}, nil
+	}, key)
+	server := &APIServer{oauthCredentials: creds}
+
+	t.Run("auth redirects with IMAP scope only using onedrive credentials", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/oauth/auth?provider=outlook&purpose=connect&origin=http://localhost:5173", nil)
+		rec := httptest.NewRecorder()
+		server.accounts().handleOAuthAuth(rec, req)
+
+		if rec.Code != http.StatusTemporaryRedirect {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusTemporaryRedirect, rec.Body.String())
+		}
+		loc, err := url.Parse(rec.Header().Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
+		if got := loc.Query().Get("scope"); got != want {
+			t.Fatalf("scope = %q, want %q", got, want)
+		}
+		if got := loc.Query().Get("client_id"); got != "ms-client-id" {
+			t.Fatalf("client_id = %q, want ms-client-id", got)
+		}
+	})
+
+	t.Run("callback maps admin consent error for outlook", func(t *testing.T) {
+		query := url.Values{
+			"error":             {"access_denied"},
+			"error_description": {"AADSTS90094: Admin consent required for Contoso"},
+			"state":             {"csrf-1:outlook:connect:http://localhost:5173"},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/oauth/callback?"+query.Encode(), nil)
+		req.AddCookie(&http.Cookie{Name: "oauth_state", Value: "csrf-1"})
+		rec := httptest.NewRecorder()
+
+		server.accounts().handleOAuthCallback(rec, req)
+		body := rec.Body.String()
+		if !strings.Contains(body, `"errorCode":"`+string(ErrOauthAdminConsentRequired)+`"`) {
+			t.Fatalf("callback body missing OAUTH_ADMIN_CONSENT_REQUIRED: %s", body)
+		}
+		if strings.Contains(body, "Contoso") || strings.Contains(body, "AADSTS90094") {
+			t.Fatalf("callback leaked raw provider text: %s", body)
+		}
+	})
+
+	t.Run("callback extracts mailbox address from id_token without Graph call", func(t *testing.T) {
+		idHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`))
+		idPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"oid":"oid-1","email":"alice@contoso.test"}`))
+		idToken := idHeader + "." + idPayload + ".sig"
+
+		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/token" {
+				t.Errorf("unexpected HTTP request to %s", r.URL.Path)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"access_token":"imap-tok","refresh_token":"imap-ref","expires_in":3600,"scope":"https://outlook.office.com/IMAP.AccessAsUser.All","id_token":"`+idToken+`"}`)
+		}))
+		defer tokenServer.Close()
+
+		testCreds := oauth.NewCredentialSource(func() (map[string]oauth.Credentials, error) {
+			return map[string]oauth.Credentials{
+				"onedrive": {ClientID: "ms-client-id", ClientSecretEnc: encSecret},
+			}, nil
+		}, key, oauth.WithProviderConfigForTest("outlook", oauth.ProviderConfig{
+			TokenURL: tokenServer.URL + "/token",
+			Scopes:   []string{"openid", "email", "offline_access", "https://outlook.office.com/IMAP.AccessAsUser.All"},
+		}))
+		testServer := &APIServer{oauthCredentials: testCreds}
+
+		query := url.Values{
+			"code":  {"auth-code"},
+			"state": {"csrf-2:outlook:connect:http://localhost:5173"},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/oauth/callback?"+query.Encode(), nil)
+		req.AddCookie(&http.Cookie{Name: "oauth_state", Value: "csrf-2"})
+		rec := httptest.NewRecorder()
+
+		testServer.accounts().handleOAuthCallback(rec, req)
+		body := rec.Body.String()
+		if !strings.Contains(body, `"username":"alice@contoso.test"`) {
+			t.Fatalf("callback body missing mailbox username: %s", body)
+		}
+		if !strings.Contains(body, `"errorCode":""`) {
+			t.Fatalf("callback body had unexpected errorCode: %s", body)
+		}
+	})
+
+	t.Run("callback fails cleanly when outlook id_token has no mailbox address", func(t *testing.T) {
+		tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"access_token":"imap-tok","refresh_token":"imap-ref","expires_in":3600}`)
+		}))
+		defer tokenServer.Close()
+
+		testCreds := oauth.NewCredentialSource(func() (map[string]oauth.Credentials, error) {
+			return map[string]oauth.Credentials{
+				"onedrive": {ClientID: "ms-client-id", ClientSecretEnc: encSecret},
+			}, nil
+		}, key, oauth.WithProviderConfigForTest("outlook", oauth.ProviderConfig{
+			TokenURL: tokenServer.URL + "/token",
+		}))
+		testServer := &APIServer{oauthCredentials: testCreds}
+
+		query := url.Values{
+			"code":  {"auth-code"},
+			"state": {"csrf-3:outlook:connect:http://localhost:5173"},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/oauth/callback?"+query.Encode(), nil)
+		req.AddCookie(&http.Cookie{Name: "oauth_state", Value: "csrf-3"})
+		rec := httptest.NewRecorder()
+
+		testServer.accounts().handleOAuthCallback(rec, req)
+		body := rec.Body.String()
+		if !strings.Contains(body, `"errorCode":"`+string(ErrOauthExchangeFailed)+`"`) {
+			t.Fatalf("callback body missing OAUTH_EXCHANGE_FAILED: %s", body)
+		}
+		if strings.Contains(body, `"username":"OAuth User"`) {
+			t.Fatalf("callback must not fall back to OAuth User for outlook: %s", body)
+		}
+	})
 }
