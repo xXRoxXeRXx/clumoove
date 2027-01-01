@@ -187,6 +187,18 @@ type Coordinator struct {
 	fetchAccount func(ctx context.Context, provider, token string) (oauth.Account, error)
 	// claimRenewal is how often the claim on a run or a maintenance task is renewed.
 	claimRenewal time.Duration
+	// changeDetectors selects the change-detection rule for a resource type.
+	// Nil uses changeDetectorFor.
+	changeDetectors func(resourceType string) changeDetector
+}
+
+func (c *Coordinator) changeDetectorFor(resourceType string) changeDetector {
+	if c != nil && c.changeDetectors != nil {
+		if detector := c.changeDetectors(resourceType); detector != nil {
+			return detector
+		}
+	}
+	return changeDetectorFor(resourceType)
 }
 
 // backupRunLogger supplies the stable correlation fields used by every
@@ -565,15 +577,17 @@ type runStats struct {
 
 func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.BackupRun) {
 	ctx := held.Context()
+	resourceType := job.EffectiveResourceType()
 	logger := backupRunLogger(ctx, job, run)
 	logger.Info("backup_run_started",
 		slog.String("source_provider", job.SourceProvider),
 		slog.String("target_provider", job.TargetProvider),
+		slog.String("resource_type", resourceType),
 		slog.Int("selected_path_count", len(job.SelectedPaths)),
 	)
 	if !storage.ProviderSupportsJob(job.SourceProvider, storage.JobKindBackup) ||
 		!storage.ProviderSupportsJob(job.TargetProvider, storage.JobKindBackup) ||
-		!storage.ProviderSupportsResourceType(job.SourceProvider, "files") ||
+		!storage.ProviderSupportsResourceType(job.SourceProvider, resourceType) ||
 		!storage.ProviderSupportsResourceType(job.TargetProvider, "files") || len(job.SelectedPaths) == 0 {
 		c.fail(ctx, job, run, "BACKUP_FILES_UNSUPPORTED", nil)
 		return
@@ -626,7 +640,7 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	if sameConnection {
 		excludedRoot = job.RepositoryRoot
 	}
-	files, directories, stats, err := scanFiles(ctx, source, job.SelectedPaths, excludedRoot)
+	files, directories, stats, err := scanFiles(ctx, source, resourceType, job.SelectedPaths, excludedRoot)
 	if err != nil {
 		c.finishOrFail(ctx, job, run, "SCANNING", err, stats)
 		return
@@ -683,38 +697,26 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 
 	builder := newPackBuilder(c, job, run, format, target)
 	defer builder.close()
+	detector := c.changeDetectorFor(resourceType)
 	pending := make([]pendingFile, 0, len(files))
 	for _, file := range files {
 		if !c.runActive(ctx, job, run, snapshotID) {
 			return
 		}
 
-		// previousCatalog is nil on first-run backups; nil map lookups return false, so
-		// this branch is simply skipped and every file is downloaded fresh.
-		if prev, ok := previousCatalog[file.relativePath]; ok &&
-			!file.mtime.IsZero() &&
-			!prev.Mtime.IsZero() &&
-			prev.Mtime.Equal(file.mtime) &&
-			prev.SizeBytes == file.size &&
-			(file.size == 0 || len(prev.BlockIDs) > 0) &&
-			prev.FileSHA256 != [sha256.Size]byte{} {
-			// Note: InspectResource is called per reusable file to prevent TOCTOU mutations between
-			// scan/listing and reuse. For large snapshots with many unchanged files, this incurs O(N)
-			// lightweight provider round-trips. Future optimization: batch-stat or conditional bypass
-			// when providers guarantee stable mtimes/ETags.
-			current, err := source.InspectResource(ctx, "files", file.sourcePath)
-			if err == nil && sameSource(file, current) {
-				pending = append(pending, pendingFile{
-					file:     file,
-					fileHash: prev.FileSHA256,
-					blockIDs: prev.BlockIDs,
-				})
-				stats.deduplicatedBytes += file.size
-				continue
-			}
+		// previousCatalog is nil on first-run backups; detectors treat nil/missing
+		// entries as changed so every item is downloaded fresh.
+		if prev, ok := detector.Reusable(ctx, source, resourceType, file, previousCatalog); ok {
+			pending = append(pending, pendingFile{
+				file:     file,
+				fileHash: prev.FileSHA256,
+				blockIDs: prev.BlockIDs,
+			})
+			stats.deduplicatedBytes += file.size
+			continue
 		}
 
-		item, unstable, err := c.backupFile(ctx, job, source, file, &stats, builder)
+		item, unstable, err := c.backupFile(ctx, job, resourceType, source, file, &stats, builder)
 		if err != nil {
 			c.finishOrFail(ctx, job, run, "RUNNING", err, stats)
 			return
@@ -1008,18 +1010,18 @@ func (c *Coordinator) refresher() *oauth.Refresher {
 	})
 }
 
-func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, source fileBackupSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, bool, error) {
+func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, resourceType string, source fileBackupSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, bool, error) {
 	// A file that changes during both attempts is deliberately omitted, rather
 	// than publishing content whose recorded metadata is no longer truthful.
 	for attempt := 0; attempt < 2; attempt++ {
-		current, err := source.InspectResource(ctx, "files", file.sourcePath)
+		current, err := source.InspectResource(ctx, resourceType, file.sourcePath)
 		if err != nil {
 			return pendingFile{}, false, err
 		}
 		if !sameSource(file, current) {
 			continue
 		}
-		reader, err := source.StreamDownload(ctx, "files", file.sourcePath)
+		reader, err := source.StreamDownload(ctx, resourceType, file.sourcePath)
 		if err != nil {
 			return pendingFile{}, false, err
 		}
@@ -1072,7 +1074,7 @@ func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, source 
 		if sha1Hasher != nil && !strings.EqualFold(hex.EncodeToString(sha1Hasher.Sum(nil)), expectedSHA1) {
 			return pendingFile{}, false, fmt.Errorf("backup source sha1 mismatch for %s", file.relativePath)
 		}
-		after, err := source.InspectResource(ctx, "files", file.sourcePath)
+		after, err := source.InspectResource(ctx, resourceType, file.sourcePath)
 		if err != nil {
 			return pendingFile{}, false, err
 		}
@@ -1314,7 +1316,7 @@ func findMarker(ctx context.Context, format backuprepo.Format, target packVerifi
 	return true, nil
 }
 
-func scanFiles(ctx context.Context, source sourceScanner, selected []string, excludedRoot string) ([]scannedFile, []scannedDirectory, runStats, error) {
+func scanFiles(ctx context.Context, source sourceScanner, resourceType string, selected []string, excludedRoot string) ([]scannedFile, []scannedDirectory, runStats, error) {
 	files := make([]scannedFile, 0)
 	directories := make([]scannedDirectory, 0)
 	seen := make(map[string]struct{})
@@ -1330,7 +1332,7 @@ func scanFiles(ctx context.Context, source sourceScanner, selected []string, exc
 		if isBackupPathWithin(excludedRoot, root) {
 			continue
 		}
-		resource, err := source.InspectResource(ctx, "files", root)
+		resource, err := source.InspectResource(ctx, resourceType, root)
 		if err != nil {
 			return nil, nil, runStats{}, err
 		}
@@ -1381,7 +1383,7 @@ func scanFiles(ctx context.Context, source sourceScanner, selected []string, exc
 		currentDir := dirQueue[0]
 		dirQueue = dirQueue[1:]
 
-		children, err := source.GetDirectoryListing(ctx, "files", currentDir)
+		children, err := source.GetDirectoryListing(ctx, resourceType, currentDir)
 		if err != nil {
 			return nil, nil, runStats{}, err
 		}

@@ -76,7 +76,7 @@ func (r BackupCatalogRecord) size() int64 {
 	size := catalogBlockRefSize * len(r.MoreBlocks)
 	switch {
 	case r.Job != nil:
-		size += catalogRowSize
+		size += catalogRowSize + len(r.Job.ResourceType)
 		for _, selected := range r.Job.SelectedPaths {
 			size += len(selected) + 8
 		}
@@ -100,6 +100,7 @@ func (r BackupCatalogRecord) size() int64 {
 // BackupCatalogJob describes the backup. It holds no connection data.
 type BackupCatalogJob struct {
 	SourceProvider string   `json:"source_provider"`
+	ResourceType   string   `json:"resource_type,omitempty"`
 	SelectedPaths  []string `json:"selected_paths"`
 }
 
@@ -256,9 +257,13 @@ func exportBackupCatalogContext(ctx context.Context, database *sql.DB, jobID str
 func exportSnapshots(ctx context.Context, tx *sql.Tx, jobID string, selected any, emit func(BackupCatalogRecord) error) error {
 
 	job := &BackupCatalogJob{}
+	var resourceType string
 	var selectedPaths StringArray
-	if err := tx.QueryRowContext(ctx, `SELECT source_provider, selected_paths FROM backup_jobs WHERE id = $1`, jobID).Scan(&job.SourceProvider, &selectedPaths); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT source_provider, resource_type, selected_paths FROM backup_jobs WHERE id = $1`, jobID).Scan(&job.SourceProvider, &resourceType, &selectedPaths); err != nil {
 		return fmt.Errorf("export backup job: %w", err)
+	}
+	if resourceType != "" && resourceType != DefaultBackupResourceType {
+		job.ResourceType = resourceType
 	}
 	job.SelectedPaths = selectedPaths
 	if err := emit(BackupCatalogRecord{Job: job}); err != nil {
@@ -555,10 +560,10 @@ func importBackupCatalogContext(ctx context.Context, database *sql.DB, lease Lea
 		latest = &BackupCatalogSnapshot{}
 	}
 	result, err := tx.ExecContext(ctx, `
-		UPDATE backup_jobs SET status = 'IMPORTED', import_copies = NULL, error_code = NULL, source_provider = $4, selected_paths = $5, run_generation = $6,
+		UPDATE backup_jobs SET status = 'IMPORTED', import_copies = NULL, error_code = NULL, source_provider = $4, resource_type = $12, selected_paths = $5, run_generation = $6,
 			total_files = $7, total_bytes = $8, processed_files = $7, processed_bytes = $8, last_run_at = $9, last_run_status = $10, import_size = $11
 		WHERE `+importClaimHeld, jobID, lease.ID, lease.Epoch, i.job.SourceProvider, StringArray(i.job.SelectedPaths), i.snapshots,
-		latest.TotalFiles, latest.TotalBytes, sql.NullTime{Time: latest.CreatedAt, Valid: i.latest != nil}, sql.NullString{String: runStateOf(latest.State), Valid: i.latest != nil}, i.size)
+		latest.TotalFiles, latest.TotalBytes, sql.NullTime{Time: latest.CreatedAt, Valid: i.latest != nil}, sql.NullString{String: runStateOf(latest.State), Valid: i.latest != nil}, i.size, i.jobResourceType)
 	if err != nil {
 		return importError(err)
 	}
@@ -593,9 +598,10 @@ type catalogImport struct {
 	jobID string
 	root  string
 
-	stage     int
-	job       *BackupCatalogJob
-	keys      map[string]bool
+	stage           int
+	job             *BackupCatalogJob
+	jobResourceType string
+	keys            map[string]bool
 	limit     int64
 	size      int64
 	pending   int64
@@ -684,7 +690,15 @@ func (i *catalogImport) addJob(job *BackupCatalogJob) error {
 	if !providerNamePattern.MatchString(job.SourceProvider) {
 		return ErrBackupCatalogInvalid
 	}
+	resourceType := job.ResourceType
+	if resourceType == "" {
+		resourceType = DefaultBackupResourceType
+	}
+	if resourceType != DefaultBackupResourceType {
+		return ErrBackupCatalogInvalid
+	}
 	i.job = job
+	i.jobResourceType = resourceType
 	return nil
 }
 

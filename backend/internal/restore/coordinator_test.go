@@ -340,7 +340,7 @@ func TestRestoreHelpersAcceptFocusedAdapters(t *testing.T) {
 		dirs: map[string][]storage.CloudResource{
 			"/restore": {{Path: "/restore/a.txt", Size: 5}},
 		},
-	}, "/restore")
+	}, "files", "/restore")
 	if err != nil || tree["/restore/a.txt"].Size != 5 {
 		t.Fatalf("enumeratePreviewTargetTree() = (%+v, %v)", tree, err)
 	}
@@ -361,7 +361,7 @@ func TestRestoreHelpersAcceptFocusedAdapters(t *testing.T) {
 		TargetPath:     "/restore/a.txt",
 		SourceMetadata: []byte(`{}`),
 	}
-	if err := mustNewTestCoordinator(t, Config{}).applyItemMetadata(context.Background(), metaTarget, item); err != nil {
+	if err := mustNewTestCoordinator(t, Config{}).applyItemMetadata(context.Background(), metaTarget, "files", item); err != nil {
 		t.Fatalf("applyItemMetadata() error = %v", err)
 	}
 	if metaTarget.appliedPath != "/restore/a.txt" {
