@@ -26,6 +26,12 @@ const (
 	// GmailIMAPHost and GmailIMAPPort are the fixed IMAP endpoint for Gmail.
 	GmailIMAPHost = "imap.gmail.com"
 	GmailIMAPPort = "993"
+
+	// OutlookIMAPHost is Microsoft's fixed IMAP endpoint for Microsoft 365 and
+	// Outlook.com mailboxes.
+	OutlookIMAPHost = "outlook.office365.com"
+	// OutlookIMAPPort is the implicit TLS IMAP port for OutlookIMAPHost.
+	OutlookIMAPPort = "993"
 )
 
 // Typed sentinel errors for IMAP connection diagnostics. None of these ever
@@ -58,6 +64,27 @@ const (
 	imapAuthXOAUTH2
 )
 
+// xoauth2Client implements the SASL XOAUTH2 mechanism for IMAP OAuth2 sign-in.
+type xoauth2Client struct {
+	username    string
+	accessToken string
+}
+
+func newXOAUTH2Client(username, accessToken string) sasl.Client {
+	return &xoauth2Client{username: username, accessToken: accessToken}
+}
+
+func (c *xoauth2Client) Start() (mech string, ir []byte, err error) {
+	ir = []byte("user=" + c.username + "\x01auth=Bearer " + c.accessToken + "\x01\x01")
+	return "XOAUTH2", ir, nil
+}
+
+func (c *xoauth2Client) Next(_ []byte) ([]byte, error) {
+	// Per XOAUTH2 protocol, respond to an error challenge with an empty line so
+	// the server finishes with a tagged NO response.
+	return []byte{}, nil
+}
+
 // IMAPProvider connects to an IMAP mailbox over implicit TLS (imaps://) or
 // enforced STARTTLS (imap://...?tls=starttls). Plaintext connections and
 // unverified certificates are never permitted.
@@ -70,8 +97,8 @@ type IMAPProvider struct {
 	Password       string
 	mode           imapTLSMode
 	authMode       imapAuthMode
+	tokenRefresher func(ctx context.Context, force bool) (string, error)
 	tlsConfig      *tls.Config
-	tokenRefresher func(ctx context.Context) (string, error)
 
 	// dialContext defaults to egressDialer(Host) in production and may be
 	// overridden in package tests to reach an in-process imaptest.Server.
@@ -168,7 +195,7 @@ func parseGmailAuthMode(rawURL string) (imapAuthMode, error) {
 // NewGmailProvider constructs an IMAPProvider pinned to imap.gmail.com:993 over
 // implicit TLS. OAuth connections (oauth://gmail) authenticate with SASL
 // XOAUTH2; app-password connections authenticate with LOGIN.
-func NewGmailProvider(rawURL, username, password string, tokenRefresher func(ctx context.Context) (string, error)) (*IMAPProvider, error) {
+func NewGmailProvider(rawURL, username, password string, tokenRefresher func(ctx context.Context, force bool) (string, error)) (*IMAPProvider, error) {
 	authMode, err := parseGmailAuthMode(rawURL)
 	if err != nil {
 		return nil, err
@@ -210,6 +237,30 @@ func NewIMAPProvider(ctx context.Context, rawURL, username, password string) (*I
 		tlsConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			ServerName: host,
+		},
+	}, nil
+}
+
+// NewOutlookIMAPProvider constructs an OAuth2-only IMAPProvider pinned to
+// Microsoft's fixed IMAP endpoint (outlook.office365.com:993, implicit TLS).
+func NewOutlookIMAPProvider(username, accessToken string, refresher func(ctx context.Context, force bool) (string, error)) (*IMAPProvider, error) {
+	if strings.TrimSpace(username) == "" {
+		return nil, errors.New("outlook mailbox address is required")
+	}
+	if accessToken == "" && refresher == nil {
+		return nil, errors.New("outlook OAuth access token is required")
+	}
+	return &IMAPProvider{
+		Host:           OutlookIMAPHost,
+		Port:           OutlookIMAPPort,
+		Username:       strings.TrimSpace(username),
+		Password:       accessToken,
+		mode:           imapImplicitTLS,
+		authMode:       imapAuthXOAUTH2,
+		tokenRefresher: refresher,
+		tlsConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: OutlookIMAPHost,
 		},
 	}, nil
 }
@@ -263,7 +314,8 @@ func (p *IMAPProvider) Close() error {
 }
 
 // Connect establishes a TLS-verified IMAP session and authenticates with
-// username and password. Credentials are never sent before TLS is established.
+// username and password or SASL XOAUTH2. Credentials are never sent before TLS
+// is established.
 func (p *IMAPProvider) Connect(ctx context.Context) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -271,10 +323,10 @@ func (p *IMAPProvider) Connect(ctx context.Context) (bool, error) {
 }
 
 func (p *IMAPProvider) connectLocked(ctx context.Context) (bool, error) {
-	return p.connectLockedWithRefresh(ctx, true)
+	return p.connectWithRetryLocked(ctx, false)
 }
 
-func (p *IMAPProvider) connectLockedWithRefresh(ctx context.Context, allowRefresh bool) (bool, error) {
+func (p *IMAPProvider) connectWithRetryLocked(ctx context.Context, refreshed bool) (bool, error) {
 	if p.client != nil {
 		if err := p.client.Noop().Wait(); err == nil {
 			return true, nil
@@ -289,6 +341,14 @@ func (p *IMAPProvider) connectLockedWithRefresh(ctx context.Context, allowRefres
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, imapConnectTimeout)
 		defer cancel()
+	}
+
+	if p.authMode == imapAuthXOAUTH2 && p.Password == "" && p.tokenRefresher != nil {
+		tok, err := p.tokenRefresher(ctx, false)
+		if err != nil || tok == "" {
+			return false, ErrIMAPAuth
+		}
+		p.Password = tok
 	}
 
 	rawConn, err := p.dial(ctx)
@@ -349,39 +409,20 @@ func (p *IMAPProvider) connectLockedWithRefresh(ctx context.Context, allowRefres
 	if authErr != nil {
 		p.closeLocked()
 		classified := classifyIMAPLoginError(authErr)
-		if allowRefresh && p.authMode == imapAuthXOAUTH2 && p.tokenRefresher != nil && errors.Is(classified, ErrIMAPAuth) {
-			newToken, refreshErr := p.tokenRefresher(ctx)
+		if p.authMode == imapAuthXOAUTH2 && errors.Is(classified, ErrIMAPAuth) && !refreshed && p.tokenRefresher != nil {
+			tok, refreshErr := p.tokenRefresher(ctx, true)
 			if refreshErr != nil {
 				return false, fmt.Errorf("%w: %w", ErrIMAPAuth, refreshErr)
 			}
-			p.Password = newToken
-			return p.connectLockedWithRefresh(ctx, false)
+			if tok != "" {
+				p.Password = tok
+				return p.connectWithRetryLocked(ctx, true)
+			}
 		}
 		return false, classified
 	}
 
 	return true, nil
-}
-
-// xoauth2Client implements the SASL XOAUTH2 mechanism for IMAP OAuth providers.
-type xoauth2Client struct {
-	username string
-	token    string
-}
-
-func newXOAUTH2Client(username, token string) sasl.Client {
-	return &xoauth2Client{username: username, token: token}
-}
-
-func (c *xoauth2Client) Start() (mech string, ir []byte, err error) {
-	ir = []byte("user=" + c.username + "\x01auth=Bearer " + c.token + "\x01\x01")
-	return "XOAUTH2", ir, nil
-}
-
-func (c *xoauth2Client) Next(_ []byte) ([]byte, error) {
-	// Per the XOAUTH2 spec, the client responds with an empty line to a server
-	// error challenge so the server completes with a tagged NO response.
-	return []byte{}, nil
 }
 
 func classifyIMAPTLSError(err error) error {
@@ -437,6 +478,8 @@ func classifyIMAPLoginError(err error) error {
 		if imapErr.Code == imap.ResponseCodeUnavailable ||
 			strings.Contains(lower, "logindisabled") ||
 			strings.Contains(lower, "login is disabled") ||
+			strings.Contains(lower, "user is authenticated but not connected") ||
+			strings.Contains(lower, "protocol is disabled") ||
 			(strings.Contains(lower, "imap") && (strings.Contains(lower, "disabled") || strings.Contains(lower, "not enabled") || strings.Contains(lower, "enable imap"))) {
 			return ErrIMAPDisabled
 		}
@@ -463,6 +506,37 @@ func isIMAPSessionEnded(err error) bool {
 	return strings.Contains(lower, "client closed") || strings.Contains(lower, "connection closed")
 }
 
+// withClientLocked executes fn against an active IMAP session. For OAuth2
+// sessions that outlive an access token, a dropped connection or expired-token
+// failure triggers one forced token refresh and reconnect before retrying fn.
+func (p *IMAPProvider) withClientLocked(ctx context.Context, fn func(*imapclient.Client) error) error {
+	if p.client == nil {
+		if ok, err := p.connectLocked(ctx); !ok || err != nil {
+			return err
+		}
+	}
+	err := fn(p.client)
+	if err == nil {
+		return nil
+	}
+	if p.authMode == imapAuthXOAUTH2 && p.tokenRefresher != nil && (isIMAPSessionEnded(err) || errors.Is(classifyIMAPLoginError(err), ErrIMAPAuth)) {
+		p.closeLocked()
+		tok, refreshErr := p.tokenRefresher(ctx, true)
+		if refreshErr != nil {
+			return fmt.Errorf("%w: %w", ErrIMAPAuth, refreshErr)
+		}
+		if tok == "" {
+			return ErrIMAPAuth
+		}
+		p.Password = tok
+		if ok, connErr := p.connectWithRetryLocked(ctx, true); !ok || connErr != nil {
+			return connErr
+		}
+		return fn(p.client)
+	}
+	return err
+}
+
 // GetDirectoryListing lists IMAP mailboxes under dirPath when resourceType is
 // "mails". Hierarchy delimiters are normalized into slash-separated paths while
 // preserving the raw server mailbox name in Metadata.CustomProps["imap_mailbox"].
@@ -477,30 +551,18 @@ func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, di
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.client == nil {
-		if ok, err := p.connectLocked(ctx); !ok || err != nil {
+	var mailboxes []*imap.ListData
+	err := p.withClientLocked(ctx, func(c *imapclient.Client) error {
+		var listErr error
+		mailboxes, listErr = c.List("", "*", nil).Collect()
+		return listErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrIMAPAuth) || errors.Is(err, ErrIMAPDisabled) || errors.Is(err, ErrTLSCertificate) || errors.Is(err, ErrServerUnreachable) {
 			return nil, err
 		}
-	}
-
-	mailboxes, err := p.client.List("", "*", nil).Collect()
-	if err != nil {
 		if isIMAPSessionEnded(err) {
 			p.closeLocked()
-			if p.authMode == imapAuthXOAUTH2 && p.tokenRefresher != nil {
-				if ok, reconnErr := p.connectLocked(ctx); !ok || reconnErr != nil {
-					return nil, reconnErr
-				}
-				mailboxes, err = p.client.List("", "*", nil).Collect()
-				if err == nil {
-					return buildIMAPDirectoryListing(mailboxes, dirPath), nil
-				}
-				if isIMAPSessionEnded(err) {
-					p.closeLocked()
-					return nil, ErrServerUnreachable
-				}
-				return nil, errors.New("imap folder listing failed")
-			}
 			return nil, ErrServerUnreachable
 		}
 		return nil, errors.New("imap folder listing failed")

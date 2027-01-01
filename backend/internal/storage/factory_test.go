@@ -244,6 +244,7 @@ func TestProviderRegistryCapabilitiesMatchRuntime(t *testing.T) {
 		"box":          &BoxProvider{},
 		"imap":         &IMAPProvider{},
 		"gmail":        &IMAPProvider{providerType: "gmail"},
+		"outlook":      &IMAPProvider{},
 	}
 	for providerType, meta := range defaultProviderCatalogue.entries {
 		provider, ok := runtimeProviders[providerType]
@@ -557,6 +558,7 @@ func TestPublicFactoryConstructsEveryProvider(t *testing.T) {
 		"box":          {"", "", "token", &BoxProvider{}},
 		"imap":         {"imaps://1.1.1.1", "user@example.test", "secret", &IMAPProvider{}},
 		"gmail":        {"oauth://gmail", "user@gmail.com", "token", &IMAPProvider{}},
+		"outlook":      {"oauth://outlook", "user@contoso.test", "token", &IMAPProvider{}},
 	}
 	for providerType, tt := range cases {
 		t.Run(providerType, func(t *testing.T) {
@@ -869,7 +871,7 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 			if !IsValidProvider(p) {
 				t.Errorf("IsValidProvider(%q) = false, want true", p)
 			}
-			if p == "imap" || p == "gmail" {
+			if p == "imap" || p == "gmail" || p == "outlook" {
 				if !ProviderSupportsResourceType(p, "mails") || ProviderSupportsResourceType(p, "files") {
 					t.Errorf("%s resource types: mails=%t files=%t, want mails=true files=false",
 						p, ProviderSupportsResourceType(p, "mails"), ProviderSupportsResourceType(p, "files"))
@@ -1106,6 +1108,7 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 		"box":          {"", "", "token"},
 		"imap":         {"imaps://1.1.1.1", "user@example.test", "secret"},
 		"gmail":        {"oauth://gmail", "user@gmail.com", "token"},
+		"outlook":      {"oauth://outlook", "user@contoso.test", "token"},
 	}
 
 	for _, providerType := range ValidProviders {
@@ -1269,6 +1272,7 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 			"box":          (*BoxProvider)(nil),
 			"imap":         (*IMAPProvider)(nil),
 			"gmail":        (*IMAPProvider)(nil),
+			"outlook":      (*IMAPProvider)(nil),
 		}
 		for _, providerType := range ValidProviders {
 			p := nilProviders[providerType]
@@ -1324,8 +1328,8 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 }
 
 func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
-	if len(ValidProviders) != 21 {
-		t.Fatalf("len(ValidProviders) = %d, want 21", len(ValidProviders))
+	if len(ValidProviders) != 22 {
+		t.Fatalf("len(ValidProviders) = %d, want 22", len(ValidProviders))
 	}
 
 	for _, providerType := range ValidProviders {
@@ -1335,7 +1339,7 @@ func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
 			switch providerType {
 			case "immich":
 				wantJobs = JobSupport{Migration: true}
-			case "imap", "gmail":
+			case "imap", "gmail", "outlook":
 				wantJobs = JobSupport{}
 			}
 			if jobs != wantJobs {
@@ -1351,7 +1355,7 @@ func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
 			if !ProviderSupportsTargetConflictStrategy(providerType, "SKIP") {
 				t.Fatalf("ProviderSupportsTargetConflictStrategy(%q, SKIP) = false, want true", providerType)
 			}
-			wantOverwrite := providerType != "immich" && providerType != "imap" && providerType != "gmail"
+			wantOverwrite := providerType != "immich" && providerType != "imap" && providerType != "gmail" && providerType != "outlook"
 			if got := ProviderSupportsTargetConflictStrategy(providerType, "OVERWRITE"); got != wantOverwrite {
 				t.Fatalf("ProviderSupportsTargetConflictStrategy(%q, OVERWRITE) = %t, want %t", providerType, got, wantOverwrite)
 			}

@@ -51,7 +51,7 @@ func TestApplyItemMetadataWarnsByCapabilityAndOutcome(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			store := &warnRecorder{}
-			if err := mustNewTestCoordinator(t, Config{Store: store}).applyItemMetadata(context.Background(), c.target, item); err != nil {
+			if err := mustNewTestCoordinator(t, Config{Store: store}).applyItemMetadata(context.Background(), c.target, "files", item); err != nil {
 				t.Fatalf("applyItemMetadata() error = %v", err)
 			}
 			if len(store.codes) != len(c.wantCodes) || (len(c.wantCodes) == 1 && store.codes[0] != c.wantCodes[0]) {

@@ -37,6 +37,7 @@ func TestNativeHashDeclarations(t *testing.T) {
 		"box":          {algorithm: "SHA1", hasherType: "sha1"},
 		"imap":         {algorithm: "SHA1", hasherType: "sha1"},
 		"gmail":        {algorithm: "SHA1", hasherType: "sha1"},
+		"outlook":      {algorithm: "SHA1", hasherType: "sha1"},
 	}
 
 	if len(want) != len(ValidProviders) {

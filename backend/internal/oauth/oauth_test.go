@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -798,5 +799,163 @@ func TestUsesOAuth(t *testing.T) {
 		if got := UsesOAuth(tc.provider, tc.url); got != tc.want {
 			t.Errorf("UsesOAuth(%q, %q) = %v, want %v", tc.provider, tc.url, got, tc.want)
 		}
+	}
+}
+
+func makeTestJWT(t *testing.T, payloadJSON string) string {
+	t.Helper()
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(payloadJSON))
+	return header + "." + payload + ".signature"
+}
+
+func TestOutlookOAuthReusesOneDriveCredentialsAndRequestsIMAPScopeOnly(t *testing.T) {
+	t.Parallel()
+	if !IsProvider("outlook") {
+		t.Fatal(`IsProvider("outlook") = false, want true`)
+	}
+
+	// Only configure "onedrive" credentials; Outlook must reuse them.
+	creds := newTestCredentialSource(t, nil, nil, "onedrive")
+
+	configured := creds.ConfiguredProviders()
+	if !configured["outlook"] {
+		t.Fatalf("ConfiguredProviders()[outlook] = false, want true when onedrive is configured")
+	}
+
+	authURL, err := creds.GetAuthURL("outlook", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	if err != nil {
+		t.Fatalf("GetAuthURL(outlook): %v", err)
+	}
+	u, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "https" || u.Host != "login.microsoftonline.com" || u.Path != "/common/oauth2/v2.0/authorize" {
+		t.Fatalf("Outlook AuthURL = %s, want common v2.0 authorize endpoint", authURL)
+	}
+	q := u.Query()
+	if got := q.Get("client_id"); got != "client-id" {
+		t.Errorf("Outlook client_id = %q, want %q", got, "client-id")
+	}
+	wantScope := "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
+	if got := q.Get("scope"); got != wantScope {
+		t.Errorf("Outlook scope = %q, want %q", got, wantScope)
+	}
+	if strings.Contains(q.Get("scope"), "Files.ReadWrite") || strings.Contains(q.Get("scope"), "User.Read") {
+		t.Errorf("Outlook scope unexpectedly includes Graph scopes: %q", q.Get("scope"))
+	}
+
+	// Existing OneDrive and SharePoint scopes must remain unchanged.
+	odURL, err := creds.GetAuthURL("onedrive", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	if err != nil {
+		t.Fatalf("GetAuthURL(onedrive): %v", err)
+	}
+	if strings.Contains(odURL, "IMAP.AccessAsUser.All") {
+		t.Errorf("OneDrive auth URL unexpectedly includes IMAP scope: %s", odURL)
+	}
+	spURL, err := creds.GetAuthURL("sharepoint", "https://clumoove.example/api/oauth/callback", "csrf-state")
+	if err != nil {
+		t.Fatalf("GetAuthURL(sharepoint): %v", err)
+	}
+	if strings.Contains(spURL, "IMAP.AccessAsUser.All") {
+		t.Errorf("SharePoint auth URL unexpectedly includes IMAP scope: %s", spURL)
+	}
+}
+
+func TestOutlookOAuthRefreshKeepsIMAPScopeAndParsesIDTokenWithoutGraphCall(t *testing.T) {
+	t.Parallel()
+	var capturedRefreshScope string
+	graphCalled := false
+
+	idToken := makeTestJWT(t, `{"oid":"ms-oid-123","sub":"ms-sub-456","email":"alice@contoso.test","preferred_username":"alice@contoso.test"}`)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/me" {
+			graphCalled = true
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Fatal(err)
+		}
+		switch r.PostForm.Get("grant_type") {
+		case "authorization_code":
+			_, _ = io.WriteString(w, `{"access_token":"imap-access-1","refresh_token":"imap-refresh-1","expires_in":3600,"scope":"https://outlook.office.com/IMAP.AccessAsUser.All","id_token":"`+idToken+`"}`)
+		case "refresh_token":
+			capturedRefreshScope = r.PostForm.Get("scope")
+			_, _ = io.WriteString(w, `{"access_token":"imap-access-2","refresh_token":"imap-refresh-2","expires_in":3600,"scope":"https://outlook.office.com/IMAP.AccessAsUser.All"}`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	outlookScopes := []string{"openid", "email", "offline_access", "https://outlook.office.com/IMAP.AccessAsUser.All"}
+	client := newTestCredentialSource(t, server.Client(), map[string]ProviderConfig{
+		"outlook": {
+			AuthURL:  server.URL + "/authorize",
+			TokenURL: server.URL + "/token",
+			Scopes:   outlookScopes,
+		},
+	}, "onedrive")
+
+	token, err := client.ExchangeCode(context.Background(), "outlook", "auth-code", "https://clumoove.example/api/oauth/callback")
+	if err != nil {
+		t.Fatalf("ExchangeCode(outlook): %v", err)
+	}
+	if token.IDToken != idToken {
+		t.Fatalf("TokenResponse.IDToken = %q, want %q", token.IDToken, idToken)
+	}
+
+	account, err := client.AccountFromToken(context.Background(), "outlook", token)
+	if err != nil {
+		t.Fatalf("AccountFromToken(outlook): %v", err)
+	}
+	if graphCalled {
+		t.Fatal("AccountFromToken(outlook) must not call Microsoft Graph")
+	}
+	if account.ID != "ms-oid-123" || account.Name != "alice@contoso.test" {
+		t.Fatalf("AccountFromToken(outlook) = %+v, want {ID:ms-oid-123 Name:alice@contoso.test}", account)
+	}
+
+	// Consumer Outlook.com id_token often populates preferred_username without oid.
+	consumerToken := &TokenResponse{
+		AccessToken: "imap-access",
+		IDToken:     makeTestJWT(t, `{"sub":"msa-sub-789","preferred_username":"bob@outlook.com"}`),
+	}
+	consumerAccount, err := client.AccountFromToken(context.Background(), "outlook", consumerToken)
+	if err != nil || consumerAccount.ID != "msa-sub-789" || consumerAccount.Name != "bob@outlook.com" {
+		t.Fatalf("consumer AccountFromToken = %+v, %v", consumerAccount, err)
+	}
+
+	// Missing id_token or missing email address must fail cleanly.
+	if _, err := client.AccountFromToken(context.Background(), "outlook", &TokenResponse{AccessToken: "tok"}); err == nil {
+		t.Fatal("AccountFromToken(outlook) succeeded without id_token, want error")
+	}
+	if _, err := client.AccountFromToken(context.Background(), "outlook", &TokenResponse{
+		AccessToken: "tok",
+		IDToken:     makeTestJWT(t, `{"sub":"only-sub"}`),
+	}); err == nil {
+		t.Fatal("AccountFromToken(outlook) succeeded without mailbox email, want error")
+	}
+
+	refreshed, err := client.RefreshToken(context.Background(), "outlook", token.RefreshToken)
+	if err != nil || refreshed.AccessToken != "imap-access-2" || refreshed.RefreshToken != "imap-refresh-2" {
+		t.Fatalf("RefreshToken(outlook) = %+v, %v", refreshed, err)
+	}
+	wantScope := strings.Join(outlookScopes, " ")
+	if capturedRefreshScope != wantScope {
+		t.Fatalf("RefreshToken(outlook) scope = %q, want %q", capturedRefreshScope, wantScope)
+	}
+}
+
+func TestClassifyMicrosoftOAuthErrorsForOutlook(t *testing.T) {
+	t.Parallel()
+	if got := ClassifyProviderError("outlook", "access_denied", "", "AADSTS90094: Admin consent required", nil); !errors.Is(got, ErrAdminConsentRequired) {
+		t.Fatalf("ClassifyProviderError(outlook, AADSTS90094) = %v, want ErrAdminConsentRequired", got)
+	}
+	if got := ClassifyProviderError("outlook", "unauthorized_client", "", "AADSTS50194: single-tenant", nil); !errors.Is(got, ErrAccountTypeNotAllowed) {
+		t.Fatalf("ClassifyProviderError(outlook, AADSTS50194) = %v, want ErrAccountTypeNotAllowed", got)
 	}
 }

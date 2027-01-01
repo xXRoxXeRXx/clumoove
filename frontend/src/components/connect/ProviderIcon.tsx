@@ -113,6 +113,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({ provider, className 
       return <FiHardDrive className={iconCls} aria-hidden="true" />;
 
     case 'imap':
+    case 'outlook':
       return <EnvelopeIcon className={iconCls} aria-hidden="true" />;
 
     case 'gmail':

@@ -10,8 +10,8 @@ All storage sources and targets must implement `StorageProvider` in `backend/int
   - Immich uses target asset ID + Base64 SHA-1 (`SHA1:<hex>`) with asset-ID size fallback.
 
 ## Provider Whitelist
-Only accept these 21 explicitly whitelisted providers:
-`nextcloud`, `opencloud`, `webdav`, `dropbox`, `google`, `onedrive`, `sharepoint`, `hidrive`, `smb`, `s3`, `sftp`, `ftp`, `magentacloud`, `koofr`, `local`, `immich`, `seafile`, `mega`, `box`, `imap`, `gmail`.
+Only accept these 22 explicitly whitelisted providers:
+`nextcloud`, `opencloud`, `webdav`, `dropbox`, `google`, `onedrive`, `sharepoint`, `hidrive`, `smb`, `s3`, `sftp`, `ftp`, `magentacloud`, `koofr`, `local`, `immich`, `seafile`, `mega`, `box`, `imap`, `gmail`, `outlook`.
 
 Never pass unvalidated provider strings to `storage.NewProvider`.
 
@@ -33,6 +33,7 @@ Never pass unvalidated provider strings to `storage.NewProvider`.
 | **Immich** | URL + API key in encrypted password field. Files-only one-time migrations (no sync, backup, or restore). Virtual `/Timeline` and `/Albums` browsing. Native duplicate `SKIP`. Target directory maps to a single album (no nested folders). No atomic rename (`false`). |
 | **S3** | HTTPS only (plain HTTP and `insecure=true` are unsupported). Custom endpoints validated for SSRF. `SupportsAtomicRename() == false`. |
 | **IMAP** | Mails-only (`mails` resource type). Implicit TLS (`imaps://host:993`) or enforced STARTTLS (`imap://host:143?tls=starttls`) with valid TLS certificates; plaintext and URL userinfo are rejected, and credentials are never sent before TLS is established. User-supplied hosts pass SSRF validation and dial the validated IP with SNI set to the configured hostname. Sync and the file manager reject `imap` with typed error codes. |
+| **Outlook (`outlook`)** | Mails-only (`mails` resource type) sharing `IMAPProvider` on fixed host `outlook.office365.com:993` (implicit TLS, SASL XOAUTH2). OAuth-only, reusing `onedrive` Microsoft app credentials and `MICROSOFT_OAUTH_TENANT` with `openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All` (never added to OneDrive/SharePoint). Mailbox address comes from OIDC `id_token` (no Graph call); shared/delegated mailboxes cannot be selected. Token refresh keeps the IMAP scope and long sessions reconnect with a refreshed token on expiry. |
 
 ## Resource Types & Conflict Resolution
 - **Resource Types**: `files`, `calendars`, `contacts`, `mails`.

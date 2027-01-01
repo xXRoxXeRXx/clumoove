@@ -14,6 +14,7 @@ var (
 	dropbox = Endpoint{Provider: "dropbox"}
 	imapEP  = Endpoint{Provider: "imap"}
 	gmailEP = Endpoint{Provider: "gmail", URL: "imaps://imap.gmail.com:993"}
+	outlook = Endpoint{Provider: "outlook", HasRefreshToken: true}
 )
 
 func assertRule(t *testing.T, got, want error) {
@@ -53,10 +54,12 @@ func TestNewMigration(t *testing.T) {
 	}{
 		"valid":                    {func(*Migration) {}, nil},
 		"unknown provider":         {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
-		"imap source unavailable":  {func(m *Migration) { m.Source = imapEP }, ErrProviderUnsupported},
-		"imap target unavailable":  {func(m *Migration) { m.Target = imapEP }, ErrProviderUnsupported},
-		"gmail source unavailable": {func(m *Migration) { m.Source = gmailEP }, ErrProviderUnsupported},
-		"gmail target unavailable": {func(m *Migration) { m.Target = gmailEP }, ErrProviderUnsupported},
+		"imap source unavailable":    {func(m *Migration) { m.Source = imapEP }, ErrProviderUnsupported},
+		"imap target unavailable":    {func(m *Migration) { m.Target = imapEP }, ErrProviderUnsupported},
+		"gmail source unavailable":   {func(m *Migration) { m.Source = gmailEP }, ErrProviderUnsupported},
+		"gmail target unavailable":   {func(m *Migration) { m.Target = gmailEP }, ErrProviderUnsupported},
+		"outlook source unavailable": {func(m *Migration) { m.Source = outlook }, ErrProviderUnsupported},
+		"outlook target unavailable": {func(m *Migration) { m.Target = outlook }, ErrProviderUnsupported},
 		"nothing selected":         {func(m *Migration) { m.Paths = nil }, ErrNoSourcePaths},
 		"source without refresh":   {func(m *Migration) { m.Source = dropbox }, ErrRefreshTokenMissing},
 		"target without refresh":   {func(m *Migration) { m.Target = dropbox }, ErrRefreshTokenMissing},
@@ -106,6 +109,8 @@ func TestNewSync(t *testing.T) {
 		"imap target":        {func(s *Sync) { s.Target = imapEP }, ErrProviderUnsupported},
 		"gmail source":       {func(s *Sync) { s.Source = gmailEP }, ErrProviderUnsupported},
 		"gmail target":       {func(s *Sync) { s.Target = gmailEP }, ErrProviderUnsupported},
+		"outlook source":     {func(s *Sync) { s.Source = outlook }, ErrProviderUnsupported},
+		"outlook target":     {func(s *Sync) { s.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":    {func(s *Sync) { s.Source = dropbox }, ErrRefreshTokenMissing},
 		"with refresh":       {func(s *Sync) { s.Source = Endpoint{Provider: "dropbox", HasRefreshToken: true} }, nil},
 		"unlisted interval":  {func(s *Sync) { s.IntervalMinutes = 90 }, ErrSyncIntervalInvalid},
@@ -186,6 +191,8 @@ func TestNewBackup(t *testing.T) {
 		"imap target":            {func(b *Backup) { b.Target = imapEP }, ErrProviderUnsupported},
 		"gmail source":           {func(b *Backup) { b.Source = gmailEP }, ErrProviderUnsupported},
 		"gmail target":           {func(b *Backup) { b.Target = gmailEP }, ErrProviderUnsupported},
+		"outlook source":         {func(b *Backup) { b.Source = outlook }, ErrProviderUnsupported},
+		"outlook target":         {func(b *Backup) { b.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":        {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing},
 		"no paths":               {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid},
 		"relative path":          {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid},
@@ -200,6 +207,9 @@ func TestNewBackup(t *testing.T) {
 		"source in target":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap},
 		"other account":          {func(b *Backup) { b.TargetDir = "/docs/x" }, nil},
 		"invalid tuning":         {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange},
+		"explicit files":         {func(b *Backup) { b.ResourceType = "files" }, nil},
+		"non-files resource":     {func(b *Backup) { b.ResourceType = "mails" }, ErrInvalidResourceType},
+		"unknown resource":       {func(b *Backup) { b.ResourceType = "notes" }, ErrInvalidResourceType},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := Backup{
@@ -207,8 +217,11 @@ func TestNewBackup(t *testing.T) {
 				BackupTuning: BackupTuning{CronExpression: "0 4 * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2},
 			}
 			tc.change(&b)
-			_, _, err := NewBackup(b, now)
+			got, _, err := NewBackup(b, now)
 			assertRule(t, err, tc.want)
+			if tc.want == nil && got.ResourceType != "files" {
+				t.Errorf("ResourceType = %q, want %q", got.ResourceType, "files")
+			}
 		})
 	}
 }

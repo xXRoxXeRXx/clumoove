@@ -34,18 +34,19 @@ var (
 type ProviderOptions struct {
 	MegaSession         MegaSession
 	Threads             int
-	OAuthTokenRefresher func(ctx context.Context) (string, error)
+	OAuthTokenRefresher func(ctx context.Context, force bool) (string, error)
 }
 
 // ProviderOption configures a provider created via NewProvider.
 type ProviderOption func(*ProviderOptions)
 
-// WithProviderOAuthTokenRefresher supplies a callback that returns a fresh
-// OAuth access token when a long-lived session (such as IMAP XOAUTH2) ends
-// because the current access token expired.
-func WithProviderOAuthTokenRefresher(fn func(ctx context.Context) (string, error)) ProviderOption {
+// WithOAuthTokenRefresher supplies a callback that returns a fresh OAuth access
+// token for long-lived sessions (such as IMAP XOAUTH2) when a token expires.
+func WithOAuthTokenRefresher(fn func(ctx context.Context, force bool) (string, error)) ProviderOption {
 	return func(opts *ProviderOptions) {
-		opts.OAuthTokenRefresher = fn
+		if fn != nil {
+			opts.OAuthTokenRefresher = fn
+		}
 	}
 }
 
@@ -1030,6 +1031,19 @@ var providerCatalogueEntries = []providerRegistration{
 		VerificationMode:         VerificationSizeOnly,
 		ConstructWithOptions: func(_ context.Context, urlStr, username, password string, opts ProviderOptions) (StorageProvider, error) {
 			return NewGmailProvider(urlStr, username, password, opts.OAuthTokenRefresher)
+		},
+	},
+	{
+		Type:                     "outlook",
+		Jobs:                     JobSupport{},
+		AllowNoJobs:              true,
+		NameRules:                posixNameRules,
+		SupportedResourceTypes:   map[string]bool{"mails": true},
+		SupportsAtomicRename:     false,
+		OnlySkipConflictStrategy: true,
+		VerificationMode:         VerificationSizeOnly,
+		ConstructWithOptions: func(_ context.Context, _, username, password string, opts ProviderOptions) (StorageProvider, error) {
+			return NewOutlookIMAPProvider(username, password, opts.OAuthTokenRefresher)
 		},
 	},
 }

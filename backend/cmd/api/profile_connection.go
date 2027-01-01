@@ -284,12 +284,54 @@ func (a *ownedProfileAccess) openOwnedWithPolicy(ctx context.Context, userID, pr
 		return nil, err
 	}
 	providerCtx := storage.WithLocalUserScope(ctx, userID)
-	provider, err := a.openProvider(providerCtx, creds.toSpec())
+	spec := creds.toSpec()
+	if profile != nil && creds.Provider == "outlook" && profile.RefreshTokenEncrypted != "" {
+		spec.Options = append(spec.Options, storage.WithOAuthTokenRefresher(a.profileTokenRefresher(userID, profile)))
+	}
+	provider, err := a.openProvider(providerCtx, spec)
 	if err != nil {
 		creds.clear()
 		return nil, err
 	}
 	return &ownedProfileConnection{access: a, profile: profile, provider: provider, ctx: providerCtx, creds: creds}, nil
+}
+
+func (a *ownedProfileAccess) profileTokenRefresher(userID string, profile *db.ConnectionProfile) func(context.Context, bool) (string, error) {
+	profileID := profile.ID
+	providerName := profile.Provider
+	return func(ctx context.Context, force bool) (string, error) {
+		latest, err := a.profileStore().GetConnectionProfile(ctx, profileID)
+		if err != nil {
+			return "", err
+		}
+		if latest == nil || latest.UserID != userID {
+			return "", errProfileNotOwned
+		}
+		fresh, err := a.refresher().EnsureFresh(ctx, oauth.TokenOwner{
+			UserID:   userID,
+			Provider: providerName,
+			Label:    "connection profile " + profileID,
+			Current:  profileToken(latest),
+			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+				reloaded, err := a.profileStore().GetConnectionProfile(loadCtx, profileID)
+				if err != nil {
+					return oauth.StoredToken{}, err
+				}
+				if reloaded == nil || reloaded.UserID != userID {
+					return oauth.StoredToken{}, errProfileNotOwned
+				}
+				return profileToken(reloaded), nil
+			},
+			Sink: func() db.OAuthTokenSink { return a.profileStore().TokenSink(profileID) },
+		}, oauth.FreshOptions{Force: force})
+		if err != nil {
+			return "", err
+		}
+		if fresh.AccessToken != "" {
+			return fresh.AccessToken, nil
+		}
+		return crypto.DecryptWithDomain(fresh.Stored.Access, a.encryptionKey, crypto.DomainOAuthAccessToken)
+	}
 }
 
 func (a *ownedProfileAccess) OpenOwned(ctx context.Context, userID, profileID string) (*ownedProfileConnection, error) {

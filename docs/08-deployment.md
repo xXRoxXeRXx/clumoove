@@ -63,6 +63,9 @@ OneDrive and SharePoint request the following delegated Microsoft Graph permissi
   - `Files.ReadWrite.All` — read/write access to the user's OneDrive and shared-folder shortcuts (required because `Files.ReadWrite` alone cannot access remote shared items).
 - **Required for SharePoint connections only:**
   - `Sites.ReadWrite.All` — search SharePoint sites, list site document libraries, and read/write files inside the selected library.
+- **Required for Outlook / Microsoft 365 mailbox connections only (`outlook`):**
+  - `openid`, `email`, `offline_access` — sign-in identity (mailbox address from the OIDC `id_token`) and refresh tokens.
+  - `https://outlook.office.com/IMAP.AccessAsUser.All` — IMAP access to the signed-in user's own mailbox over `outlook.office365.com:993` (SASL XOAUTH2). Requested only when connecting an `outlook` mailbox; existing OneDrive and SharePoint connections keep their Graph scopes and require no new sign-in, and the configured `MICROSOFT_OAUTH_TENANT` applies here as well.
 - **Optional opt-in for Outlook calendars and contacts (read-only, OneDrive only):**
   - `Calendars.Read` — read-only access to the signed-in user's own Outlook calendars (used when migrating calendars out of Microsoft 365).
   - `Contacts.Read` — read-only access to the signed-in user's own Outlook contact folders (used when migrating contacts out of Microsoft 365).

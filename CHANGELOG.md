@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Gmail Mailbox Connections (`gmail`)**:
-  - Added `gmail` as the 21st whitelisted provider (supporting the `mails` resource type), sharing the IMAP implementation with fixed host `imap.gmail.com:993` over implicit TLS.
+  - Added `gmail` as the 22nd whitelisted provider (supporting the `mails` resource type), sharing the IMAP implementation with fixed host `imap.gmail.com:993` over implicit TLS.
   - Supports both **Sign in with Google** (SASL XOAUTH2 reusing the operator's configured `google` OAuth client credentials and requesting `https://mail.google.com/` exclusively for mail connections, leaving existing Google Drive/Calendar/Contacts scopes unchanged) and **Google App Password** (working without any configured Google OAuth client).
   - Transparently refreshes expired access tokens and reconnects long-lived IMAP XOAUTH2 sessions without counting as a failed transfer; revoked or expired refresh tokens route into the existing reconnect flow.
   - Documented the restricted mail scope, Google verification requirement, 7-day refresh token expiry for apps in Testing mode, and the app-password alternative in `docs/05-storage-providers.md`.
+- **Outlook / Microsoft 365 Mailbox Connections (`outlook`)**:
+  - Added `outlook` as the 21st whitelisted provider (supporting the `mails` resource type) sharing the `IMAPProvider` implementation over implicit TLS on the fixed host `outlook.office365.com:993` with SASL XOAUTH2 authentication.
+  - Reuses the operator's existing Microsoft (`onedrive`) OAuth client credentials and `MICROSOFT_OAUTH_TENANT` setting, requesting `openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All` only for `outlook` connections while keeping OneDrive and SharePoint scopes unchanged.
+  - Extracts the signed-in user's mailbox address from the OIDC `id_token` without calling Microsoft Graph, preserves the mail scope on token refresh, automatically reconnects long sessions on token expiry, and maps missing admin consent (`OAUTH_ADMIN_CONSENT_REQUIRED`) and disabled IMAP (`IMAP_DISABLED`) to typed, translated errors.
 - **IMAP Mailbox Connections (`imap`)**:
   - Added `imap` as the 20th whitelisted provider (supporting the `mails` resource type) so users can connect any IMAP server with host, username, and password or app password, save it as a connection profile, test the connection, and browse nested folders including non-ASCII names.
   - Enforced implicit TLS (`imaps://`) or STARTTLS (`imap://...?tls=starttls`) with valid certificates (credentials are never sent before TLS is established) and SSRF egress validation dialing the validated address.

@@ -175,13 +175,13 @@ func TestGmailSessionTokenExpiryReconnectsWithRefreshedToken(t *testing.T) {
 	})
 
 	var refreshes atomic.Int32
-	refresher := func(ctx context.Context) (string, error) {
+	refresher := func(_ context.Context, _ bool) (string, error) {
 		refreshes.Add(1)
 		validToken.Store("access-token-2")
 		return "access-token-2", nil
 	}
 
-	p := newTestGmailProvider(t, srv, "oauth://gmail", "ada@gmail.com", "access-token-1", WithProviderOAuthTokenRefresher(refresher))
+	p := newTestGmailProvider(t, srv, "oauth://gmail", "ada@gmail.com", "access-token-1", WithOAuthTokenRefresher(refresher))
 	if ok, err := p.Connect(context.Background()); !ok || err != nil {
 		t.Fatalf("initial Connect = (%v, %v), want (true, nil)", ok, err)
 	}
@@ -215,11 +215,11 @@ func TestGmailSessionRevokedRefreshTokenFailsWithAuthError(t *testing.T) {
 	})
 
 	revokedErr := errors.New("refresh token revoked")
-	refresher := func(ctx context.Context) (string, error) {
+	refresher := func(_ context.Context, _ bool) (string, error) {
 		return "", revokedErr
 	}
 
-	p := newTestGmailProvider(t, srv, "oauth://gmail", "ada@gmail.com", "access-token-1", WithProviderOAuthTokenRefresher(refresher))
+	p := newTestGmailProvider(t, srv, "oauth://gmail", "ada@gmail.com", "access-token-1", WithOAuthTokenRefresher(refresher))
 	if ok, err := p.Connect(context.Background()); !ok || err != nil {
 		t.Fatalf("initial Connect = (%v, %v), want (true, nil)", ok, err)
 	}
