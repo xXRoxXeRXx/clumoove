@@ -36,6 +36,7 @@ func TestNativeHashDeclarations(t *testing.T) {
 		"mega":         {algorithm: "SHA1", hasherType: "sha1"},
 		"box":          {algorithm: "SHA1", hasherType: "sha1"},
 		"imap":         {algorithm: "SHA1", hasherType: "sha1"},
+		"gmail":        {algorithm: "SHA1", hasherType: "sha1"},
 		"outlook":      {algorithm: "SHA1", hasherType: "sha1"},
 	}
 

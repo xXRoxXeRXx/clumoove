@@ -63,6 +63,7 @@ type MigrationStore interface {
 	CancelPendingTasks(id string) error
 	ResetFailedTasksForRetry(ctx context.Context, id string) (int, error)
 	ResetMigrationForReindex(ctx context.Context, id string) error
+	StartMigrationCatchUp(ctx context.Context, id string) error
 	GetFailedTasksForReport(id string) ([]Task, error)
 	GetIndexingErrorsForReport(id string) ([]IndexingError, error)
 	GetMigrationErrorsContext(ctx context.Context, id string, limit, offset int) ([]ErrorListItem, int, error)
@@ -227,6 +228,10 @@ func (s postgresMigrationStore) ResetFailedTasksForRetry(ctx context.Context, id
 
 func (s postgresMigrationStore) ResetMigrationForReindex(ctx context.Context, id string) error {
 	return resetMigrationForReindex(s.db, ctx, id)
+}
+
+func (s postgresMigrationStore) StartMigrationCatchUp(ctx context.Context, id string) error {
+	return startMigrationCatchUp(s.db, ctx, id)
 }
 
 func (s postgresMigrationStore) GetFailedTasksForReport(id string) ([]Task, error) {

@@ -67,3 +67,7 @@ _Avoid_: Inbox, mail storage
 **Message**:
 A single email stored in a mailbox folder in its original RFC 5322 format, together with its received date, flags, keywords, and labels.
 _Avoid_: File, mail item
+
+**Catch-up run**:
+A manual follow-up pass on a completed mail migration that scans the source mailbox again and transfers only missing messages, without deleting anything or changing the state of messages already at the target. Available until the migration is removed 30 days after completion.
+_Avoid_: Delta sync, incremental sync, resync

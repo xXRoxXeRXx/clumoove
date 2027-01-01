@@ -13,6 +13,7 @@ var (
 	immich  = Endpoint{Provider: "immich"}
 	dropbox = Endpoint{Provider: "dropbox"}
 	imapEP  = Endpoint{Provider: "imap"}
+	gmailEP = Endpoint{Provider: "gmail", URL: "imaps://imap.gmail.com:993"}
 	outlook = Endpoint{Provider: "outlook", HasRefreshToken: true}
 )
 
@@ -54,6 +55,9 @@ func TestNewMigration(t *testing.T) {
 		"valid":                       {func(*Migration) {}, nil},
 		"unknown provider":            {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
 		"imap to imap valid":          {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail app-pass to imap":      {func(m *Migration) { m.Source = gmailEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail oauth to imap":         {func(m *Migration) { m.Source = Endpoint{Provider: "gmail", URL: "oauth://gmail", HasRefreshToken: true}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail oauth without refresh": {func(m *Migration) { m.Source = Endpoint{Provider: "gmail", URL: "oauth://gmail"}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrRefreshTokenMissing},
 		"outlook to imap valid":       {func(m *Migration) { m.Source = outlook; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
 		"outlook without refresh":     {func(m *Migration) { m.Source = Endpoint{Provider: "outlook"}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrRefreshTokenMissing},
 		"imap to file target invalid": {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
@@ -122,6 +126,8 @@ func TestNewSync(t *testing.T) {
 		"immich":             {func(s *Sync) { s.Source = immich }, ErrImmichSyncUnsupported},
 		"imap source":        {func(s *Sync) { s.Source = imapEP }, ErrProviderUnsupported},
 		"imap target":        {func(s *Sync) { s.Target = imapEP }, ErrProviderUnsupported},
+		"gmail source":       {func(s *Sync) { s.Source = gmailEP }, ErrProviderUnsupported},
+		"gmail target":       {func(s *Sync) { s.Target = gmailEP }, ErrProviderUnsupported},
 		"outlook source":     {func(s *Sync) { s.Source = outlook }, ErrProviderUnsupported},
 		"outlook target":     {func(s *Sync) { s.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":    {func(s *Sync) { s.Source = dropbox }, ErrRefreshTokenMissing},
@@ -202,6 +208,8 @@ func TestNewBackup(t *testing.T) {
 		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported},
 		"imap source":            {func(b *Backup) { b.Source = imapEP }, ErrProviderUnsupported},
 		"imap target":            {func(b *Backup) { b.Target = imapEP }, ErrProviderUnsupported},
+		"gmail source":           {func(b *Backup) { b.Source = gmailEP }, ErrProviderUnsupported},
+		"gmail target":           {func(b *Backup) { b.Target = gmailEP }, ErrProviderUnsupported},
 		"outlook source":         {func(b *Backup) { b.Source = outlook }, ErrProviderUnsupported},
 		"outlook target":         {func(b *Backup) { b.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":        {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing},
@@ -260,4 +268,10 @@ func TestCheckBackupTuning(t *testing.T) {
 			assertRule(t, err, tc.want)
 		})
 	}
+}
+
+func TestCheckRefreshTokensGmailDualAuthMode(t *testing.T) {
+	assertRule(t, checkRefreshTokens(Endpoint{Provider: "gmail", URL: "oauth://gmail", HasRefreshToken: false}), ErrRefreshTokenMissing)
+	assertRule(t, checkRefreshTokens(Endpoint{Provider: "gmail", URL: "oauth://gmail", HasRefreshToken: true}), nil)
+	assertRule(t, checkRefreshTokens(Endpoint{Provider: "gmail", URL: "imaps://imap.gmail.com:993", HasRefreshToken: false}), nil)
 }

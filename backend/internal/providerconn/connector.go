@@ -44,7 +44,7 @@ type Spec struct {
 	URL      string
 	Username string
 
-	// PasswordEncrypted is decrypted with crypto.ConnectionCredentialDomain(oauth.IsProvider(Provider))
+	// PasswordEncrypted is decrypted with crypto.ConnectionCredentialDomain(oauth.UsesOAuth(Provider, URL))
 	// unless PlaintextPassword is non-empty.
 	PasswordEncrypted string
 	// PlaintextPassword, when non-empty, is used directly without decrypting
@@ -116,7 +116,7 @@ func OpenWith[T any](ctx context.Context, c *Connector, spec Spec, factory Typed
 	if spec.PlaintextPassword != "" {
 		password = spec.PlaintextPassword
 	} else if spec.PasswordEncrypted != "" {
-		plain, err := crypto.DecryptBytesWithDomain(spec.PasswordEncrypted, encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(spec.Provider)))
+		plain, err := crypto.DecryptBytesWithDomain(spec.PasswordEncrypted, encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(spec.Provider, spec.URL)))
 		if err != nil {
 			if !spec.IgnoreDecryptError {
 				return zero, fmt.Errorf("%w: %w", ErrDecryptCredential, err)

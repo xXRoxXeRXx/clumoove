@@ -29,14 +29,15 @@ export type Provider =
   | 'mega'
   | 'box'
   | 'imap'
+  | 'gmail'
   | 'outlook';
 
 
 export type ProviderId = Provider;
 
-export const OAUTH_PROVIDERS = ['dropbox', 'google', 'onedrive', 'sharepoint', 'outlook', 'hidrive', 'box'] as const satisfies readonly Provider[];
+export const OAUTH_PROVIDERS = ['dropbox', 'google', 'gmail', 'onedrive', 'sharepoint', 'outlook', 'hidrive', 'box'] as const satisfies readonly Provider[];
 
-export const MAIL_PROVIDERS = ['imap', 'outlook'] as const satisfies readonly Provider[];
+export const MAIL_PROVIDERS = ['imap', 'gmail', 'outlook'] as const satisfies readonly Provider[];
 
 export function isMailProvider(provider: string): provider is (typeof MAIL_PROVIDERS)[number] {
   return (MAIL_PROVIDERS as readonly string[]).includes(provider);
@@ -61,10 +62,18 @@ export const RESTORE_TARGET_PROVIDERS = [
   'seafile',
   'mega',
   'local',
-] as const satisfies readonly Exclude<Provider, 'immich' | 'imap' | 'outlook'>[];
+] as const satisfies readonly Exclude<Provider, 'immich' | 'imap' | 'gmail' | 'outlook'>[];
 
 export function isOAuthProvider(provider: string): provider is (typeof OAUTH_PROVIDERS)[number] {
   return (OAUTH_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function isOAuthConnection(provider: string, url?: string): boolean {
+  if (!isOAuthProvider(provider)) return false;
+  if (provider === 'gmail') {
+    return (url ?? '').trim().toLowerCase() === 'oauth://gmail';
+  }
+  return true;
 }
 
 export interface MigrationConfig {
@@ -102,7 +111,7 @@ export type JobStatus =
   | 'IDLE';
 
 /** User actions the backend allows for a job in its current status. */
-export type JobAction = 'start' | 'pause' | 'resume' | 'cancel' | 'edit_scope';
+export type JobAction = 'start' | 'pause' | 'resume' | 'cancel' | 'edit_scope' | 'catch_up';
 
 export interface User {
   id?: string;
@@ -130,6 +139,7 @@ export interface Migration {
   target_profile_id?: string | null;
   selected_paths?: string[];
   selected_mails?: string[];
+  catch_up_available_until?: string | null;
   processed_files: number;
   total_files: number;
   processed_bytes: number;
