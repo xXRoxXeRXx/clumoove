@@ -30,7 +30,7 @@ func (stubStore) ClaimNextQueuedRestoreRunForWorkerContext(context.Context, stri
 func (stubStore) PlanRestoreRunContext(context.Context, *db.RestoreJob, *db.RestoreRun, []db.RestoreTargetPath) (bool, error) {
 	panic("unexpected call to Store.PlanRestoreRunContext")
 }
-func (stubStore) FailRestoreRunPlanningContext(context.Context, string, string, int, string) (bool, error) {
+func (stubStore) FailRestoreRunPlanningContext(context.Context, *db.RestoreRun, string) (bool, error) {
 	panic("unexpected call to Store.FailRestoreRunPlanningContext")
 }
 func (stubStore) RecoverStaleRestorePlanningContext(context.Context) error {

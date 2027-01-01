@@ -133,7 +133,7 @@ func TestSharedNamesDoNotDependOnTheOrderOfTheWorkers(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				paths, err := planPaths(ctx, "dropbox", "/r", tt.strategy, items)
+				paths, err := planPaths(ctx, "dropbox", "/r", tt.strategy, false, items)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -30,6 +30,8 @@ func restorePathRequest(provider, root, conflictStrategy, itemPath string, isDir
 // the items again against a listing of the target, as the workers do.
 type restorePaths struct {
 	provider, root, conflictStrategy string
+	// caseSensitive is the answer of previewKeepsCase.
+	caseSensitive bool
 
 	existing map[string]storage.CloudResource
 	folded   map[string]string // path of an existing entry, by its folded path
@@ -46,9 +48,9 @@ type restorePaths struct {
 // planPaths chooses the target names of a restore. When several items get the same
 // one, the first item keeps it. The items must be in the order in which
 // ListRestorePreviewItemsContext returns them, directories before their contents.
-func planPaths(ctx context.Context, provider, root, conflictStrategy string, items []db.RestorePreviewItem) (*restorePaths, error) {
+func planPaths(ctx context.Context, provider, root, conflictStrategy string, caseSensitive bool, items []db.RestorePreviewItem) (*restorePaths, error) {
 	p := &restorePaths{
-		provider: provider, root: root, conflictStrategy: conflictStrategy,
+		provider: provider, root: root, conflictStrategy: conflictStrategy, caseSensitive: caseSensitive,
 		renamed: make(map[string]struct{}), reserved: make(map[string]string), keys: make(map[string]string),
 		dirs: make(map[string]string), skipped: make(map[string]struct{}),
 	}
@@ -236,7 +238,7 @@ func (l *previewLookup) Move(_ context.Context, targetPath string) (bool, error)
 // reserve compares paths with the same rule as itemReservations. As in the
 // database, a new reservation replaces the old one of the item.
 func (l *previewLookup) reserve(targetPath string) bool {
-	key := targetpath.ReservationKey(targetPath, l.paths.provider)
+	key := targetpath.ReservationKey(targetPath, l.paths.provider, l.paths.caseSensitive)
 	if owner, taken := l.paths.reserved[key]; taken && owner != l.item {
 		return false
 	}

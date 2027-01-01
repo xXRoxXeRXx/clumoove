@@ -77,9 +77,9 @@ func (f *fakeRestoreStore) PlanRestoreRunContext(context.Context, *db.RestoreJob
 	f.note("plan-run")
 	return f.planErr == nil, f.planErr
 }
-func (f *fakeRestoreStore) FailRestoreRunPlanningContext(_ context.Context, jobID, runID string, generation int, code string) (bool, error) {
+func (f *fakeRestoreStore) FailRestoreRunPlanningContext(_ context.Context, run *db.RestoreRun, code string) (bool, error) {
 	f.note("fail-planning")
-	f.failedPlan.jobID, f.failedPlan.runID, f.failedPlan.generation, f.failedPlan.code = jobID, runID, generation, code
+	f.failedPlan.jobID, f.failedPlan.runID, f.failedPlan.generation, f.failedPlan.code = run.RestoreJobID, run.ID, run.Generation, code
 	return f.failPlanErr == nil, f.failPlanErr
 }
 func (f *fakeRestoreStore) SkipBlockedRestoreItemsContext(context.Context) (int64, error) {
@@ -169,7 +169,7 @@ func TestPollOnceWrapsHousekeepingFailuresWithoutClaimingWork(t *testing.T) {
 func TestPollOnceFailsPlanningWithRunGenerationFence(t *testing.T) {
 	store := &fakeRestoreStore{
 		job:     &db.RestoreJob{ID: "job-1"},
-		run:     &db.RestoreRun{ID: "run-1", Generation: 6},
+		run:     &db.RestoreRun{ID: "run-1", RestoreJobID: "job-1", Generation: 6},
 		planErr: errors.New("catalog unavailable"),
 	}
 

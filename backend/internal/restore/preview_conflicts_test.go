@@ -18,10 +18,13 @@ import (
 type listingOnlyTarget struct {
 	minimalWorkflowPreviewTarget
 	t *testing.T
+	// mayLookUp allows the lookups that find out whether the server ignores case. This
+	// target does.
+	mayLookUp bool
 }
 
 func (l *listingOnlyTarget) FileExists(_ context.Context, _, filePath string) (bool, int64, error) {
-	if filePath != "/restore" {
+	if filePath != "/restore" && !l.mayLookUp {
 		l.t.Errorf("preview checked %q with its own request", filePath)
 	}
 	return true, 0, nil
@@ -100,7 +103,7 @@ func TestPreviewConflictsMatchTheRestoreRun(t *testing.T) {
 			counts{files: 2}, nil},
 		{"case-sensitive target, two files", "nextcloud", "SKIP", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
 			counts{files: 2, existing: 1, skips: 1}, []string{"restore/a.txt SKIP"}},
-		{"server decides about case, two files", "webdav", "OVERWRITE", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
+		{"server ignores case, two files", "webdav", "OVERWRITE", []db.RestorePreviewItem{previewFile("A.txt"), previewFile("a.txt")}, []string{"a.txt"},
 			counts{files: 2, renames: 1}, []string{"restore/a.txt RENAME"}},
 		{"case-sensitive target, blocked directory", "nextcloud", "SKIP", []db.RestorePreviewItem{previewDir("d"), previewFile("d/x")}, []string{"d"},
 			counts{files: 1, dirs: 1, typeConflicts: 1, skips: 2}, []string{"restore/d TYPE_SKIP"}},
@@ -122,7 +125,7 @@ func TestPreviewConflictsMatchTheRestoreRun(t *testing.T) {
 					Name: path.Base(full), Path: full, IsDir: entry[len(entry)-1] == '/',
 				})
 			}
-			target := &listingOnlyTarget{t: t, minimalWorkflowPreviewTarget: minimalWorkflowPreviewTarget{minimalPreviewReader: minimalPreviewReader{dirs: listings}}}
+			target := &listingOnlyTarget{t: t, mayLookUp: tt.provider == "webdav", minimalWorkflowPreviewTarget: minimalWorkflowPreviewTarget{minimalPreviewReader: minimalPreviewReader{dirs: listings}}}
 			c := mustNewTestCoordinator(t, Config{
 				EncryptionKey: encKey,
 				PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
@@ -156,7 +159,7 @@ func TestPreviewConflictsMatchTheRestoreRun(t *testing.T) {
 }
 
 func TestPreviewCountsReservedTargetPathsAsSkipped(t *testing.T) {
-	paths, err := planPaths(context.Background(), "sharepoint", "/", "OVERWRITE", nil)
+	paths, err := planPaths(context.Background(), "sharepoint", "/", "OVERWRITE", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -122,6 +122,7 @@ type RestorePreview struct {
 	CoordinatorGeneration        int             `json:"-"`
 	CoordinatorLeaseUntil        sql.NullTime    `json:"-"`
 	WorkerHash                   sql.NullString  `json:"-"`
+	TargetCaseSensitive          bool            `json:"-"`
 	ReadyAt                      sql.NullTime    `json:"ready_at,omitempty"`
 	ExpiresAt                    sql.NullTime    `json:"expires_at,omitempty"`
 	CreatedAt                    time.Time       `json:"created_at"`
@@ -163,16 +164,19 @@ type RestoreRun struct {
 	CoordinatorGeneration        int            `json:"-"`
 	CoordinatorLeaseUntil        sql.NullTime   `json:"-"`
 	WorkerHash                   sql.NullString `json:"-"`
-	TotalFiles                   int            `json:"total_files"`
-	TotalBytes                   int64          `json:"total_bytes"`
-	ProcessedFiles               int            `json:"processed_files"`
-	ProcessedBytes               int64          `json:"processed_bytes"`
-	FailedFiles                  int            `json:"failed_files"`
-	ErrorCode                    sql.NullString `json:"error_code,omitempty"`
-	StartedAt                    sql.NullTime   `json:"started_at,omitempty"`
-	FinishedAt                   sql.NullTime   `json:"finished_at,omitempty"`
-	CreatedAt                    time.Time      `json:"created_at"`
-	UpdatedAt                    time.Time      `json:"updated_at"`
+	// TargetCaseSensitive means that the target was checked and can hold names that
+	// differ only in case. It only matters where the server decides about that.
+	TargetCaseSensitive bool           `json:"-"`
+	TotalFiles          int            `json:"total_files"`
+	TotalBytes          int64          `json:"total_bytes"`
+	ProcessedFiles      int            `json:"processed_files"`
+	ProcessedBytes      int64          `json:"processed_bytes"`
+	FailedFiles         int            `json:"failed_files"`
+	ErrorCode           sql.NullString `json:"error_code,omitempty"`
+	StartedAt           sql.NullTime   `json:"started_at,omitempty"`
+	FinishedAt          sql.NullTime   `json:"finished_at,omitempty"`
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
 type RestoreItem struct {
@@ -222,6 +226,8 @@ type RestorePreviewStats struct {
 	UnavailableItems, ExpectedSkips, ExpectedRenames, MetadataWarnings     int
 	Bytes                                                                  int64
 	ConflictExamples                                                       json.RawMessage
+	// TargetCaseSensitive is stored for the run, see RestoreRun.
+	TargetCaseSensitive bool
 }
 
 // RestorePreviewItem is the immutable catalog data needed for a read-only
@@ -638,6 +644,7 @@ type RestoreRunTargetConnection struct {
 	TargetTokenExpiresAt         sql.NullTime
 	TargetMegaSessionEncrypted   sql.NullString
 	TargetMegaMasterKeyEncrypted sql.NullString
+	TargetCaseSensitive          bool
 }
 
 // getRestoreRunTargetConnectionContext loads the target connection of one run.
@@ -647,10 +654,10 @@ func getRestoreRunTargetConnectionContext(ctx context.Context, database *sql.DB,
 	err := database.QueryRowContext(ctx, `
 		SELECT j.backup_job_id, j.target_provider, j.target_url, j.target_username, j.target_root, j.conflict_strategy,
 			r.bandwidth_mbps, COALESCE(r.target_password_encrypted, ''), r.target_refresh_token_encrypted,
-			r.target_token_expires_at, r.target_mega_session_id_encrypted, r.target_mega_master_key_encrypted
+			r.target_token_expires_at, r.target_mega_session_id_encrypted, r.target_mega_master_key_encrypted, r.target_case_sensitive
 		FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1`, runID).Scan(
 		&c.BackupJobID, &c.TargetProvider, &c.TargetURL, &c.TargetUsername, &c.TargetRoot, &c.ConflictStrategy, &c.BandwidthMbps,
-		&c.TargetPasswordEncrypted, &c.TargetRefreshEncrypted, &c.TargetTokenExpiresAt, &c.TargetMegaSessionEncrypted, &c.TargetMegaMasterKeyEncrypted)
+		&c.TargetPasswordEncrypted, &c.TargetRefreshEncrypted, &c.TargetTokenExpiresAt, &c.TargetMegaSessionEncrypted, &c.TargetMegaMasterKeyEncrypted, &c.TargetCaseSensitive)
 	if err != nil {
 		return nil, err
 	}
@@ -756,8 +763,12 @@ func finalizeCompletedRestoreRunsContext(ctx context.Context, database *sql.DB) 
 	}
 	for _, value := range summaries {
 		action := AuditRestoreCompleted
-		if value.status == "PARTIAL" { action = AuditRestorePartial }
-		if value.status == "FAILED" { action = AuditRestoreFailed }
+		if value.status == "PARTIAL" {
+			action = AuditRestorePartial
+		}
+		if value.status == "FAILED" {
+			action = AuditRestoreFailed
+		}
 		writeAuditLog(database, AuditEntry{UserID: sql.NullString{String: value.userID, Valid: true}, Action: action, Target: value.id})
 	}
 	return len(summaries), nil
@@ -776,7 +787,7 @@ func finalizeCancellingRestoreRunsContext(ctx context.Context, database *sql.DB)
 		return 0, err
 	}
 	defer rows.Close()
-	type cancelledRun struct { id, userID string }
+	type cancelledRun struct{ id, userID string }
 	var ids []cancelledRun
 	for rows.Next() {
 		var value cancelledRun
@@ -919,12 +930,12 @@ func claimNextQueuedRestoreRunForWorkerContext(ctx context.Context, database *sq
 	run := &RestoreRun{}
 	err = tx.QueryRowContext(ctx, `
 		SELECT j.id, j.user_id, j.backup_job_id, j.backup_snapshot_id, j.target_profile_id, j.selected_paths, j.target_provider, j.target_root, j.conflict_strategy, j.threads, j.bandwidth_mbps, j.created_at, j.updated_at,
-			r.id, r.restore_job_id, r.generation, r.status, r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
+			r.id, r.restore_job_id, r.generation, r.status, r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at, r.target_case_sensitive, r.coordinator_generation
 		FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id
 		WHERE r.status = 'QUEUED'
 		ORDER BY r.created_at FOR UPDATE OF r SKIP LOCKED LIMIT 1`).Scan(
 		&job.ID, &job.UserID, &job.BackupJobID, &job.BackupSnapshotID, &job.TargetProfileID, &job.SelectedPaths, &job.TargetProvider, &job.TargetRoot, &job.ConflictStrategy, &job.Threads, &job.BandwidthMbps, &job.CreatedAt, &job.UpdatedAt,
-		&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt)
+		&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt, &run.TargetCaseSensitive, &run.CoordinatorGeneration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
 	}
@@ -1113,8 +1124,8 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 		return false, fmt.Errorf("pin restore packs: %w", err)
 	}
 	result, err := tx.ExecContext(ctx, `
-		UPDATE restore_runs SET status = 'RUNNING', total_files = (SELECT COUNT(*) FROM restore_items WHERE restore_run_id = $1 AND NOT is_dir), total_bytes = (SELECT COALESCE(SUM(size_bytes), 0) FROM restore_items WHERE restore_run_id = $1 AND NOT is_dir), coordinator_lease_until = NULL, worker_hash = NULL
-		WHERE id = $1 AND restore_job_id = $2 AND generation = $3 AND status = 'PLANNING'`, run.ID, job.ID, run.Generation)
+		UPDATE restore_runs SET status = 'RUNNING', total_files = (SELECT COUNT(*) FROM restore_items WHERE restore_run_id = $1 AND NOT is_dir), total_bytes = (SELECT COALESCE(SUM(size_bytes), 0) FROM restore_items WHERE restore_run_id = $1 AND NOT is_dir), coordinator_lease_until = NULL, worker_hash = NULL, target_case_sensitive = $4
+		WHERE id = $1 AND restore_job_id = $2 AND generation = $3 AND status = 'PLANNING' AND coordinator_generation = $5`, run.ID, job.ID, run.Generation, run.TargetCaseSensitive, run.CoordinatorGeneration)
 	if err != nil {
 		return false, fmt.Errorf("activate planned restore run: %w", err)
 	}
@@ -1128,8 +1139,9 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 }
 
 // failRestoreRunPlanningContext terminalizes a run that could not freeze a
-// restorable source catalog. No pack pins exist until planning commits.
-func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, jobID, runID string, generation int, errorCode string) (bool, error) {
+// restorable source catalog. No pack pins exist until planning commits. It does
+// nothing if another worker has claimed the run since.
+func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, run *RestoreRun, errorCode string) (bool, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -1138,7 +1150,7 @@ func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, jobID,
 	var userID string
 	result, err := tx.ExecContext(ctx, `
 		UPDATE restore_runs SET status = 'FAILED', error_code = $4, finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+`
-		WHERE id = $1 AND restore_job_id = $2 AND generation = $3 AND status = 'PLANNING'`, runID, jobID, generation, errorCode)
+		WHERE id = $1 AND restore_job_id = $2 AND generation = $3 AND status = 'PLANNING' AND coordinator_generation = $5`, run.ID, run.RestoreJobID, run.Generation, errorCode, run.CoordinatorGeneration)
 	if err != nil {
 		return false, err
 	}
@@ -1146,16 +1158,16 @@ func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, jobID,
 	if err != nil || n != 1 {
 		return false, err
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT user_id FROM restore_jobs WHERE id = $1`, jobID).Scan(&userID); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT user_id FROM restore_jobs WHERE id = $1`, run.RestoreJobID).Scan(&userID); err != nil {
 		return false, err
 	}
-	if err = createRestoreNotificationEventTx(tx, runID); err != nil {
+	if err = createRestoreNotificationEventTx(tx, run.ID); err != nil {
 		return false, err
 	}
 	if err = tx.Commit(); err != nil {
 		return false, err
 	}
-	writeAuditLog(database, AuditEntry{UserID: sql.NullString{String: userID, Valid: true}, Action: AuditRestoreFailed, Target: runID})
+	writeAuditLog(database, AuditEntry{UserID: sql.NullString{String: userID, Valid: true}, Action: AuditRestoreFailed, Target: run.ID})
 	return true, nil
 }
 
@@ -1231,11 +1243,11 @@ func completeRestorePreviewWithStatsFencedContext(ctx context.Context, database 
 			existing_file_conflicts = $5, mergeable_directories = $6, type_conflicts = $7, unavailable_items = $8,
 			expected_skips = $9, expected_renames = $10, metadata_warnings = $11, conflict_examples = $12,
 			ready_at = CURRENT_TIMESTAMP, expires_at = CURRENT_TIMESTAMP + $13::interval, error_code = NULL,
-			coordinator_lease_until = NULL, worker_hash = NULL
+			coordinator_lease_until = NULL, worker_hash = NULL, target_case_sensitive = $16
 		WHERE id = $1 AND status = 'RUNNING' AND ($14 = 0 OR (coordinator_generation = $14 AND worker_hash IS NOT DISTINCT FROM $15))`, previewID, stats.Files, stats.Directories, stats.Bytes,
 		stats.ExistingFiles, stats.MergeableDirectories, stats.TypeConflicts, stats.UnavailableItems,
 		stats.ExpectedSkips, stats.ExpectedRenames, stats.MetadataWarnings, stats.ConflictExamples,
-		fmt.Sprintf("%d seconds", int(restorePreviewLifetime.Seconds())), generation, nullableStringValue(workerID))
+		fmt.Sprintf("%d seconds", int(restorePreviewLifetime.Seconds())), generation, nullableStringValue(workerID), stats.TargetCaseSensitive)
 	if err != nil {
 		return false, err
 	}
@@ -1314,9 +1326,9 @@ func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, preview
 
 	preview := &RestorePreview{}
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, user_id, backup_job_id, backup_snapshot_id, retry_restore_job_id, target_profile_id, selected_paths, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, target_connection_identity, target_root, conflict_strategy, threads, bandwidth_mbps, config_fingerprint, status, total_files, total_directories, total_bytes, existing_file_conflicts, mergeable_directories, type_conflicts, unavailable_items, expected_skips, expected_renames, metadata_warnings, conflict_examples, error_code, coordinator_generation, coordinator_lease_until, worker_hash, ready_at, expires_at, created_at, updated_at
+		SELECT id, user_id, backup_job_id, backup_snapshot_id, retry_restore_job_id, target_profile_id, selected_paths, target_provider, target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, target_connection_identity, target_root, conflict_strategy, threads, bandwidth_mbps, config_fingerprint, status, total_files, total_directories, total_bytes, existing_file_conflicts, mergeable_directories, type_conflicts, unavailable_items, expected_skips, expected_renames, metadata_warnings, conflict_examples, error_code, coordinator_generation, coordinator_lease_until, worker_hash, ready_at, expires_at, created_at, updated_at, target_case_sensitive
 		FROM restore_previews WHERE id = $1 AND user_id = $2 FOR UPDATE`, previewID, userID).Scan(
-		&preview.ID, &preview.UserID, &preview.BackupJobID, &preview.BackupSnapshotID, &preview.RetryRestoreJobID, &preview.TargetProfileID, &preview.SelectedPaths, &preview.TargetProvider, &preview.TargetURL, &preview.TargetUsername, &preview.TargetPasswordEncrypted, &preview.TargetRefreshTokenEncrypted, &preview.TargetTokenExpiresAt, &preview.TargetMegaSessionIDEncrypted, &preview.TargetMegaMasterKeyEncrypted, &preview.TargetConnectionIdentity, &preview.TargetRoot, &preview.ConflictStrategy, &preview.Threads, &preview.BandwidthMbps, &preview.ConfigFingerprint, &preview.Status, &preview.TotalFiles, &preview.TotalDirectories, &preview.TotalBytes, &preview.ExistingFileConflicts, &preview.MergeableDirectories, &preview.TypeConflicts, &preview.UnavailableItems, &preview.ExpectedSkips, &preview.ExpectedRenames, &preview.MetadataWarnings, &preview.ConflictExamples, &preview.ErrorCode, &preview.CoordinatorGeneration, &preview.CoordinatorLeaseUntil, &preview.WorkerHash, &preview.ReadyAt, &preview.ExpiresAt, &preview.CreatedAt, &preview.UpdatedAt)
+		&preview.ID, &preview.UserID, &preview.BackupJobID, &preview.BackupSnapshotID, &preview.RetryRestoreJobID, &preview.TargetProfileID, &preview.SelectedPaths, &preview.TargetProvider, &preview.TargetURL, &preview.TargetUsername, &preview.TargetPasswordEncrypted, &preview.TargetRefreshTokenEncrypted, &preview.TargetTokenExpiresAt, &preview.TargetMegaSessionIDEncrypted, &preview.TargetMegaMasterKeyEncrypted, &preview.TargetConnectionIdentity, &preview.TargetRoot, &preview.ConflictStrategy, &preview.Threads, &preview.BandwidthMbps, &preview.ConfigFingerprint, &preview.Status, &preview.TotalFiles, &preview.TotalDirectories, &preview.TotalBytes, &preview.ExistingFileConflicts, &preview.MergeableDirectories, &preview.TypeConflicts, &preview.UnavailableItems, &preview.ExpectedSkips, &preview.ExpectedRenames, &preview.MetadataWarnings, &preview.ConflictExamples, &preview.ErrorCode, &preview.CoordinatorGeneration, &preview.CoordinatorLeaseUntil, &preview.WorkerHash, &preview.ReadyAt, &preview.ExpiresAt, &preview.CreatedAt, &preview.UpdatedAt, &preview.TargetCaseSensitive)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, ErrRestorePreviewNotFound
@@ -1379,11 +1391,11 @@ func consumeRestorePreviewContext(ctx context.Context, database *sql.DB, preview
 	}
 	run := &RestoreRun{}
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO restore_runs (restore_job_id, generation, threads, bandwidth_mbps, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, data_keys_encrypted)
-		VALUES ($1, COALESCE((SELECT MAX(generation) + 1 FROM restore_runs WHERE restore_job_id = $1), 1), $2, $3, $4, $5, $6, $7, $8, $9)
-		RETURNING id, restore_job_id, generation, status, threads, bandwidth_mbps, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, coordinator_generation, coordinator_lease_until, worker_hash, total_files, total_bytes, processed_files, processed_bytes, failed_files, error_code, started_at, finished_at, created_at, updated_at`,
-		job.ID, preview.Threads, preview.BandwidthMbps, preview.TargetPasswordEncrypted, preview.TargetRefreshTokenEncrypted, preview.TargetTokenExpiresAt, preview.TargetMegaSessionIDEncrypted, preview.TargetMegaMasterKeyEncrypted, dataKeys).Scan(
-		&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.Threads, &run.BandwidthMbps, &run.TargetPasswordEncrypted, &run.TargetRefreshTokenEncrypted, &run.TargetTokenExpiresAt, &run.TargetMegaSessionIDEncrypted, &run.TargetMegaMasterKeyEncrypted, &run.CoordinatorGeneration, &run.CoordinatorLeaseUntil, &run.WorkerHash, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt)
+		INSERT INTO restore_runs (restore_job_id, generation, threads, bandwidth_mbps, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, data_keys_encrypted, target_case_sensitive)
+		VALUES ($1, COALESCE((SELECT MAX(generation) + 1 FROM restore_runs WHERE restore_job_id = $1), 1), $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		RETURNING id, restore_job_id, generation, status, threads, bandwidth_mbps, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted, coordinator_generation, coordinator_lease_until, worker_hash, total_files, total_bytes, processed_files, processed_bytes, failed_files, error_code, started_at, finished_at, created_at, updated_at, target_case_sensitive`,
+		job.ID, preview.Threads, preview.BandwidthMbps, preview.TargetPasswordEncrypted, preview.TargetRefreshTokenEncrypted, preview.TargetTokenExpiresAt, preview.TargetMegaSessionIDEncrypted, preview.TargetMegaMasterKeyEncrypted, dataKeys, preview.TargetCaseSensitive).Scan(
+		&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.Threads, &run.BandwidthMbps, &run.TargetPasswordEncrypted, &run.TargetRefreshTokenEncrypted, &run.TargetTokenExpiresAt, &run.TargetMegaSessionIDEncrypted, &run.TargetMegaMasterKeyEncrypted, &run.CoordinatorGeneration, &run.CoordinatorLeaseUntil, &run.WorkerHash, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt, &run.TargetCaseSensitive)
 	if err != nil {
 		return nil, nil, fmt.Errorf("create restore run: %w", err)
 	}

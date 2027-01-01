@@ -1486,6 +1486,8 @@ $$ language 'plpgsql'`)
 			// and the run holds the data keys it needs until it ends.
 			err = execIfMissing(db,
 				`ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS data_keys_encrypted JSONB`,
+				`ALTER TABLE restore_previews ADD COLUMN IF NOT EXISTS target_case_sensitive BOOLEAN NOT NULL DEFAULT FALSE`,
+				`ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS target_case_sensitive BOOLEAN NOT NULL DEFAULT FALSE`,
 				`ALTER TABLE restore_item_blocks ADD COLUMN IF NOT EXISTS pack_block_id BYTEA CHECK (octet_length(pack_block_id) = 16), ADD COLUMN IF NOT EXISTS data_key_id UUID`,
 				`CREATE INDEX IF NOT EXISTS idx_restore_item_blocks_data_key ON restore_item_blocks(data_key_id) WHERE data_key_id IS NOT NULL`,
 			)

@@ -54,7 +54,7 @@ func TestNamesThatDifferOnlyInCaseFollowTheTarget(t *testing.T) {
 	renamed := []string{"/r/Docs", "/r/docs (1)", "/r/A.txt", "/r/a (1).txt", "/r/Docs/x", "/r/docs (1)/x"}
 	for provider, want := range map[string][]string{
 		"nextcloud": unchanged, "seafile": unchanged, "dropbox": renamed, "onedrive": renamed,
-		// Only the server knows whether these ignore case.
+		// Only the server knows whether these ignore case, and nobody has asked it.
 		"webdav": renamed, "sftp": renamed, "ftp": renamed, "local": renamed,
 	} {
 		for _, strategy := range []string{"SKIP", "OVERWRITE", "RENAME"} {
@@ -62,7 +62,7 @@ func TestNamesThatDifferOnlyInCaseFollowTheTarget(t *testing.T) {
 				ctx := context.Background()
 				store := &pathKeyStore{owners: map[string]string{}, dirs: map[string]string{}}
 				c := mustNewTestCoordinator(t, Config{Store: store})
-				preview, err := planPaths(ctx, provider, "/r", strategy, items)
+				preview, err := planPaths(ctx, provider, "/r", strategy, false, items)
 				if err != nil {
 					t.Fatal(err)
 				}

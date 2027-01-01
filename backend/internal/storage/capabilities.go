@@ -11,6 +11,22 @@ import (
 // fallback; a provider's own failure never matches this error.
 var ErrCapabilityUnsupported = errors.New("storage provider does not support this capability")
 
+// PathResolver is implemented by providers whose FileExists does not always leave the
+// comparison of names to the server.
+type PathResolver interface {
+	PathResolves(ctx context.Context, filePath string) (bool, error)
+}
+
+// PathResolves reports whether the server itself finds something at filePath. Unlike
+// a search in a listing, this shows whether the server ignores case.
+func PathResolves(ctx context.Context, client FileExister, filePath string) (bool, error) {
+	if resolver, ok := client.(PathResolver); ok {
+		return resolver.PathResolves(ctx, filePath)
+	}
+	exists, _, err := client.FileExists(ctx, "files", filePath)
+	return exists, err
+}
+
 // SupportsMetadata reports whether the provider can apply file metadata.
 func SupportsMetadata(client any) bool {
 	_, ok := client.(MetadataApplier)

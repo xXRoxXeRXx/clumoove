@@ -180,9 +180,10 @@ func Fold(targetPath, provider string) string {
 // ReservationKey returns the form in which a restore compares the paths that it
 // writes itself. Unlike Fold, it also ignores case when only the server knows
 // whether names that differ in case are the same file. Otherwise one restored file
-// could replace the other.
-func ReservationKey(targetPath, provider string) string {
-	if sanitize.MayIgnoreCase(provider) {
+// could replace the other. caseSensitive means that this server was checked and
+// keeps them apart; it has no effect on other providers.
+func ReservationKey(targetPath, provider string, caseSensitive bool) string {
+	if sanitize.IsCaseInsensitive(provider) || !caseSensitive && sanitize.MayIgnoreCase(provider) {
 		return strings.ToLower(targetPath)
 	}
 	return targetPath

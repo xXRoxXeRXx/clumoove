@@ -13,7 +13,7 @@ type RestoreStore interface {
 	// Run and preview claiming, planning and recovery.
 	ClaimNextQueuedRestoreRunForWorkerContext(ctx context.Context, workerID string) (*RestoreJob, *RestoreRun, error)
 	PlanRestoreRunContext(ctx context.Context, job *RestoreJob, run *RestoreRun, targets []RestoreTargetPath) (bool, error)
-	FailRestoreRunPlanningContext(ctx context.Context, jobID, runID string, generation int, errorCode string) (bool, error)
+	FailRestoreRunPlanningContext(ctx context.Context, run *RestoreRun, errorCode string) (bool, error)
 	RecoverStaleRestorePlanningContext(ctx context.Context) error
 	ClaimNextRestorePreviewForWorkerContext(ctx context.Context, workerID string) (*RestorePreview, error)
 	RenewRestorePreviewLeaseContext(ctx context.Context, previewID string, generation int, workerID string) (bool, error)
@@ -75,8 +75,8 @@ func (s postgresRestoreStore) PlanRestoreRunContext(ctx context.Context, job *Re
 	return planRestoreRunContext(ctx, s.db, job, run, targets)
 }
 
-func (s postgresRestoreStore) FailRestoreRunPlanningContext(ctx context.Context, jobID, runID string, generation int, errorCode string) (bool, error) {
-	return failRestoreRunPlanningContext(ctx, s.db, jobID, runID, generation, errorCode)
+func (s postgresRestoreStore) FailRestoreRunPlanningContext(ctx context.Context, run *RestoreRun, errorCode string) (bool, error) {
+	return failRestoreRunPlanningContext(ctx, s.db, run, errorCode)
 }
 
 func (s postgresRestoreStore) RecoverStaleRestorePlanningContext(ctx context.Context) error {

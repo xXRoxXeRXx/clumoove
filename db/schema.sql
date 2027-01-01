@@ -745,6 +745,9 @@ CREATE TABLE IF NOT EXISTS restore_previews (
     expected_renames INT NOT NULL DEFAULT 0 CHECK (expected_renames >= 0),
     metadata_warnings INT NOT NULL DEFAULT 0 CHECK (metadata_warnings >= 0),
     conflict_examples JSONB NOT NULL DEFAULT '[]'::jsonb,
+    -- The target was checked and can hold names that differ only in case. The run takes
+    -- it over.
+    target_case_sensitive BOOLEAN NOT NULL DEFAULT FALSE,
     error_code TEXT,
     coordinator_generation INT NOT NULL DEFAULT 0 CHECK (coordinator_generation >= 0),
     coordinator_lease_until TIMESTAMP WITH TIME ZONE,
@@ -798,6 +801,7 @@ CREATE TABLE IF NOT EXISTS restore_runs (
     -- Data keys of an encrypted backup by ID, each encrypted with
     -- ENCRYPTION_SECRET_KEY. Cleared with the target credentials.
     data_keys_encrypted JSONB,
+    target_case_sensitive BOOLEAN NOT NULL DEFAULT FALSE,
     coordinator_generation INT NOT NULL DEFAULT 0 CHECK (coordinator_generation >= 0),
     coordinator_lease_until TIMESTAMP WITH TIME ZONE,
     worker_hash TEXT,

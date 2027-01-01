@@ -46,6 +46,11 @@ type FTPProvider struct {
 	dialContext   context.Context
 	controlDialed bool
 	controlConn   net.Conn
+
+	// openConns are the connections that closeWhenDone closes: the control connection
+	// and the latest data connection.
+	connsMu   sync.Mutex
+	openConns [2]net.Conn
 }
 
 var _ StorageProvider = (*FTPProvider)(nil)
@@ -118,6 +123,54 @@ func (p *FTPProvider) cleanup() {
 		p.client = nil
 	}
 	p.controlConn = nil
+	p.connsMu.Lock()
+	p.openConns = [2]net.Conn{}
+	p.connsMu.Unlock()
+}
+
+// closeWhenDone closes the connections when ctx ends, because the FTP client waits
+// for a server without a limit. It must be called with mu held. The returned function
+// ends this; after an interruption it also drops the client, so that the next
+// operation connects again.
+func (p *FTPProvider) closeWhenDone(ctx context.Context) func() {
+	if ctx == nil || ctx.Done() == nil {
+		return func() {}
+	}
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(closed)
+		p.connsMu.Lock()
+		conns := p.openConns
+		p.connsMu.Unlock()
+		for _, conn := range conns {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	})
+	return func() {
+		if !stop() {
+			<-closed
+			p.cleanup()
+		}
+	}
+}
+
+// track lets closeWhenDone close a new connection. If ctx has ended already, it may
+// have missed the connection, which is then closed here.
+func (p *FTPProvider) track(ctx context.Context, conn net.Conn, isControl bool) error {
+	p.connsMu.Lock()
+	if isControl {
+		p.openConns = [2]net.Conn{conn}
+	} else {
+		p.openConns[1] = conn
+	}
+	p.connsMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	return nil
 }
 
 func (p *FTPProvider) Close() error {
@@ -136,6 +189,7 @@ func (p *FTPProvider) dial(network, address string) (net.Conn, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	operation := ctx
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, ftpTimeout)
@@ -151,6 +205,9 @@ func (p *FTPProvider) dial(network, address string) (net.Conn, error) {
 
 	isControl := !p.controlDialed
 	p.controlDialed = true
+	if err := p.track(operation, conn, isControl); err != nil {
+		return nil, err
+	}
 	if !isControl {
 		// For passive FTPS data channels, the FTP server can wait for LIST,
 		// RETR, or STOR before it starts the TLS handshake. Returning an
@@ -245,6 +302,10 @@ func (p *FTPProvider) handleError(err error) error {
 	}
 	if isConnectionFailure(err) {
 		p.cleanup()
+		// closeWhenDone closed the connection. Its error alone would hide the reason.
+		if ctx := p.dialContext; ctx != nil && ctx.Err() != nil {
+			return fmt.Errorf("%w: %w", ctx.Err(), err)
+		}
 	}
 	return err
 }
@@ -298,6 +359,7 @@ func requireFTPFiles(resourceType string) error {
 func (p *FTPProvider) Connect(ctx context.Context) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
 	if err := p.ensureConnected(ctx); err != nil {
 		p.cleanup()
 		if isFTPAuthError(err) {
@@ -347,6 +409,7 @@ func (p *FTPProvider) GetDirectoryListing(ctx context.Context, resourceType, dir
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
 	if err := p.ensureConnected(ctx); err != nil {
 		return nil, p.handleError(err)
 	}
@@ -374,6 +437,7 @@ func (p *FTPProvider) InspectResource(ctx context.Context, resourceType, filePat
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
 	if err := p.ensureConnected(ctx); err != nil {
 		return CloudResource{}, p.handleError(err)
 	}
@@ -443,6 +507,7 @@ func (p *FTPProvider) StreamUpload(ctx context.Context, resourceType, filePath s
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
 	if err := p.ensureConnected(ctx); err != nil {
 		return p.handleError(err)
 	}
@@ -466,6 +531,7 @@ func (p *FTPProvider) FileExists(ctx context.Context, resourceType, filePath str
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
 	if err := p.ensureConnected(ctx); err != nil {
 		return false, 0, p.handleError(err)
 	}
@@ -479,6 +545,35 @@ func (p *FTPProvider) FileExists(ctx context.Context, resourceType, filePath str
 	return true, int64(entry.Size), nil
 }
 
+// PathResolves implements PathResolver. Without MLST, FileExists compares names from a
+// listing, so the server is asked for the size of a file or to enter a directory. All
+// other commands use absolute paths and do not depend on the current directory.
+func (p *FTPProvider) PathResolves(ctx context.Context, filePath string) (bool, error) {
+	clean, err := ftpPath(filePath)
+	if err != nil {
+		return false, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
+	if err := p.ensureConnected(ctx); err != nil {
+		return false, p.handleError(err)
+	}
+	_, err = p.client.GetEntry(clean)
+	if isFTPMLSTUnsupported(err) {
+		if _, err = p.client.FileSize(clean); isFTPNotFound(err) {
+			err = p.client.ChangeDir(clean)
+		}
+	}
+	if isFTPNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, p.handleError(err)
+	}
+	return true, nil
+}
+
 func (p *FTPProvider) DeleteFile(ctx context.Context, resourceType, filePath string) error {
 	if err := requireFTPFiles(resourceType); err != nil {
 		return err
@@ -489,6 +584,7 @@ func (p *FTPProvider) DeleteFile(ctx context.Context, resourceType, filePath str
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
 	if err := p.ensureConnected(ctx); err != nil {
 		return p.handleError(err)
 	}
@@ -568,6 +664,7 @@ func (p *FTPProvider) CreateDirectory(ctx context.Context, resourceType, dirPath
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.closeWhenDone(ctx)()
 	if err := p.ensureConnected(ctx); err != nil {
 		return p.handleError(err)
 	}

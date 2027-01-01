@@ -2173,7 +2173,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "FROM restore_previews WHERE id = $1 AND user_id = $2 FOR UPDATE"):
 		p, ok := s.restorePreviews[asString(args[0].Value)]
 		if !ok || p.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 41}, nil
+			return &backupProfileConnectionRows{columns: 42}, nil
 		}
 		pathsRaw, _ := p.selectedPaths.Value()
 		var conflictsRaw driver.Value = []byte("[]")
@@ -2223,8 +2223,8 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			pwd, ref, tokExp, megaSess, megaKey, p.targetConnectionIdentity, p.targetRoot, p.conflictStrategy, int64(p.threads), int64(p.bandwidthMbps),
 			p.configFingerprint, p.status, int64(p.totalFiles), int64(p.totalDirectories), p.totalBytes, int64(p.existingFileConflicts), int64(p.mergeableDirectories),
 			int64(p.typeConflicts), int64(p.unavailableItems), int64(p.expectedSkips), int64(p.expectedRenames), int64(p.metadataWarnings), conflictsRaw,
-			errCode, int64(p.coordinatorGeneration), lease, workerHash, readyAt, expiresAt, p.createdAt, p.updatedAt,
-		}}, columns: 41}, nil
+			errCode, int64(p.coordinatorGeneration), lease, workerHash, readyAt, expiresAt, p.createdAt, p.updatedAt, false,
+		}}, columns: 42}, nil
 
 	case strings.Contains(query, "FROM restore_previews WHERE id = $1 AND user_id = $2"):
 		p, ok := s.restorePreviews[asString(args[0].Value)]
@@ -2343,8 +2343,8 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{
 			rr.id, rr.restoreJobID, int64(rr.generation), rr.status, int64(asInt(args[1].Value)), int64(asInt(args[2].Value)),
 			args[3].Value, args[4].Value, args[5].Value, args[6].Value, args[7].Value,
-			int64(0), nil, nil, int64(0), int64(0), int64(0), int64(0), int64(0), nil, nil, nil, rr.createdAt, rr.updatedAt,
-		}}, columns: 24}, nil
+			int64(0), nil, nil, int64(0), int64(0), int64(0), int64(0), int64(0), nil, nil, nil, rr.createdAt, rr.updatedAt, args[9].Value,
+		}}, columns: 25}, nil
 
 	case strings.Contains(query, "FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE j.user_id = $1"):
 		userID := asString(args[0].Value)

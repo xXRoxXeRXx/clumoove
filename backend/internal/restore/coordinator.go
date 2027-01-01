@@ -85,7 +85,7 @@ type Store interface {
 	db.BackupRepositoryCredentials
 	ClaimNextQueuedRestoreRunForWorkerContext(ctx context.Context, workerID string) (*db.RestoreJob, *db.RestoreRun, error)
 	PlanRestoreRunContext(ctx context.Context, job *db.RestoreJob, run *db.RestoreRun, targets []db.RestoreTargetPath) (bool, error)
-	FailRestoreRunPlanningContext(ctx context.Context, jobID, runID string, generation int, errorCode string) (bool, error)
+	FailRestoreRunPlanningContext(ctx context.Context, run *db.RestoreRun, errorCode string) (bool, error)
 	RecoverStaleRestorePlanningContext(ctx context.Context) error
 	ClaimNextRestorePreviewForWorkerContext(ctx context.Context, workerID string) (*db.RestorePreview, error)
 	RenewRestorePreviewLeaseContext(ctx context.Context, previewID string, generation int, workerID string) (bool, error)
@@ -267,11 +267,15 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	}
 	if run != nil {
 		if err := c.planRun(ctx, job, run); err != nil {
+			if ctx.Err() != nil {
+				// A shutdown is no reason to fail. The run is planned again when its lease has expired.
+				return true, ctx.Err()
+			}
 			errorCode := "RESTORE_PLANNING_FAILED"
 			if errors.Is(err, db.ErrRestoreDataKeysMissing) {
 				errorCode = codeKeyUnavailable
 			}
-			if _, failErr := c.store.FailRestoreRunPlanningContext(context.Background(), job.ID, run.ID, run.Generation, errorCode); failErr != nil {
+			if _, failErr := c.store.FailRestoreRunPlanningContext(context.Background(), run, errorCode); failErr != nil {
 				return true, fmt.Errorf("plan restore run: %w; persist failure: %v", err, failErr)
 			}
 			return true, nil
@@ -337,7 +341,14 @@ func (c *Coordinator) planRun(ctx context.Context, job *db.RestoreJob, run *db.R
 	if err != nil {
 		return fmt.Errorf("list restore items: %w", err)
 	}
-	paths, err := planPaths(ctx, job.TargetProvider, job.TargetRoot, job.ConflictStrategy, items)
+	// The answer comes from the preview. The run can only become more careful.
+	if run.TargetCaseSensitive {
+		run.TargetCaseSensitive = c.confirmKeepsCase(ctx, job, run)
+		if err := ctx.Err(); err != nil {
+			return err // The check was interrupted, so its answer means nothing.
+		}
+	}
+	paths, err := planPaths(ctx, job.TargetProvider, job.TargetRoot, job.ConflictStrategy, run.TargetCaseSensitive, items)
 	if err != nil {
 		return fmt.Errorf("plan restore target paths: %w", err)
 	}
@@ -400,12 +411,16 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
-	paths, err := planPaths(ctx, preview.TargetProvider, preview.TargetRoot, preview.ConflictStrategy, items)
+	caseSensitive, err := previewKeepsCase(ctx, target, preview, items, targetTree)
+	if err != nil {
+		return db.RestorePreviewStats{}, err
+	}
+	paths, err := planPaths(ctx, preview.TargetProvider, preview.TargetRoot, preview.ConflictStrategy, caseSensitive, items)
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
 	paths.useTarget(targetTree)
-	stats := db.RestorePreviewStats{}
+	stats := db.RestorePreviewStats{TargetCaseSensitive: caseSensitive}
 	examples := make([]conflictExample, 0)
 	metadataSupported := storage.SupportsMetadata(target)
 	for _, item := range items {
@@ -750,7 +765,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	}
 	pathRequest := restorePathRequest(runTarget.TargetProvider, runTarget.TargetRoot, runTarget.ConflictStrategy, item.TargetPath, item.IsDir)
 	pathRequest.Target, pathRequest.Inspector = targetProvider, targetProvider
-	pathRequest.Reservations = itemReservations{coordinator: c, item: item, provider: runTarget.TargetProvider}
+	pathRequest.Reservations = itemReservations{coordinator: c, item: item, provider: runTarget.TargetProvider, caseSensitive: runTarget.TargetCaseSensitive}
 	res, err := targetpath.Resolve(ctx, pathRequest)
 	if err != nil {
 		if errors.Is(err, targetpath.ErrTypeConflict) {
@@ -927,10 +942,12 @@ type itemReservations struct {
 	coordinator *Coordinator
 	item        *db.RestoreItem
 	provider    string
+	// caseSensitive is the answer that planning stored with the run.
+	caseSensitive bool
 }
 
 func (r itemReservations) Reserve(ctx context.Context, targetPath string) (bool, error) {
-	reserved, err := r.coordinator.store.ReserveRestoreTargetPathContext(ctx, r.item.Lease(), r.item.RestoreRunID, targetPath, targetpath.ReservationKey(targetPath, r.provider))
+	reserved, err := r.coordinator.store.ReserveRestoreTargetPathContext(ctx, r.item.Lease(), r.item.RestoreRunID, targetPath, targetpath.ReservationKey(targetPath, r.provider, r.caseSensitive))
 	if errors.Is(err, db.ErrRestoreItemClaimLost) {
 		return false, claim.ErrLost
 	}
