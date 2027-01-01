@@ -9,7 +9,7 @@
 // Credentials are only ever resolved at call time and a draft that points at a
 // saved profile resolves to empty values, so ad-hoc secrets cannot leak next to
 // a profile id.
-import { isOAuthProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../../types';
+import { isMailProvider, isOAuthProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../../types';
 import { connectMigration, testMigrationConnection } from '../../api/migrations';
 import { createConnectionProfile, listConnectionProfiles } from '../../api/profiles';
 import { hasOutlookPermissions } from '../../utils/oauth';
@@ -342,6 +342,7 @@ export function createConnectionWorkflow(): ConnectionWorkflow {
         payload: {
           ...sideFields('source', source, resolvedSource),
           ...sideFields('target', target, resolvedTarget),
+          resource_type: isMailProvider(source.provider) ? 'mails' : 'files',
           source_picker_session_id: '',
           source_profile_id: source.profileId,
           target_profile_id: target.profileId,

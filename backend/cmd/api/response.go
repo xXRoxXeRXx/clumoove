@@ -141,6 +141,7 @@ const (
 	ErrIMAPDisabled                 APIErrorCode = "IMAP_DISABLED"
 	ErrIMAPCertificateInvalid       APIErrorCode = "IMAP_CERTIFICATE_INVALID"
 	ErrIMAPServerUnreachable        APIErrorCode = "IMAP_SERVER_UNREACHABLE"
+	ErrIMAPMailboxFull              APIErrorCode = "IMAP_MAILBOX_FULL"
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
 	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
 	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)
@@ -300,6 +301,7 @@ const (
 	ErrURLContainsCredentials APIErrorCode = "URL_CONTAINS_CREDENTIALS"
 	ErrImmichSyncUnsupported               = APIErrorCode(jobrules.ErrImmichSyncUnsupported)
 	ErrImmichConflictStrategy              = APIErrorCode(jobrules.ErrImmichConflictStrategy)
+	ErrMailConflictStrategy                = APIErrorCode(jobrules.ErrMailConflictStrategy)
 
 	// Cloud file manager
 	ErrFilesInvalidRef            APIErrorCode = "FILES_INVALID_REF"

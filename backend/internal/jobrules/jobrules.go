@@ -30,6 +30,7 @@ const (
 	ErrBandwidthOutOfRange     Error = "BANDWIDTH_OUT_OF_RANGE"
 
 	ErrImmichConflictStrategy Error = "IMMICH_CONFLICT_STRATEGY_INVALID"
+	ErrMailConflictStrategy   Error = "MAIL_CONFLICT_STRATEGY_INVALID"
 	ErrInvalidScheduledTime   Error = "INVALID_SCHEDULED_TIME"
 	ErrScheduledTimePast      Error = "SCHEDULED_TIME_PAST"
 
@@ -46,10 +47,11 @@ const (
 )
 
 const (
-	defaultThreads   = 8
-	maxThreads       = 16
-	maxBandwidthMbps = 1000
-	defaultTargetDir = "/"
+	defaultThreads     = 8
+	defaultMailThreads = 4
+	maxThreads         = 16
+	maxBandwidthMbps   = 1000
+	defaultTargetDir   = "/"
 )
 
 // Endpoint is what the rules need to know about one side of a job.

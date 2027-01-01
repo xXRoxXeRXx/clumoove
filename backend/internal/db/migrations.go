@@ -42,6 +42,7 @@ type MigrationResourceStats struct {
 	Files     ResourceStats `json:"files"`
 	Calendars ResourceStats `json:"calendars"`
 	Contacts  ResourceStats `json:"contacts"`
+	Mails     ResourceStats `json:"mails"`
 }
 
 type Migration struct {
@@ -88,6 +89,7 @@ type Migration struct {
 	SelectedPaths                StringArray             `json:"selected_paths,omitempty"`
 	SelectedCalendars            StringArray             `json:"selected_calendars,omitempty"`
 	SelectedContacts             StringArray             `json:"selected_contacts,omitempty"`
+	SelectedMails                StringArray             `json:"selected_mails,omitempty"`
 	ResourceStats                *MigrationResourceStats `json:"resource_stats,omitempty"`
 }
 
@@ -165,8 +167,8 @@ const createMigrationQuery = `
 			target_url, target_username, target_password_encrypted, target_provider,
 			target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted, target_mega_master_key_encrypted,
 			status, conflict_strategy, target_dir, threads, bandwidth_limit_mbps,
-			picker_session_id, selected_paths, selected_calendars, selected_contacts
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+			picker_session_id, selected_paths, selected_calendars, selected_contacts, selected_mails
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
 		RETURNING id, created_at, updated_at
 	`
 
@@ -185,7 +187,7 @@ func insertMigration(ctx context.Context, database queryExecerContext, m *Migrat
 		m.TargetURL, m.TargetUsername, m.TargetPasswordEncrypted, m.TargetProvider,
 		m.TargetRefreshTokenEncrypted, m.TargetTokenExpiresAt, m.TargetMegaSessionIDEncrypted, m.TargetMegaMasterKeyEncrypted,
 		m.Status, m.ConflictStrategy, m.TargetDir, m.Threads, m.BandwidthLimitMbps,
-		m.PickerSessionID, m.SelectedPaths, m.SelectedCalendars, m.SelectedContacts,
+		m.PickerSessionID, m.SelectedPaths, m.SelectedCalendars, m.SelectedContacts, m.SelectedMails,
 	).Scan(&m.ID, &m.CreatedAt, &m.UpdatedAt)
 }
 
@@ -257,7 +259,7 @@ func queryMigration(ctx context.Context, db *sql.DB, where string, args ...any) 
 		       processed_bytes, live_bytes, verified_files, skipped_files, failed_files, error_message,
 		       discovery_complete, discovery_generation, indexing_lease_until,
 		       created_at, updated_at, target_dir, threads, bandwidth_limit_mbps,
-		       picker_session_id, selected_paths, selected_calendars, selected_contacts
+		       picker_session_id, selected_paths, selected_calendars, selected_contacts, selected_mails
 		FROM migrations ` + where + `
 	`
 	var m Migration
@@ -269,7 +271,7 @@ func queryMigration(ctx context.Context, db *sql.DB, where string, args ...any) 
 		&m.Status, &m.ConflictStrategy, &m.TotalFiles, &m.TotalBytes, &m.ProcessedFiles,
 		&m.ProcessedBytes, &m.LiveBytes, &m.VerifiedFiles, &m.SkippedFiles, &m.FailedFiles, &m.ErrorMessage, &m.DiscoveryComplete, &m.DiscoveryGeneration, &m.IndexingLeaseUntil,
 		&m.CreatedAt, &m.UpdatedAt, &m.TargetDir, &m.Threads, &m.BandwidthLimitMbps,
-		&m.PickerSessionID, &m.SelectedPaths, &m.SelectedCalendars, &m.SelectedContacts,
+		&m.PickerSessionID, &m.SelectedPaths, &m.SelectedCalendars, &m.SelectedContacts, &m.SelectedMails,
 	)
 	if err != nil {
 		return nil, err
@@ -330,7 +332,7 @@ func listAllMigrationsContext(ctx context.Context, database *sql.DB, p Migration
 		       m.total_files, m.total_bytes, m.processed_files, m.processed_bytes, m.skipped_files,
 		       m.failed_files, m.error_message, m.created_at, m.updated_at, m.threads,
 		       m.bandwidth_limit_mbps, COALESCE(u.email, ''),
-		       m.selected_paths, m.selected_calendars, m.selected_contacts
+		       m.selected_paths, m.selected_calendars, m.selected_contacts, m.selected_mails
 		FROM migrations m
 		LEFT JOIN users u ON u.id = m.user_id
 		ORDER BY m.created_at DESC
@@ -353,7 +355,7 @@ func listAllMigrationsContext(ctx context.Context, database *sql.DB, p Migration
 			&v.TotalFiles, &v.TotalBytes, &v.ProcessedFiles, &v.ProcessedBytes, &v.SkippedFiles,
 			&v.FailedFiles, &errMsg, &v.CreatedAt, &v.UpdatedAt, &v.Threads,
 			&v.BandwidthLimitMbps, &v.OwnerEmail,
-			&v.SelectedPaths, &v.SelectedCalendars, &v.SelectedContacts,
+			&v.SelectedPaths, &v.SelectedCalendars, &v.SelectedContacts, &v.SelectedMails,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -1144,6 +1146,8 @@ func getMigrationResourceStats(db *sql.DB, migrationID string) (*MigrationResour
 			target = &stats.Calendars
 		case "contacts":
 			target = &stats.Contacts
+		case "mails":
+			target = &stats.Mails
 		default:
 			target = &stats.Files
 		}

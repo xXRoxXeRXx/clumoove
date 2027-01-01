@@ -899,7 +899,7 @@ func (c explicitSkipConn) QueryContext(_ context.Context, query string, _ []driv
 				"processed_bytes", "live_bytes", "verified_files", "skipped_files", "failed_files", "error_message",
 				"discovery_complete", "discovery_generation", "indexing_lease_until",
 				"created_at", "updated_at", "target_dir", "threads", "bandwidth_limit_mbps",
-				"picker_session_id", "selected_paths", "selected_calendars", "selected_contacts",
+				"picker_session_id", "selected_paths", "selected_calendars", "selected_contacts", "selected_mails",
 			},
 			rows: [][]driver.Value{{
 				"mig-box-explicit", "user-1", nil, nil, "https://api.box.com", "box@example.test", c.state.encryptedPass, "box",
@@ -910,7 +910,7 @@ func (c explicitSkipConn) QueryContext(_ context.Context, query string, _ []driv
 				int64(0), int64(0), int64(0), int64(0), int64(0), nil,
 				false, int64(1), nil,
 				now, now, "/dest", int64(4), int64(0),
-				"", pathsJSON, []byte("[]"), []byte("[]"),
+				"", pathsJSON, []byte("[]"), []byte("[]"), []byte("[]"),
 			}},
 		}, nil
 	case strings.Contains(query, "UPDATE migrations SET indexing_lease_until"):

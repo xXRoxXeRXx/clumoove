@@ -30,6 +30,7 @@ type TaskStore interface {
 	// migration owns the path. A task keeps its reservations until it is deleted.
 	ReserveClaimedTaskTargetPath(ctx context.Context, lease Lease, pathKey string) (bool, error)
 	UpdateClaimedTaskMetadata(ctx context.Context, lease Lease, metadata json.RawMessage) error
+	HasCompletedMailDuplicate(ctx context.Context, migrationID, excludeTaskID, fingerprint string) (bool, error)
 
 	// Claim heartbeats report false once the claim (and, for sync, the pass
 	// generation) no longer owns the task.
@@ -115,6 +116,10 @@ func (s postgresTaskStore) HasRunningSyncPassTasks(ctx context.Context, syncJobI
 
 func (s postgresTaskStore) ListSyncPassTaskOutcomes(ctx context.Context, syncJobID string, generation int) ([]SyncTaskOutcome, error) {
 	return listSyncPassTaskOutcomes(ctx, s.db, syncJobID, generation)
+}
+
+func (s postgresTaskStore) HasCompletedMailDuplicate(ctx context.Context, migrationID, excludeTaskID, fingerprint string) (bool, error) {
+	return hasCompletedMailDuplicate(s.db, ctx, migrationID, excludeTaskID, fingerprint)
 }
 
 type postgresTaskStore struct{ db *sql.DB }

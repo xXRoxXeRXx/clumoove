@@ -86,7 +86,7 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 	case actionPauseJob:
 		p.pauseMigrationForConnectionLoss(ctx, outcome, payload, task)
 	case actionFailJob:
-		p.failMigrationForAuthentication(ctx, outcome, payload, task)
+		p.failMigrationForFatalError(ctx, outcome, payload, task, decision.FailJobErrorCode)
 	case actionFailTask:
 		task.Status = "FAILED"
 		task.NextRetryAt = sql.NullTime{}
@@ -165,22 +165,36 @@ func (p *Processor) pauseMigrationForConnectionLoss(ctx context.Context, outcome
 // failMigrationForAuthentication fails the migration together with its task and
 // all open tasks in one transaction.
 func (p *Processor) failMigrationForAuthentication(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task) {
-	processorLogf("[Worker %s] Auth error detected for task %s (migration %s) — stopping migration immediately\n", p.workerID, task.ID, payload.MigrationID)
+	p.failMigrationForFatalError(ctx, outcome, payload, task, "")
+}
+
+// failMigrationForFatalError stops the migration immediately and cancels all
+// open tasks. When errorCode is non-empty (e.g. IMAP_MAILBOX_FULL or
+// IMAP_AUTH_FAILED), that typed code is stored as the migration error.
+func (p *Processor) failMigrationForFatalError(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task, errorCode string) {
+	errMsg := "Authentication failed — please check your credentials and start a new migration"
+	reason := "auth_error"
+	if errorCode != "" {
+		errMsg = errorCode
+		reason = errorCode
+	}
+	processorLogf("[Worker %s] Fatal job error (%s) detected for task %s (migration %s) — stopping migration immediately\n", p.workerID, reason, task.ID, payload.MigrationID)
 	var finalized bool
 	err := outcome.record(ctx, func(ctx context.Context) (err error) {
-		finalized, err = p.migrations.FailMigrationForAuthentication(ctx, task, "Authentication failed — please check your credentials and start a new migration")
+		finalized, err = p.migrations.FailMigrationForAuthentication(ctx, task, errMsg)
 		return err
 	})
 	p.failures.jobStopped(payload.MigrationID, task.ID)
 	if err != nil {
-		processorLogf("[Worker %s] atomically finalizing auth failure for migration %s: %v\n", p.workerID, payload.MigrationID, err)
+		processorLogf("[Worker %s] atomically finalizing fatal error for migration %s: %v\n", p.workerID, payload.MigrationID, err)
 		return
 	}
 	if !finalized {
 		return
 	}
 	if owner, oerr := p.migrations.GetMigrationOwnerID(payload.MigrationID); oerr == nil {
-		p.audit(db.AuditEntry{UserID: sql.NullString{String: owner, Valid: true}, Action: db.AuditMigrationFailed, Target: payload.MigrationID, Details: json.RawMessage(`{"phase":"transfer","reason":"auth_error"}`)})
+		details, _ := json.Marshal(map[string]string{"phase": "transfer", "reason": reason})
+		p.audit(db.AuditEntry{UserID: sql.NullString{String: owner, Valid: true}, Action: db.AuditMigrationFailed, Target: payload.MigrationID, Details: details})
 	}
 }
 

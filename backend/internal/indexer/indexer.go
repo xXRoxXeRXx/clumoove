@@ -260,6 +260,7 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	}
 	calendars := mig.SelectedCalendars
 	contacts := mig.SelectedContacts
+	mails := mig.SelectedMails
 
 	// 1. Index files
 	for _, p := range paths {
@@ -409,6 +410,27 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 				Path:         p,
 				ResourceType: "contacts",
 				ErrorMessage: fmt.Sprintf("resource type contacts not supported by source %s or target %s", mig.SourceProvider, mig.TargetProvider),
+			})
+		}
+	}
+
+	// 4. Index mails
+	if len(mails) > 0 && storage.ProviderSupportsSourceResourceType(mig.SourceProvider, "mails") && storage.ProviderSupportsTargetResourceType(mig.TargetProvider, "mails") {
+		if err := indexMailFoldersClaim(ctx, idx.migrations, sourceClient, mails, migID, &totalFiles, &totalDirs, &totalBytes, indexedPaths, &indexErrors, discoveryGeneration); err != nil {
+			if claimLost(err) {
+				return
+			}
+			logger.Error("indexing_mails_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+			idx.failMigration(ctx, migID, discoveryGeneration, "Unable to index selected mail folders.")
+			return
+		}
+	} else if len(mails) > 0 {
+		logger.Info("indexing_mails_skipped_unsupported", slog.String("source_provider", mig.SourceProvider), slog.String("target_provider", mig.TargetProvider))
+		for _, p := range mails {
+			indexErrors = append(indexErrors, db.IndexingErrorInput{
+				Path:         p,
+				ResourceType: "mails",
+				ErrorMessage: fmt.Sprintf("resource type mails not supported by source %s or target %s", mig.SourceProvider, mig.TargetProvider),
 			})
 		}
 	}

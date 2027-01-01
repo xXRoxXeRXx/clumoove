@@ -45,3 +45,41 @@ func EncodeModifiedUTF7(s string) string {
 	flush()
 	return out.String()
 }
+
+// DecodeModifiedUTF7 decodes an RFC 3501 modified UTF-7 mailbox name into UTF-8.
+func DecodeModifiedUTF7(s string) string {
+	var out strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] != '&' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		end := strings.IndexByte(s[i+1:], '-')
+		if end < 0 {
+			out.WriteString(s[i:])
+			break
+		}
+		if end == 0 {
+			out.WriteByte('&')
+			i += 2
+			continue
+		}
+		encoded := s[i+1 : i+1+end]
+		raw, err := modifiedUTF7Encoding.DecodeString(encoded)
+		if err != nil || len(raw)%2 != 0 {
+			out.WriteString(s[i : i+2+end])
+			i += 2 + end
+			continue
+		}
+		u16 := make([]uint16, len(raw)/2)
+		for j := range u16 {
+			u16[j] = uint16(raw[2*j])<<8 | uint16(raw[2*j+1])
+		}
+		for _, r := range utf16.Decode(u16) {
+			out.WriteRune(r)
+		}
+		i += 2 + end
+	}
+	return out.String()
+}

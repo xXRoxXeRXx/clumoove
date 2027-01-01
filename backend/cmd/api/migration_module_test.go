@@ -1134,9 +1134,9 @@ func (c migrationModuleTestConn) QueryContext(_ context.Context, query string, a
 			}
 		}
 		if m == nil {
-			return &backupProfileConnectionRows{columns: 43}, nil
+			return &backupProfileConnectionRows{columns: 44}, nil
 		}
-		row := make([]driver.Value, 43)
+		row := make([]driver.Value, 44)
 		if afterRead != nil {
 			// The row is snapshotted below; mutate after the caller sees it.
 			defer afterRead(id)
@@ -1169,7 +1169,7 @@ func (c migrationModuleTestConn) QueryContext(_ context.Context, query string, a
 		if m.errorMessage.Valid {
 			row[30] = m.errorMessage.String
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 43}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 44}, nil
 	}
 	if strings.Contains(query, "INSERT INTO migrations") {
 		c.state.mu.Lock()

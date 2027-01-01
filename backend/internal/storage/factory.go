@@ -997,8 +997,7 @@ var providerCatalogueEntries = []providerRegistration{
 		RequiresEgressValidation: true,
 		RejectsURLUserinfo:       true,
 		ValidateURL:              ValidateIMAPConnectionURL,
-		Jobs:                     JobSupport{},
-		AllowNoJobs:              true,
+		Jobs:                     JobSupport{Migration: true},
 		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"mails": true},
 		SupportsAtomicRename:     false,
@@ -1058,6 +1057,11 @@ func ProviderSupportsSourceResourceType(providerType, resourceType string) bool 
 // the given resourceType as a migration target.
 func ProviderSupportsTargetResourceType(providerType, resourceType string) bool {
 	return defaultProviderCatalogue.providerSupportsTargetResourceType(providerType, resourceType)
+}
+
+// IsMailProvider reports whether providerType is a mailbox provider (supports "mails").
+func IsMailProvider(providerType string) bool {
+	return ProviderSupportsSourceResourceType(providerType, "mails")
 }
 
 // IsVirtualProvider reports whether providerType uses virtual item references rather than filesystem paths.

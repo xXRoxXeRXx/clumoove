@@ -50,23 +50,28 @@ func TestNewMigration(t *testing.T) {
 		change func(*Migration)
 		want   error
 	}{
-		"valid":                    {func(*Migration) {}, nil},
-		"unknown provider":         {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
-		"imap source unavailable":  {func(m *Migration) { m.Source = imapEP }, ErrProviderUnsupported},
-		"imap target unavailable":  {func(m *Migration) { m.Target = imapEP }, ErrProviderUnsupported},
-		"nothing selected":         {func(m *Migration) { m.Paths = nil }, ErrNoSourcePaths},
-		"source without refresh":   {func(m *Migration) { m.Source = dropbox }, ErrRefreshTokenMissing},
-		"target without refresh":   {func(m *Migration) { m.Target = dropbox }, ErrRefreshTokenMissing},
-		"unsupported calendars":    {func(m *Migration) { m.Target = immich; m.Calendars = []string{"c"} }, ErrInvalidResourceType},
-		"unsupported contacts":     {func(m *Migration) { m.Target = immich; m.Contacts = []string{"c"} }, ErrInvalidResourceType},
-		"unknown strategy":         {func(m *Migration) { m.ConflictStrategy = "MERGE" }, ErrConflictStrategyInvalid},
-		"immich target overwrites": {func(m *Migration) { m.Target = immich; m.ConflictStrategy = "OVERWRITE" }, ErrImmichConflictStrategy},
-		"immich source overwrites": {func(m *Migration) { m.Source = immich; m.ConflictStrategy = "OVERWRITE" }, nil},
-		"too many threads":         {func(m *Migration) { m.Threads = 17 }, ErrThreadsOutOfRange},
-		"negative threads":         {func(m *Migration) { m.Threads = -1 }, ErrThreadsOutOfRange},
-		"too much bandwidth":       {func(m *Migration) { m.BandwidthLimitMbps = 1001 }, ErrBandwidthOutOfRange},
-		"malformed start time":     {func(m *Migration) { m.ScheduledTime = "tomorrow" }, ErrInvalidScheduledTime},
-		"past start time":          {func(m *Migration) { m.ScheduledTime = "2026-01-02T03:04:04Z" }, ErrScheduledTimePast},
+		"valid":                       {func(*Migration) {}, nil},
+		"unknown provider":            {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
+		"imap to imap valid":          {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"imap to file target invalid": {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"file source to imap invalid": {func(m *Migration) { m.Source = webdav; m.Target = imapEP }, ErrInvalidResourceType},
+		"imap with files paths":       {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = []string{"/a"}; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"imap overwrite rejected":     {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "OVERWRITE" }, ErrMailConflictStrategy},
+		"imap rename rejected":        {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "RENAME" }, ErrMailConflictStrategy},
+		"file source with mails":      {func(m *Migration) { m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"nothing selected":            {func(m *Migration) { m.Paths = nil }, ErrNoSourcePaths},
+		"source without refresh":      {func(m *Migration) { m.Source = dropbox }, ErrRefreshTokenMissing},
+		"target without refresh":      {func(m *Migration) { m.Target = dropbox }, ErrRefreshTokenMissing},
+		"unsupported calendars":       {func(m *Migration) { m.Target = immich; m.Calendars = []string{"c"} }, ErrInvalidResourceType},
+		"unsupported contacts":        {func(m *Migration) { m.Target = immich; m.Contacts = []string{"c"} }, ErrInvalidResourceType},
+		"unknown strategy":            {func(m *Migration) { m.ConflictStrategy = "MERGE" }, ErrConflictStrategyInvalid},
+		"immich target overwrites":    {func(m *Migration) { m.Target = immich; m.ConflictStrategy = "OVERWRITE" }, ErrImmichConflictStrategy},
+		"immich source overwrites":    {func(m *Migration) { m.Source = immich; m.ConflictStrategy = "OVERWRITE" }, nil},
+		"too many threads":            {func(m *Migration) { m.Threads = 17 }, ErrThreadsOutOfRange},
+		"negative threads":            {func(m *Migration) { m.Threads = -1 }, ErrThreadsOutOfRange},
+		"too much bandwidth":          {func(m *Migration) { m.BandwidthLimitMbps = 1001 }, ErrBandwidthOutOfRange},
+		"malformed start time":        {func(m *Migration) { m.ScheduledTime = "tomorrow" }, ErrInvalidScheduledTime},
+		"past start time":             {func(m *Migration) { m.ScheduledTime = "2026-01-02T03:04:04Z" }, ErrScheduledTimePast},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := Migration{Source: webdav, Target: webdav, Paths: []string{"/a"}}
@@ -89,6 +94,19 @@ func TestNewMigrationDefaultsAndStartTime(t *testing.T) {
 	in.ScheduledTime = "2026-01-02T04:00:00Z"
 	if _, startAt, err = NewMigration(in, now); err != nil || !startAt.Equal(time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)) {
 		t.Fatalf("scheduled start = %v, %v", startAt, err)
+	}
+
+	// Mail migrations default to 4 parallel connections instead of 8.
+	mailIn := Migration{Source: imapEP, Target: imapEP, Mails: []string{"/INBOX"}}
+	mailGot, _, err := NewMigration(mailIn, now)
+	if err != nil {
+		t.Fatalf("NewMigration(mail) error = %v", err)
+	}
+	if mailGot.Threads != 4 {
+		t.Fatalf("mail default Threads = %d, want 4", mailGot.Threads)
+	}
+	if mailGot.ConflictStrategy != "SKIP" {
+		t.Fatalf("mail default ConflictStrategy = %q, want SKIP", mailGot.ConflictStrategy)
 	}
 }
 

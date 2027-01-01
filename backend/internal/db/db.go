@@ -611,6 +611,11 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (selected_contacts): %v\n", err)
 			}
 
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_mails JSONB`)
+			if err != nil {
+				log.Printf("Failed schema migration (selected_mails): %v\n", err)
+			}
+
 			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verification_generation INT NOT NULL DEFAULT 0`)
 			if err != nil {
 				log.Printf("Failed schema migration (migrations verification_generation): %v\n", err)

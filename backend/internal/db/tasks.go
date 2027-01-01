@@ -942,3 +942,25 @@ func deleteIndexingErrors(db *sql.DB, migrationID string) error {
 	_, err := db.Exec(query, migrationID)
 	return err
 }
+
+// hasCompletedMailDuplicate reports whether migrationID already completed a
+// mail task with the same content/target-folder fingerprint, excluding the
+// current task. This detects duplicates from the migration's own record even
+// if UIDVALIDITY changed on the source.
+func hasCompletedMailDuplicate(db *sql.DB, ctx context.Context, migrationID, excludeTaskID, fingerprint string) (bool, error) {
+	if fingerprint == "" {
+		return false, nil
+	}
+	var exists bool
+	err := db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM tasks
+			WHERE migration_id = $1
+			  AND resource_type = 'mails'
+			  AND status = 'COMPLETED'
+			  AND id <> $2
+			  AND metadata->'custom_props'->>'mail_fingerprint' = $3
+		)
+	`, migrationID, excludeTaskID, fingerprint).Scan(&exists)
+	return exists, err
+}

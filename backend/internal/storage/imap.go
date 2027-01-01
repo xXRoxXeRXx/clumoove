@@ -60,12 +60,17 @@ type IMAPProvider struct {
 	// overridden in package tests to reach an in-process imaptest.Server.
 	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 
-	mu     sync.Mutex
-	client *imapclient.Client
-	conn   net.Conn
+	mu        sync.Mutex
+	client    *imapclient.Client
+	conn      net.Conn
+	delimiter rune
 }
 
-var _ StorageProvider = (*IMAPProvider)(nil)
+var (
+	_ StorageProvider = (*IMAPProvider)(nil)
+	_ MailSource      = (*IMAPProvider)(nil)
+	_ MailTarget      = (*IMAPProvider)(nil)
+)
 
 // ValidateIMAPConnectionURL validates an IMAP connection URL before saving or
 // dialing. Only implicit TLS (imaps://host[:port]) and enforced STARTTLS
@@ -140,6 +145,29 @@ func NewIMAPProvider(ctx context.Context, rawURL, username, password string) (*I
 		tlsConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			ServerName: host,
+		},
+	}, nil
+}
+
+// NewIMAPProviderWithTransport constructs an IMAPProvider using a caller-supplied
+// dialer and trusted root CA pool (intended for in-process imaptest.Server tests).
+// URL validation and strict TLS hostname/certificate verification remain enforced.
+func NewIMAPProviderWithTransport(rawURL, username, password string, dialFn func(ctx context.Context, network, addr string) (net.Conn, error), rootCAs *x509.CertPool) (*IMAPProvider, error) {
+	host, port, mode, err := parseIMAPURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return &IMAPProvider{
+		Host:        host,
+		Port:        port,
+		Username:    username,
+		Password:    password,
+		mode:        mode,
+		dialContext: dialFn,
+		tlsConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: host,
+			RootCAs:    rootCAs,
 		},
 	}, nil
 }
@@ -549,11 +577,502 @@ func (p *IMAPProvider) DeleteFile(_ context.Context, resourceType, _ string) err
 	return ErrCapabilityUnsupported
 }
 
-func (p *IMAPProvider) CreateDirectory(_ context.Context, resourceType, _ string) error {
+func (p *IMAPProvider) CreateDirectory(ctx context.Context, resourceType, dirPath string) error {
 	if resourceType != "mails" {
 		return ErrUnsupportedResourceType
 	}
-	return ErrCapabilityUnsupported
+	if err := validateStoragePath(dirPath); err != nil {
+		return err
+	}
+	trimmed := strings.Trim(strings.TrimSpace(dirPath), "/")
+	if trimmed == "" || strings.EqualFold(trimmed, "INBOX") {
+		return nil
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return err
+	}
+	_, err := p.ensureMailboxLocked(trimmed)
+	return err
+}
+
+func (p *IMAPProvider) ensureConnectedLocked(ctx context.Context) error {
+	if p.client != nil {
+		return nil
+	}
+	ok, err := p.connectLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrNotConnected
+	}
+	return nil
+}
+
+func (p *IMAPProvider) discoverDelimiterLocked() rune {
+	if p.delimiter != 0 {
+		return p.delimiter
+	}
+	mailboxes, err := p.client.List("", "*", nil).Collect()
+	if err == nil {
+		for _, mb := range mailboxes {
+			if mb != nil && mb.Delim != 0 {
+				p.delimiter = mb.Delim
+				return p.delimiter
+			}
+		}
+	}
+	p.delimiter = '/'
+	return p.delimiter
+}
+
+func (p *IMAPProvider) resolveMailboxNameLocked(folderPath string) string {
+	trimmed := strings.Trim(strings.TrimSpace(folderPath), "/")
+	if trimmed == "" || strings.EqualFold(trimmed, "INBOX") {
+		return "INBOX"
+	}
+	delim := p.discoverDelimiterLocked()
+	if delim == '/' {
+		return trimmed
+	}
+	return strings.ReplaceAll(trimmed, "/", string(delim))
+}
+
+func (p *IMAPProvider) ensureMailboxLocked(folderPath string) (string, error) {
+	trimmed := strings.Trim(strings.TrimSpace(folderPath), "/")
+	if trimmed == "" || strings.EqualFold(trimmed, "INBOX") {
+		return "INBOX", nil
+	}
+	delim := p.discoverDelimiterLocked()
+	segments := strings.Split(trimmed, "/")
+	var current string
+	for _, seg := range segments {
+		if seg == "" {
+			continue
+		}
+		if current == "" {
+			current = seg
+		} else {
+			current = current + string(delim) + seg
+		}
+		if strings.EqualFold(current, "INBOX") {
+			continue
+		}
+		if err := p.client.Create(current, nil).Wait(); err != nil {
+			var imapErr *imap.Error
+			if errors.As(err, &imapErr) && (imapErr.Code == imap.ResponseCodeAlreadyExists || strings.Contains(strings.ToLower(imapErr.Text), "already exists")) {
+				continue
+			}
+			if isConnectionFailure(err) {
+				p.closeLocked()
+				return "", ErrServerUnreachable
+			}
+			return "", fmt.Errorf("imap create mailbox failed: %w", err)
+		}
+	}
+	return current, nil
+}
+
+// ListMailMessages opens folderPath read-only (EXAMINE) and fetches metadata
+// and key headers for every message using BODY.PEEK so source state is never
+// modified.
+func (p *IMAPProvider) ListMailMessages(ctx context.Context, folderPath string) ([]MailMessage, error) {
+	if err := validateStoragePath(folderPath); err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return nil, err
+	}
+
+	mbName := p.resolveMailboxNameLocked(folderPath)
+	selData, err := p.client.Select(mbName, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return nil, ErrServerUnreachable
+		}
+		return nil, fmt.Errorf("imap examine folder failed: %w", err)
+	}
+	if selData.NumMessages == 0 {
+		return nil, nil
+	}
+
+	var seqSet imap.UIDSet
+	seqSet.AddRange(1, 0) // 1:*
+	headerSection := &imap.FetchItemBodySection{
+		Specifier:    imap.PartSpecifierHeader,
+		HeaderFields: []string{"Message-ID", "Date", "From", "Subject"},
+		Peek:         true,
+	}
+	fetchOpts := &imap.FetchOptions{
+		UID:          true,
+		Flags:        true,
+		InternalDate: true,
+		RFC822Size:   true,
+		BodySection:  []*imap.FetchItemBodySection{headerSection},
+	}
+
+	buffers, err := p.client.Fetch(seqSet, fetchOpts).Collect()
+	if err != nil {
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return nil, ErrServerUnreachable
+		}
+		return nil, fmt.Errorf("imap fetch headers failed: %w", err)
+	}
+
+	normFolder := "/" + strings.Trim(strings.TrimSpace(folderPath), "/")
+	out := make([]MailMessage, 0, len(buffers))
+	for _, buf := range buffers {
+		stdFlags, keywords := splitIMAPFlags(buf.Flags)
+		var hdrBytes []byte
+		for _, sec := range buf.BodySection {
+			if len(sec.Bytes) > 0 {
+				hdrBytes = sec.Bytes
+				break
+			}
+		}
+		msgID, dateStr, fromStr, subjStr := ParseMailHeaders(hdrBytes)
+		out = append(out, MailMessage{
+			Folder:       normFolder,
+			Mailbox:      mbName,
+			UIDValidity:  selData.UIDValidity,
+			UID:          uint32(buf.UID),
+			Size:         buf.RFC822Size,
+			InternalDate: buf.InternalDate,
+			Flags:        stdFlags,
+			Keywords:     keywords,
+			MessageID:    msgID,
+			Date:         dateStr,
+			From:         fromStr,
+			Subject:      subjStr,
+		})
+	}
+	return out, nil
+}
+
+// StreamMailMessage opens mailbox read-only (EXAMINE) and streams the raw
+// RFC 5322 message via BODY.PEEK[] through an in-memory pipe without touching
+// disk or setting the \Seen flag.
+func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, uidValidity, uid uint32) (io.ReadCloser, error) {
+	p.mu.Lock()
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+
+	selData, err := p.client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			p.mu.Unlock()
+			return nil, ErrServerUnreachable
+		}
+		p.mu.Unlock()
+		return nil, fmt.Errorf("imap examine mailbox failed: %w", err)
+	}
+	if uidValidity != 0 && selData.UIDValidity != uidValidity {
+		p.mu.Unlock()
+		return nil, ErrNotFound
+	}
+
+	var seqSet imap.UIDSet
+	seqSet.AddNum(imap.UID(uid))
+	bodySection := &imap.FetchItemBodySection{Peek: true}
+	fetchCmd := p.client.Fetch(seqSet, &imap.FetchOptions{
+		UID:         true,
+		BodySection: []*imap.FetchItemBodySection{bodySection},
+	})
+
+	pr, pw := io.Pipe()
+	go func() {
+		defer p.mu.Unlock()
+		var fetchErr error
+		found := false
+		for {
+			msg := fetchCmd.Next()
+			if msg == nil {
+				break
+			}
+			for {
+				item := msg.Next()
+				if item == nil {
+					break
+				}
+				if bodyData, ok := item.(imapclient.FetchItemDataBodySection); ok {
+					found = true
+					if _, copyErr := io.Copy(pw, bodyData.Literal); copyErr != nil {
+						fetchErr = copyErr
+					}
+				}
+			}
+		}
+		if closeErr := fetchCmd.Close(); closeErr != nil && fetchErr == nil {
+			fetchErr = closeErr
+		}
+		if fetchErr == nil && !found {
+			fetchErr = ErrNotFound
+		}
+		if fetchErr != nil && isConnectionFailure(fetchErr) {
+			p.closeLocked()
+			fetchErr = ErrServerUnreachable
+		}
+		_ = pw.CloseWithError(fetchErr)
+	}()
+
+	return pr, nil
+}
+
+// FindMailDuplicate inspects targetFolder read-only (EXAMINE) and checks
+// whether a message matching q already exists.
+func (p *IMAPProvider) FindMailDuplicate(ctx context.Context, targetFolder string, q MailDuplicateQuery) (bool, error) {
+	if err := validateStoragePath(targetFolder); err != nil {
+		return false, err
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return false, err
+	}
+
+	mbName := p.resolveMailboxNameLocked(targetFolder)
+	selData, err := p.client.Select(mbName, &imap.SelectOptions{ReadOnly: true}).Wait()
+	if err != nil {
+		var imapErr *imap.Error
+		if errors.As(err, &imapErr) {
+			// Target folder does not exist yet -> definitely no duplicate.
+			return false, nil
+		}
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return false, ErrServerUnreachable
+		}
+		return false, fmt.Errorf("imap duplicate check examine failed: %w", err)
+	}
+	if selData.NumMessages == 0 {
+		return false, nil
+	}
+
+	var seqSet imap.UIDSet
+	seqSet.AddRange(1, 0)
+	headerSection := &imap.FetchItemBodySection{
+		Specifier:    imap.PartSpecifierHeader,
+		HeaderFields: []string{"Message-ID", "Date", "From", "Subject"},
+		Peek:         true,
+	}
+	buffers, err := p.client.Fetch(seqSet, &imap.FetchOptions{
+		UID:         true,
+		RFC822Size:  true,
+		BodySection: []*imap.FetchItemBodySection{headerSection},
+	}).Collect()
+	if err != nil {
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return false, ErrServerUnreachable
+		}
+		return false, fmt.Errorf("imap duplicate check fetch failed: %w", err)
+	}
+
+	for _, buf := range buffers {
+		var hdrBytes []byte
+		for _, sec := range buf.BodySection {
+			if len(sec.Bytes) > 0 {
+				hdrBytes = sec.Bytes
+				break
+			}
+		}
+		msgID, dateStr, fromStr, subjStr := ParseMailHeaders(hdrBytes)
+		candidate := MailDuplicateQuery{
+			MessageID: msgID,
+			Date:      dateStr,
+			From:      fromStr,
+			Subject:   subjStr,
+			Size:      buf.RFC822Size,
+		}
+		if MailDuplicateMatches(q, candidate) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// AppendMailMessage streams a message into targetFolder with its received date,
+// standard flags, and supported custom keywords, then verifies existence and
+// stored size on the target.
+func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder string, body io.Reader, size int64, opts MailAppendOptions) (MailAppendResult, error) {
+	if err := validateStoragePath(targetFolder); err != nil {
+		return MailAppendResult{}, err
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return MailAppendResult{}, err
+	}
+
+	mbName, err := p.ensureMailboxLocked(targetFolder)
+	if err != nil {
+		return MailAppendResult{}, err
+	}
+
+	// Check PERMANENTFLAGS via EXAMINE to determine whether custom keywords are supported.
+	supportsKeywords := true
+	if selData, selErr := p.client.Select(mbName, &imap.SelectOptions{ReadOnly: true}).Wait(); selErr == nil {
+		if len(selData.PermanentFlags) > 0 {
+			supportsKeywords = false
+			for _, pf := range selData.PermanentFlags {
+				if pf == imap.FlagWildcard {
+					supportsKeywords = true
+					break
+				}
+			}
+		}
+	}
+
+	appendFlags := make([]imap.Flag, 0, len(opts.Flags)+len(opts.Keywords))
+	for _, f := range opts.Flags {
+		if f != "" {
+			appendFlags = append(appendFlags, imap.Flag(f))
+		}
+	}
+	var droppedKeywords []string
+	for _, kw := range opts.Keywords {
+		if kw == "" {
+			continue
+		}
+		if supportsKeywords {
+			appendFlags = append(appendFlags, imap.Flag(kw))
+		} else {
+			droppedKeywords = append(droppedKeywords, kw)
+		}
+	}
+
+	appendOpts := &imap.AppendOptions{
+		Flags: appendFlags,
+		Time:  opts.InternalDate,
+	}
+	appendCmd := p.client.Append(mbName, size, appendOpts)
+	if _, err := io.Copy(appendCmd, body); err != nil {
+		_ = appendCmd.Close()
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return MailAppendResult{}, ErrServerUnreachable
+		}
+		return MailAppendResult{}, fmt.Errorf("imap append stream failed: %w", err)
+	}
+	if err := appendCmd.Close(); err != nil {
+		if isConnectionFailure(err) {
+			p.closeLocked()
+			return MailAppendResult{}, ErrServerUnreachable
+		}
+		return MailAppendResult{}, fmt.Errorf("imap append close failed: %w", err)
+	}
+	appendData, err := appendCmd.Wait()
+	if err != nil {
+		return MailAppendResult{}, p.classifyAppendErrorLocked(err)
+	}
+
+	uidValidity := appendData.UIDValidity
+	uid := uint32(appendData.UID)
+	storedSize := int64(-1)
+
+	// Verify existence and stored size on the target immediately after APPEND.
+	if selData, selErr := p.client.Select(mbName, &imap.SelectOptions{ReadOnly: true}).Wait(); selErr == nil {
+		if uidValidity == 0 {
+			uidValidity = selData.UIDValidity
+		}
+		if uid != 0 {
+			var seqSet imap.UIDSet
+			seqSet.AddNum(imap.UID(uid))
+			if bufs, fetchErr := p.client.Fetch(seqSet, &imap.FetchOptions{UID: true, RFC822Size: true}).Collect(); fetchErr == nil && len(bufs) > 0 {
+				storedSize = bufs[0].RFC822Size
+			}
+		} else if selData.NumMessages > 0 {
+			var seqSet imap.SeqSet
+			seqSet.AddNum(selData.NumMessages)
+			if bufs, fetchErr := p.client.Fetch(seqSet, &imap.FetchOptions{UID: true, RFC822Size: true}).Collect(); fetchErr == nil && len(bufs) > 0 {
+				uid = uint32(bufs[0].UID)
+				storedSize = bufs[0].RFC822Size
+			}
+		}
+	}
+	if storedSize < 0 {
+		return MailAppendResult{}, errors.New("imap post-append verification failed: stored message not found")
+	}
+
+	return MailAppendResult{
+		TargetResourceID: fmt.Sprintf("%s\x00%d\x00%d", mbName, uidValidity, uid),
+		UIDValidity:      uidValidity,
+		UID:              uid,
+		StoredSize:       storedSize,
+		DroppedKeywords:  droppedKeywords,
+	}, nil
+}
+
+func (p *IMAPProvider) classifyAppendErrorLocked(err error) error {
+	if err == nil {
+		return nil
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		lower := strings.ToLower(imapErr.Text)
+		if imapErr.Code == imap.ResponseCodeOverQuota ||
+			strings.Contains(lower, "overquota") ||
+			strings.Contains(lower, "quota") ||
+			strings.Contains(lower, "mailbox full") ||
+			strings.Contains(lower, "mailbox is full") {
+			return ErrIMAPMailboxFull
+		}
+		if imapErr.Code == imap.ResponseCodeAuthenticationFailed ||
+			strings.Contains(lower, "authentication failed") ||
+			strings.Contains(lower, "invalid credentials") {
+			return ErrIMAPAuth
+		}
+		reason := strings.TrimSpace(imapErr.Text)
+		if reason == "" {
+			reason = "rejected by target server"
+		}
+		return fmt.Errorf("%w: %s", ErrIMAPMessageRejected, reason)
+	}
+	if isConnectionFailure(err) {
+		p.closeLocked()
+		return ErrServerUnreachable
+	}
+	return fmt.Errorf("imap append failed: %w", err)
+}
+
+func splitIMAPFlags(flags []imap.Flag) (stdFlags []string, keywords []string) {
+	for _, f := range flags {
+		s := string(f)
+		switch strings.ToLower(s) {
+		case `\seen`:
+			stdFlags = append(stdFlags, `\Seen`)
+		case `\answered`:
+			stdFlags = append(stdFlags, `\Answered`)
+		case `\flagged`:
+			stdFlags = append(stdFlags, `\Flagged`)
+		case `\draft`:
+			stdFlags = append(stdFlags, `\Draft`)
+		case `\deleted`, `\recent`:
+			// Do not migrate \Deleted or server-managed \Recent flags.
+		default:
+			if !strings.HasPrefix(s, `\`) && s != "" {
+				keywords = append(keywords, s)
+			}
+		}
+	}
+	return stdFlags, keywords
 }
 
 func (p *IMAPProvider) RenameFile(_ context.Context, resourceType, _, _ string) error {

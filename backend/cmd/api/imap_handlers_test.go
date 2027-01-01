@@ -215,3 +215,45 @@ func TestFileManagerRejectsIMAPProfile(t *testing.T) {
 	server.files().handleFileEntriesList(rec, req)
 	assertAPIError(t, rec, http.StatusNotImplemented, ErrFilesUnsupportedOperation)
 }
+
+func TestIMAPMigrationStartValidation(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	server := &APIServer{
+		encryptionKey: key,
+		rateLimiter:   allowAllFileRateLimiter{},
+	}
+	doStart := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/migration/start", bytes.NewBufferString(payload))
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+		rec := httptest.NewRecorder()
+		server.migrations().handleStart(rec, req)
+		return rec
+	}
+
+	t.Run("rejects OVERWRITE for mail with MAIL_CONFLICT_STRATEGY_INVALID", func(t *testing.T) {
+		rec := doStart(`{
+			"source_provider":"imap","source_url":"imaps://src.example.test:993","source_username":"a","source_password":"p",
+			"target_provider":"imap","target_url":"imaps://tgt.example.test:993","target_username":"b","target_password":"p",
+			"conflict_strategy":"OVERWRITE","mails":["/INBOX"]
+		}`)
+		assertAPIError(t, rec, http.StatusBadRequest, ErrMailConflictStrategy)
+	})
+
+	t.Run("rejects RENAME for mail with MAIL_CONFLICT_STRATEGY_INVALID", func(t *testing.T) {
+		rec := doStart(`{
+			"source_provider":"imap","source_url":"imaps://src.example.test:993","source_username":"a","source_password":"p",
+			"target_provider":"imap","target_url":"imaps://tgt.example.test:993","target_username":"b","target_password":"p",
+			"conflict_strategy":"RENAME","mails":["/INBOX"]
+		}`)
+		assertAPIError(t, rec, http.StatusBadRequest, ErrMailConflictStrategy)
+	})
+
+	t.Run("rejects non-mail target for mail source with INVALID_RESOURCE_TYPE", func(t *testing.T) {
+		rec := doStart(`{
+			"source_provider":"imap","source_url":"imaps://src.example.test:993","source_username":"a","source_password":"p",
+			"target_provider":"webdav","target_url":"https://dav.example.test","target_username":"b","target_password":"p",
+			"conflict_strategy":"SKIP","mails":["/INBOX"]
+		}`)
+		assertAPIError(t, rec, http.StatusBadRequest, ErrInvalidResourceType)
+	})
+}

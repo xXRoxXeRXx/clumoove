@@ -128,6 +128,7 @@ export interface Migration {
   source_profile_id?: string | null;
   target_profile_id?: string | null;
   selected_paths?: string[];
+  selected_mails?: string[];
   processed_files: number;
   total_files: number;
   processed_bytes: number;

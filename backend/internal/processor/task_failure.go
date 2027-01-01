@@ -69,6 +69,9 @@ type failureDecision struct {
 	RetryAfter time.Duration
 	// RefreshRole is the side, "source" or "target", that rejected its token.
 	RefreshRole string
+	// FailJobErrorCode is an optional typed API error code recorded on the job
+	// when Action == actionFailJob (e.g. IMAP_MAILBOX_FULL, IMAP_AUTH_FAILED).
+	FailJobErrorCode string
 	// ConnectionLost tells that the action follows from a connection loss.
 	ConnectionLost bool
 	// DatabaseOutage tells that our own database was not available. The attempt
@@ -106,6 +109,9 @@ func (t *taskFailures) decide(f taskFailure) failureDecision {
 		}
 		return failureDecision{Action: actionRetryTask, RetryAfter: retryBackoff(taskLosses), ConnectionLost: true}
 	}
+	if !fromDatabase && errors.Is(f.Err, storage.ErrIMAPMailboxFull) {
+		return failureDecision{Action: actionFailJob, FailJobErrorCode: "IMAP_MAILBOX_FULL"}
+	}
 	if !fromDatabase && isAuthError(f.Err) {
 		if f.SourceProvider == "" && f.TargetProvider == "" {
 			// Without the job it is unknown whether a token refresh would help. Never
@@ -114,7 +120,11 @@ func (t *taskFailures) decide(f taskFailure) failureDecision {
 		}
 		role := oauthAuthFailureRole(f.SourceProvider, f.TargetProvider, f.Err.Error())
 		if role == "" || f.Attempt > maxTaskAttempts {
-			return failureDecision{Action: actionFailJob}
+			code := ""
+			if storage.IsMailProvider(f.SourceProvider) || storage.IsMailProvider(f.TargetProvider) {
+				code = "IMAP_AUTH_FAILED"
+			}
+			return failureDecision{Action: actionFailJob, FailJobErrorCode: code}
 		}
 		return failureDecision{Action: actionRefreshToken, RetryAfter: retryBackoff(f.Attempt), RefreshRole: role}
 	}
