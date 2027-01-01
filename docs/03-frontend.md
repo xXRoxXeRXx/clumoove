@@ -18,17 +18,19 @@ The connection wizard has an Immich branch with server URL and API-key fields (n
 | Concern | Choice |
 | :------ | :----- |
 | Framework | React 19 (`react`, `react-dom`) |
-| Language | TypeScript 6 (`typescript` ^5.9) |
+| Language | TypeScript 5.9 (`typescript` ^5.9) |
 | Bundler / Dev server | Vite 8 (`vite` ^8) |
 | Styling | Tailwind CSS v4 (`tailwindcss` ^4, `@tailwindcss/vite`) |
+| Components | Astryx (`@astryxdesign/core` and `@astryxdesign/theme-neutral` ^0.7), see [§8](#8-ui-system-theming-and-accessibility) |
 | Icons | `@heroicons/react` ^2 |
-| i18n | `i18next` ^26, `react-i18next` ^17, `i18next-browser-languagedetector` ^8 |
+| i18n | `i18next` ^27, `react-i18next` ^18, `i18next-browser-languagedetector` ^8 |
 | Lint | ESLint 10 + `typescript-eslint` + react-hooks/refresh plugins |
 
 Scripts (`package.json`): `dev` (`vite`), `build` (`tsc -b && vite build`), `lint` (`eslint .`),
-`locale:check` (`node scripts/check-locales.mjs`), `test` (`npm run locale:check && vitest run`), and
-`preview` (`vite preview`). `locale:check` is mandatory after i18n or API-error-code changes: it verifies
-locale-key parity and error-code coverage before tests run.
+`locale:check` (`node scripts/check-locales.mjs`), `css:check` (`node scripts/check-css-variables.mjs`),
+`test` (`npm run locale:check && npm run css:check && vitest run`), and `preview` (`vite preview`). `locale:check` is mandatory after i18n or API-error-code changes: it verifies
+locale-key parity and error-code coverage before tests run. `css:check` fails when the code reads a CSS variable
+that neither `index.css` nor Astryx defines.
 
 ---
 
@@ -70,7 +72,8 @@ frontend/src/
 │   ├── PassphraseForm.tsx   # Dialog with a form that sends a passphrase
 │   ├── ImportBackupDialog.tsx # Find and import an encrypted backup of another instance
 │   └── Toggle.tsx
-├── api/
+├── api/                     # One module per feature, for example:
+│   ├── admin.ts             # Admin REST helpers
 │   ├── files.ts             # File-manager API requests and binary upload/thumbnail helpers
 │   └── profiles.ts          # Connection-profile API helpers
 ├── contexts/
@@ -87,7 +90,6 @@ frontend/src/
 │   ├── de/translation.json  # German strings (incl. errors.* namespace)
 │   └── en/translation.json  # English strings (key parity required)
 └── utils/
-    ├── adminApi.ts          # Admin REST helpers
     ├── apiClient.ts         # Configured apiFetch wrapper with single-flight refresh
     ├── apiError.ts          # useApiError() → translateApiError()
     ├── format.ts            # Locale-aware number/date/bytes formatting (useFormat)
@@ -208,6 +210,9 @@ language is intentionally compact and neutral: zinc surfaces, 1px borders, small
 gradients, glass effects, backdrop blur, large shadows, or scale-based hover effects. Components must not
 introduce legacy `portal-*`, `glass-*`, `shadow-portal*`, or direct palette-based action/status surfaces.
 
+Cards, banners, badges, dialogs, tabs, avatars, and empty states come from Astryx (`@astryxdesign/core`), styled by
+`@astryxdesign/theme-neutral`. `index.css` imports their stylesheets and sets the order of the CSS layers.
+
 Use shared `ui-*` Tailwind utilities instead of reimplementing control styles in views:
 
 - Layout and controls: `ui-card`, `ui-section`, `ui-input`, `ui-select`, `ui-checkbox`, and `ui-radio`.
@@ -280,7 +285,7 @@ have to convey.
 
 Run the standard typecheck and lint commands from [Development §2](./09-development.md#2-code-quality--checks),
 then run `npm run locale:check`, `npm test`, and `npm run build` for a complete frontend change. `npm test`
-runs the locale/error-code validation before Vitest; run `npm run locale:check` directly for a fast
+runs the locale/error-code and CSS-variable checks before Vitest; run `npm run locale:check` directly for a fast
 parity check after translation or API-error-code edits. UI changes additionally require:
 
 - a search confirming no legacy visual utilities or `lucide-react` imports remain;

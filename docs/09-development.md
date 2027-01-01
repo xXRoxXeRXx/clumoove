@@ -186,7 +186,7 @@ File-scoped commands referenced in `AGENTS.md`:
 - Track indexed paths with a `resourceType:path` key in an `indexedPaths` map to avoid duplicate tasks.
 
 ### Scheduler
-- Validate user cron via `scheduler.ValidateCronExpression` (wraps `cron.ParseStandard`) before
+- Validate user cron via `scheduler.ValidateCronExpression` (standard five-field syntax) before
   persisting.
 - One-shot jobs leave `cron_expression` NULL and set `run_at`/`next_run_at`; cron recurring jobs compute
   `next_run_at` via `NextRun(cron_expression)`. Sync jobs leave it NULL and advance by their persisted

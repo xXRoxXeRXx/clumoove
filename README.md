@@ -34,7 +34,7 @@ scheduler engine for deferred and recurring migrations, and a security-first des
 - **Live control** — pause, resume, cancel, adjust thread count and bandwidth limit, and watch progress over an authenticated SSE feed.
 - **Multi-tenancy & security** — per-user isolation, TOTP 2FA, AES-256-GCM credential encryption, JWT key segregation, CORS whitelist, refresh-token rotation and rate limiting.
 - **Central email delivery** — administrators configure one encrypted instance mailer for account emails and optional per-user completion notifications.
-- **i18n** — the frontend is localized (`de` fallback, `en`) via `i18next`/`react-i18next`.
+- **i18n** — the frontend is localized in German and English (`en` is the fallback) via `i18next`/`react-i18next`.
 
 ## How Clumoove differs from rclone
 
@@ -196,9 +196,11 @@ clumoove/
 ├── backend/                 # Go module (cmd/api, cmd/worker)
 │   ├── cmd/api/             # HTTP gateway, auth, SSE, OAuth, scheduler trigger, backup/restore
 │   ├── cmd/worker/          # Engine (processor, recovery, backup, restore, verifiers)
-│   └── internal/            # auth, backup, backuprepo, crypto, db, email, indexer,
-│                            # oauth, processor, queue, restore, sanitize, scheduler,
-│                            # storage, throttle, totp2fa
+│   └── internal/            # auth, backup, backuprepo, claim, config, crypto, db, dbtest,
+│                            # email, httpresp, i18n, indexer, jobrules, megasecret, notify,
+│                            # oauth, observability, processor, providerconn, queue, restore,
+│                            # sanitize, scheduler, storage, sync, targetpath, throttle,
+│                            # totp2fa, transfer, version
 ├── frontend/                # React 19 SPA (Vite, Tailwind v4, i18n)
 ├── db/schema.sql            # DDL (also inline in db.go for auto-migration)
 ├── docker-compose.yml       # Production stack (local prod build)

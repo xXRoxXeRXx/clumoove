@@ -33,4 +33,4 @@
 - **Error Resilience**:
   - Individual folder/file read errors are recorded in `indexing_errors` and skipped; a single inaccessible path must never abort the overall migration.
   - Errors are surfaced in the final migration report.
-  - `sanitizeError` must redact credentials (`user:pass@`) from embedded URLs before persisting to `migrations.error_message` or `indexing_errors`.
+  - `sanitize.SanitizeError` must redact credentials (`user:pass@`) from embedded URLs before persisting to `migrations.error_message` or `indexing_errors`.

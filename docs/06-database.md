@@ -61,6 +61,8 @@ notification deliveries, and the backup/restore tables. `users` deliberately has
 | `totp_backup_codes` | JSONB | hashes |
 | `totp_failed_attempts` | INTEGER NOT NULL DEFAULT 0 | |
 | `totp_locked_until` | TIMESTAMPTZ | |
+| `totp_last_used_step` | BIGINT NOT NULL DEFAULT 0 | last accepted TOTP time step (replay protection) |
+| `token_version` | BIGINT NOT NULL DEFAULT 0 | raised when credentials change; invalidates issued access tokens |
 | `login_failed_attempts` | INTEGER NOT NULL DEFAULT 0 | |
 | `login_locked_until` | TIMESTAMPTZ | |
 | `last_login_at` | TIMESTAMPTZ | indexed for administrator activity queries |
@@ -86,14 +88,17 @@ notification deliveries, and the backup/restore tables. `users` deliberately has
 | `source_password_encrypted` / `target_password_encrypted` | TEXT | AES-GCM |
 | `source_refresh_token_encrypted` / `target_refresh_token_encrypted` | TEXT | OAuth (AES-GCM) |
 | `source_token_expires_at` / `target_token_expires_at` | TIMESTAMPTZ | |
-| `source_mega_session_id_encrypted` / `source_mega_master_key_encrypted` / target equivalents | TEXT | MEGA reusable-session credential snapshots (AES-GCM) |
+| `source_mega_session_id_encrypted` / `source_mega_master_key_encrypted` / `target_mega_session_id_encrypted` / `target_mega_master_key_encrypted` | TEXT | MEGA reusable-session credential snapshots (AES-GCM) |
 | `source_profile_id` / `target_profile_id` | UUID FK → `connection_profiles` | nullable, `ON DELETE SET NULL`; snapshots remain authoritative |
 | `source_provider` / `target_provider` | TEXT NOT NULL DEFAULT `nextcloud` | whitelisted, including files-only `ftp` |
 | `target_dir` | TEXT NOT NULL DEFAULT `/` | |
 | `status` | TEXT | `PENDING`, `SCHEDULED`, `INDEXING`, `RUNNING`, `VERIFYING`, `PAUSED`, `PAUSED_CONNECTION_LOSS`, `COMPLETED`, `COMPLETED_WITH_ERRORS`, `FAILED`, `CANCELLED` |
 | `conflict_strategy` | TEXT NOT NULL DEFAULT `SKIP`, CHECK | `SKIP`, `OVERWRITE`, `RENAME` |
 | `selected_paths` / `selected_calendars` / `selected_contacts` | JSONB | persisted for deferred re-index |
-| `total_files` / `processed_files` / `skipped_files` / `failed_files` | INTEGER | |
+| `picker_session_id` | TEXT | marks transfers of the file manager (`file-manager-transfer:copy` or `:move`), which are left out of the migration list |
+| `discovery_complete` | BOOLEAN NOT NULL DEFAULT FALSE | whether indexing has finished; independent of `status`, because a paused migration can be partly indexed |
+| `discovery_generation` / `indexing_lease_until` | BIGINT / TIMESTAMPTZ | fences each indexing run |
+| `total_files` / `processed_files` / `verified_files` / `skipped_files` / `failed_files` | INTEGER | |
 | `total_bytes` / `processed_bytes` / `live_bytes` | BIGINT | |
 | `error_message` | TEXT | sanitized, credential-redacted |
 | `threads` | INT NOT NULL DEFAULT 8 | 1–16 |
@@ -127,6 +132,8 @@ migration whose current notification generation has no event, protecting histori
 | `file_size` | BIGINT | |
 | `source_hash` / `worker_hash` / `target_hash` | TEXT | `algo:hash` or `SIZE:n` or `DYNAMIC` |
 | `claim_epoch` / `pass_generation` | BIGINT / INT | fencing token and sync-pass association |
+| `prerequisite_task_id` | UUID → `tasks` | sync task that must complete first, such as the rename of a conflict copy |
+| `resolved_target_path` | TEXT | target path chosen for the file, reused by retries |
 | `status` | TEXT | `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `SKIPPED`, `CANCELLED` |
 | `resource_type` | TEXT NOT NULL DEFAULT `files` | `files`, `calendars`, `contacts` |
 | `metadata` | JSONB | modification time, description, … |
@@ -147,6 +154,7 @@ migration whose current notification generation has no event, protecting histori
 | `password_encrypted` / `refresh_token_encrypted` | TEXT | AES-GCM |
 | `token_expires_at` | TIMESTAMPTZ | |
 | `oauth_user` | TEXT | |
+| `oauth_scopes` | TEXT NOT NULL DEFAULT `''` | granted OAuth scopes, such as the optional Outlook calendar and contact access |
 | `mega_session_id_encrypted` / `mega_master_key_encrypted` | TEXT | reusable MEGA session material (AES-GCM) |
 | `created_at` / `updated_at` | TIMESTAMPTZ | |
 
@@ -161,7 +169,7 @@ migration whose current notification generation has no event, protecting histori
 | `source_password_encrypted` / `target_password_encrypted` | TEXT | AES-GCM |
 | `source_refresh_token_encrypted` / `target_refresh_token_encrypted` | TEXT | OAuth (AES-GCM) |
 | `source_token_expires_at` / `target_token_expires_at` | TIMESTAMPTZ | |
-| `source_mega_session_id_encrypted` / `source_mega_master_key_encrypted` / target equivalents | TEXT | MEGA reusable-session credential snapshots (AES-GCM) |
+| `source_mega_session_id_encrypted` / `source_mega_master_key_encrypted` / `target_mega_session_id_encrypted` / `target_mega_master_key_encrypted` | TEXT | MEGA reusable-session credential snapshots (AES-GCM) |
 | `source_provider` / `target_provider` | TEXT NOT NULL DEFAULT `nextcloud` | whitelisted, including files-only `ftp` |
 | `direction` | TEXT NOT NULL DEFAULT `one_way` | `one_way`, `two_way` |
 | `conflict_strategy` | TEXT NOT NULL DEFAULT `OVERWRITE` | `OVERWRITE`, `SKIP`, `RENAME` |
@@ -176,7 +184,7 @@ migration whose current notification generation has no event, protecting histori
 | `selected_paths` | JSONB | |
 | `last_run_at` | TIMESTAMPTZ | |
 | `last_run_status` / `error_message` | TEXT | |
-| `total_files` / `processed_files` / `changed_files` / `deleted_files` / `failed_files` | INT | counters |
+| `total_files` / `processed_files` / `verified_files` / `changed_files` / `deleted_files` / `failed_files` | INT | counters |
 | `total_bytes` / `processed_bytes` / `live_bytes` | BIGINT | counters |
 | `created_at` / `updated_at` | TIMESTAMPTZ | |
 
@@ -217,24 +225,24 @@ migration whose current notification generation has no event, protecting histori
 | `threads` | INT NOT NULL DEFAULT 8 | CHECK `1..16` |
 | `status` | TEXT NOT NULL DEFAULT `IDLE` | `IDLE`, `QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `PAUSED`, `FAILED`, `DELETING`, and for imported jobs `IMPORTING`, `IMPORTED`, `IMPORT_FAILED` |
 | `run_generation` | INT NOT NULL DEFAULT 0 | fenced run generation |
-| `last_run_at` / `last_run_status` / progress counters / `error_code` | TIMESTAMPTZ / TEXT / INT / BIGINT | persistent outcome and progress state |
+| `last_run_at` / `last_run_status` / progress counters (including `deduplicated_bytes`) / `error_code` | TIMESTAMPTZ / TEXT / INT / BIGINT | persistent outcome and progress state |
 | `deletion_state` | TEXT NOT NULL DEFAULT `ACTIVE` | `ACTIVE`, `REQUESTED`, `DELETING`, `DELETED` |
 | `created_at` / `updated_at` | TIMESTAMPTZ | |
 
 ### `backup_runs`, `backup_snapshots`, `backup_packs`, `backup_data_keys`, `backup_blocks`
-- `backup_runs`: Execution record for a fenced `generation`, trigger, lifecycle state (`QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`), timestamps, progress counters, and `error_code`. `format_checked` is set by the claim of a worker that knows repository formats; the trigger `require_backup_runs_format_check` rejects the claim of an encrypted job without it, so that a worker from before encrypted backups cannot write plaintext.
-- `backup_snapshots`: Immutable catalog keyed by `backup_run_id`, with state, selected roots, file/directory/byte counters, omission counters, integrity state, and lifecycle timestamps. It has no root-manifest-hash column.
-- `backup_packs`: Immutable pack metadata (`id`, `remote_rel_path`, `sha256`, `size_bytes`, state, generation, last check).
-- `backup_data_keys`: Data key of an encrypted backup run, unique by `(backup_job_id, id)` because an import keeps the key IDs, stored only wrapped with the repository's public key. Retention and compaction delete a key once no block, unfinished restore, or active run needs it. A key cannot be deleted while a block references it and outlives its run (`backup_run_id` becomes `NULL`).
+- `backup_runs`: Execution record for a fenced `generation`, trigger, lifecycle state (`QUEUED`, `SCANNING`, `RUNNING`, `VERIFYING`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`), `started_at`/`finished_at`, progress counters (including `deduplicated_bytes`), and `error_code`. `scheduled_local_key` is unique per job, so that a scheduled time is run only once. `format_checked` is set by the claim of a worker that knows repository formats; the trigger `require_backup_runs_format_check` rejects the claim of an encrypted job without it, so that a worker from before encrypted backups cannot write plaintext.
+- `backup_snapshots`: Immutable catalog keyed by `backup_run_id`, with `state`, `selected_roots`, `total_files`/`total_dirs`/`total_bytes`, `omitted_unstable_count`/`omitted_error_count`, `integrity_state` (`UNKNOWN`, `VALID`, `DAMAGED`), and the timestamps `expires_at`, `deletion_started_at`, and `deleted_at`. It has no root-manifest-hash column.
+- `backup_packs`: Immutable pack metadata (`id`, `remote_rel_path`, `sha256`, `size_bytes`, `state`, `generation`, `last_checked_at`).
+- `backup_data_keys`: Data key of an encrypted backup run, unique by `(backup_job_id, id)` because an import keeps the key IDs, stored only wrapped with the repository's public key (`wrapped_key`). Retention and compaction delete a key once no block, unfinished restore, or active run needs it. A key cannot be deleted while a block references it and outlives its run (`backup_run_id` becomes `NULL`).
 - `backup_blocks`: Content-addressed blocks using the actual locator columns `sha256`, `backup_pack_id`, `payload_offset`, `payload_length`, and `plaintext_size`. Encrypted blocks also have `pack_block_id` (random ID bound into the ciphertext) and `data_key_id`; `payload_length` allows 4 MiB plus 28 bytes for nonce and tag. `restore_item_blocks` copies both fields without a foreign key.
-- `backup_snapshot_items` & `backup_snapshot_item_blocks`: File metadata index (path, mode, size, mtime) and block assembly mapping for each snapshot.
-- `backup_maintenance` & `backup_verify_targets`: Coordination leases and target pack catalogs for retention pruning, compaction, catalog copies, imports (`IMPORT`), repository deletion, and repository verification passes. `coordinator_generation` fences each claim.
+- `backup_snapshot_items` & `backup_snapshot_item_blocks`: Files and folders of a snapshot (`backup_snapshot_id`, `relative_path`, `is_dir`, `size_bytes`, `mtime`, `metadata`, `file_sha256`, `state`), and the blocks that make up each file (`backup_snapshot_item_id`, `ordinal`, `backup_block_id`).
+- `backup_maintenance` & `backup_verify_targets`: Coordination leases and target pack catalogs for retention pruning, compaction, catalog copies, imports (`IMPORT`), repository deletion, and repository verification passes. `coordinator_generation` and `coordinator_lease_until` fence each claim. `kind` is `RETENTION`, `COMPACTION`, `DELETE_REPOSITORY`, `VERIFY`, or `IMPORT`; `cursor` holds the progress to resume from. Checks also use `verify_mode`, `byte_budget`, and the counters `total_packs`, `checked_packs`, `missing_packs`, and `damaged_packs`. `backup_verify_targets` copies the pack locator (`pack_remote_path`, `pack_sha256`, `pack_size_bytes`) and counts `bytes_read`.
 
 ### `restore_previews`, `restore_jobs`, `restore_runs`, `restore_items`
-- `restore_previews`: Transient (30-minute TTL) read-only conflict analysis calculating expected skips, overwrites, renames, and type collisions; holds its encrypted target credential snapshot, including MEGA material when applicable. `target_case_sensitive` records that the target was checked and can hold names that differ only in case.
-- `restore_jobs`: Immutable non-secret restore configuration history.
+- `restore_previews`: Transient (30-minute TTL) read-only conflict analysis calculating expected skips, overwrites, renames, and type collisions; holds its encrypted target credential snapshot, including MEGA material when applicable. `target_case_sensitive` records that the target was checked and can hold names that differ only in case. The results are in `total_directories`, `existing_file_conflicts`, `mergeable_directories`, `type_conflicts`, `unavailable_items`, `expected_skips`, `expected_renames`, `metadata_warnings`, and `conflict_examples`. `retry_restore_job_id` links the preview to the restore that it repeats.
+- `restore_jobs`: Immutable non-secret restore configuration history: `target_root`, `target_connection_identity`, `bandwidth_mbps`, and `config_fingerprint`, among others. `source_backup_ref` and `source_snapshot_ref` keep the original IDs after the backup or snapshot is deleted.
 - `restore_runs`: Execution runs claiming restore tasks with worker heartbeats, streaming block readers, and an encrypted active target credential snapshot, including MEGA material when applicable. For an encrypted backup, `data_keys_encrypted` (JSONB) holds the data keys that the selected files need, by ID and each encrypted with `ENCRYPTION_SECRET_KEY`; it is cleared together with the credential snapshot when the run ends. `target_case_sensitive` is taken over from the preview; planning can reset it, but never sets it.
-- `restore_items`: Queue of files being restored with epoch-fenced worker claims.
+- `restore_items`: Queue of files and folders being restored with epoch-fenced worker claims. Each item has its `snapshot_relative_path`, `parent_item_id`, source metadata (`file_sha256`, `source_mtime`, `source_metadata`), and result (`verification_kind`: `HASH_VERIFIED` or `SIZE_VERIFIED`, `outcome_code`).
 - `restore_path_reservations`, `restore_item_blocks`, `restore_pack_pins`: Concurrency safeguards preventing case collisions, pin active packs against retention deletion during restore, and hold compact-safe block locators.
 
 ### `schedules`
@@ -272,6 +280,18 @@ This table is a singleton (`id = 1`) managed only through the administrator SMTP
 
 Administrator-managed OAuth2 client credentials (no environment variables). `client_secret_encrypted` is held in the process cache only as ciphertext and decrypted at the moment a token request is made. Deleting a row removes the provider from the configured set immediately after the cache is invalidated.
 
+### `oauth_token_rotations`
+| Column | Type | Notes |
+| :----- | :--- | :---- |
+| `user_id` | UUID FK → `users` ON DELETE CASCADE | PK with `provider` and `token_hash` |
+| `provider` | TEXT NOT NULL | |
+| `token_hash` / `rotated_token_hash` | TEXT NOT NULL | SHA-256 hashes of the replaced refresh token and its successor |
+| `rotated_refresh_token_encrypted` | TEXT NOT NULL | the successor, AES-GCM encrypted |
+| `created_at` / `updated_at` | TIMESTAMPTZ | |
+
+Some providers invalidate a refresh token once it is used. A request that still has an old token follows these rows to
+the latest one, also in another process or after a restart.
+
 ### `password_reset_tokens` / `email_change_tokens`
 | Column | Type | Notes |
 | :----- | :--- | :---- |
@@ -299,7 +319,7 @@ a name chosen after a case collision.
 ### `indexing_errors`
 | Column | Type | Notes |
 | :----- | :--- | :---- |
-| `id` | UUID PK | |
+| `id` | BIGSERIAL PK | |
 | `migration_id` | UUID → `migrations` ON DELETE CASCADE | |
 | `path` | TEXT NOT NULL | |
 | `resource_type` | TEXT NOT NULL DEFAULT `files` | |
@@ -336,7 +356,8 @@ a name chosen after a case collision.
 | `idx_tasks_migration_id`, `idx_tasks_status`, `idx_tasks_migration_status` | `tasks` migration, status, and `(migration_id, status)` | migration task lookup, dequeue, and progress |
 | `idx_tasks_sync_gen_status` | `tasks(sync_job_id, pass_generation, status)` | generation-fenced sync dequeue/progress |
 | `idx_tasks_retry` | `tasks(status, next_retry_at) WHERE status='FAILED' AND next_retry_at IS NOT NULL` | retry scanner |
-| `idx_tasks_pending`, `idx_tasks_wait_conflict_copy` | pending task queue; pending conflict-copy dependency | efficient worker claims and conflict-copy wakeups |
+| `idx_tasks_pending`, `idx_tasks_prerequisite_pending` | pending task queue; pending conflict-copy dependency | efficient worker claims and conflict-copy wakeups |
+| `idx_oauth_token_rotations_updated_at` | `oauth_token_rotations(updated_at)` | rotations by age |
 | `idx_conn_profiles_user` | `connection_profiles(user_id)` | profile ownership lookups |
 | `idx_sync_jobs_user_id`, `idx_sync_jobs_status`, `idx_sync_jobs_source_profile_id`, `idx_sync_jobs_target_profile_id` | `sync_jobs` owner, status, and profile references | sync ownership, lifecycle, and profile cleanup queries |
 | `idx_sync_state_job` | `sync_state(sync_job_id, side)` | sync delta tracking lookup |
@@ -383,7 +404,7 @@ referencing that pack, and is not taken back when a later run stores the affecte
 
 ## 4. Queue Semantics (in `tasks`)
 
-The dequeue (`queue.DequeueSQL`) selects `PENDING` migration tasks while their
+The dequeue (`db.TaskStore.DequeueTask`) selects `PENDING` migration tasks while their
 migration is `RUNNING`/`INDEXING`, and `PENDING` sync tasks only while their
 sync job is `RUNNING`. A sync job remains `INDEXING` while it lists both sides,
 drains/removes leftover tasks from its prior pass, and creates the new delta;
@@ -397,7 +418,7 @@ API/worker instances) safely share the same PostgreSQL queue without a broker.
 ## 5. Cascade & Cleanup Behavior
 
 - Deleting a `user` cascades to `refresh_tokens`, `migrations` → `tasks`, `schedules`,
-  `password_reset_tokens`, `email_change_tokens`, `backup_jobs`, `restore_jobs`.
+  `password_reset_tokens`, `email_change_tokens`, `oauth_token_rotations`, `backup_jobs`, `restore_jobs`.
 - Deleting a `migration` cascades to its `tasks`, `migration_path_reservations`, and `indexing_errors`.
 - Deleting a `backup_job` cascades to its runs, snapshots, packs, blocks, and wrapped data keys. Before that, a worker deletes the recorded packs at the target.
 - Expired `password_reset_tokens` / `email_change_tokens` are cleaned hourly by the completion notifier.

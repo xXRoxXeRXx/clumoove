@@ -35,7 +35,7 @@ Cloud-to-cloud data migration, synchronization, and backup platform.
 
 ## OpenWiki
 
-This repository has a generated `openwiki/` evidence index. It is optional just-in-time context, not required startup reading.
+This repository has a generated `openwiki/` evidence index from 2026-10-15. It is not updated automatically, so newer features such as SharePoint and encrypted backups are missing. It is optional just-in-time context, not required startup reading.
 
 - Do not enumerate, preload, or search wikis at task start. Use retrieval when the user asks for it, when unfamiliar architecture or dependency behavior materially affects the task, or when source inspection leaves an important uncertainty. Stop once the question is grounded.
 - When those conditions apply and OpenWiki retrieval tools are available, use `openwiki_search` for just-in-time context and `openwiki_read` for the relevant complete sections. If search returns `workspace_required`, ask which listed workspace to use and retry with its ID.
@@ -44,6 +44,6 @@ This repository has a generated `openwiki/` evidence index. It is optional just-
 - Treat source code and tests as authoritative. A brief's unknowns and review items are verification gaps, not automatic requirements.
 - Prefer the narrowest quiet validation that proves the changed behavior. Preserve complete failure output.
 
-The scheduled OpenWiki GitHub Actions workflow refreshes the repository wiki. Do not hand-edit generated OpenWiki pages unless explicitly asked; prefer updating source code/docs and letting OpenWiki regenerate.
+Do not hand-edit generated OpenWiki pages unless explicitly asked; prefer updating source code/docs. The pages change only when someone runs OpenWiki again.
 
 <!-- OPENWIKI:END -->

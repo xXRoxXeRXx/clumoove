@@ -1,7 +1,7 @@
 # Scheduler & Task Queue
 
 ## Queue Architecture (PostgreSQL-Native)
-- **Dequeue Engine**: Task queue operations run directly in PostgreSQL via `SELECT … FOR UPDATE SKIP LOCKED` inside `queue.DequeueSQL()`.
+- **Dequeue Engine**: Task queue operations run directly in PostgreSQL via `SELECT … FOR UPDATE SKIP LOCKED` inside `db.TaskStore.DequeueTask`, called by `internal/queue`.
   - Migrations dequeue tasks in `RUNNING` or `INDEXING` status.
   - Sync jobs dequeue only in `RUNNING` status (`INDEXING` computes the delta first).
 - **Generation Fencing for Sync**:
@@ -16,7 +16,7 @@
 - **Distributed Locking**: Each due schedule is claimed using a Redis lock `SET NX` (`schedule:lock:{id}`, 2-minute TTL) so multi-replica API deployments never double-trigger.
 - **Schedule Types**:
   - **One-Shot**: `cron_expression` is `NULL`, sets `run_at` and `next_run_at`. Deactivated immediately after trigger.
-  - **Cron Recurring**: Uses standard 5-field cron syntax (`scheduler.ValidateCronExpression` via `cron.ParseStandard`). Recomputes `next_run_at` upon execution.
+  - **Cron Recurring**: Uses standard 5-field cron syntax (`scheduler.ValidateCronExpression`). Recomputes `next_run_at` upon execution.
   - **Sync Recurring**: Uses interval-based timing (`interval_minutes` added to current timestamp, supporting arbitrary intervals like 90 min).
 - **Overlap Protection**:
   - `isJobActive` verifies target job status before dispatch.

@@ -41,11 +41,16 @@ Conflict strategies are allowlisted as `SKIP`, `OVERWRITE`, or `RENAME`. Migrati
 | `POST /files/profiles/{profileID}/entries:batch-move` | JWT | Moves a bounded collection to one sealed destination directory. |
 | `GET /files/download/{ticket}` | ticket | Streams an attachment without a JWT or remote path in the URL. |
 | `GET /files/archive/{ticket}` | ticket | Streams the requested ZIP archive without a JWT or remote path in the URL. |
+| `POST /files/profiles/{profileID}/transfers` | JWT | Copies or moves items to another saved connection as a background job. Returns `202` with `transfer_id`. |
+| `GET /files/profiles/{profileID}/transfers` | JWT | Lists up to 20 transfers from or to this connection: unfinished ones, and those that completed or failed within the last minute. |
+| `POST /files/transfers/{id}/cancel` | JWT (own) | Cancels a transfer. Returns `404 FILES_NOT_FOUND` for an unknown one and `409` if it can no longer be cancelled. |
 | `POST /files/profiles/{profileID}/thumbnail` | JWT | Streams a thumbnail for an opaque file reference when the profile supports thumbnails. |
 
 The file manager returns normal HTTP errors. Its `FILES_*` error codes are localized by the frontend. Upload returns `201` for upload/rename and `200` for skip; it returns `411 FILES_UPLOAD_LENGTH_REQUIRED`, `400 FILES_UPLOAD_SIZE_MISMATCH`, or `409 FILES_CONFLICT` as applicable. Rename/copy/move accept only sealed same-profile source and directory-destination references, never paths or native IDs. Omitting `destination_parent_ref` resolves only to the source parent. A collision returns `409 FILES_CONFLICT` with the permitted `conflict_strategies`; clients retry unchanged references explicitly with `SKIP`, `OVERWRITE`, or `RENAME`. Roots, no-op moves, and copying/moving a directory into itself or a descendant are rejected. A partial recursive fallback returns `FILES_PARTIAL_OPERATION`; clients must refresh rather than optimistically update. Directory creation accepts `{ "name", "parent_ref"? }` and returns `201`, `409 FILES_CONFLICT`, or `501 FILES_UNSUPPORTED_OPERATION`. Deletion returns `204`, returns `409 FILES_DIRECTORY_NOT_EMPTY` when a non-recursive directory is populated, and never accepts a path or native ID from the client. Thumbnail requests accept `{ "ref", "width"?, "height"? }`, return an image stream on `200`, and return `415` for unsupported or non-raster media, `502` when the provider sends an empty or non-media body, or `501` when thumbnails are unavailable. Images over 10 MiB abort the connection mid-transfer. All actions are capability-gated per profile; `copy` is independent of `move`, and `native_copy` indicates server-side copy availability. Native pagination is available where the profile advertises it; all other providers use deterministic, emulated paging with a 10,000-entry safety limit and return `FILES_DIRECTORY_CHANGED` if a folder changes between pages.
 
 Batch requests accept at most 200 sealed refs and are non-transactional. They normalize selected descendants below selected path-backed directories, process independent entries sequentially, and return `{ "results": [{ "ref", "status", "error_code"? }] }`. Statuses are `deleted`, `copied`, `moved`, `conflict`, `failed`, or `not_attempted`. Initial batch copy/move requests omit `conflict_strategy`; only returned `conflict` refs are retried with one explicit strategy. Clients refresh after every completed batch, including partial results. Archive tickets have the same one-minute, one-use, no-store lifecycle as download tickets but use an independent archive stream lease. Archive planning expands directories breadth-first and rejects more than 10,000 files, 20 levels, 20 GiB declared size, or ZIP names longer than 256 normalized characters. ZIP output is streamed with no disk staging. Expected member failures are omitted and represented only by `_clumoove-failures.json` machine-readable error codes; stream/setup failures terminate the response. The 20 GiB limit is also enforced on the bytes actually received: if a provider under-reports sizes, the connection is aborted and the ZIP is left unfinished, so the download fails instead of appearing complete.
+
+Transfers between connections accept `{ "refs", "target_profile_id", "target_parent_ref"?, "operation", "conflict_strategy"? }`. `operation` is `COPY` or `MOVE`, `conflict_strategy` defaults to `SKIP`, and a missing `target_parent_ref` means the root of the target. `target_profile_id` must differ from the source connection. Transfers run as migrations in the worker but do not appear in `GET /migration`. Each list entry contains `id`, `operation`, `status`, `source_profile_name`, `target_profile_name`, `total_files`, `processed_files`, `failed_files`, and `skipped_files`.
 
 ---
 
@@ -129,6 +134,7 @@ Batch requests accept at most 200 sealed refs and are non-transactional. They no
 | `PUT` | `/sync/{id}/threads` | JWT (own) | Live thread count (1–16). |
 | `PUT` | `/sync/{id}/bandwidth` | JWT (own) | Live bandwidth limit (0–1000 Mbps); publishes Redis event. |
 | `GET` | `/sync/{id}/browse` | JWT (own) | Rate-limited browse of stored sync credentials. Query: `role=source|target` (source default), `path` (`/` default), `resource_type=files|calendars|contacts` (`files` default). Logical connection/listing failures use `{ success: false, error_code }`. |
+| `POST` | `/sync/{id}/mkdir` | JWT (own) | Rate-limited. Creates a folder at the target with the stored sync credentials. Body: `role` (must be `target`), `path` (parent folder), and `name`. Logical failures use `{ success: false, error_code }`. |
 | `PUT` | `/sync/{id}/schedule` | JWT (own) | Updates the interval. Body: `{ "interval_minutes" }`; allowed values are 5, 15, 30, 60, 360, and 1440, plus the current interval of a job that was created with another one. Other values return `400 SYNC_INTERVAL_INVALID`. |
 | `PUT` | `/sync/{id}/scope` | JWT (own) | Updates an inactive job's scope. Body: `selected_paths` (required; an empty list means the whole source root, a missing or null one returns `400 NO_SOURCE_PATHS`), optional `target_dir`, `conflict_strategy`, `direction`, and `delete_propagation`; active jobs return `409 SYNC_INVALID_STATE`. |
 
@@ -302,6 +308,19 @@ that the user still has the right one.
 | `PUT` | `/profiles/{id}` | JWT (own) | Update connection profile. |
 | `DELETE` | `/profiles/{id}` | JWT (own) | Delete connection profile. |
 | `POST` | `/profiles/{id}/test` | JWT (own) | Perform connection test using saved profile credentials. |
+
+### SharePoint discovery
+
+Both routes are used to choose a document library before a connection is saved. They are rate-limited and take either an
+`access_token` or the `profile_id` of a saved SharePoint connection.
+
+| Method | Path | Protection | Description |
+| :----- | :--- | :--------- | :---------- |
+| `POST` | `/sharepoint/sites` | JWT | Searches sites by `query`. Returns `sites` with `id`, `display_name`, `name`, and `web_url`. |
+| `POST` | `/sharepoint/libraries` | JWT | Lists the document libraries of `site_id`. Returns `libraries` with `id`, `name`, `web_url`, `drive_type`, and the `connection_url` to save. |
+
+Errors: `400 SHAREPOINT_SITE_ID_INVALID`, `401 SHAREPOINT_AUTH_REQUIRED`, `403 SHAREPOINT_PERMISSION_DENIED`, and `502`
+with `SHAREPOINT_SITES_FAILED` or `SHAREPOINT_LIBRARIES_FAILED`.
 
 ---
 

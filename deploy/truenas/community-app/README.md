@@ -4,9 +4,9 @@ Clumoove is a self-hosted cloud data migration and synchronization platform for 
 
 ## Features
 
-- Transfer and synchronize data between providers (Nextcloud, Google Drive, Dropbox, OneDrive, HiDrive, S3, WebDAV, SMB, SFTP, FTP, Immich, Seafile, Koofr, MEGA, and local storage).
+- Transfer and synchronize data between providers (Nextcloud, OpenCloud, MagentaCLOUD, Google Drive, Dropbox, OneDrive, SharePoint, HiDrive, Box, S3, WebDAV, SMB, SFTP, FTPS, Immich, Seafile, Koofr, MEGA, and local storage).
 - Zero-disk streaming transfers directly through memory.
-- Automated cron-based synchronization schedules and multi-threaded background migrations.
+- Multi-threaded background migrations, interval-based synchronization, and cron-scheduled backups.
 - 3-way hash integrity verification and conflict resolution strategies (skip, overwrite, rename).
 - Integrated cloud file manager with file previews and thumbnail generation.
 - Multi-channel notification delivery (Gotify, ntfy, Telegram, Discord, Email).

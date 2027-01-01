@@ -27,6 +27,7 @@ Downloads and raw uploads are streamed without API buffering. The frontend nginx
 | `JWT_SECRET_KEY` | HMAC key for JWT signing (required, ≠ encryption key, ≥ 32 bytes). | – |
 | `DB_USER` / `DB_PASSWORD` | PostgreSQL credentials. `DB_PASSWORD` is required by the production Compose files; an existing installation that never set it must use `postgres` or change the database role first. | `postgres` / – |
 | `DATABASE_URL` | Full DB connection URL. If unset, defaults to `sslmode=require` localhost. | localhost fallback |
+| `ALLOW_UNRESOLVED_DB_HOST` | `1` treats a database host whose name cannot be resolved as private, so that the default `postgres:postgres` credentials are accepted there. Not passed on by the Compose files; for special network setups only. | off |
 | `REDIS_URL` | Redis connection (`redis://:pw@host:6379`). | `localhost:6379` |
 | `REDIS_PASSWORD` | Redis password fallback; Docker Compose also uses it to configure its Redis service. The effective password must be non-empty, strong, and not a known default. | – |
 | `CORS_ALLOWED_ORIGIN` | Origin of a frontend hosted separately from the API. When set, it replaces the built-in localhost origins. The API's own public origin is always accepted. | localhost development origins |

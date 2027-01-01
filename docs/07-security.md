@@ -197,7 +197,7 @@ Connection failures can embed URLs with credentials (`https://user:pass@host/…
 
 - Logs the error through structured `slog` (server-side only) after applying log-field redaction.
 - Returns **only** a machine-readable `error_code` to the client — never raw `err.Error()` text.
-- `indexer.sanitizeError` and `db`-level sanitizers redact `user:pass@` from any error string
+- `sanitize.SanitizeError` redacts `user:pass@` from any error string
   **before** persisting it to `migrations.error_message` / `indexing_errors`, so the report and DB
   never leak credentials.
 
@@ -362,7 +362,7 @@ User-supplied provider URLs are validated before any egress (`storage/ssrf.go`):
 - User-configured provider, S3, and notification clients do not follow redirects. Configure canonical
   HTTPS and S3 regional endpoints directly.
 - User-configured HTTP providers and custom S3 endpoints require HTTPS; plaintext HTTP and the former S3 `insecure=true` exception are rejected.
-- `providerRegistry` is the source of truth for user-configured provider URL requirements: it marks the
+- The provider catalogue (`providerCatalogue` in `storage/factory.go`) is the source of truth for user-configured provider URL requirements: it marks the
   HTTPS-only providers and the providers that require SSRF egress validation. Custom S3 endpoint
   validation remains in the S3 provider because its endpoint is encoded in the `s3://` URL query.
 
@@ -372,7 +372,8 @@ User-supplied provider URLs are validated before any egress (`storage/ssrf.go`):
 
 - Migrations, sync jobs, and backup jobs are owned by a user; `status`/`start`/`pause`/`cancel`/`delete`/report endpoints enforce a
   strict ownership check via `JWT sub` vs entity owner → `403 Forbidden` or `404 Not Found` (to avoid leaking existence).
-- Schedule endpoints (`GET`/`DELETE /schedule/{id}`) and restore previews/runs use `VerifyOwnership` (EXISTS-based); a
+- Schedule endpoints (`GET`/`DELETE /schedule/{id}`) use `ScheduleStore.VerifyScheduleOwnershipContext` (EXISTS-based), and
+  queries for restore previews/runs filter by the owner; a
   non-owning result returns `404 Not Found` to avoid leaking existence/ownership.
 - **Roles:** `USER` (default) and `ADMIN`. ADMIN gains instance-wide oversight (user list, all
   migrations, all syncs, audit log). There is intentionally no separate `AUDITOR` role.

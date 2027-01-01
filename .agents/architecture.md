@@ -45,8 +45,8 @@ Run by the worker runtime (`cmd/worker/runtime.go`, `runWorker`) alongside `Proc
 - **OAuth Token Rotation (`oauthRotationDaemon`)**: Rotates Dropbox, Google, OneDrive, HiDrive, and Box refresh tokens for active migrations, sync jobs, and restore runs before expiry. (Backup runs refresh on demand; all refreshes share `oauth.Refresher.EnsureFresh`).
 - **Garbage Collector (`migrationGarbageCollector`)**: Runs hourly; deletes terminal migrations and cascaded task histories after 30 days. Stops cleanly with API context.
 
-## Public Website & Frontend Deployment
-- **Public Website (`website/`)**: Independent static Vite package served separately from the authenticated SPA. In production, public host must never be permitted by application CORS or proxy authenticated API routes.
+## Frontend Deployment
+- **Public Website**: Not part of this repository. Its host must never be permitted by application CORS or proxy authenticated API routes.
 - **Frontend SPA Deployment**:
   - SPA is built before container start.
   - `CLUMOOVE_API_URL` is validated as an origin-only HTTP(S) URL at nginx startup, injected via `/runtime-config.js`, and emitted as the sole additional CSP `connect-src` source.

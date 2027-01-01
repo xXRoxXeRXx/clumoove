@@ -215,7 +215,7 @@ the job's IANA timezone; the API atomically queues a fenced backup run and worke
   migration in `SCHEDULED` status plus a one-shot schedule. At execution time the scheduler's
   `triggerMigration` calls `indexer.Start`, which reads the persisted `selected_paths`/`calendars`/
   `contacts` and creates `PENDING` tasks.
-- **Recurring (cron):** Schedules with `cron_expression` (validated via `cron.ParseStandard`) recompute
+- **Recurring (cron):** Schedules with `cron_expression` (validated via `scheduler.ValidateCronExpression`) recompute
   `next_run_at` after each run. Sync schedules instead use the linked job's persisted
   `interval_minutes` and advance relative to the current time; they leave `cron_expression` NULL so
   intervals such as 90 minutes are supported without an invalid cron minute field.

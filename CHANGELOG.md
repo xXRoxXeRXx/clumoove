@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Encrypted Backups**:
-  - New backups are encrypted by default with a passphrase that only the user holds. The server can write scheduled backups with a public key but cannot read stored ones, except while a restore runs. A lost passphrase cannot be reset, and restoring also needs the Clumoove database.
+  - New backups are encrypted by default with a passphrase that only the user holds. The server can write scheduled backups with a public key but cannot read stored ones, except while a restore runs. A lost passphrase cannot be reset.
+  - After every backup, Clumoove stores an encrypted recovery copy of the catalog at the target. With access to the target and the passphrase, any Clumoove instance can import the backup and restore from it. Imports never change the target. Unencrypted backups can still be restored only with their original database.
   - Added a passphrase generator, a passphrase prompt when a restore starts, and testing and changing the passphrase in the backup overview. Backup jobs are labelled "Encrypted" or "Not encrypted".
   - Existing backups stay unencrypted and keep working. They cannot be converted: create a new job with a separate, empty target folder instead.
   - **Operator upgrade note**: Upgrade the API and all workers together, and back up the database. Rolling back is not supported once an encrypted backup exists. See `docs/08-deployment.md`, section 12.
   - **Breaking API change**: `POST /api/backup` requires either `passphrase` with `passphrase_loss_acknowledged`, or `unencrypted: true`. Other requests are rejected.
+- **Replacing the Credentials of a Backup Job**: A saved connection can be assigned to the source or target of an existing backup job, for example after a password change or after `ENCRYPTION_SECRET_KEY` was replaced. It must lead to the same account and, for the target, to the same repository.
 - **Outlook Contacts Migration (Source-Only vCard)**:
   - Added source-only one-time migration of the signed-in user's own Outlook contact folders (`/v1.0/me/contactFolders` and default `/v1.0/me/contacts`) to contact-capable targets (Nextcloud CardDAV, Google Contacts) as RFC 2426 vCard 3.0 (`.vcf`).
   - Added directional source-vs-target resource-type capabilities in the storage provider catalogue so `onedrive` can act as a contacts source without exposing write permissions, target support, or sync/backup/restore.
@@ -42,9 +44,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking API change**: `POST /api/sync` and `POST /api/migration/start` reject invalid settings with `400` instead of accepting or adjusting them. Omitted settings still get their defaults.
   - `threads` must be 1–16 and `bandwidth_limit_mbps` 0–1000 (`THREADS_OUT_OF_RANGE`, `BANDWIDTH_OUT_OF_RANGE`).
   - `interval_minutes` of a new sync job must be 5, 15, 30, 60, 360, or 1440 (`SYNC_INTERVAL_INVALID`). Existing sync jobs with another interval keep it and stay editable.
+  - Unknown providers are rejected with `PROVIDER_UNSUPPORTED`, and provider URLs that contain a username or password with `URL_CONTAINS_CREDENTIALS`.
+- **Renamed Files**: Migrations with the conflict strategy `RENAME` now name files `name (1).ext` like sync and restore, instead of `name_copy1.ext`.
 
 ### Fixed
 - **Restore to WebDAV, SFTP, FTP and Local Storage**: Files and folders whose names differ only in case, such as `A.txt` and `a.txt`, now keep their names if the target keeps them apart. The preview checks this without writing to the target. If the target ignores case or the check gives no clear answer, the second one is still renamed.
+- **Restore**:
+  - The preview now applies the same name rules as the restore. It reports conflicts on targets that ignore case or forbid characters, and counts the contents of skipped folders.
+  - Large files are uploaded in chunks, which Dropbox requires, for example.
+  - A cancelled restore stops during an upload instead of after it.
+  - Selecting a name that contains `_`, `%` or `\` no longer also selects other files with similar names.
+  - Restores into the target directory of the backup are rejected.
+- **Migration**: With `RENAME`, files that are transferred at the same time or retried can no longer choose the same target name and overwrite each other.
+- **Sync**:
+  - Names that the target does not allow are now changed in files and parent folders too. Such files used to fail on every run.
+  - Sync jobs for the whole source root can be edited.
+- **Database Outages**: Migrations and sync jobs continue after a short outage of the Clumoove database, which no longer counts as a lost connection to a provider.
+- **File Manager**: If overwriting a file fails, the original is restored more reliably and temporary files are cleaned up.
 - **Database Schema**: Databases that were created without `db/schema.sql` rejected long URLs and target folders and lacked several checks and `updated_at` triggers. The first start after the update corrects them.
 - **Sync Edit Dialog**: The dialog now uses the same source tree and target folder picker as the file browser. The children of a selected folder appear selected, a single child can be excluded, and both trees can be used with the keyboard. A newly created target folder is selected.
 - **File Browser**: Refreshing an Immich source no longer empties the tree, and deselecting a folder after a refresh also deselects its entries that are not loaded.

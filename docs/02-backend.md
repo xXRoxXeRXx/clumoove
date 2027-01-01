@@ -66,6 +66,7 @@ Responsibilities:
 | `internal/config` | Shared process configuration defaults and environment-resolution helpers. |
 | `internal/crypto` | AES-256-GCM `Encrypt`/`Decrypt` with SHA-256 key derivation. |
 | `internal/db` | PostgreSQL access layer, `InitDB` schema migration, audit log, users, migrations, tasks, schedules, backup jobs/runs/snapshots/blocks/packs, restore previews/jobs/runs, SMTP, indexing errors, admin queries. |
+| `internal/dbtest` | Gives each PostgreSQL test its own database. |
 | `internal/email` | SMTP config + `SendMail`, localized HTML delivery rendering. |
 | `internal/httpresp` | Shared JSON response envelope and machine-readable API error helpers. |
 | `internal/i18n` | Backend view of the frontend delivery-translation catalog. |
@@ -76,15 +77,18 @@ Responsibilities:
 | `internal/oauth` | OAuth2 token refresh for Dropbox/Google/OneDrive/HiDrive/Box; `Configure`/`NewDBLoader` installs a DB-backed credential loader with a 30s ciphertext cache; secrets are decrypted only at token-request time. |
 | `internal/observability` | Structured JSON logging, request IDs, and privacy-preserving redaction. |
 | `internal/processor` | Transfer execution loop, conflict resolution, inline hash verification, throttling, and cancellation/bandwidth controls. |
-| `internal/queue` | PostgreSQL dequeue (`DequeueSQL`), Redis locks, Pub/Sub for cancel/bandwidth, liveness tracking. |
+| `internal/providerconn` | Turns stored connection credentials into a storage provider: decryption, optional OAuth refresh, MEGA session decoding. |
+| `internal/queue` | PostgreSQL dequeue (through `db.TaskStore.DequeueTask`), Redis locks, Pub/Sub for cancel/bandwidth, liveness tracking. |
 | `internal/restore` | Two-phase restore coordinator (read-only conflict preview + execute restore runs). |
 | `internal/sanitize` | Filename sanitization + case-collision detection/resolution for target providers. |
 | `internal/scheduler` | Core scheduler daemon (cron, overlap protection, multi-instance lock). |
 | `internal/storage` | `StorageProvider` interface, provider implementations, `NewProvider` factory, SSRF egress guards. |
 | `internal/sync` | API-owned, generation-fenced sync-pass coordinator: scans both sides, computes deltas, enqueues tasks, waits for workers, and commits `sync_state`. |
+| `internal/targetpath` | Decides where an item ends up at the target for migration, sync, and restore: name rules, reserved paths, case collisions, path reservations, and conflict strategy. |
 | `internal/throttle` | Per-migration bandwidth `MigrationThrottler` and throttled readers. |
 | `internal/totp2fa` | TOTP secret generation, code verification. |
 | `internal/transfer` | Moves one file from a source to a target for migration, sync, and restore: upload choice, staging, promotion, timeout, size verification. |
+| `internal/version` | Release version and the HTTP `User-Agent` of outgoing requests. |
 
 ---
 
@@ -99,7 +103,7 @@ migrations** so the schema self-heals on first boot:
   `connection_profiles`, `sync_jobs`, `sync_state`, `backup_jobs`, `backup_runs`, `backup_snapshots`,
   `backup_packs`, `backup_data_keys`, `backup_blocks`, `backup_snapshot_items`, `backup_snapshot_item_blocks`,
   `backup_maintenance`, `backup_verify_targets`, `restore_previews`, `restore_jobs`, `restore_runs`,
-  `restore_items`, `restore_path_reservations`, `restore_item_blocks`, `restore_pack_pins`.
+  `restore_items`, `restore_path_reservations`, `restore_item_blocks`, `restore_pack_pins`, `oauth_token_rotations`.
 - `ALTER TABLE … ADD COLUMN IF NOT EXISTS` for every new column added over time (e.g.
   `user_id`, `source_provider`/`target_provider`, `resource_type`, `threads`, OAuth token columns,
   `selected_paths`/`selected_calendars`/`selected_contacts`, `bandwidth_limit_mbps`, TOTP columns,
@@ -114,7 +118,6 @@ migrations** so the schema self-heals on first boot:
 - **Default-credential rejection:** if the DB host is publicly reachable and the DSN still contains
   `postgres:postgres@`, startup fails (local/private hosts are exempted).
 
-Key persistence operations (several are now reached only through the feature stores described below) include `CreateMigration`, `GetMigration`, `TransitionMigration` (guarded pause/cancel/fail transitions),
 All feature persistence outside `internal/db` goes through feature stores (`NewProfileStore`, `NewMigrationStore`, `NewTaskStore`, `NewSyncStore`, `NewScheduleStore`, `NewUserStore`, `NewSettingsStore`, `NewAuthTokenStore`, `NewAuditStore`, `NewNotificationStore`, `NewOAuthProviderStore`, `NewOAuthRotationStore`, `NewBackupStore`/`NewBackupAPIStore`, `NewRestoreStore`/`NewRestoreAPIStore` — issue #83). Package-level functions in `internal/db` remain unexported implementation details; multi-statement API operations (such as `AuthTokenStore.RotateRefreshToken`, backup create/pause/resume, and restore preview consumption) run as single store methods with their transactions inside `internal/db`. API handlers receive stores through their module dependencies, and scheduler, indexer, processor, queue, sync, and worker tests can swap in fake stores.
 
 ### `StringArray` & JSONB
@@ -127,7 +130,7 @@ conversion (used for `selected_paths`, `selected_calendars`, `selected_contacts`
 
 ## 4. Queue (`internal/queue`)
 
-The queue is **PostgreSQL-native**. Each `DequeueSQL` call uses one transaction to:
+The queue is **PostgreSQL-native**. Each `db.TaskStore.DequeueTask` call uses one transaction to:
 
 1. Mark a pending sync upload as `SKIPPED` when its required `conflict_copy` rename prerequisite
    has already failed, been cancelled, or been skipped.
@@ -200,7 +203,7 @@ worker left behind before a restart.
 
 1. Starts the throttler cleanup loop and the `LISTEN task_available` watcher (both awaited on exit).
 2. Spawns `maxThreads` worker goroutines (default 16, range 1–256, set by `MAX_THREADS` and validated at startup) that loop over
-   `DequeueSQL` and execute claimed migration/sync tasks.
+   `DequeueTask` and execute claimed migration/sync tasks.
 
 ### Transfer loop (`processTask`)
 
@@ -366,7 +369,8 @@ See [Architecture §6](./01-architecture.md#6-scheduler-engine-planned--periodic
 
 `Indexer.Start(serverCtx, migID)`:
 
-1. Transitions to `INDEXING` (`UpdateMigrationStatusIfIndexing`).
+1. Expects the migration to be `INDEXING` already: immediate migrations are created in this status, and the scheduler claims
+   scheduled ones first (`ClaimScheduledMigrationForIndexingContext`). It then takes the indexing lease, or stops if it cannot.
 2. Loads the migration (including persisted `selected_paths`/`calendars`/`contacts`),
     **decrypts source credentials at the last moment**.
 3. Walks each selected path/calendar/contact with `indexFolder` (BFS, visited-map to prevent cycles), using up to four concurrent directory listings while the coordinator serializes task creation and totals.
@@ -378,7 +382,7 @@ See [Architecture §6](./01-architecture.md#6-scheduler-engine-planned--periodic
    and writes an audit log entry.
 
 The indexing timeout is configurable via `INDEXING_TIMEOUT_MINUTES` (default 20, range 1–10080 minutes). `config.IndexingTimeout` validates it once at API and worker startup (invalid values stop startup) and it is passed to `indexer.NewIndexer`.
-`sanitizeError` redacts `user:pass@` from any URL embedded in error strings before persisting.
+`sanitize.SanitizeError` redacts `user:pass@` from any URL embedded in error strings before persisting.
 
 ---
 
