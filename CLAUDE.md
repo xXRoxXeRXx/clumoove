@@ -1,4 +1,4 @@
-AGENTS.md
+@AGENTS.md
 
 ## Agent skills
 
@@ -13,11 +13,3 @@ Default labels map directly to the five canonical triage roles. See `docs/agents
 ### Domain docs
 
 This repository uses a single-context layout. See `docs/agents/domain.md`.
-
-<!-- OPENWIKI:START -->
-
-## OpenWiki
-
-@AGENTS.md
-
-<!-- OPENWIKI:END -->
