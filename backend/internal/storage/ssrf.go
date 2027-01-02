@@ -206,23 +206,28 @@ func newFixedEndpointClient(opts providerHTTPOptions) *http.Client {
 	return buildProviderHTTPClient(opts, nil, false)
 }
 
-// NewEgressHTTPClient returns an HTTP client that validates the requested URL
-// and re-validates its hostname immediately before every TCP connection.
-// Redirects are intentionally not followed: a user-configured endpoint must
-// not be able to select a second egress destination via a response header.
-// It is intended for user-configured webhook-style endpoints.
-func NewEgressHTTPClient(rawURL string) (*http.Client, error) {
+// NewEgressHTTPClientContext returns an HTTP client that validates the
+// requested URL using ctx (honoring cancellation/deadlines during pre-dial DNS
+// validation) and re-validates its hostname immediately before every TCP
+// connection. Redirects are intentionally not followed.
+func NewEgressHTTPClientContext(ctx context.Context, rawURL string) (*http.Client, error) {
 	u, err := parseEgressURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkHostEgress(context.Background(), u.Hostname()); err != nil {
+	if err := checkHostEgress(ctx, u.Hostname()); err != nil {
 		return nil, err
 	}
 	return newEgressClient(u.Hostname(), providerHTTPOptions{
 		BaseTransport: cloneDefaultTransport(),
 		Timeout:       15 * time.Second,
 	}), nil
+}
+
+// NewEgressHTTPClient is the compatibility entry point for callers without a
+// request context. New callers should use NewEgressHTTPClientContext.
+func NewEgressHTTPClient(rawURL string) (*http.Client, error) {
+	return NewEgressHTTPClientContext(context.Background(), rawURL)
 }
 
 // NewEgressStreamingHTTPClient returns an SSRF-protected HTTP client for

@@ -1414,5 +1414,57 @@ describe('ConnectForm workflows', () => {
       expect(fileTargetRadios.some((t) => t.includes('Nextcloud'))).toBe(true);
       expect(fileTargetRadios.some((t) => t.includes('IMAP'))).toBe(false);
     });
+
+    it('switches from IMAP to Outlook OAuth in one click when M365 is detected and Outlook OAuth is enabled', async () => {
+      vi.mocked(apiFetch).mockImplementation((url, init) => {
+        if (String(url).endsWith('/api/profiles') && (!init?.method || init.method === 'GET')) {
+          return Promise.resolve(new Response(JSON.stringify({ profiles: [] })));
+        }
+        if (String(url).endsWith('/api/mail/presets')) {
+          return Promise.resolve(new Response(JSON.stringify({ presets: [] })));
+        }
+        if (String(url).endsWith('/api/mail/discover')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            found: true,
+            source: 'mx',
+            provider_name: 'Microsoft 365 / Outlook',
+            host: 'outlook.office365.com',
+            port: 993,
+            tls_mode: 'implicit',
+            recommended_oauth_provider: 'outlook',
+          })));
+        }
+        throw new Error(`unexpected request ${url}`);
+      });
+
+      await renderForm({ oauthProviders: { outlook: true } });
+
+      await act(async () => {
+        selectProviderRadio(container, 'IMAP');
+      });
+      await flushAsync();
+
+      const emailInput = container.querySelector<HTMLInputElement>('#source-username')!;
+      await act(async () => {
+        setInputValue(emailInput, 'alice@contoso.de');
+      });
+      await act(async () => {
+        emailInput.focus();
+        emailInput.blur();
+      });
+      await flushAsync();
+
+      const switchBtn = findButton(container, 'Switch to Outlook / Microsoft 365');
+      expect(switchBtn).toBeDefined();
+      await act(async () => {
+        switchBtn!.click();
+      });
+      await flushAsync();
+
+      const outlookRadio = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find(
+        (button) => button.textContent?.includes('Outlook'),
+      );
+      expect(outlookRadio?.getAttribute('aria-checked')).toBe('true');
+    });
   });
 });

@@ -22,6 +22,8 @@ func TestProfileModuleOwnsItsRoutes(t *testing.T) {
 		"POST /api/profiles/{id}/test":   true,
 		"POST /api/sharepoint/sites":     true,
 		"POST /api/sharepoint/libraries": true,
+		"GET /api/mail/presets":          true,
+		"POST /api/mail/discover":        true,
 	}
 	routes := api.routes()
 	if len(routes) != len(want) {
@@ -64,6 +66,7 @@ func TestProfileModuleRateLimitsMutatingAndTestRoutes(t *testing.T) {
 		{http.MethodPost, "/api/profiles/profile-1/test"},
 		{http.MethodPost, "/api/sharepoint/sites"},
 		{http.MethodPost, "/api/sharepoint/libraries"},
+		{http.MethodPost, "/api/mail/discover"},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			rec := serveProfile(t, api, route.method, route.path, "user-1")
@@ -89,6 +92,8 @@ func TestProfileModuleRequiresAuthenticatedUser(t *testing.T) {
 		{http.MethodPost, "/api/profiles/profile-1/test"},
 		{http.MethodPost, "/api/sharepoint/sites"},
 		{http.MethodPost, "/api/sharepoint/libraries"},
+		{http.MethodGet, "/api/mail/presets"},
+		{http.MethodPost, "/api/mail/discover"},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			rec := serveProfile(t, api, route.method, route.path, "")

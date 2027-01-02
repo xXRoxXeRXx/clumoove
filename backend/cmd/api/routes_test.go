@@ -195,6 +195,8 @@ var expectedRouteContracts = []routeContract{
 	{pattern: "POST /api/profiles/{id}/test", access: routeAuthenticated},
 	{pattern: "POST /api/sharepoint/sites", access: routeAuthenticated},
 	{pattern: "POST /api/sharepoint/libraries", access: routeAuthenticated},
+	{pattern: "GET /api/mail/presets", access: routeAuthenticated},
+	{pattern: "POST /api/mail/discover", access: routeAuthenticated},
 
 	// File manager routes
 	{pattern: "GET /api/files/profiles/{profileID}/capabilities", access: routeAuthenticated},

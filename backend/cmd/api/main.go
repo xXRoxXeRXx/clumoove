@@ -16,6 +16,7 @@ import (
 	"backend/internal/config"
 	"backend/internal/db"
 	"backend/internal/indexer"
+	"backend/internal/maildiscovery"
 	"backend/internal/oauth"
 	"backend/internal/observability"
 	"backend/internal/queue"
@@ -66,6 +67,7 @@ type APIServer struct {
 	authStateLookup  auth.AuthStateLookup
 	oauthCredentials *oauth.CredentialSource
 	oauthRotations   sharedRotationCache
+	mailDiscovery    *maildiscovery.Service
 }
 
 // Rate-limit and quota configuration for the public / sensitive endpoints.
@@ -91,6 +93,9 @@ const (
 
 	changePasswordRateLimit  = 5
 	changePasswordRateWindow = 5 * time.Minute
+
+	mailDiscoverRateLimit  = 30
+	mailDiscoverRateWindow = 1 * time.Minute
 
 	maxActiveMigrations = db.MaxActiveMigrationsPerUser
 	minPasswordLength   = 12

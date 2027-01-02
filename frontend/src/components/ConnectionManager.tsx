@@ -297,7 +297,7 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
         <ProfileEditor
           apiUrl={apiUrl}
           providerOptions={providerOptions}
-          gmailOAuthEnabled={Boolean(oauthProviders.gmail)}
+          oauthProviders={oauthProviders}
           editing={editing}
           onClose={() => { setCreating(false); setEditing(null); }}
           onSaved={() => { setCreating(false); setEditing(null); setMessage({ text: editing ? t('settings.connections.updated') : t('settings.connections.saved'), type: 'success' }); loadProfiles(); }}
@@ -377,14 +377,15 @@ function ReauthorizeButton({ apiUrl, profile, includeOutlook = false, label, onR
 interface ProfileEditorProps {
   apiUrl: string;
   providerOptions: ProviderOption[];
-  gmailOAuthEnabled: boolean;
+  oauthProviders: Record<string, boolean>;
   editing: ConnectionProfilePublic | null;
   onClose: () => void;
   onSaved: () => void;
   onError: (msg: string) => void;
 }
 
-function ProfileEditor({ apiUrl, providerOptions, gmailOAuthEnabled, editing, onClose, onSaved, onError }: ProfileEditorProps) {
+function ProfileEditor({ apiUrl, providerOptions, oauthProviders, editing, onClose, onSaved, onError }: ProfileEditorProps) {
+  const gmailOAuthEnabled = Boolean(oauthProviders.gmail);
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const nameId = useId();
@@ -516,7 +517,11 @@ function ProfileEditor({ apiUrl, providerOptions, gmailOAuthEnabled, editing, on
                 providerChoice={selectedChoice}
                 editing={!!editing}
                 editingProfileId={editing?.id}
-                gmailOAuthEnabled={gmailOAuthEnabled}
+                oauthProviders={oauthProviders}
+                onSwitchProvider={!editing ? (provider) => {
+                  setSelectedChoice(provider);
+                  handleProviderSelect(provider);
+                } : undefined}
                 onOpenOAuthPopup={openOAuthPopup}
               />
 

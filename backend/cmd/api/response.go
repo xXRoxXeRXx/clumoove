@@ -146,6 +146,7 @@ const (
 	ErrIMAPMessageTooLarge          APIErrorCode = "IMAP_MESSAGE_TOO_LARGE"
 	ErrIMAPContentMismatch          APIErrorCode = "IMAP_CONTENT_MISMATCH"
 	ErrIMAPRateLimited              APIErrorCode = "IMAP_RATE_LIMITED"
+	ErrMailDomainInvalid            APIErrorCode = "MAIL_DOMAIN_INVALID"
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
 	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
 	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)

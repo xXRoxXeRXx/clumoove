@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"backend/internal/db"
+	"backend/internal/maildiscovery"
 	"backend/internal/storage"
 )
 
@@ -18,6 +19,7 @@ type profileDependencies struct {
 	profiles            *ownedProfileAccess
 	rateLimiter         rateLimiter
 	sharePointDiscovery *storage.SharePointDiscoveryClient
+	mailDiscovery       *maildiscovery.Service
 	requestEnv
 }
 
@@ -37,6 +39,9 @@ func newProfileAPI(deps profileDependencies) *profileAPI {
 	if deps.sharePointDiscovery == nil {
 		deps.sharePointDiscovery = storage.NewSharePointDiscoveryClient()
 	}
+	if deps.mailDiscovery == nil {
+		deps.mailDiscovery = maildiscovery.NewService()
+	}
 	return &profileAPI{profileDependencies: deps}
 }
 
@@ -48,6 +53,7 @@ func (s *APIServer) connectionProfiles() *profileAPI {
 		encryptionKey: s.encryptionKey,
 		profiles:      s.profiles(),
 		rateLimiter:   s.rateLimiter,
+		mailDiscovery: s.mailDiscovery,
 	})
 }
 
@@ -62,6 +68,8 @@ func (api *profileAPI) routes() []routeSpec {
 		{pattern: "POST /api/profiles/{id}/test", access: routeAuthenticated, handler: api.handleTestProfile},
 		{pattern: "POST /api/sharepoint/sites", access: routeAuthenticated, handler: api.handleSharePointSearchSites},
 		{pattern: "POST /api/sharepoint/libraries", access: routeAuthenticated, handler: api.handleSharePointListLibraries},
+		{pattern: "GET /api/mail/presets", access: routeAuthenticated, handler: api.handleMailPresets},
+		{pattern: "POST /api/mail/discover", access: routeAuthenticated, handler: api.handleMailDiscover},
 	}
 }
 

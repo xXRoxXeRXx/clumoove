@@ -196,7 +196,35 @@
     "imapImplicitTls": "SSL/TLS (Port 993)",
     "imapStartTls": "STARTTLS (Port 143)",
     "imapTlsHint": "IMAP erfordert immer ein gültiges TLS-Zertifikat. Unverschlüsselte Verbindungen werden abgelehnt.",
+    "imapEmailAddress": "E-Mail-Adresse / Benutzername",
     "imapUsernamePlaceholder": "name@example.com",
+    "imapPresetLabel": "Anbieter-Vorlage (optional)",
+    "imapPresetCustom": "Benutzerdefiniert / automatisch erkennen",
+    "imapDiscovery": {
+      "detectButton": "Einstellungen erkennen",
+      "detectedProvider": "Einstellungen für {{provider}} erkannt",
+      "notFound": "Es konnten keine IMAP-Einstellungen automatisch erkannt werden. Bitte gib die Serverdaten manuell ein.",
+      "source": {
+        "preset": "Einstellungen aus Anbieterliste übernommen",
+        "srv": "Einstellungen über DNS-SRV-Eintrag erkannt",
+        "mx": "Einstellungen über Mailserver-Eintrag (MX) erkannt",
+        "autoconfig": "Einstellungen über HTTPS-Autoconfig erkannt"
+      },
+      "oauthBanner": {
+        "gmail": "Diese Domain nutzt Google Workspace. Melde dich stattdessen direkt über Gmail-OAuth an.",
+        "outlook": "Diese Domain nutzt Microsoft 365. Melde dich stattdessen direkt über Outlook-OAuth an."
+      },
+      "oauthSwitchButton": {
+        "gmail": "Zu Gmail wechseln",
+        "outlook": "Zu Outlook / Microsoft 365 wechseln"
+      }
+    },
+    "imapHints": {
+      "gmx_webde_imap_enable": "Stelle sicher, dass der IMAP/POP3-Abruf in den Webmail-Einstellungen aktiviert ist. Bei aktiver Zwei-Faktor-Authentifizierung wird ein anwendungsspezifisches Passwort benötigt.",
+      "t_online_email_password": "T-Online erfordert für den IMAP-Zugriff ein separates E-Mail-Passwort, nicht das normale Telekom-Login-Passwort.",
+      "app_password_required": "Dieser Anbieter erfordert ein anwendungsspezifisches Passwort aus den Sicherheitseinstellungen deines Kontos.",
+      "all_inkl_username": "Je nach ALL-INKL-Einrichtung ist der Benutzername entweder die Postfach-ID (z. B. m0123456) oder deine E-Mail-Adresse."
+    },
     "imapPassword": "Passwort oder App-Passwort",
     "imapPasswordPlaceholder": "Passwort oder App-Passwort",
     "gmailAuthMethod": "Anmeldemethode",
@@ -882,6 +910,7 @@
     "IMAP_MESSAGE_TOO_LARGE": "Die Nachricht ist größer, als der Ziel-Mailserver erlaubt.",
     "IMAP_CONTENT_MISMATCH": "Der Inhalt der gespeicherten Nachricht stimmt nicht mit dem Original überein.",
     "IMAP_RATE_LIMITED": "Der Mailanbieter hat sein Limit erreicht und nimmt vorübergehend keine Anfragen an. Bitte versuche es später erneut.",
+    "MAIL_DOMAIN_INVALID": "Bitte gib eine gültige Mail-Domain ein.",
     "MAIL_CONFLICT_STRATEGY_INVALID": "E-Mail-Migrationen unterstützen nur das Überspringen vorhandener Nachrichten. Überschreiben und Umbenennen sind nicht erlaubt.",
     "MAIL_FOLDER_MAPPING_INVALID": "Die Mail-Ordnerzuordnung enthält einen ungültigen Ordnerpfad.",
     "SEAFILE_AUTH_FAILED": "Seafile-Authentifizierung fehlgeschlagen. Bitte überprüfe deine Zugangsdaten.",

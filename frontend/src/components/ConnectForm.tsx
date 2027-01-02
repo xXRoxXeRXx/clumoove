@@ -84,6 +84,21 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
   const patchSource = (patch: Partial<ConnectionDraft>) => setSourceDraft((prev) => ({ ...prev, ...patch }));
   const patchTarget = (patch: Partial<ConnectionDraft>) => setTargetDraft((prev) => ({ ...prev, ...patch }));
 
+  const selectRoleProvider = (role: 'source' | 'target', choice: ProviderChoiceId) => {
+    const nextDraft = resetDraftForProvider(toBackendProvider(choice), Boolean(oauthProviders.gmail));
+    if (role === 'source') {
+      setSourceChoice(choice);
+      setSourceDraft(nextDraft);
+      setSourceSaveProfile(false);
+      setSourceProfileName('');
+    } else {
+      setTargetChoice(choice);
+      setTargetDraft(nextDraft);
+      setTargetSaveProfile(false);
+      setTargetProfileName('');
+    }
+  };
+
   const getProfile = (id: string) => profiles.find((x) => x.id === id);
   const workflow = useMemo(() => createConnectionWorkflow(), []);
 
@@ -302,12 +317,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                 <ProviderSelector<ProviderChoiceId>
                   providers={providerOptions}
                   selectedProvider={sourceChoice}
-                  onSelectProvider={(val) => {
-                    setSourceChoice(val);
-                    setSourceDraft(resetDraftForProvider(toBackendProvider(val), Boolean(oauthProviders.gmail)));
-                    setSourceSaveProfile(false);
-                    setSourceProfileName('');
-                  }}
+                  onSelectProvider={(val) => selectRoleProvider('source', val)}
                   label={t('connect.sourceProvider')}
                 />
               </div>
@@ -378,7 +388,8 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                     onChange={patchSource}
                     idPrefix="source"
                     providerChoice={sourceChoice}
-                    gmailOAuthEnabled={Boolean(oauthProviders.gmail)}
+                    oauthProviders={oauthProviders}
+                    onSwitchProvider={(provider) => selectRoleProvider('source', provider)}
                     onOpenOAuthPopup={(options) => startOAuth(sourceDraft.provider, 'source', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />
@@ -417,12 +428,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                 <ProviderSelector<ProviderChoiceId>
                   providers={targetProviderOptions}
                   selectedProvider={targetChoice}
-                  onSelectProvider={(val) => {
-                    setTargetChoice(val);
-                    setTargetDraft(resetDraftForProvider(toBackendProvider(val), Boolean(oauthProviders.gmail)));
-                    setTargetSaveProfile(false);
-                    setTargetProfileName('');
-                  }}
+                  onSelectProvider={(val) => selectRoleProvider('target', val)}
                   label={t('connect.targetProvider')}
                 />
               </div>
@@ -463,7 +469,8 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                     onChange={patchTarget}
                     idPrefix="target"
                     providerChoice={targetChoice}
-                    gmailOAuthEnabled={Boolean(oauthProviders.gmail)}
+                    oauthProviders={oauthProviders}
+                    onSwitchProvider={(provider) => selectRoleProvider('target', provider)}
                     onOpenOAuthPopup={(options) => startOAuth(targetDraft.provider, 'target', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />

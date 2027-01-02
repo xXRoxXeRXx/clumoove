@@ -196,7 +196,35 @@
     "imapImplicitTls": "SSL/TLS (port 993)",
     "imapStartTls": "STARTTLS (port 143)",
     "imapTlsHint": "IMAP always requires a valid TLS certificate. Unencrypted connections are refused.",
+    "imapEmailAddress": "Email address / username",
     "imapUsernamePlaceholder": "name@example.com",
+    "imapPresetLabel": "Provider preset (optional)",
+    "imapPresetCustom": "Custom / auto-detect",
+    "imapDiscovery": {
+      "detectButton": "Detect settings",
+      "detectedProvider": "Detected settings for {{provider}}",
+      "notFound": "No IMAP settings were detected automatically. Please enter your mail server details manually.",
+      "source": {
+        "preset": "Settings filled from curated provider list",
+        "srv": "Settings detected via DNS SRV record",
+        "mx": "Settings detected via mail server (MX) record",
+        "autoconfig": "Settings detected via HTTPS Autoconfig"
+      },
+      "oauthBanner": {
+        "gmail": "This domain uses Google Workspace. Sign in with Gmail OAuth instead of IMAP credentials.",
+        "outlook": "This domain uses Microsoft 365. Sign in with Outlook OAuth instead of IMAP credentials."
+      },
+      "oauthSwitchButton": {
+        "gmail": "Switch to Gmail",
+        "outlook": "Switch to Outlook / Microsoft 365"
+      }
+    },
+    "imapHints": {
+      "gmx_webde_imap_enable": "Make sure IMAP/POP3 access is enabled in your webmail settings. If two-factor authentication is active, use an app-specific password.",
+      "t_online_email_password": "T-Online requires a separate email password for IMAP access, not your regular Telekom login password.",
+      "app_password_required": "This provider requires an app-specific password generated in your account security settings.",
+      "all_inkl_username": "Depending on your ALL-INKL setup, the username may be either your mailbox ID (e.g. m0123456) or your email address."
+    },
     "imapPassword": "Password or app password",
     "imapPasswordPlaceholder": "Password or app password",
     "gmailAuthMethod": "Sign-in method",
@@ -882,6 +910,7 @@
     "IMAP_MESSAGE_TOO_LARGE": "The message is larger than the target mail server allows.",
     "IMAP_CONTENT_MISMATCH": "The content of the stored message does not match the original.",
     "IMAP_RATE_LIMITED": "The mail provider has reached its limit and is temporarily refusing requests. Please try again later.",
+    "MAIL_DOMAIN_INVALID": "Please enter a valid mail domain.",
     "MAIL_CONFLICT_STRATEGY_INVALID": "Mail migrations only support skipping existing messages. Overwrite and rename are not allowed.",
     "MAIL_FOLDER_MAPPING_INVALID": "The mail folder mapping contains an invalid folder path.",
     "SEAFILE_AUTH_FAILED": "Seafile authentication failed. Please check your credentials.",
