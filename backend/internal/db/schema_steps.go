@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"regexp"
@@ -107,11 +108,18 @@ func replaceIndex(database *sql.DB, name, current, createStatement string) error
 	if upToDate {
 		return nil
 	}
-	if _, err := database.Exec(`DROP INDEX IF EXISTS ` + name); err != nil {
+	tx, err := database.BeginTx(context.Background(), nil)
+	if err != nil {
 		return err
 	}
-	_, err := database.Exec(createStatement)
-	return err
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS ` + name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(createStatement); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // setEmptyDefaults gives the text columns the default ” if they have none.

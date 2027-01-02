@@ -320,12 +320,7 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 		}
 		logItemFailure(ctx, item, err)
 		if errors.Is(err, storage.ErrIMAPRateLimit) {
-			delay := storage.DefaultIMAPRateLimitDelay
-			var retryAfter *storage.RetryAfterError
-			if errors.As(err, &retryAfter) && retryAfter.After > 0 {
-				delay = retryAfter.After
-			}
-			resumeAfter := time.Now().UTC().Add(delay)
+			resumeAfter := time.Now().UTC().Add(storage.IMAPRateLimitDelay(err))
 			if _, pauseErr := c.store.PauseRestoreRunForRateLimitContext(failureCtx, item.Lease(), item.RestoreRunID, resumeAfter); pauseErr != nil {
 				return true, fmt.Errorf("pause restore run for rate limit: %w", pauseErr)
 			}
@@ -750,7 +745,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		id:        repository.MegaSessionIDEncrypted.String,
 		masterKey: repository.MegaMasterKeyEncrypted.String,
 		errLabel:  "load repository mega session",
-	})
+	}, c.repositorySessionTokenRefresher(repository))
 	if err != nil {
 		return err
 	}
@@ -759,7 +754,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		id:        runTarget.TargetMegaSessionEncrypted.String,
 		masterKey: runTarget.TargetMegaMasterKeyEncrypted.String,
 		errLabel:  "load restore target mega session",
-	})
+	}, c.restoreTargetSessionTokenRefresher(repository.UserID, item.RestoreRunID, runTarget.TargetProvider, runTarget.TargetURL, runTarget.TargetRefreshEncrypted))
 	if err != nil {
 		return err
 	}
@@ -1133,19 +1128,87 @@ type encryptedMegaSession struct {
 	errLabel  string
 }
 
-func (c *Coordinator) newRepositorySource(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession) (RepositorySource, error) {
-	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega,
+func (c *Coordinator) newRepositorySource(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession, tokenRefresher ...func(context.Context, bool) (string, error)) (RepositorySource, error) {
+	var ref func(context.Context, bool) (string, error)
+	if len(tokenRefresher) > 0 {
+		ref = tokenRefresher[0]
+	}
+	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega, ref,
 		c.repositorySourceFactory)
 }
 
 func (c *Coordinator) newPreviewTarget(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession) (PreviewTargetClient, error) {
-	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega,
+	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega, nil,
 		c.previewTargetFactory)
 }
 
-func (c *Coordinator) newRestoreTarget(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession) (RestoreTarget, error) {
-	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega,
+func (c *Coordinator) newRestoreTarget(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession, tokenRefresher ...func(context.Context, bool) (string, error)) (RestoreTarget, error) {
+	var ref func(context.Context, bool) (string, error)
+	if len(tokenRefresher) > 0 {
+		ref = tokenRefresher[0]
+	}
+	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega, ref,
 		c.restoreTargetFactory)
+}
+
+func (c *Coordinator) restoreTargetSessionTokenRefresher(userID, runID, provider, targetURL string, refreshEncrypted sql.NullString) func(context.Context, bool) (string, error) {
+	if !oauth.UsesOAuth(provider, targetURL) || !refreshEncrypted.Valid || refreshEncrypted.String == "" {
+		return nil
+	}
+	return func(ctx context.Context, force bool) (string, error) {
+		access, refresh, expiresAt, err := c.store.GetRestoreRunCredentialSnapshotContext(ctx, runID)
+		if err != nil {
+			return "", err
+		}
+		refresher := c.refresher()
+		fresh, err := refresher.EnsureFresh(ctx, oauth.TokenOwner{
+			UserID:   userID,
+			Provider: provider,
+			Label:    "restore run " + runID + " target",
+			Current:  oauth.StoredToken{Access: access, Refresh: refresh, ExpiresAt: expiresAt},
+			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+				a, r, e, err := c.store.GetRestoreRunCredentialSnapshotContext(loadCtx, runID)
+				return oauth.StoredToken{Access: a, Refresh: r, ExpiresAt: e}, err
+			},
+			Sink: func() db.OAuthTokenSink { return c.store.RestoreRunTokenSink(runID) },
+		}, oauth.FreshOptions{Force: force})
+		if err != nil {
+			return "", fmt.Errorf("refresh restore OAuth token: %w", err)
+		}
+		return refresher.PlainAccessToken(fresh)
+	}
+}
+
+func (c *Coordinator) repositorySessionTokenRefresher(connection *db.BackupRepositoryConnection) func(context.Context, bool) (string, error) {
+	if connection == nil || !oauth.UsesOAuth(connection.Provider, connection.URL) || !connection.RefreshTokenEncrypted.Valid || connection.RefreshTokenEncrypted.String == "" {
+		return nil
+	}
+	userID, backupJobID, provider := connection.UserID, connection.BackupJobID, connection.Provider
+	return func(ctx context.Context, force bool) (string, error) {
+		latest, err := c.store.GetBackupRepositoryConnectionContext(ctx, backupJobID)
+		if err != nil {
+			return "", err
+		}
+		refresher := c.refresher()
+		fresh, err := refresher.EnsureFresh(ctx, oauth.TokenOwner{
+			UserID:   userID,
+			Provider: provider,
+			Label:    "backup repository " + backupJobID,
+			Current:  repositoryToken(latest),
+			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+				reloaded, err := c.store.GetBackupRepositoryConnectionContext(loadCtx, backupJobID)
+				if err != nil {
+					return oauth.StoredToken{}, err
+				}
+				return repositoryToken(reloaded), nil
+			},
+			Sink: func() db.OAuthTokenSink { return c.store.BackupRepositoryTokenSink(backupJobID) },
+		}, oauth.FreshOptions{Force: force})
+		if err != nil {
+			return "", fmt.Errorf("refresh backup repository OAuth token: %w", err)
+		}
+		return refresher.PlainAccessToken(fresh)
+	}
 }
 
 func openWithDecryptedCredentials[T any](
@@ -1153,6 +1216,7 @@ func openWithDecryptedCredentials[T any](
 	ctx context.Context,
 	provider, endpoint, username, encryptedPassword string,
 	mega encryptedMegaSession,
+	sessionTokenRefresher func(context.Context, bool) (string, error),
 	factory func(ctx context.Context, provider, endpoint, username, password string, opts ...storage.ProviderOption) (T, error),
 ) (T, error) {
 	conn := providerconn.New(c.encryptionKey, nil)
@@ -1163,6 +1227,7 @@ func openWithDecryptedCredentials[T any](
 		PasswordEncrypted:      encryptedPassword,
 		MegaSessionIDEncrypted: mega.id,
 		MegaMasterKeyEncrypted: mega.masterKey,
+		SessionTokenRefresher:  sessionTokenRefresher,
 	}, factory)
 	if err != nil {
 		var zero T

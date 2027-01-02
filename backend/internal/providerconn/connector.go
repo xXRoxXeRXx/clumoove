@@ -58,6 +58,12 @@ type Spec struct {
 	// to obtain a fresh OAuth access token before provider construction.
 	RefreshOAuth OAuthRefreshFunc
 
+	// SessionTokenRefresher, when non-nil and oauth.UsesOAuth(Provider, URL) is
+	// true, is forwarded via storage.WithOAuthTokenRefresher so long-lived
+	// sessions (such as Gmail/Outlook IMAP XOAUTH2) can refresh expired access
+	// tokens mid-session without aborting the operation.
+	SessionTokenRefresher func(ctx context.Context, force bool) (string, error)
+
 	// MegaSessionIDEncrypted and MegaMasterKeyEncrypted are decoded via
 	// megasecret.DecodeProviderMegaSession when Provider == "mega" and
 	// MegaSession is not already populated.
@@ -155,9 +161,12 @@ func OpenWith[T any](ctx context.Context, c *Connector, spec Spec, factory Typed
 		defer clear(megaSession.MasterKey)
 	}
 
-	opts := make([]storage.ProviderOption, 0, len(spec.Options)+1)
+	opts := make([]storage.ProviderOption, 0, len(spec.Options)+2)
 	if spec.Provider == "mega" {
 		opts = append(opts, storage.WithProviderMegaSession(megaSession))
+	}
+	if spec.SessionTokenRefresher != nil && oauth.UsesOAuth(spec.Provider, spec.URL) {
+		opts = append(opts, storage.WithOAuthTokenRefresher(spec.SessionTokenRefresher))
 	}
 	opts = append(opts, spec.Options...)
 

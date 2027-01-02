@@ -42,6 +42,7 @@ type providerPoolSpec struct {
 	megaMasterKeyEncrypted string
 	threads                int
 	connector              *providerconn.Connector
+	sessionTokenRefresher  func(ctx context.Context, force bool) (string, error)
 }
 
 func (s providerPoolSpec) fingerprint() string {
@@ -112,12 +113,13 @@ func (p *providerPool) get(ctx context.Context, key providerPoolKey, role string
 	p.mu.Unlock()
 
 	connSpec := providerconn.Spec{
-		Provider:          spec.providerType,
-		URL:               spec.url,
-		Username:          spec.username,
-		PlaintextPassword: spec.password,
-		MegaSession:       spec.megaSession,
-		Options:           []storage.ProviderOption{storage.WithProviderThreads(spec.threads)},
+		Provider:              spec.providerType,
+		URL:                   spec.url,
+		Username:              spec.username,
+		PlaintextPassword:     spec.password,
+		MegaSession:           spec.megaSession,
+		SessionTokenRefresher: spec.sessionTokenRefresher,
+		Options:               []storage.ProviderOption{storage.WithProviderThreads(spec.threads)},
 	}
 	if spec.connector != nil {
 		connSpec.PasswordEncrypted = spec.passwordEncrypted

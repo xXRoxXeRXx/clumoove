@@ -53,6 +53,7 @@ type MigrationStore interface {
 	TransitionMigrationIndexingToCompletedClaim(id string, generation int64) error
 	TransitionMigrationIndexingToRunningClaim(id string, generation int64) error
 	FailMigrationWhileIndexingClaim(id string, generation int64, errMsg *string) (bool, error)
+	PauseMigrationForRateLimit(ctx context.Context, id string, resumeAfter time.Time) (bool, error)
 	ReconcileMigrationProgress(id string) error
 	TokenSink(id, role string) db.OAuthReauthSink
 }
@@ -205,6 +206,13 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 			defer cancel()
 			return idx.refresher().EnsureFreshMigrationToken(refreshCtx, mig, "source", currentAccess)
 		}
+		if oauth.UsesOAuth(mig.SourceProvider, mig.SourceURL) {
+			spec.SessionTokenRefresher = func(refreshCtx context.Context, force bool) (string, error) {
+				refreshCtx, cancel := context.WithTimeout(refreshCtx, 30*time.Second)
+				defer cancel()
+				return idx.refresher().SessionMigrationToken(refreshCtx, mig, "source", force)
+			}
+		}
 	}
 	conn := providerconn.New(idx.encryptionKey, nil)
 	sourceClient, err := providerconn.OpenWith[IndexSource](ctx, conn, spec, providerconn.TypedProviderFactory[IndexSource](idx.sourceFactory))
@@ -235,6 +243,15 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	// previously hid this missing lifecycle step until MEGA was used as source.
 	connected, err := sourceClient.Connect(ctx)
 	if err != nil || !connected {
+		if errors.Is(err, storage.ErrIMAPRateLimit) {
+			idx.pauseForRateLimit(serverCtx, ctx, logger, migID, discoveryGeneration, err)
+			return
+		}
+		if errors.Is(err, storage.ErrIMAPAuth) {
+			logger.Error("indexing_source_auth_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+			idx.failMigration(ctx, migID, discoveryGeneration, "IMAP_AUTH_FAILED")
+			return
+		}
 		if err != nil {
 			logger.Error("indexing_source_connect_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
 		} else {
@@ -418,6 +435,15 @@ func (idx *Indexer) Start(serverCtx context.Context, migID string) {
 	if len(mails) > 0 && storage.ProviderSupportsSourceResourceType(mig.SourceProvider, "mails") && storage.ProviderSupportsMailMigrationTarget(mig.TargetProvider) {
 		if err := indexMailFoldersClaim(ctx, idx.migrations, sourceClient, mig.TargetProvider, mails, mig.MailFolderMapping, migID, &totalFiles, &totalDirs, &totalBytes, indexedPaths, &indexErrors, discoveryGeneration); err != nil {
 			if claimLost(err) {
+				return
+			}
+			if errors.Is(err, storage.ErrIMAPRateLimit) {
+				idx.pauseForRateLimit(serverCtx, ctx, logger, migID, discoveryGeneration, err)
+				return
+			}
+			if errors.Is(err, storage.ErrIMAPAuth) {
+				logger.Error("indexing_mails_auth_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+				idx.failMigration(ctx, migID, discoveryGeneration, "IMAP_AUTH_FAILED")
 				return
 			}
 			logger.Error("indexing_mails_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
@@ -885,6 +911,24 @@ func indexingLeaseSettings(timeout time.Duration) (time.Duration, time.Duration)
 		lease = 20 * time.Minute
 	}
 	return lease, lease / 4
+}
+
+func (idx *Indexer) pauseForRateLimit(serverCtx, ctx context.Context, logger *slog.Logger, migID string, generation int64, cause error) {
+	if claim.Lost(ctx) {
+		logger.Info("indexing_claim_lost")
+		return
+	}
+	wait := storage.IMAPRateLimitDelay(cause)
+	resumeAfter := time.Now().UTC().Add(wait)
+	pauseCtx, pauseCancel := context.WithTimeout(context.WithoutCancel(serverCtx), 5*time.Second)
+	paused, err := idx.migrations.PauseMigrationForRateLimit(pauseCtx, migID, resumeAfter)
+	pauseCancel()
+	if err != nil {
+		logger.Error("indexing_mail_rate_limit_pause_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		idx.failMigration(ctx, migID, generation, "Unable to index selected mail folders.")
+		return
+	}
+	logger.Warn("indexing_mail_rate_limited", slog.Bool("paused", paused), slog.Duration("retry_after", wait), slog.Time("resume_after", resumeAfter))
 }
 
 // failMigration marks a migration as FAILED with the given error message.

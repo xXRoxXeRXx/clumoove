@@ -992,6 +992,7 @@ func (c *Coordinator) defaultProviders(ctx context.Context, job *db.BackupJob) (
 		PasswordEncrypted:      job.SourcePasswordEncrypted,
 		MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted.String,
 		MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted.String,
+		SessionTokenRefresher:  c.backupSessionTokenRefresher(job, "source"),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -1015,6 +1016,7 @@ func (c *Coordinator) openTarget(ctx context.Context, job *db.BackupJob) (Target
 		PasswordEncrypted:      job.TargetPasswordEncrypted,
 		MegaSessionIDEncrypted: job.TargetMegaSessionIDEncrypted.String,
 		MegaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted.String,
+		SessionTokenRefresher:  c.backupSessionTokenRefresher(job, "target"),
 	})
 	if err != nil {
 		return nil, err
@@ -1100,6 +1102,44 @@ func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJ
 		job.SourcePasswordEncrypted, job.SourceRefreshTokenEncrypted, job.SourceTokenExpiresAt = fresh.Stored.Access, fresh.Stored.Refresh, fresh.Stored.ExpiresAt
 	}
 	return nil
+}
+
+func (c *Coordinator) backupSessionTokenRefresher(job *db.BackupJob, role string) func(context.Context, bool) (string, error) {
+	provider, endpoint := job.SourceProvider, job.SourceURL
+	refreshToken := job.SourceRefreshTokenEncrypted
+	if role == "target" {
+		provider, endpoint = job.TargetProvider, job.TargetURL
+		refreshToken = job.TargetRefreshTokenEncrypted
+	}
+	if !oauth.UsesOAuth(provider, endpoint) || !refreshToken.Valid || refreshToken.String == "" {
+		return nil
+	}
+	jobID, userID := job.ID, job.UserID
+	return func(ctx context.Context, force bool) (string, error) {
+		latest, err := c.store.GetBackupJobForOwnerContext(ctx, jobID, userID)
+		if err != nil {
+			return "", err
+		}
+		refresher := c.refresher()
+		fresh, err := refresher.EnsureFresh(ctx, oauth.TokenOwner{
+			UserID:   userID,
+			Provider: provider,
+			Label:    "backup job " + jobID + " " + role,
+			Current:  backupJobToken(latest, role),
+			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
+				reloaded, err := c.store.GetBackupJobForOwnerContext(loadCtx, jobID, userID)
+				if err != nil {
+					return oauth.StoredToken{}, err
+				}
+				return backupJobToken(reloaded, role), nil
+			},
+			Sink: func() db.OAuthTokenSink { return c.store.BackupJobTokenSink(jobID, role) },
+		}, oauth.FreshOptions{Force: force})
+		if err != nil {
+			return "", fmt.Errorf("refresh backup OAuth token: %w", err)
+		}
+		return refresher.PlainAccessToken(fresh)
+	}
 }
 
 func backupJobToken(job *db.BackupJob, role string) oauth.StoredToken {
@@ -1643,21 +1683,13 @@ func safeRemotePath(value string) error {
 	return nil
 }
 
-func imapRateLimitDelay(err error) time.Duration {
-	var retryAfter *storage.RetryAfterError
-	if errors.As(err, &retryAfter) && retryAfter.After > 0 {
-		return retryAfter.After
-	}
-	return storage.DefaultIMAPRateLimitDelay
-}
-
 func (c *Coordinator) pauseForRateLimit(ctx context.Context, job *db.BackupJob, run *db.BackupRun, state string, cause error, stats runStats) {
 	logger := backupRunLogger(ctx, job, run)
 	if claim.Lost(ctx) {
 		logger.Warn("backup_run_claim_lost", observability.Error(context.Cause(ctx)))
 		return
 	}
-	resumeAfter := time.Now().UTC().Add(imapRateLimitDelay(cause))
+	resumeAfter := time.Now().UTC().Add(storage.IMAPRateLimitDelay(cause))
 	paused, err := c.store.PauseBackupRunForRateLimitContext(
 		context.Background(), job.ID, run.Generation, run.ID, state, resumeAfter,
 		stats.totalFiles, stats.totalBytes, stats.processedFiles, stats.processedBytes, stats.deduplicatedBytes, stats.failedFiles,

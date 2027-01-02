@@ -457,3 +457,83 @@ func TestOpenWithNarrowInterfaceAndOptions(t *testing.T) {
 		}
 	})
 }
+
+func TestConnector_SessionTokenRefresher(t *testing.T) {
+	const key = "test-encryption-secret-key-32bytes"
+
+	cases := []struct {
+		name         string
+		provider     string
+		url          string
+		expectOption bool
+	}{
+		{
+			name:         "gmail OAuth forwards mid-session token refresher",
+			provider:     "gmail",
+			url:          "oauth://gmail",
+			expectOption: true,
+		},
+		{
+			name:         "outlook OAuth forwards mid-session token refresher",
+			provider:     "outlook",
+			url:          "imaps://outlook.office365.com:993",
+			expectOption: true,
+		},
+		{
+			name:         "gmail app password skips mid-session token refresher",
+			provider:     "gmail",
+			url:          "imaps://imap.gmail.com:993",
+			expectOption: false,
+		},
+		{
+			name:         "generic imap skips mid-session token refresher",
+			provider:     "imap",
+			url:          "imaps://imap.example.com:993",
+			expectOption: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var capturedOpts []storage.ProviderOption
+			conn := providerconn.New(key, func(_ context.Context, _, _, _, _ string, opts ...storage.ProviderOption) (storage.StorageProvider, error) {
+				capturedOpts = append([]storage.ProviderOption(nil), opts...)
+				return &stubProvider{}, nil
+			})
+
+			var calledWithForce bool
+			_, err := conn.Open(context.Background(), providerconn.Spec{
+				Provider:          tc.provider,
+				URL:               tc.url,
+				Username:          "user@example.com",
+				PlaintextPassword: "initial-token",
+				SessionTokenRefresher: func(_ context.Context, force bool) (string, error) {
+					calledWithForce = force
+					return "refreshed-token", nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("Open failed: %v", err)
+			}
+
+			var opts storage.ProviderOptions
+			for _, opt := range capturedOpts {
+				opt(&opts)
+			}
+			if tc.expectOption {
+				if opts.OAuthTokenRefresher == nil {
+					t.Fatalf("expected OAuthTokenRefresher option for %s (%s)", tc.provider, tc.url)
+				}
+				tok, err := opts.OAuthTokenRefresher(context.Background(), true)
+				if err != nil {
+					t.Fatalf("refresher failed: %v", err)
+				}
+				if tok != "refreshed-token" || !calledWithForce {
+					t.Fatalf("got token=%q force=%v, want refreshed-token / true", tok, calledWithForce)
+				}
+			} else if opts.OAuthTokenRefresher != nil {
+				t.Fatalf("expected no OAuthTokenRefresher option for %s (%s)", tc.provider, tc.url)
+			}
+		})
+	}
+}

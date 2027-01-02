@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -111,6 +113,14 @@ func (s *memMailMigrationStore) FailMigrationWhileIndexingClaim(_ string, _ int6
 	if errMsg != nil {
 		s.mig.ErrorMessage = sql.NullString{String: *errMsg, Valid: true}
 	}
+	return true, nil
+}
+func (s *memMailMigrationStore) PauseMigrationForRateLimit(_ context.Context, _ string, resumeAfter time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mig.Status = "WAITING_RATE_LIMIT"
+	s.mig.ResumeAfter = sql.NullTime{Time: resumeAfter, Valid: true}
+	s.mig.ErrorMessage = sql.NullString{}
 	return true, nil
 }
 func (s *memMailMigrationStore) ReconcileMigrationProgress(string) error { return nil }
@@ -225,5 +235,124 @@ func TestIndexerIndexesSelectedMailFoldersReadOnly(t *testing.T) {
 	}
 	if srcSrv.HasMutatingCommands() {
 		t.Fatalf("source received mutating commands during indexing: %v", srcSrv.MutatingCommands())
+	}
+}
+
+type failingMailIndexSource struct {
+	listErr error
+}
+
+func (f *failingMailIndexSource) Close() error                       { return nil }
+func (f *failingMailIndexSource) Connect(context.Context) (bool, error) { return true, nil }
+func (f *failingMailIndexSource) InspectResource(context.Context, string, string) (storage.CloudResource, error) {
+	return storage.CloudResource{}, nil
+}
+func (f *failingMailIndexSource) GetDirectoryListing(context.Context, string, string) ([]storage.CloudResource, error) {
+	return nil, nil
+}
+func (f *failingMailIndexSource) ListMailMessages(context.Context, string) ([]storage.MailMessage, error) {
+	return nil, f.listErr
+}
+func (f *failingMailIndexSource) StreamMailMessage(context.Context, string, uint32, uint32) (io.ReadCloser, error) {
+	return nil, nil
+}
+
+func TestIndexerPropagatesIMAPRateLimitToWaitingRateLimit(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, err := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("EncryptWithDomain: %v", err)
+	}
+
+	store := &memMailMigrationStore{
+		mig: &db.Migration{
+			ID:                      "mig-mail-rl",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:993",
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/INBOX"},
+		},
+	}
+
+	before := time.Now().UTC()
+	idx, err := NewIndexer(Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (IndexSource, error) {
+			return &failingMailIndexSource{
+				listErr: fmt.Errorf("%w: %w", storage.ErrIMAPRateLimit, &storage.RetryAfterError{After: 20 * time.Minute}),
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewIndexer: %v", err)
+	}
+
+	idx.Start(context.Background(), "mig-mail-rl")
+
+	if store.mig.Status != "WAITING_RATE_LIMIT" {
+		t.Fatalf("migration status = %q (err=%v), want WAITING_RATE_LIMIT", store.mig.Status, store.mig.ErrorMessage)
+	}
+	if !store.mig.ResumeAfter.Valid {
+		t.Fatal("expected ResumeAfter to be set")
+	}
+	if store.mig.ResumeAfter.Time.Before(before.Add(19 * time.Minute)) {
+		t.Fatalf("ResumeAfter = %v, want at least 19m after %v", store.mig.ResumeAfter.Time, before)
+	}
+	if len(store.indexErrors) != 0 {
+		t.Fatalf("expected no folder-skip index errors on rate limit, got %+v", store.indexErrors)
+	}
+}
+
+func TestIndexerPropagatesIMAPAuthErrorToFailedWithCode(t *testing.T) {
+	encKey := "0123456789abcdef0123456789abcdef"
+	encPass, err := crypto.EncryptWithDomain("secret", encKey, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatalf("EncryptWithDomain: %v", err)
+	}
+
+	store := &memMailMigrationStore{
+		mig: &db.Migration{
+			ID:                      "mig-mail-auth",
+			UserID:                  sql.NullString{String: "user-1", Valid: true},
+			SourceProvider:          "imap",
+			TargetProvider:          "imap",
+			SourceURL:               "imaps://src.example.test:993",
+			SourceUsername:          "alice@example.test",
+			SourcePasswordEncrypted: encPass,
+			Status:                  "INDEXING",
+			DiscoveryGeneration:     1,
+			SelectedMails:           db.StringArray{"/INBOX"},
+		},
+	}
+
+	idx, err := NewIndexer(Config{
+		Migrations:    store,
+		EncryptionKey: encKey,
+		Timeout:       time.Minute,
+		SourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (IndexSource, error) {
+			return &failingMailIndexSource{listErr: storage.ErrIMAPAuth}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewIndexer: %v", err)
+	}
+
+	idx.Start(context.Background(), "mig-mail-auth")
+
+	if store.mig.Status != "FAILED" {
+		t.Fatalf("migration status = %q, want FAILED", store.mig.Status)
+	}
+	if store.mig.ErrorMessage.String != "IMAP_AUTH_FAILED" {
+		t.Fatalf("migration error = %q, want IMAP_AUTH_FAILED", store.mig.ErrorMessage.String)
+	}
+	if len(store.indexErrors) != 0 {
+		t.Fatalf("expected no folder-skip index errors on auth failure, got %+v", store.indexErrors)
 	}
 }

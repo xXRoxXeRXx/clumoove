@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"backend/internal/oauth"
 	"backend/internal/providerconn"
 	"backend/internal/queue"
 )
@@ -53,12 +54,19 @@ func (p *Processor) processTask(ctx context.Context, payload *queue.Payload, thr
 
 	conn := providerconn.New(p.secretKey, nil)
 	poolKey := migrationProviderPoolKey(mig.ID)
+	var sourceRefresher func(ctx context.Context, force bool) (string, error)
+	if oauth.UsesOAuth(mig.SourceProvider, mig.SourceURL) && mig.SourceRefreshTokenEncrypted.Valid && mig.SourceRefreshTokenEncrypted.String != "" {
+		sourceRefresher = func(refreshCtx context.Context, force bool) (string, error) {
+			return p.tokenRefresher().SessionMigrationToken(refreshCtx, mig, "source", force)
+		}
+	}
 	sourceClient, err := acquirePoolRole[inspectingTransferSource](pool, ctx, poolKey, "source", providerPoolSpec{
 		providerType: mig.SourceProvider, url: mig.SourceURL, username: mig.SourceUsername,
 		passwordEncrypted:      mig.SourcePasswordEncrypted,
 		megaSessionIDEncrypted: mig.SourceMegaSessionIDEncrypted, megaMasterKeyEncrypted: mig.SourceMegaMasterKeyEncrypted,
-		threads:   mig.Threads,
-		connector: conn,
+		threads:               mig.Threads,
+		connector:             conn,
+		sessionTokenRefresher: sourceRefresher,
 	})
 	if err != nil {
 		return formatPoolConnectError("source", err)
@@ -68,12 +76,19 @@ func (p *Processor) processTask(ctx context.Context, payload *queue.Payload, thr
 	// the preceding task's tree and cannot race its parent-directory creation.
 	unlockMegaTarget := p.lockMegaTarget(mig.TargetProvider, mig.TargetURL, mig.TargetUsername)
 	defer unlockMegaTarget()
+	var targetRefresher func(ctx context.Context, force bool) (string, error)
+	if oauth.UsesOAuth(mig.TargetProvider, mig.TargetURL) && mig.TargetRefreshTokenEncrypted.Valid && mig.TargetRefreshTokenEncrypted.String != "" {
+		targetRefresher = func(refreshCtx context.Context, force bool) (string, error) {
+			return p.tokenRefresher().SessionMigrationToken(refreshCtx, mig, "target", force)
+		}
+	}
 	targetClient, err := acquirePoolRole[migrationTarget](pool, ctx, poolKey, "target", providerPoolSpec{
 		providerType: mig.TargetProvider, url: mig.TargetURL, username: mig.TargetUsername,
 		passwordEncrypted:      mig.TargetPasswordEncrypted,
 		megaSessionIDEncrypted: mig.TargetMegaSessionIDEncrypted, megaMasterKeyEncrypted: mig.TargetMegaMasterKeyEncrypted,
-		threads:   mig.Threads,
-		connector: conn,
+		threads:               mig.Threads,
+		connector:             conn,
+		sessionTokenRefresher: targetRefresher,
 	})
 	if err != nil {
 		return formatPoolConnectError("target", err)
