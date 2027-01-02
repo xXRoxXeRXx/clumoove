@@ -64,7 +64,7 @@ func TestRestoreRefreshesTargetAndRepositoryTokens(t *testing.T) {
 		},
 	})}
 
-	target, err := c.ensureFreshRestoreTargetOAuthToken(context.Background(), "user-1", "1", "google", expired)
+	target, err := c.ensureFreshRestoreTargetOAuthToken(context.Background(), "user-1", "1", "google", "", expired)
 	if err != nil || target == "" || target != store.persisted["run 1"] {
 		t.Errorf("target token = %q, %v; persisted %v", target, err, store.persisted)
 	}

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // BackupStore is the backup domain's persistence seam: the operations the
@@ -22,6 +23,8 @@ type BackupStore interface {
 	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
+	PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error)
+	ResumeDueRateLimitedBackupRunsContext(ctx context.Context, now time.Time) (int, error)
 	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
 	FailBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, errorCode string) (bool, error)
 	GetBackupScheduleInfoContext(ctx context.Context, jobID string) (BackupScheduleInfo, error)
@@ -123,6 +126,14 @@ func (s postgresBackupStore) BackupRunActiveContext(ctx context.Context, jobID s
 
 func (s postgresBackupStore) TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error) {
 	return transitionBackupRunContext(ctx, s.db, jobID, generation, runID, expectedState, nextState)
+}
+
+func (s postgresBackupStore) PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error) {
+	return pauseBackupRunForRateLimitContext(ctx, s.db, jobID, generation, runID, expectedState, resumeAfter, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles)
+}
+
+func (s postgresBackupStore) ResumeDueRateLimitedBackupRunsContext(ctx context.Context, now time.Time) (int, error) {
+	return resumeDueRateLimitedBackupRunsContext(ctx, s.db, now)
 }
 
 func (s postgresBackupStore) FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error) {

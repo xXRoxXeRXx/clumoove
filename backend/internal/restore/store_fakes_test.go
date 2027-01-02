@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"backend/internal/db"
 )
@@ -101,6 +102,12 @@ func (stubStore) WarnRestoreItemContext(context.Context, db.Lease, string, strin
 }
 func (stubStore) RetryRestoreItemContext(context.Context, db.Lease, string, string) (bool, error) {
 	panic("unexpected call to Store.RetryRestoreItemContext")
+}
+func (stubStore) PauseRestoreRunForRateLimitContext(context.Context, db.Lease, string, time.Time) (bool, error) {
+	panic("unexpected call to Store.PauseRestoreRunForRateLimitContext")
+}
+func (stubStore) ResumeDueRateLimitedRestoreRunsContext(context.Context, time.Time) (int, error) {
+	return 0, nil
 }
 func (stubStore) FailRestoreItemContext(context.Context, db.Lease, string, string) error {
 	panic("unexpected call to Store.FailRestoreItemContext")

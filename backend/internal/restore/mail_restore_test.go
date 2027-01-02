@@ -19,6 +19,7 @@ import (
 	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/imaptest"
+	"backend/internal/oauth"
 	"backend/internal/storage"
 )
 
@@ -178,15 +179,41 @@ func (s *inMemoryMailRestoreStore) ClaimNextRestoreItemForWorkerContext(context.
 	if s.runStatus != "RUNNING" {
 		return nil, nil
 	}
-	for s.nextItemIdx < len(s.items) {
-		it := s.items[s.nextItemIdx]
-		s.nextItemIdx++
+	for _, it := range s.items {
 		if it.Status == "PENDING" {
 			it.Status = "RUNNING"
 			return it, nil
 		}
 	}
 	return nil, nil
+}
+func (s *inMemoryMailRestoreStore) PauseRestoreRunForRateLimitContext(_ context.Context, lease db.Lease, _ string, resumeAfter time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runStatus != "RUNNING" && s.runStatus != "WAITING_RATE_LIMIT" {
+		return false, nil
+	}
+	s.runStatus = "WAITING_RATE_LIMIT"
+	s.run.Status = "WAITING_RATE_LIMIT"
+	s.run.ResumeAfter = sql.NullTime{Time: resumeAfter.UTC(), Valid: true}
+	for _, it := range s.items {
+		if it.ID == lease.ID && it.Status == "RUNNING" {
+			it.Status = "PENDING"
+			it.ErrorCode = sql.NullString{}
+		}
+	}
+	return true, nil
+}
+func (s *inMemoryMailRestoreStore) ResumeDueRateLimitedRestoreRunsContext(_ context.Context, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runStatus != "WAITING_RATE_LIMIT" || !s.run.ResumeAfter.Valid || s.run.ResumeAfter.Time.After(now.UTC()) {
+		return 0, nil
+	}
+	s.runStatus = "RUNNING"
+	s.run.Status = "RUNNING"
+	s.run.ResumeAfter = sql.NullTime{}
+	return 1, nil
 }
 func (s *inMemoryMailRestoreStore) HeartbeatRestoreItemContext(context.Context, db.Lease, string, string) (db.RestoreClaimState, error) {
 	return db.RestoreClaimHeld, nil
@@ -1034,4 +1061,215 @@ func TestMailRestoreIntoOriginalFoldersWithMappingAndDuplicatePreview(t *testing
 	if skipped != 2 || completed != 3 {
 		t.Fatalf("restore items skipped=%d completed=%d, want 2 and 3", skipped, completed)
 	}
+}
+
+type rateLimitAfterFirstAppendTarget struct {
+	*storage.IMAPProvider
+	srv        *imaptest.Server
+	appended   int
+	limitAfter int
+}
+
+func (t *rateLimitAfterFirstAppendTarget) AppendMailMessage(ctx context.Context, folder string, body io.Reader, size int64, opts storage.MailAppendOptions) (storage.MailAppendResult, error) {
+	if t.limitAfter > 0 && t.appended >= t.limitAfter {
+		t.srv.SetRateLimit(true, "Daily upload limit exceeded")
+	}
+	res, err := t.IMAPProvider.AppendMailMessage(ctx, folder, body, size, opts)
+	if err != nil {
+		return storage.MailAppendResult{}, err
+	}
+	t.appended++
+	return res, nil
+}
+
+func TestMailRestorePausesAtProviderLimitAndResumesWithoutLosingProgress(t *testing.T) {
+	body1 := []byte("Message-ID: <rl-r1@example.test>\r\nDate: Tue, 10 Mar 2026 08:00:00 +0000\r\nFrom: Alice <alice@example.test>\r\nSubject: First Restore\r\n\r\nBody one.\r\n")
+	body2 := []byte("Message-ID: <rl-r2@example.test>\r\nDate: Tue, 10 Mar 2026 09:00:00 +0000\r\nFrom: Bob <bob@example.test>\r\nSubject: Second Restore\r\n\r\nBody two.\r\n")
+
+	specs := []mailTestMessageSpec{
+		{
+			folder:     "/INBOX",
+			relPath:    "INBOX/1-1.eml",
+			body:       body1,
+			receivedAt: time.Date(2026, 3, 10, 8, 5, 0, 0, time.UTC),
+			flags:      []string{`\Seen`},
+			messageID:  "<rl-r1@example.test>",
+			sender:     "Alice <alice@example.test>",
+			subject:    "First Restore",
+			sentDate:   "Tue, 10 Mar 2026 08:00:00 +0000",
+		},
+		{
+			folder:     "/INBOX",
+			relPath:    "INBOX/1-2.eml",
+			body:       body2,
+			receivedAt: time.Date(2026, 3, 10, 9, 5, 0, 0, time.UTC),
+			flags:      []string{`\Flagged`},
+			messageID:  "<rl-r2@example.test>",
+			sender:     "Bob <bob@example.test>",
+			subject:    "Second Restore",
+			sentDate:   "Tue, 10 Mar 2026 09:00:00 +0000",
+		},
+	}
+
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		Users:     map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/', UIDValidity: 1}},
+	})
+	repo, rStore := buildMailTestSnapshot(t, 1, "/Restored 2027-01-01", "secret", []string{"INBOX"}, specs)
+	rStore.preview = nil
+
+	totalAppended := 0
+	limitArmed := true
+	coord := mustNewTestCoordinator(t, Config{
+		Store:         rStore,
+		EncryptionKey: encryptedTestSecret,
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+			return repo, nil
+		},
+		RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+			limitAfter := 0
+			if limitArmed {
+				limitAfter = 1
+			}
+			return &rateLimitAfterFirstAppendTarget{
+				IMAPProvider: newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"),
+				srv:          tgtSrv,
+				appended:     totalAppended,
+				limitAfter:   limitAfter,
+			}, nil
+		},
+	})
+
+	beforePause := time.Now().UTC()
+	for i := 0; i < 10; i++ {
+		worked, err := coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("PollOnce #%d: %v", i, err)
+		}
+		totalAppended = len(testMailboxMessages(tgtSrv, "Restored 2027-01-01/INBOX"))
+		if !worked {
+			break
+		}
+	}
+
+	if rStore.runStatus != "WAITING_RATE_LIMIT" {
+		t.Fatalf("after limit: runStatus = %q, want WAITING_RATE_LIMIT", rStore.runStatus)
+	}
+	if !rStore.run.ResumeAfter.Valid || !rStore.run.ResumeAfter.Time.After(beforePause) {
+		t.Fatalf("run.ResumeAfter = %+v, want valid future timestamp", rStore.run.ResumeAfter)
+	}
+	var completedCount, pendingCount int
+	for _, it := range rStore.items {
+		if it.IsDir {
+			continue
+		}
+		switch it.Status {
+		case "COMPLETED":
+			completedCount++
+		case "PENDING":
+			pendingCount++
+			if it.Attempts != 0 {
+				t.Fatalf("rate-limited item attempts = %d, want 0", it.Attempts)
+			}
+		}
+	}
+	if completedCount != 1 || pendingCount != 1 {
+		t.Fatalf("after pause: completed=%d pending=%d, want 1 and 1", completedCount, pendingCount)
+	}
+
+	if worked, err := coord.PollOnce(context.Background()); err != nil || worked {
+		t.Fatalf("PollOnce before resume_after = (%v, %v), want (false, nil)", worked, err)
+	}
+
+	limitArmed = false
+	tgtSrv.SetRateLimit(false, "")
+	rStore.run.ResumeAfter = sql.NullTime{Time: time.Now().UTC().Add(-time.Minute), Valid: true}
+
+	for i := 0; i < 10; i++ {
+		worked, err := coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("resume PollOnce #%d: %v", i, err)
+		}
+		if !worked {
+			break
+		}
+	}
+	if rStore.runStatus != "COMPLETED" {
+		t.Fatalf("after resume: runStatus = %q, want COMPLETED", rStore.runStatus)
+	}
+	restored := testMailboxMessages(tgtSrv, "Restored 2027-01-01/INBOX")
+	if len(restored) != 2 {
+		t.Fatalf("restored message count = %d, want 2", len(restored))
+	}
+}
+
+func TestMailRestoreRefreshesExpiredOAuthTokenOnResume(t *testing.T) {
+	enc := func(val, domain string) string {
+		e, err := crypto.EncryptWithDomain(val, encryptedTestSecret, domain)
+		if err != nil {
+			t.Fatalf("EncryptWithDomain: %v", err)
+		}
+		return e
+	}
+	storedAccess := enc("expired-restore-access", crypto.DomainOAuthAccessToken)
+	storedRefresh := sql.NullString{String: enc("restore-refresh", crypto.DomainOAuthRefreshToken), Valid: true}
+	storedExp := sql.NullTime{Time: time.Now().Add(-15 * time.Minute), Valid: true}
+
+	store := &oauthResumeRestoreStore{
+		access:    storedAccess,
+		refresh:   storedRefresh,
+		expiresAt: storedExp,
+	}
+	var refreshedCount int
+	coord := &Coordinator{
+		store:         store,
+		encryptionKey: encryptedTestSecret,
+		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
+			EncryptionKey: encryptedTestSecret,
+			Refresh: func(_ context.Context, provider, refreshToken string) (*oauth.TokenResponse, error) {
+				if provider != "outlook" || refreshToken != "restore-refresh" {
+					t.Errorf("Refresh(%q, %q) unexpected", provider, refreshToken)
+				}
+				refreshedCount++
+				return &oauth.TokenResponse{
+					AccessToken:  "fresh-restore-access",
+					RefreshToken: "fresh-restore-refresh",
+					ExpiresIn:    3600,
+				}, nil
+			},
+		}),
+	}
+	freshEnc, err := coord.ensureFreshRestoreTargetOAuthToken(context.Background(), "user-1", "run-oauth", "outlook", "oauth://outlook", oauth.StoredToken{
+		Access:    storedAccess,
+		Refresh:   storedRefresh,
+		ExpiresAt: storedExp,
+	})
+	if err != nil {
+		t.Fatalf("ensureFreshRestoreTargetOAuthToken() error = %v", err)
+	}
+	if refreshedCount != 1 {
+		t.Fatalf("refreshedCount = %d, want 1", refreshedCount)
+	}
+	plain, err := crypto.DecryptWithDomain(freshEnc, encryptedTestSecret, crypto.DomainOAuthAccessToken)
+	if err != nil || plain != "fresh-restore-access" {
+		t.Fatalf("decrypted access token = (%q, %v), want fresh-restore-access", plain, err)
+	}
+}
+
+type oauthResumeRestoreStore struct {
+	stubStore
+	access    string
+	refresh   sql.NullString
+	expiresAt sql.NullTime
+}
+
+func (s *oauthResumeRestoreStore) GetRestoreRunCredentialSnapshotContext(context.Context, string) (string, sql.NullString, sql.NullTime, error) {
+	return s.access, s.refresh, s.expiresAt, nil
+}
+func (s *oauthResumeRestoreStore) RestoreRunTokenSink(string) db.OAuthTokenSink { return s }
+func (s *oauthResumeRestoreStore) Persist(_ context.Context, tokens db.EncryptedOAuthTokens, _ string) error {
+	s.access = tokens.Access
+	s.refresh = tokens.NullRefresh()
+	s.expiresAt = tokens.NullExpiresAt()
+	return nil
 }

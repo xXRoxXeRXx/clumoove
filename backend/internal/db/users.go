@@ -529,10 +529,10 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 	}
 	if _, err := tx.Exec(`
 		UPDATE restore_runs r
-		SET status = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+`,
+		SET status = 'CANCELLED', resume_after = NULL, finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+`,
 		    updated_at = CURRENT_TIMESTAMP
 		FROM restore_jobs j
-		WHERE r.restore_job_id = j.id AND j.user_id = $1 AND r.status IN ('QUEUED', 'PLANNING', 'RUNNING', 'VERIFYING', 'CANCELLING')
+		WHERE r.restore_job_id = j.id AND j.user_id = $1 AND r.status IN ('QUEUED', 'PLANNING', 'RUNNING', 'VERIFYING', 'WAITING_RATE_LIMIT', 'CANCELLING')
 	`, id); err != nil {
 		return nil, err
 	}
@@ -558,8 +558,8 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 	}
 	if _, err := tx.Exec(`
 		UPDATE backup_jobs
-		SET status = 'PAUSED', updated_at = CURRENT_TIMESTAMP
-		WHERE user_id = $1 AND status IN ('QUEUED', 'SCANNING', 'RUNNING', 'VERIFYING')
+		SET status = 'PAUSED', resume_after = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1 AND status IN ('QUEUED', 'SCANNING', 'RUNNING', 'VERIFYING', 'WAITING_RATE_LIMIT')
 	`, id); err != nil {
 		return nil, err
 	}
@@ -574,9 +574,9 @@ func suspendUser(database *sql.DB, id string) ([]string, error) {
 	}
 	if _, err := tx.Exec(`
 		UPDATE backup_runs
-		SET state = 'CANCELLED', finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+		SET state = 'CANCELLED', resume_after = NULL, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 		WHERE backup_job_id IN (SELECT id FROM backup_jobs WHERE user_id = $1)
-		  AND state IN ('QUEUED', 'SCANNING', 'RUNNING', 'VERIFYING')
+		  AND state IN ('QUEUED', 'SCANNING', 'RUNNING', 'VERIFYING', 'WAITING_RATE_LIMIT')
 	`, id); err != nil {
 		return nil, err
 	}
@@ -640,7 +640,7 @@ func deleteUser(database *sql.DB, id string) error {
 			SELECT 1 FROM restore_runs r
 			JOIN restore_jobs j ON j.id = r.restore_job_id
 			WHERE j.user_id = $1 AND (
-				r.status IN ('PLANNING', 'RUNNING', 'VERIFYING', 'CANCELLING')
+				r.status IN ('PLANNING', 'RUNNING', 'VERIFYING', 'WAITING_RATE_LIMIT', 'CANCELLING')
 				OR EXISTS (SELECT 1 FROM restore_items i WHERE i.restore_run_id = r.id AND i.status = 'RUNNING')
 			)
 		)

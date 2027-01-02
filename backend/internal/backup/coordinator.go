@@ -109,6 +109,8 @@ type Store interface {
 	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
+	PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error)
+	ResumeDueRateLimitedBackupRunsContext(ctx context.Context, now time.Time) (int, error)
 	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
 	FailBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, errorCode string) (bool, error)
 	GetBackupJobForOwnerContext(ctx context.Context, jobID, userID string) (*db.BackupJob, error)
@@ -311,6 +313,9 @@ func (c *Coordinator) lockRepository(ctx context.Context, lockID int64) (func(),
 // from their existing worker poll loop without creating another scheduler.
 func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	if _, err := c.store.RecoverStaleBackupRunsContext(ctx); err != nil {
+		return false, err
+	}
+	if _, err := c.store.ResumeDueRateLimitedBackupRunsContext(ctx, time.Now()); err != nil {
 		return false, err
 	}
 	if c.preferMaintenance {
@@ -610,6 +615,10 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	defer source.Close()
 	defer target.Close()
 	if ok, err := source.Connect(ctx); err != nil || !ok {
+		if errors.Is(err, storage.ErrIMAPRateLimit) {
+			c.pauseForRateLimit(ctx, job, run, "SCANNING", err, runStats{})
+			return
+		}
 		if err == nil {
 			err = errors.New("source connection returned unsuccessful")
 		}
@@ -655,6 +664,10 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 		files, directories, stats, err = scanFiles(ctx, source, resourceType, job.SelectedPaths, excludedRoot)
 	}
 	if err != nil {
+		if errors.Is(err, storage.ErrIMAPRateLimit) {
+			c.pauseForRateLimit(ctx, job, run, "SCANNING", err, stats)
+			return
+		}
 		c.finishOrFail(ctx, job, run, "SCANNING", err, stats)
 		return
 	}
@@ -696,6 +709,19 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 		}
 	}()
 
+	var draftCatalog map[string]db.BackupSnapshotCatalogItem
+	if resourceType == "mails" {
+		catalog, err := c.store.GetBackupSnapshotFileCatalogContext(ctx, snapshotID)
+		if err != nil {
+			c.fail(ctx, job, run, "BACKUP_CATALOG_FAILED", err)
+			return
+		}
+		if len(catalog) > 0 {
+			draftCatalog = catalog
+			logger.Info("backup_draft_catalog_loaded", slog.String("snapshot_id", snapshotID), slog.Int("items_count", len(catalog)))
+		}
+	}
+
 	var previousCatalog map[string]db.BackupSnapshotCatalogItem
 	previousSnapshotID, err := c.store.GetLatestValidBackupSnapshotIDContext(ctx, job.ID)
 	if err != nil {
@@ -720,6 +746,21 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	for _, file := range files {
 		if !c.runActive(ctx, job, run, snapshotID) {
 			return
+		}
+
+		// Messages already stored into packs and recorded in this run's
+		// PUBLISHING draft snapshot before a rate-limit pause are skipped
+		// without re-downloading.
+		if len(draftCatalog) > 0 {
+			if prev, ok := detector.Reusable(ctx, source, resourceType, file, draftCatalog); ok {
+				if resourceType == "mails" && prev.SizeBytes != file.size {
+					stats.totalBytes += prev.SizeBytes - file.size
+					file.size = prev.SizeBytes
+				}
+				stats.processedFiles++
+				stats.processedBytes += file.size
+				continue
+			}
 		}
 
 		// previousCatalog is nil on first-run backups; detectors treat nil/missing
@@ -752,6 +793,39 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			item, unstable, err = c.backupFile(ctx, job, resourceType, source, file, &stats, builder)
 		}
 		if err != nil {
+			if errors.Is(err, storage.ErrIMAPRateLimit) {
+				if flushErr := builder.flush(ctx); flushErr != nil {
+					c.finishOrFail(ctx, job, run, "RUNNING", flushErr, stats)
+					return
+				}
+				if len(pending) > 0 {
+					checkpointItems := make([]db.BatchSnapshotItem, 0, len(pending))
+					for _, p := range pending {
+						resolvedBlockIDs := make([]string, len(p.blockIDs))
+						for i, id := range p.blockIDs {
+							resolvedBlockIDs[i] = builder.resolveBlockID(id)
+						}
+						checkpointItems = append(checkpointItems, db.BatchSnapshotItem{
+							RelativePath: p.file.relativePath,
+							IsDir:        false,
+							SizeBytes:    p.file.size,
+							Mtime:        p.file.mtime,
+							Metadata:     p.file.metadata,
+							FileSHA256:   p.fileHash[:],
+							State:        "AVAILABLE",
+							BlockIDs:     resolvedBlockIDs,
+						})
+						stats.processedFiles++
+						stats.processedBytes += p.file.size
+					}
+					if writeErr := c.store.BatchCreateBackupSnapshotItemsAndBlocksContext(ctx, snapshotID, checkpointItems); writeErr != nil {
+						c.finishOrFail(ctx, job, run, "RUNNING", errors.New("backup catalog write failed"), stats)
+						return
+					}
+				}
+				c.pauseForRateLimit(ctx, job, run, "RUNNING", err, stats)
+				return
+			}
 			c.finishOrFail(ctx, job, run, "RUNNING", err, stats)
 			return
 		}
@@ -994,9 +1068,12 @@ func (c *Coordinator) recordAccount(ctx context.Context, jobID, role, provider, 
 // token. After a reload job is the stored job, so that credentials replaced
 // during a run stay consistent with the connection they belong to.
 func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJob, role string) error {
-	provider := job.SourceProvider
+	provider, endpoint := job.SourceProvider, job.SourceURL
 	if role == "target" {
-		provider = job.TargetProvider
+		provider, endpoint = job.TargetProvider, job.TargetURL
+	}
+	if !oauth.UsesOAuth(provider, endpoint) {
+		return nil
 	}
 	jobID, userID := job.ID, job.UserID
 	fresh, err := c.refresher().EnsureFresh(ctx, oauth.TokenOwner{
@@ -1564,6 +1641,42 @@ func safeRemotePath(value string) error {
 		}
 	}
 	return nil
+}
+
+func imapRateLimitDelay(err error) time.Duration {
+	var retryAfter *storage.RetryAfterError
+	if errors.As(err, &retryAfter) && retryAfter.After > 0 {
+		return retryAfter.After
+	}
+	return storage.DefaultIMAPRateLimitDelay
+}
+
+func (c *Coordinator) pauseForRateLimit(ctx context.Context, job *db.BackupJob, run *db.BackupRun, state string, cause error, stats runStats) {
+	logger := backupRunLogger(ctx, job, run)
+	if claim.Lost(ctx) {
+		logger.Warn("backup_run_claim_lost", observability.Error(context.Cause(ctx)))
+		return
+	}
+	resumeAfter := time.Now().UTC().Add(imapRateLimitDelay(cause))
+	paused, err := c.store.PauseBackupRunForRateLimitContext(
+		context.Background(), job.ID, run.Generation, run.ID, state, resumeAfter,
+		stats.totalFiles, stats.totalBytes, stats.processedFiles, stats.processedBytes, stats.deduplicatedBytes, stats.failedFiles,
+	)
+	if err != nil {
+		logger.Error("backup_rate_limit_pause_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		return
+	}
+	if !paused {
+		logger.Warn("backup_rate_limit_pause_claim_lost")
+		return
+	}
+	run.State = "WAITING_RATE_LIMIT"
+	logger.Info("backup_run_waiting_rate_limit",
+		slog.String("state", state),
+		slog.Time("resume_after", resumeAfter),
+		slog.Int("processed_files", stats.processedFiles),
+		slog.Int("total_files", stats.totalFiles),
+	)
 }
 
 func (c *Coordinator) finishOrFail(ctx context.Context, job *db.BackupJob, run *db.BackupRun, state string, err error, stats runStats) {

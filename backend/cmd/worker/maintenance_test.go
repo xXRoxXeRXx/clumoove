@@ -138,6 +138,26 @@ func TestEffectiveRecoveryStateResetsBackoffWhenEntityUpdatedAtChanges(t *testin
 	}
 }
 
+type fakeMaintenanceBackupStore struct {
+	db.BackupStore
+	resumeCalls int
+}
+
+func (f *fakeMaintenanceBackupStore) ResumeDueRateLimitedBackupRunsContext(context.Context, time.Time) (int, error) {
+	f.resumeCalls++
+	return 1, nil
+}
+
+type fakeMaintenanceRestoreStore struct {
+	db.RestoreStore
+	resumeCalls int
+}
+
+func (f *fakeMaintenanceRestoreStore) ResumeDueRateLimitedRestoreRunsContext(context.Context, time.Time) (int, error) {
+	f.resumeCalls++
+	return 1, nil
+}
+
 func TestResumeRateLimitedMigrationsNotifiesWorkersWhenDue(t *testing.T) {
 	migs := &fakeMaintenanceMigrationStore{
 		resumedRateLimited: []db.ResumedMigration{
@@ -145,17 +165,27 @@ func TestResumeRateLimitedMigrationsNotifiesWorkersWhenDue(t *testing.T) {
 		},
 	}
 	tasks := &fakeMaintenanceTaskStore{}
+	backups := &fakeMaintenanceBackupStore{}
+	restores := &fakeMaintenanceRestoreStore{}
 	m := &workerMaintenance{
 		migrations: migs,
 		tasks:      tasks,
+		backups:    backups,
+		restores:   restores,
 	}
 
-	m.resumeRateLimitedMigrations(context.Background())
+	m.resumeRateLimitedJobs(context.Background())
 
 	if migs.resumeRateLimitCalls != 1 {
 		t.Fatalf("ResumeDueRateLimitedMigrations calls = %d, want 1", migs.resumeRateLimitCalls)
 	}
 	if tasks.notifyCalls != 1 {
 		t.Fatalf("NotifyTaskAvailable calls = %d, want 1", tasks.notifyCalls)
+	}
+	if backups.resumeCalls != 1 {
+		t.Fatalf("ResumeDueRateLimitedBackupRunsContext calls = %d, want 1", backups.resumeCalls)
+	}
+	if restores.resumeCalls != 1 {
+		t.Fatalf("ResumeDueRateLimitedRestoreRunsContext calls = %d, want 1", restores.resumeCalls)
 	}
 }

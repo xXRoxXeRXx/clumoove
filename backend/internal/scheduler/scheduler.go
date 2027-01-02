@@ -314,7 +314,7 @@ func (s *Scheduler) isJobActive(ctx context.Context, taskType, taskID string) (b
 			}
 			return false, err
 		}
-		return job.Status == "QUEUED" || job.Status == "SCANNING" || job.Status == "RUNNING" || job.Status == "VERIFYING", nil
+		return job.Status == "QUEUED" || job.Status == "SCANNING" || job.Status == "RUNNING" || job.Status == "VERIFYING" || job.Status == "WAITING_RATE_LIMIT", nil
 
 	default:
 		return false, fmt.Errorf("unknown task type: %s", taskType)

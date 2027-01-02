@@ -1,10 +1,11 @@
-export type ActiveBackupStatus = 'QUEUED' | 'SCANNING' | 'RUNNING' | 'VERIFYING';
+export type ActiveBackupStatus = 'QUEUED' | 'SCANNING' | 'RUNNING' | 'VERIFYING' | 'WAITING_RATE_LIMIT';
 
 const ACTIVE_BACKUP_STATUSES: ReadonlySet<string> = new Set<ActiveBackupStatus>([
   'QUEUED',
   'SCANNING',
   'RUNNING',
   'VERIFYING',
+  'WAITING_RATE_LIMIT',
 ]);
 
 /**

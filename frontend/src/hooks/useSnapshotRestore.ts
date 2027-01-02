@@ -44,6 +44,7 @@ export type RestoreRun = {
   total_bytes: number;
   processed_bytes: number;
   failed_files: number;
+  resume_after?: string | null;
 };
 
 export type RestoreItem = {

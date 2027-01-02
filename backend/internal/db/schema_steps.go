@@ -96,6 +96,24 @@ func dropConstraints(database *sql.DB, table string, names ...string) error {
 	return err
 }
 
+// replaceIndex replaces an index unless its current definition already contains
+// current. When up to date it takes no table lock.
+func replaceIndex(database *sql.DB, name, current, createStatement string) error {
+	var upToDate bool
+	if err := database.QueryRow(`SELECT to_regclass($1) IS NOT NULL AND strpos(pg_get_indexdef(to_regclass($1)), $2) > 0`,
+		name, current).Scan(&upToDate); err != nil {
+		return err
+	}
+	if upToDate {
+		return nil
+	}
+	if _, err := database.Exec(`DROP INDEX IF EXISTS ` + name); err != nil {
+		return err
+	}
+	_, err := database.Exec(createStatement)
+	return err
+}
+
 // setEmptyDefaults gives the text columns the default ” if they have none.
 func setEmptyDefaults(database *sql.DB, table string, columns ...string) error {
 	var changes sql.NullString

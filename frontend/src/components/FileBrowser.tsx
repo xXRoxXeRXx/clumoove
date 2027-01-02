@@ -776,6 +776,24 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               }
             />
           )}
+          {effectiveJobType === "backup" && providerLimitEstimate && (
+            <Banner
+              status="info"
+              title={t("fileBrowser.providerLimitTitle")}
+              description={
+                providerLimitEstimate.estimatedDays !== null
+                  ? t("fileBrowser.backupProviderLimitDownloadEstimate", {
+                      provider: providerLimitEstimate.limitingProvider,
+                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                      days: providerLimitEstimate.estimatedDays,
+                    })
+                  : t("fileBrowser.backupProviderLimitDownloadNotice", {
+                      provider: providerLimitEstimate.limitingProvider,
+                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                    })
+              }
+            />
+          )}
           {effectiveJobType === "backup" ? (
             <BackupOptionsForm
               cronExpression={backupCronExpression}
