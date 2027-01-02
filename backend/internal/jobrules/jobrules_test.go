@@ -60,7 +60,12 @@ func TestNewMigration(t *testing.T) {
 		"gmail oauth without refresh": {func(m *Migration) { m.Source = Endpoint{Provider: "gmail", URL: "oauth://gmail"}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrRefreshTokenMissing},
 		"outlook to imap valid":       {func(m *Migration) { m.Source = outlook; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
 		"outlook without refresh":     {func(m *Migration) { m.Source = Endpoint{Provider: "outlook"}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrRefreshTokenMissing},
-		"imap to file target invalid": {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"imap to file export valid":   {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail to file export valid":  {func(m *Migration) { m.Source = gmailEP; m.Target = Endpoint{Provider: "s3"}; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"outlook to file export":      {func(m *Migration) { m.Source = outlook; m.Target = Endpoint{Provider: "nextcloud"}; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"imap to immich rejected":     {func(m *Migration) { m.Source = imapEP; m.Target = immich; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"mail export overwrite":       {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "OVERWRITE" }, ErrMailConflictStrategy},
+		"mail export rename":          {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "RENAME" }, ErrMailConflictStrategy},
 		"file source to imap invalid": {func(m *Migration) { m.Source = webdav; m.Target = imapEP }, ErrInvalidResourceType},
 		"imap with files paths":       {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = []string{"/a"}; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
 		"imap overwrite rejected":     {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "OVERWRITE" }, ErrMailConflictStrategy},
@@ -114,6 +119,16 @@ func TestNewMigrationDefaultsAndStartTime(t *testing.T) {
 	}
 	if mailGot.ConflictStrategy != "SKIP" {
 		t.Fatalf("mail default ConflictStrategy = %q, want SKIP", mailGot.ConflictStrategy)
+	}
+
+	// Mail export to file storage defaults to 4 threads, SKIP, and preserves TargetDir.
+	exportIn := Migration{Source: imapEP, Target: webdav, Mails: []string{"/INBOX"}, TargetDir: "/MailExport"}
+	exportGot, _, err := NewMigration(exportIn, now)
+	if err != nil {
+		t.Fatalf("NewMigration(mail export) error = %v", err)
+	}
+	if exportGot.Threads != 4 || exportGot.ConflictStrategy != "SKIP" || exportGot.TargetDir != "/MailExport" {
+		t.Fatalf("mail export defaults = %+v, want Threads=4 ConflictStrategy=SKIP TargetDir=/MailExport", exportGot)
 	}
 }
 

@@ -77,6 +77,7 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 	action, _ := taskMeta["action"].(string)
 	if action == "mkdir" || strings.HasSuffix(task.FilePath, "/") {
 		targetPath := task.FilePath
+		targetResourceType := task.ResourceType
 		if task.ResourceType == "files" {
 			res, err := targetpath.Resolve(ctx, targetpath.Request{
 				SourcePath:     migrationSourceRelativePath(task.FilePath, task.Metadata, mig.SourceProvider),
@@ -102,14 +103,35 @@ func (p *Processor) executeMigrationTransfer(ctx context.Context, mig *db.Migrat
 			} else {
 				targetPath = storage.ResolveMailTargetFolder(task.FilePath, mig.MailFolderMapping)
 			}
+			if !storage.IsMailProvider(mig.TargetProvider) {
+				targetResourceType = "files"
+				res, err := targetpath.Resolve(ctx, targetpath.Request{
+					SourcePath:     targetPath,
+					TargetDir:      mig.TargetDir,
+					TargetProvider: mig.TargetProvider,
+					ResourceType:   "files",
+					IsDir:          true,
+					Lister:         targetClient,
+				})
+				if err != nil {
+					return fmt.Errorf("failed to resolve mail export directory target path: %w", err)
+				}
+				if res.Skipped() {
+					return p.skipMigrationDirectoryTask(ctx, task, res.SkipReason)
+				}
+				targetPath = res.TargetPath
+			}
 		}
-		if err := targetClient.CreateDirectory(ctx, task.ResourceType, targetPath); err != nil {
+		if err := targetClient.CreateDirectory(ctx, targetResourceType, targetPath); err != nil {
 			return fmt.Errorf("failed to create directory %s on target: %w", targetPath, err)
 		}
 		return p.completeMigrationDirectoryTask(ctx, mig, task)
 	}
 
 	if task.ResourceType == "mails" {
+		if !storage.IsMailProvider(mig.TargetProvider) {
+			return p.executeMailExportTransfer(ctx, mig, task, sourceClient, targetClient, migrationThrottler)
+		}
 		return p.executeMailMigrationTransfer(ctx, mig, task, sourceClient, targetClient, migrationThrottler)
 	}
 

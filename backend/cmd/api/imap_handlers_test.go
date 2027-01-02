@@ -256,13 +256,31 @@ func TestIMAPMigrationStartValidation(t *testing.T) {
 		assertAPIError(t, rec, http.StatusBadRequest, ErrMailConflictStrategy)
 	})
 
-	t.Run("rejects non-mail target for mail source with INVALID_RESOURCE_TYPE", func(t *testing.T) {
+	t.Run("rejects Immich target for mail export with INVALID_RESOURCE_TYPE", func(t *testing.T) {
 		rec := doStart(`{
 			"source_provider":"imap","source_url":"imaps://src.example.test:993","source_username":"a","source_password":"p",
-			"target_provider":"webdav","target_url":"https://dav.example.test","target_username":"b","target_password":"p",
+			"target_provider":"immich","target_url":"https://immich.example.test","target_username":"","target_password":"key",
 			"conflict_strategy":"SKIP","mails":["/INBOX"]
 		}`)
 		assertAPIError(t, rec, http.StatusBadRequest, ErrInvalidResourceType)
+	})
+
+	t.Run("rejects file source to mail target with INVALID_RESOURCE_TYPE", func(t *testing.T) {
+		rec := doStart(`{
+			"source_provider":"webdav","source_url":"https://dav.example.test","source_username":"a","source_password":"p",
+			"target_provider":"imap","target_url":"imaps://tgt.example.test:993","target_username":"b","target_password":"p",
+			"conflict_strategy":"SKIP","paths":["/Docs"]
+		}`)
+		assertAPIError(t, rec, http.StatusBadRequest, ErrInvalidResourceType)
+	})
+
+	t.Run("rejects OVERWRITE for mail export with MAIL_CONFLICT_STRATEGY_INVALID", func(t *testing.T) {
+		rec := doStart(`{
+			"source_provider":"imap","source_url":"imaps://src.example.test:993","source_username":"a","source_password":"p",
+			"target_provider":"webdav","target_url":"https://dav.example.test","target_username":"b","target_password":"p",
+			"conflict_strategy":"OVERWRITE","mails":["/INBOX"]
+		}`)
+		assertAPIError(t, rec, http.StatusBadRequest, ErrMailConflictStrategy)
 	})
 }
 

@@ -43,6 +43,14 @@ export function isMailProvider(provider: string): provider is (typeof MAIL_PROVI
   return (MAIL_PROVIDERS as readonly string[]).includes(provider);
 }
 
+export function isMailExportTargetProvider(provider: string): boolean {
+  return (RESTORE_TARGET_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function isMailMigrationTargetProvider(provider: string): boolean {
+  return isMailProvider(provider) || isMailExportTargetProvider(provider);
+}
+
 export const RESTORE_TARGET_PROVIDERS = [
   'nextcloud',
   'opencloud',

@@ -76,6 +76,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const isMailSource = isMailProvider(credentials.source_provider);
   const isMailTarget = isMailProvider(credentials.target_provider);
   const isMailToMail = isMailSource && isMailTarget;
+  const isMailExport = isMailSource && !isMailTarget;
   const hasMailEndpoint = isMailSource || isMailTarget;
   const hasImmichEndpoint = isImmichSource || isImmichTarget;
   const backupAvailable = !hasImmichEndpoint
@@ -740,6 +741,13 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
 
         {/* Settings body */}
         <div className="p-5 sm:p-6 space-y-4">
+          {effectiveJobType === "migration" && isMailExport && (
+            <Banner
+              status="info"
+              title={t("fileBrowser.mailExportStateNoticeTitle")}
+              description={t("fileBrowser.mailExportStateNoticeDescription")}
+            />
+          )}
           {effectiveJobType === "migration" && providerLimitEstimate && (
             <Banner
               status="info"
@@ -811,7 +819,8 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               minScheduledTime={minScheduledTime}
               isImmichTarget={isImmichTarget}
               isMailTarget={isMailTarget}
-              hideTargetDirConfig={isMailSource}
+              isMailExport={isMailExport}
+              hideTargetDirConfig={isMailTarget}
               targetDir={targetDir}
               openTargetBrowser={targetPicker.open}
               error={error}

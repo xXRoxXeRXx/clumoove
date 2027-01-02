@@ -330,6 +330,25 @@ a host, port, or TLS mode.
   `OAUTH_ADMIN_CONSENT_REQUIRED`, and disabled IMAP (including Exchange Online's
   `User is authenticated but not connected.`) maps to `IMAP_DISABLED`.
 
+### Mailbox Export as `.eml` Files
+
+Mailboxes (`imap`, `gmail`, `outlook`) can be exported to any file storage provider that supports
+migration targets with folders (all 18 non-virtual file storage providers; media-only providers such
+as `immich` are excluded, and file storage to mailbox is rejected):
+
+- **File format & naming:** Each message is streamed read-only from the source mailbox and written as
+  one unchanged `.eml` file named `YYYY-MM-DD_HHMM_<subject>_<short id>.eml` in the corresponding
+  folder path under the chosen target directory. The 8-character short id is derived from normalized
+  message identity headers so repeated runs and catch-up runs produce the same filename and create no
+  duplicates. Folder and file names follow the target provider's sanitization, length, and case rules;
+  messages without a subject use `no_subject`.
+- **Gmail labels:** Follow the non-Gmail mailbox rules — one `.eml` file per label folder, with
+  label-less messages from `[Gmail]/All Mail` exported into `/Archive`.
+- **Conflict handling, verification & catch-up:** Exports always use `SKIP` and apply the target's
+  standard cryptographic hash or size verification. Message state (such as read, flagged, answered,
+  or keywords) is not stored in `.eml` files; users are informed before starting and directed to mail
+  backups when state must be preserved. A manual catch-up run adds only newly arrived messages.
+
 ---
 
 ## 3. Range-Read & Pack Retrieval Requirements (Backup & Restore)

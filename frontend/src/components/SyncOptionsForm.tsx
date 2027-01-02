@@ -39,6 +39,7 @@ export interface SyncOptionsFormProps {
   minScheduledTime?: string;
   isImmichTarget: boolean;
   isMailTarget?: boolean;
+  isMailExport?: boolean;
   targetDir?: string;
   openTargetBrowser?: () => void;
   error?: string | null;
@@ -66,6 +67,7 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
   minScheduledTime,
   isImmichTarget,
   isMailTarget = false,
+  isMailExport = false,
   targetDir = "/",
   openTargetBrowser,
   error,
@@ -191,6 +193,10 @@ export const SyncOptionsForm: React.FC<SyncOptionsFormProps> = ({
         {isMailTarget ? (
           <div className="xl:col-span-2">
             <Banner status="info" title={t("fileBrowser.mailDuplicateDetection")} />
+          </div>
+        ) : isMailExport ? (
+          <div className="xl:col-span-2">
+            <Banner status="info" title={t("fileBrowser.mailExportDuplicateDetection")} />
           </div>
         ) : isImmichTarget ? (
           <div className="xl:col-span-2">

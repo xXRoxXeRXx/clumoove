@@ -11,7 +11,7 @@ import {
 } from './icons';
 import { Button } from './Button';
 import { useTranslation } from 'react-i18next';
-import { isMailProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../types';
+import { isMailMigrationTargetProvider, isMailProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../types';
 
 import { useApiError } from '../utils/apiError';
 import { useOAuthPopup, type OAuthPopupOptions } from '../hooks/useOAuthPopup';
@@ -230,7 +230,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
       }
       setSourceVerified(true);
       const srcIsMail = isMailProvider(sourceDraft.provider);
-      if (srcIsMail && !isMailProvider(targetDraft.provider)) {
+      if (srcIsMail && !isMailMigrationTargetProvider(targetDraft.provider)) {
         setTargetChoice('imap');
         setTargetDraft(resetDraftForProvider('imap', Boolean(oauthProviders.gmail)));
         setTargetSaveProfile(false);
@@ -254,11 +254,11 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
 
   const sourceIsMail = isMailProvider(sourceDraft.provider);
   const targetProviderOptions = useMemo(
-    () => providerOptions.filter((opt) => (sourceIsMail ? opt.category === 'mail' : opt.category !== 'mail')),
+    () => providerOptions.filter((opt) => (sourceIsMail ? isMailMigrationTargetProvider(opt.id) : opt.category !== 'mail')),
     [providerOptions, sourceIsMail],
   );
   const targetProfiles = useMemo(
-    () => profiles.filter((p) => isMailProvider(p.provider) === sourceIsMail),
+    () => profiles.filter((p) => (sourceIsMail ? isMailMigrationTargetProvider(p.provider) : !isMailProvider(p.provider))),
     [profiles, sourceIsMail],
   );
 

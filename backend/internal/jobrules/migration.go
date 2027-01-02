@@ -35,7 +35,7 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	targetIsMail := storage.IsMailProvider(m.Target.Provider)
 
 	if sourceIsMail {
-		if !targetIsMail {
+		if !storage.ProviderSupportsMailMigrationTarget(m.Target.Provider) {
 			return fail(ErrInvalidResourceType)
 		}
 		if len(m.Paths) > 0 || len(m.Calendars) > 0 || len(m.Contacts) > 0 {
@@ -59,7 +59,7 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	if len(m.Contacts) > 0 && !supportsResource(m.Source, m.Target, "contacts") {
 		return fail(ErrInvalidResourceType)
 	}
-	if len(m.Mails) > 0 && !supportsResource(m.Source, m.Target, "mails") {
+	if len(m.Mails) > 0 && !(storage.ProviderSupportsSourceResourceType(m.Source.Provider, "mails") && storage.ProviderSupportsMailMigrationTarget(m.Target.Provider)) {
 		return fail(ErrInvalidResourceType)
 	}
 	if len(m.MailFolderMapping) > 0 {
@@ -79,6 +79,9 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	var err error
 	if m.ConflictStrategy, err = ConflictStrategyOrDefault(m.ConflictStrategy, "SKIP"); err != nil {
 		return fail(err)
+	}
+	if sourceIsMail && m.ConflictStrategy != "SKIP" {
+		return fail(ErrMailConflictStrategy)
 	}
 	// The strategy controls writes at the target, so a provider with restricted
 	// target strategies stays a valid source with any of them.

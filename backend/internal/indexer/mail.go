@@ -173,7 +173,7 @@ func indexMailFoldersClaim(
 			allMailTargetFolder = targetFolder
 		}
 		trimmedTarget := strings.Trim(targetFolder, "/")
-		if trimmedTarget != "" && !strings.EqualFold(trimmedTarget, "INBOX") && !noSelect[normFolder] {
+		if trimmedTarget != "" && (!strings.EqualFold(trimmedTarget, "INBOX") || !storage.IsMailProvider(targetProvider)) && !noSelect[normFolder] {
 			dirKey := fmt.Sprintf("dir:mails:%s", targetFolder)
 			if !indexedPaths[dirKey] {
 				indexedPaths[dirKey] = true
