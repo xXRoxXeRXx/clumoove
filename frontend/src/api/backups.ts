@@ -1,4 +1,5 @@
 import { apiFetch, apiJson, type ApiJsonResult } from '../utils/apiClient';
+import type { MailFolder } from './migrations';
 
 export type BackupRequest = { backupId: string };
 export type BackupAction = 'run' | 'pause' | 'resume';
@@ -16,6 +17,7 @@ export type BackupVerifyPayload = {
 export type CreateRestorePreviewPayload = {
   selected_paths: string[];
   target_root: string;
+  mail_folder_mapping?: Record<string, string>;
   conflict_strategy: string;
   threads: number;
   bandwidth_mbps: number;
@@ -25,6 +27,24 @@ export type CreateRestorePreviewPayload = {
   target_username?: string;
   target_password?: string;
   target_refresh_token?: string;
+};
+
+export type RestoreMailFoldersPayload = {
+  selected_paths?: string[];
+  target_profile_id?: string;
+  target_provider?: string;
+  target_url?: string;
+  target_username?: string;
+  target_password?: string;
+  target_refresh_token?: string;
+};
+
+export type RestoreMailFoldersResponse = {
+  success: boolean;
+  error_code?: string;
+  source_folders?: MailFolder[];
+  target_folders?: MailFolder[];
+  default_mapping?: Record<string, string>;
 };
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
@@ -171,6 +191,14 @@ export function replaceBackupCredentials(request: BackupRequest & { role: Backup
     method: 'PUT',
     headers: jsonHeaders,
     body: JSON.stringify({ role: request.role, profile_id: request.profileId, ...(request.accountConfirmed && { account_confirmed: true }) }),
+  });
+}
+
+export function listRestoreMailFolders(request: BackupRequest & { snapshotId: string; payload: RestoreMailFoldersPayload }): Promise<ApiJsonResult<RestoreMailFoldersResponse>> {
+  return apiJson<RestoreMailFoldersResponse>(url(request, `/snapshots/${encodeURIComponent(request.snapshotId)}/restore/mail-folders`), {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
   });
 }
 

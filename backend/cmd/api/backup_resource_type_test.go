@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"backend/internal/db"
+	"backend/internal/storage"
 )
 
 func TestCreateBackupResourceType(t *testing.T) {
@@ -131,11 +133,16 @@ func TestCreateRestorePreviewChecksBackupJobResourceType(t *testing.T) {
 
 type mailRestorePreviewBackupStore struct {
 	*fakeBackupAPIStore
-	restorable bool
+	restorable  bool
+	mailFolders []string
 }
 
 func (s *mailRestorePreviewBackupStore) BackupSnapshotRestorableContext(context.Context, string, string) (bool, error) {
 	return s.restorable, nil
+}
+
+func (s *mailRestorePreviewBackupStore) ListBackupSnapshotMailFoldersContext(context.Context, string, string, []string) ([]string, error) {
+	return s.mailFolders, nil
 }
 
 type mailRestorePreviewStore struct {
@@ -267,5 +274,183 @@ func TestCreateMailRestorePreview(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 		assertAPIResponseError(t, rec, http.StatusBadRequest, ErrProviderUnsupported, "mail target for file backup")
+	})
+
+	t.Run("accepts original folders with validated mail_folder_mapping", func(t *testing.T) {
+		mux, rStore := newMailPreviewMux(mailJob)
+		req := httptest.NewRequest(http.MethodPost, "/api/backup/b-mail/snapshots/snap-1/restore/previews", strings.NewReader(`{
+			"target_provider": "imap",
+			"target_url": "imaps://mail.example.test:993",
+			"target_username": "alice@example.test",
+			"target_password": "secret",
+			"selected_paths": [""],
+			"target_root": "/",
+			"mail_folder_mapping": {
+				"Sent": "Gesendete Objekte",
+				"/Drafts/": "/Entwürfe"
+			}
+		}`))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d (%s), want 202", rec.Code, rec.Body.String())
+		}
+		if rStore.created == nil {
+			t.Fatal("expected restore preview to be created")
+		}
+		if rStore.created.TargetRoot != "/" {
+			t.Fatalf("TargetRoot = %q, want /", rStore.created.TargetRoot)
+		}
+		if got := rStore.created.MailFolderMapping["/Sent"]; got != "/Gesendete Objekte" {
+			t.Fatalf("MailFolderMapping[/Sent] = %q, want /Gesendete Objekte", got)
+		}
+		if got := rStore.created.MailFolderMapping["/Drafts"]; got != "/Entwürfe" {
+			t.Fatalf("MailFolderMapping[/Drafts] = %q, want /Entwürfe", got)
+		}
+	})
+
+	t.Run("rejects invalid mail_folder_mapping path", func(t *testing.T) {
+		mux, _ := newMailPreviewMux(mailJob)
+		req := httptest.NewRequest(http.MethodPost, "/api/backup/b-mail/snapshots/snap-1/restore/previews", strings.NewReader(`{
+			"target_provider": "imap",
+			"target_url": "imaps://mail.example.test:993",
+			"target_username": "alice@example.test",
+			"target_password": "secret",
+			"selected_paths": [""],
+			"target_root": "/",
+			"mail_folder_mapping": {
+				"/Sent": "/../Escape"
+			}
+		}`))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		assertAPIResponseError(t, rec, http.StatusBadRequest, ErrMailFolderMappingInvalid, "invalid mail folder mapping")
+	})
+
+	t.Run("rejects mail_folder_mapping for file backup", func(t *testing.T) {
+		fileJob := &db.BackupJob{
+			ID:             "b-file",
+			UserID:         "user-1",
+			SourceProvider: "nextcloud",
+			TargetProvider: "webdav",
+			ResourceType:   db.DefaultBackupResourceType,
+			TargetDir:      "/Backups",
+		}
+		mux, _ := newMailPreviewMux(fileJob)
+		req := httptest.NewRequest(http.MethodPost, "/api/backup/b-file/snapshots/snap-1/restore/previews", strings.NewReader(`{
+			"target_provider": "webdav",
+			"target_url": "https://tgt.example.test",
+			"target_username": "alice",
+			"target_password": "secret",
+			"selected_paths": [""],
+			"target_root": "/Restored",
+			"mail_folder_mapping": {
+				"/Sent": "/Gesendete Objekte"
+			}
+		}`))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		assertAPIResponseError(t, rec, http.StatusBadRequest, ErrInvalidResourceType, "mail_folder_mapping on file backup")
+	})
+}
+
+func TestRestoreMailFoldersEndpoint(t *testing.T) {
+	mailJob := &db.BackupJob{
+		ID:             "b-mail",
+		UserID:         "user-1",
+		SourceProvider: "imap",
+		TargetProvider: "webdav",
+		ResourceType:   db.MailBackupResourceType,
+		TargetDir:      "/Backups",
+	}
+
+	bStore := &mailRestorePreviewBackupStore{
+		fakeBackupAPIStore: &fakeBackupAPIStore{owned: true, job: mailJob},
+		restorable:         true,
+		mailFolders:        []string{"INBOX", "Sent", "Drafts", "Projects"},
+	}
+	targetFolders := []storage.MailFolder{
+		{Path: "/INBOX", Name: "INBOX", Role: storage.MailRoleInbox},
+		{Path: "/Gesendete Objekte", Name: "Gesendete Objekte", SpecialUse: `\Sent`, Role: storage.MailRoleSent},
+		{Path: "/Entwürfe", Name: "Entwürfe", SpecialUse: `\Drafts`, Role: storage.MailRoleDrafts},
+	}
+
+	api := newBackupAPI(backupDependencies{
+		backups:       bStore,
+		restores:      &mailRestorePreviewStore{},
+		encryptionKey: testAPISecret,
+		rateLimiter:   &scopedRateLimiter{blocked: map[string]bool{}},
+		profiles: newOwnedProfileAccess(nil, testAPISecret, func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error) {
+			return &stubIMAPConnectProvider{folders: targetFolders}, nil
+		}, nil, nil),
+		requestEnv: requestEnv{
+			logf:  func(*http.Request, string, ...any) {},
+			infof: func(*http.Request, string, ...any) {},
+			warnf: func(*http.Request, string, ...any) {},
+			requireUserID: func(http.ResponseWriter, *http.Request) (string, bool) {
+				return "user-1", true
+			},
+			writeAudit: func(*http.Request, db.AuditAction, string, string, map[string]interface{}) {},
+		},
+	})
+	mux := http.NewServeMux()
+	api.registerRoutes(mux, func(h http.Handler) http.Handler { return h })
+
+	t.Run("returns default special folder mapping for mail snapshot", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/backup/b-mail/snapshots/snap-1/restore/mail-folders", strings.NewReader(`{
+			"target_provider": "imap",
+			"target_url": "imaps://mail.example.test:993",
+			"target_username": "alice@example.test",
+			"target_password": "secret",
+			"selected_paths": [""]
+		}`))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Success        bool                 `json:"success"`
+			SourceFolders  []storage.MailFolder `json:"source_folders"`
+			TargetFolders  []storage.MailFolder `json:"target_folders"`
+			DefaultMapping map[string]string    `json:"default_mapping"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if !resp.Success {
+			t.Fatal("expected success=true")
+		}
+		if len(resp.SourceFolders) != 4 {
+			t.Fatalf("source_folders count = %d, want 4", len(resp.SourceFolders))
+		}
+		if resp.DefaultMapping["/Sent"] != "/Gesendete Objekte" {
+			t.Fatalf("default_mapping[/Sent] = %q, want /Gesendete Objekte", resp.DefaultMapping["/Sent"])
+		}
+		if resp.DefaultMapping["/Drafts"] != "/Entwürfe" {
+			t.Fatalf("default_mapping[/Drafts] = %q, want /Entwürfe", resp.DefaultMapping["/Drafts"])
+		}
+		if resp.DefaultMapping["/Projects"] != "/Projects" {
+			t.Fatalf("default_mapping[/Projects] = %q, want /Projects", resp.DefaultMapping["/Projects"])
+		}
+	})
+
+	t.Run("rejects file backup job", func(t *testing.T) {
+		bStore.job = &db.BackupJob{
+			ID:             "b-file",
+			UserID:         "user-1",
+			SourceProvider: "nextcloud",
+			TargetProvider: "webdav",
+			ResourceType:   db.DefaultBackupResourceType,
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/backup/b-file/snapshots/snap-1/restore/mail-folders", strings.NewReader(`{
+			"target_provider": "imap",
+			"target_url": "imaps://mail.example.test:993",
+			"target_username": "alice@example.test",
+			"target_password": "secret"
+		}`))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		assertAPIResponseError(t, rec, http.StatusBadRequest, ErrInvalidResourceType, "file backup mail-folders")
 	})
 }

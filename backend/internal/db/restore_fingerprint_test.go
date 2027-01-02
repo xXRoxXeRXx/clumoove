@@ -109,3 +109,49 @@ func TestRestoreConfigFingerprintGolden(t *testing.T) {
 		t.Fatalf("golden direct fingerprint mismatch:\n  got:  %s\n  want: %s", actualDirectHex, expectedDirectHex)
 	}
 }
+
+func TestRestoreConfigFingerprintWithMailMapping(t *testing.T) {
+	base, err := RestoreConfigFingerprintWithIdentity("snap1", StringArray{""}, "imap", "/", "profile:p1", "SKIP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyMap, err := RestoreConfigFingerprintWithMailMapping("snap1", StringArray{""}, "imap", "/", "profile:p1", "SKIP", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base != emptyMap {
+		t.Fatal("empty mail folder mapping must produce the same fingerprint as RestoreConfigFingerprintWithIdentity")
+	}
+
+	mappedA, err := RestoreConfigFingerprintWithMailMapping("snap1", StringArray{""}, "imap", "/", "profile:p1", "SKIP", StringMap{
+		"/Sent":   "/Gesendete Objekte",
+		"/Drafts": "/Entwürfe",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mappedAEquiv, err := RestoreConfigFingerprintWithMailMapping("snap1", StringArray{""}, "imap", "/", "profile:p1", "SKIP", StringMap{
+		"Drafts/": "Entwürfe/",
+		"Sent":    "/Gesendete Objekte/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mappedA != mappedAEquiv {
+		t.Fatal("equivalent mail folder mappings produced different fingerprints")
+	}
+	if mappedA == base {
+		t.Fatal("non-empty mail folder mapping must change the fingerprint")
+	}
+
+	mappedB, err := RestoreConfigFingerprintWithMailMapping("snap1", StringArray{""}, "imap", "/", "profile:p1", "SKIP", StringMap{
+		"/Sent":   "/Sent Items",
+		"/Drafts": "/Entwürfe",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mappedA == mappedB {
+		t.Fatal("different mail folder mappings produced the same fingerprint")
+	}
+}

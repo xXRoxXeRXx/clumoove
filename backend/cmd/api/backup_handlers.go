@@ -43,7 +43,23 @@ type createBackupRequest struct {
 }
 
 type createRestorePreviewRequest struct {
-	RetryRestoreJobID    string   `json:"retry_restore_job_id"`
+	RetryRestoreJobID    string            `json:"retry_restore_job_id"`
+	TargetProfileID      string            `json:"target_profile_id"`
+	TargetProvider       string            `json:"target_provider"`
+	TargetURL            string            `json:"target_url"`
+	TargetUsername       string            `json:"target_username"`
+	TargetPassword       string            `json:"target_password"`
+	TargetRefreshToken   string            `json:"target_refresh_token"`
+	TargetTokenExpiresIn int               `json:"target_token_expires_in"`
+	SelectedPaths        []string          `json:"selected_paths"`
+	TargetRoot           string            `json:"target_root"`
+	MailFolderMapping    map[string]string `json:"mail_folder_mapping"`
+	ConflictStrategy     string            `json:"conflict_strategy"`
+	Threads              int               `json:"threads"`
+	BandwidthMbps        int               `json:"bandwidth_mbps"`
+}
+
+type restoreMailFoldersRequest struct {
 	TargetProfileID      string   `json:"target_profile_id"`
 	TargetProvider       string   `json:"target_provider"`
 	TargetURL            string   `json:"target_url"`
@@ -52,10 +68,6 @@ type createRestorePreviewRequest struct {
 	TargetRefreshToken   string   `json:"target_refresh_token"`
 	TargetTokenExpiresIn int      `json:"target_token_expires_in"`
 	SelectedPaths        []string `json:"selected_paths"`
-	TargetRoot           string   `json:"target_root"`
-	ConflictStrategy     string   `json:"conflict_strategy"`
-	Threads              int      `json:"threads"`
-	BandwidthMbps        int      `json:"bandwidth_mbps"`
 }
 
 type startRestoreRequest struct {
@@ -334,6 +346,25 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		writeValidationError(w, ErrProviderUnsupported)
 		return
 	}
+	var normalizedMailMapping db.StringMap
+	if len(req.MailFolderMapping) > 0 {
+		if backupJob.EffectiveResourceType() != db.MailBackupResourceType {
+			writeValidationError(w, ErrInvalidResourceType)
+			return
+		}
+		normalizedMailMapping = make(db.StringMap, len(req.MailFolderMapping))
+		for src, tgt := range req.MailFolderMapping {
+			if err := storage.ValidateMailFolderPath(src); err != nil {
+				writeValidationError(w, ErrMailFolderMappingInvalid)
+				return
+			}
+			if err := storage.ValidateMailFolderPath(tgt); err != nil {
+				writeValidationError(w, ErrMailFolderMappingInvalid)
+				return
+			}
+			normalizedMailMapping[storage.NormalizeMailFolderPath(src)] = storage.NormalizeMailFolderPath(tgt)
+		}
+	}
 	// The paths are compared first, because comparing OAuth accounts can need a
 	// request to the provider.
 	overlapKind, overlapRelTarget := classifyRestoreTargetOverlap(resolveBackupTargetDir(backupJob), targetRoot, paths, targetSnap.Provider)
@@ -415,14 +446,14 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 			writeConflictError(w, ErrRestorePreviewInvalidState)
 			return
 		}
-		fingerprint, fingerprintErr := db.RestoreConfigFingerprintWithIdentity(snapshotID, db.StringArray(paths), targetSnap.Provider, targetRoot, identity, req.ConflictStrategy)
+		fingerprint, fingerprintErr := db.RestoreConfigFingerprintWithMailMapping(snapshotID, db.StringArray(paths), targetSnap.Provider, targetRoot, identity, req.ConflictStrategy, normalizedMailMapping)
 		if fingerprintErr != nil || !bytes.Equal(fingerprint[:], retrySource.ConfigFingerprint) {
 			writeConflictError(w, ErrRestorePreviewInvalidState)
 			return
 		}
 		retryJobID = sql.NullString{String: req.RetryRestoreJobID, Valid: true}
 	}
-	previewID, err := api.restores.CreateRestorePreviewContext(r.Context(), &db.RestorePreview{UserID: userID, BackupJobID: backupID, BackupSnapshotID: snapshotID, RetryRestoreJobID: retryJobID, TargetProfileID: targetProfileID, SelectedPaths: db.StringArray(paths), TargetProvider: targetSnap.Provider, TargetURL: targetSnap.URL, TargetUsername: targetSnap.Username, TargetPasswordEncrypted: sql.NullString{String: passwordEncrypted, Valid: passwordEncrypted != ""}, TargetRefreshTokenEncrypted: refreshEncrypted, TargetTokenExpiresAt: expiresAt, TargetMegaSessionIDEncrypted: sql.NullString{String: megaSessionID, Valid: megaSessionID != ""}, TargetMegaMasterKeyEncrypted: sql.NullString{String: megaMasterKey, Valid: megaMasterKey != ""}, TargetConnectionIdentity: identity, TargetRoot: targetRoot, ConflictStrategy: req.ConflictStrategy, Threads: req.Threads, BandwidthMbps: req.BandwidthMbps})
+	previewID, err := api.restores.CreateRestorePreviewContext(r.Context(), &db.RestorePreview{UserID: userID, BackupJobID: backupID, BackupSnapshotID: snapshotID, RetryRestoreJobID: retryJobID, TargetProfileID: targetProfileID, SelectedPaths: db.StringArray(paths), TargetProvider: targetSnap.Provider, TargetURL: targetSnap.URL, TargetUsername: targetSnap.Username, TargetPasswordEncrypted: sql.NullString{String: passwordEncrypted, Valid: passwordEncrypted != ""}, TargetRefreshTokenEncrypted: refreshEncrypted, TargetTokenExpiresAt: expiresAt, TargetMegaSessionIDEncrypted: sql.NullString{String: megaSessionID, Valid: megaSessionID != ""}, TargetMegaMasterKeyEncrypted: sql.NullString{String: megaMasterKey, Valid: megaMasterKey != ""}, TargetConnectionIdentity: identity, TargetRoot: targetRoot, MailFolderMapping: normalizedMailMapping, ConflictStrategy: req.ConflictStrategy, Threads: req.Threads, BandwidthMbps: req.BandwidthMbps})
 	if err != nil {
 		api.logf(r, "create restore preview failed: %v", err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
@@ -430,6 +461,135 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 	}
 	api.writeAudit(r, db.AuditRestorePreviewCreated, previewID, userID, nil)
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": previewID})
+}
+
+func (api *backupAPI) handleRestoreMailFolders(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "restore-mail-folders", connectRateLimit, connectRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+	userID, authenticated := api.requireUserID(w, r)
+	if !authenticated {
+		return
+	}
+	backupID, ok := api.requireOwnedBackupID(w, r, userID)
+	if !ok {
+		return
+	}
+	snapshotID := r.PathValue("snapshotID")
+	if snapshotID == "" {
+		writeError(w, http.StatusNotFound, ErrBackupNotFound)
+		return
+	}
+	var req restoreMailFoldersRequest
+	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	backupJob, err := api.backups.GetBackupJobForOwnerContext(r.Context(), backupID, userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, ErrBackupNotFound)
+		return
+	}
+	if err != nil {
+		api.logf(r, "load backup job failed: %v", err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	if backupJob.EffectiveResourceType() != db.MailBackupResourceType {
+		writeValidationError(w, ErrInvalidResourceType)
+		return
+	}
+	selectedPaths := req.SelectedPaths
+	if len(selectedPaths) == 0 {
+		selectedPaths = []string{""}
+	} else {
+		var valid bool
+		selectedPaths, valid = normalizeRestoreSnapshotPaths(selectedPaths)
+		if !valid {
+			writeValidationError(w, ErrBackupPathsInvalid)
+			return
+		}
+	}
+	exists, err := api.backups.BackupSnapshotRestorableContext(r.Context(), backupID, snapshotID)
+	if err != nil {
+		api.logf(r, "check restore snapshot failed: %v", err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	if !exists {
+		writeError(w, http.StatusNotFound, ErrRestoreSnapshotUnavailable)
+		return
+	}
+
+	targetConn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
+		ProfileID:      req.TargetProfileID,
+		NormalizeURL:   true,
+		Provider:       req.TargetProvider,
+		URL:            req.TargetURL,
+		Username:       req.TargetUsername,
+		Password:       req.TargetPassword,
+		RefreshToken:   req.TargetRefreshToken,
+		TokenExpiresIn: req.TargetTokenExpiresIn,
+	})
+	if err != nil {
+		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleRestoreMailFolders: failed to load target connection", ErrTargetUrlInvalid, err)
+		return
+	}
+	defer targetConn.Close()
+	if !storage.IsMailProvider(targetConn.Provider) {
+		writeValidationError(w, ErrProviderUnsupported)
+		return
+	}
+	targetLister, ok := targetConn.Client.(storage.MailFolderLister)
+	if !ok {
+		writeValidationError(w, ErrProviderUnsupported)
+		return
+	}
+
+	tgtCtx, tgtCancel := context.WithTimeout(r.Context(), 20*time.Second)
+	tgtOK, err := targetConn.Client.Connect(tgtCtx)
+	tgtCancel()
+	if !tgtOK {
+		api.logf(r, "handleRestoreMailFolders: target connection failed for provider %s: %v", targetConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrTargetConnectionFailed)})
+		return
+	}
+
+	listCtx, listCancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer listCancel()
+	targetFolders, err := targetLister.ListMailFolders(listCtx)
+	if err != nil {
+		api.logf(r, "handleRestoreMailFolders: failed to list target mail folders (provider %s): %v", targetConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrListFailed)})
+		return
+	}
+
+	snapshotFolderPaths, err := api.backups.ListBackupSnapshotMailFoldersContext(r.Context(), backupID, snapshotID, selectedPaths)
+	if err != nil {
+		api.logf(r, "handleRestoreMailFolders: failed to list snapshot mail folders: %v", err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	sourceFolders := make([]storage.MailFolder, 0, len(snapshotFolderPaths))
+	for _, raw := range snapshotFolderPaths {
+		norm := storage.NormalizeMailFolderPath(raw)
+		if norm == "/" {
+			continue
+		}
+		name := norm[strings.LastIndex(norm, "/")+1:]
+		sourceFolders = append(sourceFolders, storage.MailFolder{
+			Path: norm,
+			Name: name,
+			Role: storage.DetectMailFolderRole(norm, ""),
+		})
+	}
+	defaultMapping, _ := storage.BuildDefaultMailFolderMapping(sourceFolders, targetFolders)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success":         true,
+		"source_folders":  sourceFolders,
+		"target_folders":  targetFolders,
+		"default_mapping": defaultMapping,
+	})
 }
 
 func (api *backupAPI) handleGetRestorePreview(w http.ResponseWriter, r *http.Request) {
