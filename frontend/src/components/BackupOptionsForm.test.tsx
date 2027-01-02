@@ -29,6 +29,7 @@ describe('BackupOptionsForm', () => {
     threads?: number;
     setThreads?: (threads: number) => void;
     error?: string | null;
+    isMailBackup?: boolean;
   }
 
   async function renderForm(props: RenderProps = {}) {
@@ -210,5 +211,11 @@ describe('BackupOptionsForm', () => {
 
     expect(setRetentionCount).toHaveBeenCalledWith(14);
     expect(setThreads).toHaveBeenCalledWith(8);
+  });
+
+  it('shows retention and non-archive notice for mail backups', async () => {
+    await renderForm({ isMailBackup: true });
+    expect(container.textContent).toContain('GoBD');
+    expect(container.textContent).toContain('Aufbewahrung');
   });
 });

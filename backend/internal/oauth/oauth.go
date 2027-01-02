@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +45,16 @@ var providerConfigs = map[string]ProviderConfig{
 			"https://www.googleapis.com/auth/userinfo.profile",
 		},
 	},
+	"gmail": {
+		AuthURL:     "https://accounts.google.com/o/oauth2/v2/auth",
+		TokenURL:    "https://oauth2.googleapis.com/token",
+		UserInfoURL: "https://www.googleapis.com/oauth2/v2/userinfo",
+		Scopes: []string{
+			"https://mail.google.com/",
+			"https://www.googleapis.com/auth/userinfo.email",
+			"https://www.googleapis.com/auth/userinfo.profile",
+		},
+	},
 	"onedrive": {
 		AuthURL:     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
 		TokenURL:    "https://login.microsoftonline.com/common/oauth2/v2.0/token",
@@ -59,6 +70,14 @@ var providerConfigs = map[string]ProviderConfig{
 		// Sites.ReadWrite.All is required to search SharePoint sites, list document
 		// libraries, and read/write files inside a chosen library.
 		Scopes: []string{"openid", "profile", "offline_access", "User.Read", "Files.ReadWrite.All", "Sites.ReadWrite.All"},
+	},
+	"outlook": {
+		AuthURL:  "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+		TokenURL: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+		// Microsoft access tokens are scoped to a single resource: a token for
+		// Exchange Online IMAP cannot call Microsoft Graph, so UserInfoURL is
+		// intentionally empty and the mailbox address is read from id_token.
+		Scopes: []string{"openid", "email", "offline_access", "https://outlook.office.com/IMAP.AccessAsUser.All"},
 	},
 	// HiDrive treats "admin,rw" as one comma-separated scope string.
 	"hidrive": {
@@ -112,8 +131,10 @@ func wrapOAuthHTTPClient(httpClient *http.Client) *http.Client {
 var providerNames = map[string]struct{}{
 	"dropbox":    {},
 	"google":     {},
+	"gmail":      {},
 	"onedrive":   {},
 	"sharepoint": {},
+	"outlook":    {},
 	"hidrive":    {},
 	"box":        {},
 }
@@ -122,6 +143,20 @@ var providerNames = map[string]struct{}{
 func IsProvider(provider string) bool {
 	_, ok := providerNames[provider]
 	return ok
+}
+
+// UsesOAuth reports whether a specific connection uses OAuth credentials rather
+// than a password or app password. Providers that only support OAuth always
+// return true; dual-mode providers such as "gmail" use OAuth when their URL is
+// oauth://<provider> and password auth otherwise.
+func UsesOAuth(provider, rawURL string) bool {
+	if !IsProvider(provider) {
+		return false
+	}
+	if provider == "gmail" {
+		return strings.EqualFold(strings.TrimSpace(rawURL), "oauth://gmail")
+	}
+	return true
 }
 
 func (s *CredentialSource) providerConfig(provider string) (ProviderConfig, bool) {
@@ -195,8 +230,8 @@ func (s *CredentialSource) GetAuthURL(provider, redirectURI, state string, opts 
 	if len(scopes) > 0 {
 		q.Set("scope", strings.Join(scopes, " "))
 	}
-	// Request offline access for Google to receive a refresh_token.
-	if provider == "google" {
+	// Request offline access for Google and Gmail to receive a refresh_token.
+	if provider == "google" || provider == "gmail" {
 		q.Set("access_type", "offline")
 		q.Set("prompt", "consent") // force consent screen so refresh_token is always returned
 	}
@@ -215,6 +250,7 @@ type TokenResponse struct {
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int    `json:"expires_in"`
 	Scope        string `json:"scope"`
+	IDToken      string `json:"id_token"`
 }
 
 // ParseScopes splits a space-delimited OAuth scope string into deduplicated scope names.
@@ -342,6 +378,72 @@ type Account struct {
 	Name string
 }
 
+// AccountFromToken identifies the signed-in account from a token exchange
+// response. For providers whose access token cannot call a user-info endpoint
+// (such as Microsoft IMAP / outlook), the mailbox address is extracted from the
+// OIDC id_token returned directly by the token endpoint over TLS.
+func (s *CredentialSource) AccountFromToken(ctx context.Context, provider string, token *TokenResponse) (Account, error) {
+	if token == nil {
+		return Account{}, errors.New("oauth: token response is nil")
+	}
+	if provider == "outlook" {
+		return parseOIDCMailboxAccount(token.IDToken)
+	}
+	return s.GetAccount(ctx, provider, token.AccessToken)
+}
+
+type oidcIDTokenClaims struct {
+	Sub               string `json:"sub"`
+	OID               string `json:"oid"`
+	Email             string `json:"email"`
+	PreferredUsername string `json:"preferred_username"`
+	UPN               string `json:"upn"`
+}
+
+func parseOIDCMailboxAccount(idToken string) (Account, error) {
+	parts := strings.Split(idToken, ".")
+	if len(parts) != 3 || parts[1] == "" {
+		return Account{}, errors.New("oauth: missing or malformed id_token")
+	}
+	if len(parts[1]) > int(maxOAuthResponseBodyBytes) {
+		return Account{}, errors.New("oauth: id_token payload too large")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return Account{}, errors.New("oauth: invalid id_token encoding")
+	}
+	var claims oidcIDTokenClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return Account{}, errors.New("oauth: invalid id_token payload")
+	}
+	address := firstMailboxAddress(claims.Email, claims.PreferredUsername, claims.UPN)
+	if address == "" {
+		return Account{}, errors.New("oauth: id_token does not contain a mailbox address")
+	}
+	id := strings.TrimSpace(claims.OID)
+	if id == "" {
+		id = strings.TrimSpace(claims.Sub)
+	}
+	return Account{ID: id, Name: address}, nil
+}
+
+func firstMailboxAddress(candidates ...string) string {
+	for _, candidate := range candidates {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed != "" && strings.Contains(trimmed, "@") && !strings.ContainsAny(trimmed, " \t\r\n") {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// ReportsAccount reports whether an access token of provider can look up its
+// account. Outlook mail tokens cannot; their accounts are known by the mailbox
+// address of the connection.
+func ReportsAccount(provider string) bool {
+	return IsProvider(provider) && provider != "outlook"
+}
+
 // GetUserInfo fetches the display name or account identifier for an access token.
 func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token string) (string, error) {
 	account, err := s.GetAccount(ctx, provider, token)
@@ -374,6 +476,15 @@ func (s *CredentialSource) GetAccount(ctx context.Context, provider, token strin
 		}
 		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
 		return newAccount(err, info.ID, info.Name, info.Email)
+	case "gmail":
+		var info struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		}
+		err := s.fetchUserInfo(ctx, provider, http.MethodGet, config.UserInfoURL, token, &info)
+		// IMAP XOAUTH2 requires the mailbox email address as the SASL user.
+		return newAccount(err, info.ID, info.Email, info.Name)
 	case "hidrive":
 		var info struct {
 			Account string `json:"account"`
@@ -395,6 +506,10 @@ func (s *CredentialSource) GetAccount(ctx context.Context, provider, token strin
 			fallback = "SharePoint User"
 		}
 		return newAccount(err, info.ID, info.DisplayName, info.Mail, info.UserPrincipalName, info.ID, fallback)
+	case "outlook":
+		// Outlook mail tokens are scoped to Exchange Online IMAP and cannot call
+		// Microsoft Graph. Return a neutral placeholder if called without id_token.
+		return Account{Name: "Outlook User"}, nil
 	case "box":
 		var info struct {
 			ID    string `json:"id"`
@@ -617,6 +732,9 @@ func (s *CredentialSource) RefreshToken(ctx context.Context, provider, refreshTo
 	data.Set("refresh_token", refreshToken)
 	data.Set("client_id", clientID)
 	data.Set("client_secret", clientSecret)
+	if provider == "outlook" && len(config.Scopes) > 0 {
+		data.Set("scope", strings.Join(config.Scopes, " "))
+	}
 
 	tr, status, body, err := s.requestToken(ctx, provider, config.TokenURL, data)
 	if err != nil {

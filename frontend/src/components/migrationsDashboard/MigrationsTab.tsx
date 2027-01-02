@@ -3,14 +3,14 @@ import type React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
-import type { Migration } from '../../types';
+import { isMailProvider, type Migration } from '../../types';
 import { useFormat } from '../../utils/format';
 import { useApiError } from '../../utils/apiError';
 import { useConfirm } from '../../contexts/useConfirm';
 import { useToast } from '../../contexts/useToast';
 import { apiErrorMessage } from '../../utils/apiClient';
-import { controlMigration, deleteMigration } from '../../api/migrations';
-import { pauseResumeAction } from '../../utils/jobActions';
+import { controlMigration, deleteMigration, startMigrationCatchUp } from '../../api/migrations';
+import { canPerform, pauseResumeAction } from '../../utils/jobActions';
 import { Button } from '../Button';
 import { StatusBadge } from '../StatusBadge';
 import { LoadingIndicator } from '../LoadingIndicator';
@@ -20,6 +20,7 @@ import {
   CalendarDaysIcon,
   CloudArrowDownIcon,
   CloudArrowUpIcon,
+  EnvelopeIcon,
   TrashIcon,
 } from '../icons';
 import { commonParentPath } from './paths';
@@ -40,7 +41,7 @@ export interface MigrationsTabProps {
 }
 
 const isDeletableMigration = (status: string) =>
-  !['RUNNING', 'INDEXING', 'VERIFYING', 'SCHEDULED', 'PENDING'].includes(status);
+  !['RUNNING', 'INDEXING', 'VERIFYING', 'SCHEDULED', 'PENDING', 'WAITING_RATE_LIMIT'].includes(status);
 
 export function MigrationsTab({
   migrations,
@@ -60,7 +61,7 @@ export function MigrationsTab({
   const [controlLoading, setControlLoading] = useState<string | null>(null);
 
   const { t } = useTranslation();
-  const { formatBytes, formatDateTime } = useFormat();
+  const { formatBytes, formatDate, formatDateTime } = useFormat();
   const translateApiError = useApiError();
   const confirm = useConfirm();
   const toast = useToast();
@@ -70,10 +71,10 @@ export function MigrationsTab({
       .some((val) => val && String(val).toLowerCase().includes(searchTerm.toLowerCase()));
     if (!matchSearch) return false;
 
-    if (statusFilter === 'active') return m.status === 'RUNNING' || m.status === 'INDEXING' || m.status === 'VERIFYING';
+    if (statusFilter === 'active') return m.status === 'RUNNING' || m.status === 'INDEXING' || m.status === 'VERIFYING' || m.status === 'WAITING_RATE_LIMIT';
     if (statusFilter === 'completed') return m.status === 'COMPLETED' || m.status === 'COMPLETED_WITH_ERRORS';
     if (statusFilter === 'failed') return m.status === 'FAILED' || m.status === 'CANCELLED';
-    if (statusFilter === 'paused') return m.status === 'PAUSED' || m.status === 'PAUSED_CONNECTION_LOSS';
+    if (statusFilter === 'paused') return m.status === 'PAUSED' || m.status === 'PAUSED_CONNECTION_LOSS' || m.status === 'WAITING_RATE_LIMIT';
     return true;
   }, [searchTerm, statusFilter]);
 
@@ -161,6 +162,22 @@ export function MigrationsTab({
     }
   };
 
+  const handleCatchUp = async (migration: Migration, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!canPerform(migration, 'catch_up')) return;
+    setControlLoading(migration.id);
+    try {
+      const result = await startMigrationCatchUp({ migrationId: migration.id });
+      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.catchUpFailed')));
+      setMigrationStatus(migration.id, 'INDEXING');
+      toast(t('dashboard.catchUpStarted'), 'info');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t('dashboard.catchUpFailed'), 'error');
+    } finally {
+      setControlLoading(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center py-20 gap-4">
@@ -228,6 +245,9 @@ export function MigrationsTab({
 
                 <td data-label={t('migrations.sourceTarget')} className="py-4 px-4">
                   <button type="button" onClick={() => onSelectActiveMigration(mig.id)} className="flex w-full items-center gap-2.5 text-left" aria-label={t('migrations.sourceTarget')}>
+                    {(isMailProvider(mig.source_provider) || (mig.selected_mails?.length ?? 0) > 0) && (
+                      <EnvelopeIcon className="size-4 text-[var(--color-text-secondary)] shrink-0" aria-label={t('migrations.mailMigration')} />
+                    )}
                     <div className="flex flex-col text-left">
                       <span className="text-xs font-bold text-[var(--color-text-primary)] capitalize leading-snug">
                         {mig.source_provider}
@@ -235,8 +255,11 @@ export function MigrationsTab({
                       <span className="text-[10px] text-[var(--color-text-muted)] max-w-[120px] truncate block">
                         {mig.source_url || t('migrations.oauth')}
                       </span>
-                      <span className="text-[10px] text-[var(--color-text-secondary)] max-w-[120px] truncate block" title={mig.selected_paths?.join(', ') || '/'}>
-                        {t('sync.sourcePath')}: {mig.selected_paths?.length ? mig.selected_paths.join(', ') : '/'}
+                      <span
+                        className="text-[10px] text-[var(--color-text-secondary)] max-w-[120px] truncate block"
+                        title={(mig.selected_mails?.length ? mig.selected_mails : mig.selected_paths)?.join(', ') || '/'}
+                      >
+                        {t('sync.sourcePath')}: {(mig.selected_mails?.length ? mig.selected_mails : mig.selected_paths)?.length ? (mig.selected_mails?.length ? mig.selected_mails : mig.selected_paths)?.join(', ') : '/'}
                       </span>
                     </div>
 
@@ -257,7 +280,19 @@ export function MigrationsTab({
                 </td>
 
                 <td data-label={t('migrations.status')} className="py-4 px-4 whitespace-nowrap">
-                  <StatusBadge status={mig.status} size="sm" />
+                  <div className="flex flex-col gap-1 items-start">
+                    <StatusBadge status={mig.status} size="sm" />
+                    {mig.status === 'WAITING_RATE_LIMIT' && mig.resume_after && (
+                      <span className="text-[10px] text-[var(--color-text-muted)]">
+                        {t('migrations.nextAttempt', { time: formatDateTime(mig.resume_after) })}
+                      </span>
+                    )}
+                    {canPerform(mig, 'catch_up') && mig.catch_up_available_until && (
+                      <span className="text-[10px] text-[var(--color-text-muted)]">
+                        {t('dashboard.catchUpAvailableUntil', { date: formatDate(mig.catch_up_available_until) })}
+                      </span>
+                    )}
+                  </div>
                 </td>
 
                 <td data-label={t('migrations.progress')} className="py-4 px-4">
@@ -288,6 +323,17 @@ export function MigrationsTab({
 
                 <td data-label={t('migrations.actions')} className="py-4 px-4 text-right whitespace-nowrap">
                   <div className="flex justify-end items-center gap-2">
+                    {canPerform(mig, 'catch_up') && (
+                      <Button
+                        variant="icon"
+                        size="sm"
+                        onClick={(e) => void handleCatchUp(mig, e)}
+                        disabled={controlLoading === mig.id}
+                        ariaLabel={t('dashboard.catchUp')}
+                      >
+                        <ArrowPathIcon className={`size-4 ${controlLoading === mig.id ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      </Button>
+                    )}
                     <PauseResumeIconButton
                       toggleAction={pauseResumeAction(mig)}
                       loading={controlLoading === mig.id}

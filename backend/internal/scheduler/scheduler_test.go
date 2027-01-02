@@ -1,11 +1,14 @@
 package scheduler
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
 	"time"
+
+	"backend/internal/db"
 )
 
 func TestShouldDeactivateScheduleForTriggerError(t *testing.T) {
@@ -188,7 +191,7 @@ func TestNextSyncRunAtRejectsInvalidInterval(t *testing.T) {
 }
 
 func TestIsJobActiveStatus(t *testing.T) {
-	active := []string{"RUNNING", "INDEXING", "VERIFYING", "PAUSED_CONNECTION_LOSS"}
+	active := []string{"RUNNING", "INDEXING", "VERIFYING", "PAUSED_CONNECTION_LOSS", "WAITING_RATE_LIMIT"}
 	for _, s := range active {
 		if !isJobActiveStatus(s) {
 			t.Errorf("status %q should be considered active (overlap protection)", s)
@@ -202,6 +205,28 @@ func TestIsJobActiveStatus(t *testing.T) {
 	for _, s := range inactive {
 		if isJobActiveStatus(s) {
 			t.Errorf("status %q should NOT be considered active", s)
+		}
+	}
+}
+
+type stubBackupScheduleStore struct {
+	db.BackupStore
+	info db.BackupScheduleInfo
+}
+
+func (s stubBackupScheduleStore) GetBackupScheduleInfoContext(_ context.Context, _ string) (db.BackupScheduleInfo, error) {
+	return s.info, nil
+}
+
+func TestBackupIsJobActiveWhileWaitingRateLimit(t *testing.T) {
+	for _, status := range []string{"QUEUED", "SCANNING", "RUNNING", "VERIFYING", "WAITING_RATE_LIMIT"} {
+		sched := &Scheduler{backups: stubBackupScheduleStore{info: db.BackupScheduleInfo{Status: status}}}
+		active, err := sched.isJobActive(context.Background(), "backup", "job-1")
+		if err != nil {
+			t.Fatalf("isJobActive(%q) error = %v", status, err)
+		}
+		if !active {
+			t.Errorf("isJobActive(backup, %q) = false, want true so scheduled runs are skipped", status)
 		}
 	}
 }

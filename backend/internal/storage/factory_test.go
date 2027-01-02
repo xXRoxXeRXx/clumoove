@@ -199,6 +199,7 @@ func TestPublicFactorySSRFGuardsEveryRegisteredEgressProvider(t *testing.T) {
 		"ftp":       "ftps://127.0.0.1",
 		"immich":    "https://127.0.0.1",
 		"seafile":   "https://127.0.0.1",
+		"imap":      "imaps://127.0.0.1",
 	}
 	guarded := 0
 	for providerType, meta := range defaultProviderCatalogue.entries {
@@ -241,6 +242,9 @@ func TestProviderRegistryCapabilitiesMatchRuntime(t *testing.T) {
 		"seafile":      &SeafileProvider{},
 		"mega":         &MegaProvider{},
 		"box":          &BoxProvider{},
+		"imap":         &IMAPProvider{},
+		"gmail":        &IMAPProvider{providerType: "gmail"},
+		"outlook":      &IMAPProvider{},
 	}
 	for providerType, meta := range defaultProviderCatalogue.entries {
 		provider, ok := runtimeProviders[providerType]
@@ -267,6 +271,12 @@ func TestManagerCapabilityRegistryMatchesProviders(t *testing.T) {
 			t.Errorf("%s is missing from provider catalogue", providerType)
 			continue
 		}
+		if !entry.SupportedResourceTypes["files"] {
+			if entry.ManagerCapabilities != (ManagerCapabilities{}) {
+				t.Errorf("%s does not support files but has manager capabilities %#v", providerType, entry.ManagerCapabilities)
+			}
+			continue
+		}
 		if entry.ManagerCapabilities == (ManagerCapabilities{}) {
 			t.Errorf("%s is missing manager capabilities", providerType)
 		}
@@ -275,6 +285,9 @@ func TestManagerCapabilityRegistryMatchesProviders(t *testing.T) {
 
 func TestManagerReadCapabilitiesCoverEveryFilesProvider(t *testing.T) {
 	for _, providerType := range ValidProviders {
+		if !ProviderSupportsResourceType(providerType, "files") {
+			continue
+		}
 		if providerType == "local" && runtime.GOOS == "windows" {
 			continue
 		}
@@ -543,6 +556,9 @@ func TestPublicFactoryConstructsEveryProvider(t *testing.T) {
 		"seafile":      {"https://1.1.1.1", "user", "secret", &SeafileProvider{}},
 		"mega":         {"", "user@example.com", "secret", &MegaProvider{}},
 		"box":          {"", "", "token", &BoxProvider{}},
+		"imap":         {"imaps://1.1.1.1", "user@example.test", "secret", &IMAPProvider{}},
+		"gmail":        {"oauth://gmail", "user@gmail.com", "token", &IMAPProvider{}},
+		"outlook":      {"oauth://outlook", "user@contoso.test", "token", &IMAPProvider{}},
 	}
 	for providerType, tt := range cases {
 		t.Run(providerType, func(t *testing.T) {
@@ -855,7 +871,12 @@ func TestProviderCatalogueValidationSeam(t *testing.T) {
 			if !IsValidProvider(p) {
 				t.Errorf("IsValidProvider(%q) = false, want true", p)
 			}
-			if !ProviderSupportsResourceType(p, "files") {
+			if p == "imap" || p == "gmail" || p == "outlook" {
+				if !ProviderSupportsResourceType(p, "mails") || ProviderSupportsResourceType(p, "files") {
+					t.Errorf("%s resource types: mails=%t files=%t, want mails=true files=false",
+						p, ProviderSupportsResourceType(p, "mails"), ProviderSupportsResourceType(p, "files"))
+				}
+			} else if !ProviderSupportsResourceType(p, "files") {
 				t.Errorf("ProviderSupportsResourceType(%q, files) = false, want true", p)
 			}
 			if got, want := IsVirtualProvider(p), p == "immich"; got != want {
@@ -1085,6 +1106,9 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 		"seafile":      {"https://1.1.1.1", "user", "secret"},
 		"mega":         {"", "user@example.com", "secret"},
 		"box":          {"", "", "token"},
+		"imap":         {"imaps://1.1.1.1", "user@example.test", "secret"},
+		"gmail":        {"oauth://gmail", "user@gmail.com", "token"},
+		"outlook":      {"oauth://outlook", "user@contoso.test", "token"},
 	}
 
 	for _, providerType := range ValidProviders {
@@ -1246,6 +1270,9 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 			"seafile":      (*SeafileProvider)(nil),
 			"mega":         (*MegaProvider)(nil),
 			"box":          (*BoxProvider)(nil),
+			"imap":         (*IMAPProvider)(nil),
+			"gmail":        (*IMAPProvider)(nil),
+			"outlook":      (*IMAPProvider)(nil),
 		}
 		for _, providerType := range ValidProviders {
 			p := nilProviders[providerType]
@@ -1301,16 +1328,19 @@ func TestProviderCatalogueMigrationTraitsAreAuthoritative(t *testing.T) {
 }
 
 func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
-	if len(ValidProviders) != 19 {
-		t.Fatalf("len(ValidProviders) = %d, want 19", len(ValidProviders))
+	if len(ValidProviders) != 22 {
+		t.Fatalf("len(ValidProviders) = %d, want 22", len(ValidProviders))
 	}
 
 	for _, providerType := range ValidProviders {
 		t.Run(providerType, func(t *testing.T) {
 			jobs := JobSupportFor(providerType)
 			wantJobs := JobSupport{Migration: true, Sync: true, Backup: true, Restore: true}
-			if providerType == "immich" {
+			switch providerType {
+			case "immich":
 				wantJobs = JobSupport{Migration: true}
+			case "imap", "gmail", "outlook":
+				wantJobs = JobSupport{Migration: true, Backup: true, Restore: true}
 			}
 			if jobs != wantJobs {
 				t.Fatalf("JobSupportFor(%q) = %+v, want %+v", providerType, jobs, wantJobs)
@@ -1325,7 +1355,7 @@ func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
 			if !ProviderSupportsTargetConflictStrategy(providerType, "SKIP") {
 				t.Fatalf("ProviderSupportsTargetConflictStrategy(%q, SKIP) = false, want true", providerType)
 			}
-			wantOverwrite := providerType != "immich"
+			wantOverwrite := providerType != "immich" && providerType != "imap" && providerType != "gmail" && providerType != "outlook"
 			if got := ProviderSupportsTargetConflictStrategy(providerType, "OVERWRITE"); got != wantOverwrite {
 				t.Fatalf("ProviderSupportsTargetConflictStrategy(%q, OVERWRITE) = %t, want %t", providerType, got, wantOverwrite)
 			}
@@ -1346,5 +1376,22 @@ func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
 	}
 	if ProviderSupportsTargetConflictStrategy("unknown", "SKIP") {
 		t.Fatal("ProviderSupportsTargetConflictStrategy(unknown, SKIP) = true, want false")
+	}
+}
+
+func TestProviderDailyTransferLimits(t *testing.T) {
+	gmailLimits := DailyLimitsFor("gmail")
+	if gmailLimits.DownloadBytesPerDay != 2500*1000*1000 {
+		t.Fatalf("gmail DownloadBytesPerDay = %d, want %d", gmailLimits.DownloadBytesPerDay, 2500*1000*1000)
+	}
+	if gmailLimits.UploadBytesPerDay != 500*1000*1000 {
+		t.Fatalf("gmail UploadBytesPerDay = %d, want %d", gmailLimits.UploadBytesPerDay, 500*1000*1000)
+	}
+
+	if got := DailyLimitsFor("imap"); got != (DailyTransferLimits{}) {
+		t.Fatalf("imap DailyLimitsFor = %+v, want zero", got)
+	}
+	if got := DailyLimitsFor("unknown"); got != (DailyTransferLimits{}) {
+		t.Fatalf("unknown DailyLimitsFor = %+v, want zero", got)
 	}
 }

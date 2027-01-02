@@ -1064,11 +1064,11 @@ func (c migrationModuleTestConn) QueryContext(_ context.Context, query string, a
 				m.targetURL, "", m.targetProvider, m.status,
 				"SKIP", int64(0), int64(0), int64(0),
 				int64(0), int64(0), int64(0), int64(0), int64(0), errMsg,
-				m.createdAt, m.updatedAt, m.targetDir, m.threads,
+				nil, m.createdAt, m.updatedAt, m.targetDir, m.threads,
 			})
 		}
 		c.state.mu.Unlock()
-		return &backupProfileConnectionRows{rows: rows, columns: 25}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 26}, nil
 	}
 	if strings.Contains(query, "FROM tasks") && strings.Contains(query, "status = 'RUNNING'") {
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{"/docs/file.txt", []byte(`{}`)}}, columns: 2}, nil
@@ -1134,14 +1134,14 @@ func (c migrationModuleTestConn) QueryContext(_ context.Context, query string, a
 			}
 		}
 		if m == nil {
-			return &backupProfileConnectionRows{columns: 43}, nil
+			return &backupProfileConnectionRows{columns: 46}, nil
 		}
-		row := make([]driver.Value, 43)
+		row := make([]driver.Value, 46)
 		if afterRead != nil {
 			// The row is snapshotted below; mutate after the caller sees it.
 			defer afterRead(id)
 		}
-		for _, idx := range []int{4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 18, 19, 36, 39} {
+		for _, idx := range []int{4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 18, 19, 37, 40} {
 			row[idx] = ""
 		}
 		row[0] = m.id
@@ -1157,19 +1157,19 @@ func (c migrationModuleTestConn) QueryContext(_ context.Context, query string, a
 		row[16] = m.targetRefreshTokenEnc
 		row[20] = m.status
 		row[21] = "SKIP"
-		for _, idx := range []int{22, 23, 24, 25, 26, 27, 28, 29, 32, 37, 38} {
+		for _, idx := range []int{22, 23, 24, 25, 26, 27, 28, 29, 32, 38, 39} {
 			row[idx] = int64(0)
 		}
 		row[31] = m.discoveryComplete
-		row[34] = m.createdAt
-		row[35] = m.updatedAt
-		row[36] = m.targetDir
-		row[37] = m.threads
-		row[38] = m.bandwidthLimitMbps
+		row[35] = m.createdAt
+		row[36] = m.updatedAt
+		row[37] = m.targetDir
+		row[38] = m.threads
+		row[39] = m.bandwidthLimitMbps
 		if m.errorMessage.Valid {
 			row[30] = m.errorMessage.String
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 43}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{row}, columns: 46}, nil
 	}
 	if strings.Contains(query, "INSERT INTO migrations") {
 		c.state.mu.Lock()

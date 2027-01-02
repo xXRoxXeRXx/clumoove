@@ -48,9 +48,13 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 
 	task.Attempts++
 	task.ErrorMessage = sql.NullString{String: sanitize.SanitizeError(procErr.Error()), Valid: true}
+	if code := mailErrorCode(procErr); code != "" {
+		task.ErrorMessage.String = code
+	}
 	failure := taskFailure{JobID: payload.MigrationID, TaskID: task.ID, Attempt: task.Attempts, Err: procErr}
 	if migErr == nil {
 		failure.SourceProvider, failure.TargetProvider = mig.SourceProvider, mig.TargetProvider
+		failure.SourceURL, failure.TargetURL = mig.SourceURL, mig.TargetURL
 	}
 	decision := p.failures.decide(failure)
 	if decision.DatabaseOutage {
@@ -81,12 +85,18 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 			return
 		}
 		processorLogf("[Worker %s] OAuth 401 for task %s (migration %s, %s) — refreshed token\n", p.workerID, task.ID, payload.MigrationID, decision.RefreshRole)
+		task.Attempts--
 		task.ErrorMessage = sql.NullString{String: refreshedTokenMessage, Valid: true}
 		p.retryMigrationTask(ctx, outcome, task, decision.RetryAfter)
 	case actionPauseJob:
 		p.pauseMigrationForConnectionLoss(ctx, outcome, payload, task)
+	case actionWaitRateLimit:
+		task.Attempts--
+		task.ErrorMessage = sql.NullString{}
+		task.NextRetryAt = sql.NullTime{}
+		p.pauseMigrationForRateLimit(ctx, outcome, payload, task, time.Now().Add(decision.RetryAfter))
 	case actionFailJob:
-		p.failMigrationForAuthentication(ctx, outcome, payload, task)
+		p.failMigrationForFatalError(ctx, outcome, payload, task, decision.FailJobErrorCode)
 	case actionFailTask:
 		task.Status = "FAILED"
 		task.NextRetryAt = sql.NullTime{}
@@ -162,25 +172,74 @@ func (p *Processor) pauseMigrationForConnectionLoss(ctx context.Context, outcome
 	}
 }
 
+// pauseMigrationForRateLimit moves the migration into WAITING_RATE_LIMIT with
+// resumeAfter and requeues the interrupted task to PENDING without consuming a
+// retry attempt. If the migration was cancelled in the meantime, the task is
+// left untouched.
+func (p *Processor) pauseMigrationForRateLimit(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task, resumeAfter time.Time) {
+	var paused bool
+	err := outcome.recordForJob(ctx, func(ctx context.Context) (bool, error) {
+		return p.tasks.HeartbeatTaskClaim(ctx, task.Lease())
+	}, func(ctx context.Context, retry bool) (err error) {
+		paused, err = p.migrations.PauseMigrationForRateLimit(ctx, payload.MigrationID, resumeAfter)
+		if err == nil && !paused && retry {
+			mig, loadErr := p.migrations.GetMigration(payload.MigrationID)
+			if loadErr != nil {
+				return loadErr
+			}
+			paused = mig.Status == "WAITING_RATE_LIMIT"
+		}
+		return err
+	})
+	if err != nil {
+		processorLogf("[Worker %s] Failed to pause migration %s for provider rate limit: %v", p.workerID, payload.MigrationID, err)
+		return
+	}
+	if !paused {
+		processorLogf("[Worker %s] Did not pause migration %s for provider rate limit because its status changed", p.workerID, payload.MigrationID)
+		return
+	}
+	processorLogf("[Worker %s] Provider limit reached for migration %s; waiting until %s\n", p.workerID, payload.MigrationID, resumeAfter.UTC().Format(time.RFC3339))
+	p.failures.jobStopped(payload.MigrationID, task.ID)
+	task.Status = "PENDING"
+	if err := p.recordMigrationTask(ctx, outcome, task); err != nil {
+		processorLogf("[Worker %s] Failed to requeue task %s after rate-limit pause: %v", p.workerID, task.ID, err)
+	}
+}
+
 // failMigrationForAuthentication fails the migration together with its task and
 // all open tasks in one transaction.
 func (p *Processor) failMigrationForAuthentication(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task) {
-	processorLogf("[Worker %s] Auth error detected for task %s (migration %s) — stopping migration immediately\n", p.workerID, task.ID, payload.MigrationID)
+	p.failMigrationForFatalError(ctx, outcome, payload, task, "")
+}
+
+// failMigrationForFatalError stops the migration immediately and cancels all
+// open tasks. When errorCode is non-empty (e.g. IMAP_MAILBOX_FULL or
+// IMAP_AUTH_FAILED), that typed code is stored as the migration error.
+func (p *Processor) failMigrationForFatalError(ctx context.Context, outcome *outcomeRecorder, payload *queue.Payload, task *db.Task, errorCode string) {
+	errMsg := "Authentication failed — please check your credentials and start a new migration"
+	reason := "auth_error"
+	if errorCode != "" {
+		errMsg = errorCode
+		reason = errorCode
+	}
+	processorLogf("[Worker %s] Fatal job error (%s) detected for task %s (migration %s) — stopping migration immediately\n", p.workerID, reason, task.ID, payload.MigrationID)
 	var finalized bool
 	err := outcome.record(ctx, func(ctx context.Context) (err error) {
-		finalized, err = p.migrations.FailMigrationForAuthentication(ctx, task, "Authentication failed — please check your credentials and start a new migration")
+		finalized, err = p.migrations.FailMigrationForAuthentication(ctx, task, errMsg)
 		return err
 	})
 	p.failures.jobStopped(payload.MigrationID, task.ID)
 	if err != nil {
-		processorLogf("[Worker %s] atomically finalizing auth failure for migration %s: %v\n", p.workerID, payload.MigrationID, err)
+		processorLogf("[Worker %s] atomically finalizing fatal error for migration %s: %v\n", p.workerID, payload.MigrationID, err)
 		return
 	}
 	if !finalized {
 		return
 	}
 	if owner, oerr := p.migrations.GetMigrationOwnerID(payload.MigrationID); oerr == nil {
-		p.audit(db.AuditEntry{UserID: sql.NullString{String: owner, Valid: true}, Action: db.AuditMigrationFailed, Target: payload.MigrationID, Details: json.RawMessage(`{"phase":"transfer","reason":"auth_error"}`)})
+		details, _ := json.Marshal(map[string]string{"phase": "transfer", "reason": reason})
+		p.audit(db.AuditEntry{UserID: sql.NullString{String: owner, Valid: true}, Action: db.AuditMigrationFailed, Target: payload.MigrationID, Details: details})
 	}
 }
 

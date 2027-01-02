@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"backend/internal/crypto"
 	"backend/internal/db"
 )
 
@@ -33,6 +34,48 @@ func (r *Refresher) EnsureFreshMigrationToken(ctx context.Context, mig *db.Migra
 // the current migration access token.
 func (r *Refresher) ForceRefreshMigrationToken(ctx context.Context, mig *db.Migration, role string) (string, error) {
 	return r.freshMigrationToken(ctx, mig, role, "", true)
+}
+
+// PlainAccessToken returns the plaintext access token from fresh, decrypting
+// fresh.Stored.Access when the token was unchanged.
+func (r *Refresher) PlainAccessToken(fresh FreshToken) (string, error) {
+	if fresh.AccessToken != "" {
+		return fresh.AccessToken, nil
+	}
+	return crypto.DecryptWithDomain(fresh.Stored.Access, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken)
+}
+
+// SessionToken returns the callback with which a long-lived mail session gets a
+// usable plaintext access token for owner. It reads the stored credential again
+// on every call, so owner.Current is not needed.
+func (r *Refresher) SessionToken(owner TokenOwner) func(ctx context.Context, force bool) (string, error) {
+	return func(ctx context.Context, force bool) (string, error) {
+		current, err := owner.Load(ctx)
+		if err != nil {
+			return "", err
+		}
+		owner := owner
+		owner.Current = current
+		fresh, err := r.EnsureFresh(ctx, owner, FreshOptions{Force: force})
+		if err != nil {
+			return "", fmt.Errorf("refresh OAuth token of %s: %w", owner.Label, err)
+		}
+		return r.PlainAccessToken(fresh)
+	}
+}
+
+// SessionMigrationToken returns a usable plaintext access token for one side of
+// a migration, forcing a refresh when force is true and decrypting the stored
+// token when no refresh was required.
+func (r *Refresher) SessionMigrationToken(ctx context.Context, mig *db.Migration, role string, force bool) (string, error) {
+	tok, err := r.freshMigrationToken(ctx, mig, role, "", force)
+	if err != nil {
+		return "", err
+	}
+	if tok != "" {
+		return tok, nil
+	}
+	return crypto.DecryptWithDomain(MigrationToken(mig, role).Access, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken)
 }
 
 // EnsureFreshSyncToken returns a usable access token for one side of a sync job

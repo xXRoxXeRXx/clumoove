@@ -18,9 +18,16 @@ with access to the target and the passphrase. [Catalog Copies](../02-backend.md#
 ### Contents and encryption
 
 - The copy holds what a restore needs: visible, undamaged snapshots, their file list, the block and pack locators, and
-  the wrapped data keys. It holds no connection data.
+  the wrapped data keys. For mail backups, it also holds the `mails` resource type and all recorded mail fields (folder,
+  mailbox, `UIDVALIDITY`, `UID`, received and sent dates, flags, keywords, labels, message ID, subject, and sender). It
+  holds no connection data.
 - It is encrypted with a random key that is wrapped with the repository's public key, so workers write it without the
-  passphrase. Only the protected private key and its Argon2id parameters are readable.
+  passphrase. Only the protected private key, its Argon2id parameters, and the catalog copy header version are readable.
+- File backups use catalog copy version 1, keeping pre-existing copies importable. Mail backups use catalog copy version 2
+  so that older instances that only know version 1 refuse the copy via the existing header version check instead of
+  importing it incompletely as a file backup. **Limits:** the version number is readable by the target, pack format v2
+  itself is unchanged, and repository discovery only checks for `.catalog` files so refusal happens when starting the
+  import rather than during search.
 - **The public key is left out on purpose.** Whoever knows it could forge a catalog and matching blocks. An import
   derives it from the private key.
 

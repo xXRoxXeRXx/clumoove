@@ -28,20 +28,37 @@ func TestConnectorOpenDecryptsByProviderDomain(t *testing.T) {
 	tests := []struct {
 		name     string
 		provider string
+		url      string
 		domain   string
 		secret   string
 	}{
 		{
 			name:     "standard provider uses password domain",
 			provider: "webdav",
+			url:      "https://example.test",
 			domain:   crypto.DomainProviderPassword,
 			secret:   "s3cr3t-pass",
 		},
 		{
 			name:     "oauth provider uses oauth access token domain",
 			provider: "google",
+			url:      "oauth://google",
 			domain:   crypto.DomainOAuthAccessToken,
 			secret:   "ya29.access-token",
+		},
+		{
+			name:     "gmail oauth uses oauth access token domain",
+			provider: "gmail",
+			url:      "oauth://gmail",
+			domain:   crypto.DomainOAuthAccessToken,
+			secret:   "ya29.gmail-access-token",
+		},
+		{
+			name:     "gmail app password uses password domain",
+			provider: "gmail",
+			url:      "imaps://imap.gmail.com:993",
+			domain:   crypto.DomainProviderPassword,
+			secret:   "abcd efgh ijkl mnop",
 		},
 	}
 
@@ -64,7 +81,7 @@ func TestConnectorOpenDecryptsByProviderDomain(t *testing.T) {
 
 			client, err := conn.Open(context.Background(), providerconn.Spec{
 				Provider:          tc.provider,
-				URL:               "https://example.test",
+				URL:               tc.url,
 				Username:          "alice",
 				PasswordEncrypted: enc,
 			})
@@ -74,9 +91,9 @@ func TestConnectorOpenDecryptsByProviderDomain(t *testing.T) {
 			if client != stub {
 				t.Fatalf("expected stub provider, got %T", client)
 			}
-			if gotProvider != tc.provider || gotURL != "https://example.test" || gotUser != "alice" || gotPass != tc.secret {
+			if gotProvider != tc.provider || gotURL != tc.url || gotUser != "alice" || gotPass != tc.secret {
 				t.Fatalf("factory args = (%q, %q, %q, %q), want (%q, %q, %q, %q)",
-					gotProvider, gotURL, gotUser, gotPass, tc.provider, "https://example.test", "alice", tc.secret)
+					gotProvider, gotURL, gotUser, gotPass, tc.provider, tc.url, "alice", tc.secret)
 			}
 		})
 	}
@@ -439,4 +456,84 @@ func TestOpenWithNarrowInterfaceAndOptions(t *testing.T) {
 			t.Fatalf("got password %q, want %q", gotPass, "recovered-token")
 		}
 	})
+}
+
+func TestConnector_SessionTokenRefresher(t *testing.T) {
+	const key = "test-encryption-secret-key-32bytes"
+
+	cases := []struct {
+		name         string
+		provider     string
+		url          string
+		expectOption bool
+	}{
+		{
+			name:         "gmail OAuth forwards mid-session token refresher",
+			provider:     "gmail",
+			url:          "oauth://gmail",
+			expectOption: true,
+		},
+		{
+			name:         "outlook OAuth forwards mid-session token refresher",
+			provider:     "outlook",
+			url:          "imaps://outlook.office365.com:993",
+			expectOption: true,
+		},
+		{
+			name:         "gmail app password skips mid-session token refresher",
+			provider:     "gmail",
+			url:          "imaps://imap.gmail.com:993",
+			expectOption: false,
+		},
+		{
+			name:         "generic imap skips mid-session token refresher",
+			provider:     "imap",
+			url:          "imaps://imap.example.com:993",
+			expectOption: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var capturedOpts []storage.ProviderOption
+			conn := providerconn.New(key, func(_ context.Context, _, _, _, _ string, opts ...storage.ProviderOption) (storage.StorageProvider, error) {
+				capturedOpts = append([]storage.ProviderOption(nil), opts...)
+				return &stubProvider{}, nil
+			})
+
+			var calledWithForce bool
+			_, err := conn.Open(context.Background(), providerconn.Spec{
+				Provider:          tc.provider,
+				URL:               tc.url,
+				Username:          "user@example.com",
+				PlaintextPassword: "initial-token",
+				SessionTokenRefresher: func(_ context.Context, force bool) (string, error) {
+					calledWithForce = force
+					return "refreshed-token", nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("Open failed: %v", err)
+			}
+
+			var opts storage.ProviderOptions
+			for _, opt := range capturedOpts {
+				opt(&opts)
+			}
+			if tc.expectOption {
+				if opts.OAuthTokenRefresher == nil {
+					t.Fatalf("expected OAuthTokenRefresher option for %s (%s)", tc.provider, tc.url)
+				}
+				tok, err := opts.OAuthTokenRefresher(context.Background(), true)
+				if err != nil {
+					t.Fatalf("refresher failed: %v", err)
+				}
+				if tok != "refreshed-token" || !calledWithForce {
+					t.Fatalf("got token=%q force=%v, want refreshed-token / true", tok, calledWithForce)
+				}
+			} else if opts.OAuthTokenRefresher != nil {
+				t.Fatalf("expected no OAuthTokenRefresher option for %s (%s)", tc.provider, tc.url)
+			}
+		})
+	}
 }

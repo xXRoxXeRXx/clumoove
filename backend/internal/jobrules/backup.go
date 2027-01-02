@@ -24,6 +24,9 @@ type BackupTuning struct {
 // Backup holds the settings of a new backup job.
 type Backup struct {
 	Source, Target Endpoint
+	// ResourceType is the kind of data backed up from Source. An empty value
+	// defaults to "files". Mailboxes are backed up as "mails".
+	ResourceType string
 	// SameAccount tells whether both endpoints may lead to the same storage
 	// account. The backup must then not write into a selected path.
 	SameAccount   bool
@@ -37,10 +40,25 @@ type Backup struct {
 func NewBackup(b Backup, now time.Time) (Backup, time.Time, error) {
 	fail := func(err error) (Backup, time.Time, error) { return Backup{}, time.Time{}, err }
 
-	if err := checkProviders(b.Source, b.Target, storage.JobKindBackup, ErrImmichBackupUnsupported); err != nil {
+	b.ResourceType = strings.ToLower(strings.TrimSpace(b.ResourceType))
+	if b.ResourceType == "" {
+		if storage.IsMailProvider(b.Source.Provider) {
+			b.ResourceType = "mails"
+		} else {
+			b.ResourceType = "files"
+		}
+	}
+	if b.ResourceType != "files" && b.ResourceType != "mails" {
+		return fail(ErrInvalidResourceType)
+	}
+	unsupported := ErrProviderUnsupported
+	if b.Source.Provider == "immich" || b.Target.Provider == "immich" {
+		unsupported = ErrImmichBackupUnsupported
+	}
+	if err := checkProviders(b.Source, b.Target, storage.JobKindBackup, unsupported); err != nil {
 		return fail(err)
 	}
-	if !storage.ProviderSupportsResourceType(b.Source.Provider, "files") || !storage.ProviderSupportsResourceType(b.Target.Provider, "files") {
+	if !storage.ProviderSupportsResourceType(b.Source.Provider, b.ResourceType) || !storage.ProviderSupportsResourceType(b.Target.Provider, "files") {
 		return fail(ErrProviderUnsupported)
 	}
 	if err := checkRefreshTokens(b.Source, b.Target); err != nil {

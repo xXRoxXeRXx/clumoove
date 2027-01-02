@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
 import { useFormat, type TFunc } from '../utils/format';
-import { useApiError } from '../utils/apiError';
+import { useApiError, useStoredError } from '../utils/apiError';
 import { useConfirm } from '../contexts/useConfirm';
 import { useToast } from '../contexts/useToast';
 import { useTransferMetrics } from '../hooks/useTransferMetrics';
@@ -15,7 +15,7 @@ import { StatusBadge } from './StatusBadge';
 import { BANDWIDTH_OPTIONS, valueToBandwidthIndex, bandwidthIndexToValue, getBandwidthLabel } from '../utils/bandwidth';
 import { apiErrorMessage } from '../utils/apiClient';
 import { downloadCsvReport } from '../utils/downloadReport';
-import { controlMigration, downloadMigrationReport, getMigration, migrationErrorsUrl, migrationStreamUrl, reauthenticateMigration, retryFailedMigration, updateMigrationBandwidth, updateMigrationThreads } from '../api/migrations';
+import { controlMigration, downloadMigrationReport, getMigration, migrationErrorsUrl, migrationStreamUrl, reauthenticateMigration, retryFailedMigration, startMigrationCatchUp, updateMigrationBandwidth, updateMigrationThreads } from '../api/migrations';
 import { ErrorOverview } from './ErrorOverview';
 import { LoadingIndicator } from './LoadingIndicator';
 import { TransferDetailHeader } from './TransferDetailHeader';
@@ -26,7 +26,7 @@ import { useOAuthPopup } from '../hooks/useOAuthPopup';
 import { logger } from '../utils/logger';
 import { isAuthFailureError } from '../utils/authFailure';
 import { isOAuthProvider, type JobAction } from '../types';
-import { pauseResumeAction } from '../utils/jobActions';
+import { canPerform, pauseResumeAction } from '../utils/jobActions';
 import {
   QueueListIcon,
   SignalIcon,
@@ -49,6 +49,15 @@ interface MigrationResourceStats {
   files?: ResourceStats;
   calendars?: ResourceStats;
   contacts?: ResourceStats;
+  mails?: ResourceStats;
+}
+
+interface MailFolderReport {
+  folder: string;
+  found: number;
+  transferred: number;
+  skipped: number;
+  failed: number;
 }
 
 interface ProgressData {
@@ -63,12 +72,14 @@ interface ProgressData {
   skipped_files: number;
   failed_files: number;
   verified_files?: number;
+  resume_after?: string | null;
   error_message: string;
   active_file: string;
   active_files?: string[];
   threads?: number;
   bandwidth_limit_mbps?: number;
   resource_stats?: MigrationResourceStats;
+  mail_folder_report?: MailFolderReport[];
   source_provider?: string;
   source_url?: string | null;
   target_provider?: string;
@@ -77,6 +88,8 @@ interface ProgressData {
   selected_paths?: string[];
   selected_calendars?: string[];
   selected_contacts?: string[];
+  selected_mails?: string[];
+  catch_up_available_until?: string | null;
   created_at?: string;
 }
 
@@ -140,8 +153,9 @@ const renderResourceSection = (title: string, stats: ResourceStats | undefined, 
 
 export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onReset }) => {
   const { t } = useTranslation();
-  const { formatBytes } = useFormat();
+  const { formatBytes, formatDate, formatDateTime, formatNumber } = useFormat();
   const translateApiError = useApiError();
+  const translateStoredError = useStoredError();
   const confirm = useConfirm();
   const toast = useToast();
   const { openOAuthPopup } = useOAuthPopup(apiUrl);
@@ -281,6 +295,21 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
     }
   };
 
+  const handleCatchUp = async () => {
+    setControlLoading('catch_up');
+    try {
+      const result = await startMigrationCatchUp({ migrationId });
+      if (result.ok === false) throw new Error(apiErrorMessage(result, translateApiError, t('dashboard.catchUpFailed')));
+      toast(t('dashboard.catchUpStarted'), 'info');
+      reconnect();
+    } catch (err) {
+      logger.error('Failed to start migration catch-up run', err);
+      toast(err instanceof Error ? err.message : t('dashboard.catchUpFailed'), 'error');
+    } finally {
+      setControlLoading(null);
+    }
+  };
+
   const threadsHandlers = useSliderCommit(threadsDraggingRef, (value) => void commitThreadsChange(value));
   const bandwidthHandlers = useSliderCommit(bandwidthDraggingRef, (index) => void commitBandwidthChange(bandwidthIndexToValue(index)));
 
@@ -342,6 +371,24 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
                 );
               })()}
 
+              {data.status === 'WAITING_RATE_LIMIT' && data.allowed_actions?.includes('cancel') && (
+                <Button variant="secondary" size="sm" disabled={controlLoading !== null} onClick={() => handleMigrationControl('cancel')}>
+                  {t('dashboard.cancel')}
+                </Button>
+              )}
+
+              {canPerform(data, 'catch_up') && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={controlLoading === 'catch_up'}
+                  disabled={controlLoading !== null}
+                  onClick={() => void handleCatchUp()}
+                >
+                  {t('dashboard.catchUp')}
+                </Button>
+              )}
+
               {(data.status === 'COMPLETED' || data.status === 'COMPLETED_WITH_ERRORS' || data.status === 'FAILED') && (data.failed_files > 0 || data.processed_files < data.total_files) && (canReauthenticate ? (
                 <>
                   {oauthReauthRoles.length > 1 && (
@@ -393,10 +440,27 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
             </>
           } />
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <StatusBadge status={data.status} />
           <Badge variant="muted" label={t('sync.oneWay')} />
+          {canPerform(data, 'catch_up') && data.catch_up_available_until && (
+            <span className="text-xs text-[var(--color-text-secondary)]">
+              {t('dashboard.catchUpAvailableUntil', { date: formatDate(data.catch_up_available_until) })}
+            </span>
+          )}
         </div>
+
+        {data.status === 'WAITING_RATE_LIMIT' && (
+          <Banner
+            status="warning"
+            title={t('dashboard.waitingRateLimitTitle')}
+            description={
+              data.resume_after
+                ? t('dashboard.waitingRateLimitNextAttempt', { time: formatDateTime(data.resume_after) })
+                : t('dashboard.waitingRateLimitAutoResume')
+            }
+          />
+        )}
 
         {/* Live Transfer Progress (rendered when RUNNING, INDEXING, or VERIFYING) */}
         {(data.status === 'RUNNING' || data.status === 'INDEXING' || data.status === 'VERIFYING') && (
@@ -440,6 +504,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
                   {renderResourceSection(t('dashboard.files'), data.resource_stats.files, t)}
                   {renderResourceSection(t('dashboard.calendars'), data.resource_stats.calendars, t)}
                   {renderResourceSection(t('dashboard.contacts'), data.resource_stats.contacts, t)}
+                  {renderResourceSection(t('dashboard.mails'), data.resource_stats.mails, t)}
                 </>
               ) : (
                 <>
@@ -552,6 +617,47 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
           </Card>
         </div>
 
+        {data.mail_folder_report && data.mail_folder_report.length > 0 && (
+          <Card padding={5}>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2.5">
+                <h3 className="font-display font-semibold text-xs text-[var(--color-text-primary)] uppercase tracking-wider">
+                  {t('dashboard.mailFolderReport')}
+                </h3>
+                <Button variant="secondary" size="sm" onClick={handleDownloadReport}>
+                  {t('dashboard.mailFolderReportDownload')}
+                </Button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-sans text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--color-border)] text-[var(--color-text-secondary)]">
+                      <th scope="col" className="py-2 pr-4 font-semibold">{t('dashboard.mailFolderReportFolder')}</th>
+                      <th scope="col" className="py-2 px-2 text-right font-semibold">{t('dashboard.mailFolderReportFound')}</th>
+                      <th scope="col" className="py-2 px-2 text-right font-semibold">{t('dashboard.mailFolderReportTransferred')}</th>
+                      <th scope="col" className="py-2 px-2 text-right font-semibold">{t('dashboard.mailFolderReportSkipped')}</th>
+                      <th scope="col" className="py-2 pl-2 text-right font-semibold">{t('dashboard.mailFolderReportFailed')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.mail_folder_report.map((row) => (
+                      <tr key={row.folder} className="border-b border-[var(--color-border-light)] last:border-b-0">
+                        <td className="py-2 pr-4 font-mono text-[var(--color-text-primary)]">{row.folder}</td>
+                        <td className="py-2 px-2 text-right text-[var(--color-text-primary)]">{formatNumber(row.found)}</td>
+                        <td className="py-2 px-2 text-right font-semibold text-[var(--color-success-text)]">{formatNumber(row.transferred)}</td>
+                        <td className="py-2 px-2 text-right text-[var(--color-text-secondary)]">{formatNumber(row.skipped)}</td>
+                        <td className={`py-2 pl-2 text-right font-semibold ${row.failed > 0 ? 'text-[var(--color-error-text)]' : 'text-[var(--color-text-muted)]'}`}>
+                          {formatNumber(row.failed)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </Card>
+        )}
+
         <ErrorOverview
           endpoint={migrationErrorsUrl({ migrationId })}
           refreshKey={`${data.failed_files}-${data.status}`}
@@ -560,7 +666,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
 
         {data.error_message.trim() !== '' && (
           <div role="alert">
-            <Banner status="error" title={data.error_message} />
+            <Banner status="error" title={translateStoredError(data.error_message)} />
           </div>
         )}
         </div>

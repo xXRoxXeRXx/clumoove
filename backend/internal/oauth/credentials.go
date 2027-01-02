@@ -61,6 +61,19 @@ func NewCredentialSource(loader CredentialLoader, encryptionKey string, opts ...
 	return source
 }
 
+// WithProviderConfigForTest overrides one provider's OAuth endpoints/scopes on
+// a CredentialSource copy without mutating global defaults.
+func WithProviderConfigForTest(provider string, cfg ProviderConfig) CredentialSourceOption {
+	return func(s *CredentialSource) {
+		configs := make(map[string]ProviderConfig, len(s.configs)+1)
+		for k, v := range s.configs {
+			configs[k] = v
+		}
+		configs[provider] = cfg
+		s.configs = configs
+	}
+}
+
 func newCredentialSourceWithClient(loader CredentialLoader, encryptionKey string, httpClient *http.Client, configs map[string]ProviderConfig) *CredentialSource {
 	if configs == nil {
 		configs = providerConfigs
@@ -130,10 +143,14 @@ func (s *CredentialSource) reload() cacheEntry {
 // credentialProviderKey maps OAuth providers that share an app registration to
 // their stored credential key in instance_oauth_providers.
 func credentialProviderKey(provider string) string {
-	if provider == "sharepoint" {
+	switch provider {
+	case "sharepoint", "outlook":
 		return "onedrive"
+	case "gmail":
+		return "google"
+	default:
+		return provider
 	}
-	return provider
 }
 
 // clientID returns the configured client ID, or an error if the provider is not

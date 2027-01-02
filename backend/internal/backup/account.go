@@ -40,7 +40,7 @@ func SameAccountForOverlap(a, b Connection) bool {
 		// The URL names the library, which several accounts can share.
 		return storage.SameLocation(providerA, strings.ToLower(a.URL), "", providerB, strings.ToLower(b.URL), "")
 	}
-	if !oauth.IsProvider(providerA) {
+	if !oauth.UsesOAuth(providerA, a.URL) {
 		return storage.SameLocation(
 			providerA, strings.ToLower(a.URL), strings.ToLower(a.Username),
 			providerB, strings.ToLower(b.URL), strings.ToLower(b.Username),
@@ -73,7 +73,7 @@ func SameLocationForCredentialReplacement(a, b Connection) bool {
 	if a.Provider == "" || a.Provider != b.Provider {
 		return false
 	}
-	if oauth.IsProvider(a.Provider) {
+	if oauth.UsesOAuth(a.Provider, a.URL) {
 		if a.Provider == "sharepoint" && !storage.SameLocation(a.Provider, a.URL, "", b.Provider, b.URL, "") {
 			return false
 		}

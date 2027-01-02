@@ -475,7 +475,10 @@ format, `backup/catalog.go` writes and imports copies, and `db/backup_catalog.go
 
 The plaintext is gzip-compressed JSON, one record per line: job, data keys, packs, blocks, then each snapshot followed by its
 items. It covers visible snapshots that are not damaged. The list of blocks of a large file continues in further records
-(`more_blocks`), so that no record needs much memory.
+(`more_blocks`), so that no record needs much memory. File backups use catalog copy header version 1 (so copies written
+before mail backups stay importable); mail backups use version 2 and include `resource_type: "mails"` on the job record
+and the recorded mail fields in each item's `metadata`, so older instances that only accept version 1 refuse them with
+`BACKUP_REPOSITORY_FORMAT_UNSUPPORTED`.
 
 The size of a copy is limited to 4 GiB (`BackupCatalogSizeLimit`), counting its text and a fixed amount per row. The same limit
 applies to all imports of a user together. If a catalog is larger, the copy leaves out the oldest snapshots, and

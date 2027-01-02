@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -108,6 +109,8 @@ type Store interface {
 	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
+	PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, progress db.BackupRunProgress) (bool, error)
+	ResumeDueRateLimitedBackupRunsContext(ctx context.Context, now time.Time) (int, error)
 	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
 	FailBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, errorCode string) (bool, error)
 	GetBackupJobForOwnerContext(ctx context.Context, jobID, userID string) (*db.BackupJob, error)
@@ -187,6 +190,18 @@ type Coordinator struct {
 	fetchAccount func(ctx context.Context, provider, token string) (oauth.Account, error)
 	// claimRenewal is how often the claim on a run or a maintenance task is renewed.
 	claimRenewal time.Duration
+	// changeDetectors selects the change-detection rule for a resource type.
+	// Nil uses changeDetectorFor.
+	changeDetectors func(resourceType string) changeDetector
+}
+
+func (c *Coordinator) changeDetectorFor(resourceType string) changeDetector {
+	if c != nil && c.changeDetectors != nil {
+		if detector := c.changeDetectors(resourceType); detector != nil {
+			return detector
+		}
+	}
+	return changeDetectorFor(resourceType)
 }
 
 // backupRunLogger supplies the stable correlation fields used by every
@@ -265,19 +280,19 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		fetchAccount = nil
 	}
 	return &Coordinator{
-		store:           cfg.Store,
-		auditLog:        cfg.AuditLog,
-		rotations:       cfg.Rotations,
-		locker:          cfg.Locker,
-		encryptionKey:   cfg.EncryptionKey,
-		packWriterSlots: make(chan struct{}, cfg.MaxPackWriters),
-		packReaderSlots: cfg.PackReaders,
-		workerID:        workerID,
+		store:            cfg.Store,
+		auditLog:         cfg.AuditLog,
+		rotations:        cfg.Rotations,
+		locker:           cfg.Locker,
+		encryptionKey:    cfg.EncryptionKey,
+		packWriterSlots:  make(chan struct{}, cfg.MaxPackWriters),
+		packReaderSlots:  cfg.PackReaders,
+		workerID:         workerID,
 		providerFactory:  cfg.ProviderFactory,
 		oauthLocker:      cfg.OAuthLocker,
 		oauthCredentials: cfg.OAuthCredentials,
 		fetchAccount:     fetchAccount,
-		claimRenewal: claimRenewal,
+		claimRenewal:     claimRenewal,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
 			Rotations:     cfg.Rotations,
@@ -298,6 +313,9 @@ func (c *Coordinator) lockRepository(ctx context.Context, lockID int64) (func(),
 // from their existing worker poll loop without creating another scheduler.
 func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	if _, err := c.store.RecoverStaleBackupRunsContext(ctx); err != nil {
+		return false, err
+	}
+	if _, err := c.store.ResumeDueRateLimitedBackupRunsContext(ctx, time.Now()); err != nil {
 		return false, err
 	}
 	if c.preferMaintenance {
@@ -545,6 +563,8 @@ type scannedFile struct {
 	relativePath string
 	size         int64
 	mtime        time.Time
+	metadata     json.RawMessage
+	mail         *scannedMail
 }
 
 type scannedDirectory struct {
@@ -560,21 +580,26 @@ type pendingFile struct {
 
 type runStats struct {
 	totalFiles, totalDirs, processedFiles, failedFiles, unstableFiles int
-	totalBytes, processedBytes, deduplicatedBytes                     int64
+	// vanishedFiles are messages that were deleted between scan and download.
+	vanishedFiles                                 int
+	totalBytes, processedBytes, deduplicatedBytes int64
 }
 
 func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.BackupRun) {
 	ctx := held.Context()
+	resourceType := job.EffectiveResourceType()
 	logger := backupRunLogger(ctx, job, run)
 	logger.Info("backup_run_started",
 		slog.String("source_provider", job.SourceProvider),
 		slog.String("target_provider", job.TargetProvider),
+		slog.String("resource_type", resourceType),
 		slog.Int("selected_path_count", len(job.SelectedPaths)),
 	)
 	if !storage.ProviderSupportsJob(job.SourceProvider, storage.JobKindBackup) ||
 		!storage.ProviderSupportsJob(job.TargetProvider, storage.JobKindBackup) ||
-		!storage.ProviderSupportsResourceType(job.SourceProvider, "files") ||
-		!storage.ProviderSupportsResourceType(job.TargetProvider, "files") || len(job.SelectedPaths) == 0 {
+		!storage.ProviderSupportsResourceType(job.SourceProvider, resourceType) ||
+		!storage.ProviderSupportsResourceType(job.TargetProvider, "files") ||
+		(resourceType != "mails" && len(job.SelectedPaths) == 0) {
 		c.fail(ctx, job, run, "BACKUP_FILES_UNSUPPORTED", nil)
 		return
 	}
@@ -592,6 +617,10 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	defer source.Close()
 	defer target.Close()
 	if ok, err := source.Connect(ctx); err != nil || !ok {
+		if errors.Is(err, storage.ErrIMAPRateLimit) {
+			c.pauseForRateLimit(ctx, job, run, "SCANNING", err, runStats{})
+			return
+		}
 		if err == nil {
 			err = errors.New("source connection returned unsuccessful")
 		}
@@ -626,8 +655,21 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	if sameConnection {
 		excludedRoot = job.RepositoryRoot
 	}
-	files, directories, stats, err := scanFiles(ctx, source, job.SelectedPaths, excludedRoot)
+	var (
+		files       []scannedFile
+		directories []scannedDirectory
+		stats       runStats
+	)
+	if resourceType == "mails" {
+		files, directories, stats, err = scanMail(ctx, source, job.SelectedPaths)
+	} else {
+		files, directories, stats, err = scanFiles(ctx, source, resourceType, job.SelectedPaths, excludedRoot)
+	}
 	if err != nil {
+		if errors.Is(err, storage.ErrIMAPRateLimit) {
+			c.pauseForRateLimit(ctx, job, run, "SCANNING", err, stats)
+			return
+		}
 		c.finishOrFail(ctx, job, run, "SCANNING", err, stats)
 		return
 	}
@@ -654,7 +696,11 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	}
 	run.State = "RUNNING"
 	logger.Info("backup_transfer_started")
-	snapshotID, err := c.store.CreateBackupSnapshotDraftContext(ctx, job.ID, run.ID, job.SelectedPaths)
+	selectedRoots := job.SelectedPaths
+	if resourceType == "mails" && len(selectedRoots) == 0 {
+		selectedRoots = db.StringArray{"/"}
+	}
+	snapshotID, err := c.store.CreateBackupSnapshotDraftContext(ctx, job.ID, run.ID, selectedRoots)
 	if err != nil {
 		c.fail(ctx, job, run, "BACKUP_CATALOG_FAILED", err)
 		return
@@ -664,6 +710,19 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			c.discardDraft(ctx, job, run, snapshotID)
 		}
 	}()
+
+	var draftCatalog map[string]db.BackupSnapshotCatalogItem
+	if resourceType == "mails" {
+		catalog, err := c.store.GetBackupSnapshotFileCatalogContext(ctx, snapshotID)
+		if err != nil {
+			c.fail(ctx, job, run, "BACKUP_CATALOG_FAILED", err)
+			return
+		}
+		if len(catalog) > 0 {
+			draftCatalog = catalog
+			logger.Info("backup_draft_catalog_loaded", slog.String("snapshot_id", snapshotID), slog.Int("items_count", len(catalog)))
+		}
+	}
 
 	var previousCatalog map[string]db.BackupSnapshotCatalogItem
 	previousSnapshotID, err := c.store.GetLatestValidBackupSnapshotIDContext(ctx, job.ID)
@@ -683,39 +742,106 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 
 	builder := newPackBuilder(c, job, run, format, target)
 	defer builder.close()
+	detector := c.changeDetectorFor(resourceType)
+	mailSrc, _ := source.(storage.MailSource)
 	pending := make([]pendingFile, 0, len(files))
+	downloaded := 0
 	for _, file := range files {
 		if !c.runActive(ctx, job, run, snapshotID) {
 			return
 		}
 
-		// previousCatalog is nil on first-run backups; nil map lookups return false, so
-		// this branch is simply skipped and every file is downloaded fresh.
-		if prev, ok := previousCatalog[file.relativePath]; ok &&
-			!file.mtime.IsZero() &&
-			!prev.Mtime.IsZero() &&
-			prev.Mtime.Equal(file.mtime) &&
-			prev.SizeBytes == file.size &&
-			(file.size == 0 || len(prev.BlockIDs) > 0) &&
-			prev.FileSHA256 != [sha256.Size]byte{} {
-			// Note: InspectResource is called per reusable file to prevent TOCTOU mutations between
-			// scan/listing and reuse. For large snapshots with many unchanged files, this incurs O(N)
-			// lightweight provider round-trips. Future optimization: batch-stat or conditional bypass
-			// when providers guarantee stable mtimes/ETags.
-			current, err := source.InspectResource(ctx, "files", file.sourcePath)
-			if err == nil && sameSource(file, current) {
-				pending = append(pending, pendingFile{
-					file:     file,
-					fileHash: prev.FileSHA256,
-					blockIDs: prev.BlockIDs,
-				})
-				stats.deduplicatedBytes += file.size
+		// Messages already stored into packs and recorded in this run's
+		// PUBLISHING draft snapshot before a pause are skipped
+		// without re-downloading.
+		if len(draftCatalog) > 0 {
+			if prev, ok := detector.Reusable(ctx, source, resourceType, file, draftCatalog); ok {
+				if resourceType == "mails" && prev.SizeBytes != file.size {
+					stats.totalBytes += prev.SizeBytes - file.size
+					file.size = prev.SizeBytes
+				}
+				stats.processedFiles++
+				stats.processedBytes += file.size
 				continue
 			}
 		}
 
-		item, unstable, err := c.backupFile(ctx, job, source, file, &stats, builder)
+		// previousCatalog is nil on first-run backups; detectors treat nil/missing
+		// entries as changed so every item is downloaded fresh.
+		if prev, ok := detector.Reusable(ctx, source, resourceType, file, previousCatalog); ok {
+			if resourceType == "mails" && prev.SizeBytes != file.size {
+				stats.totalBytes += prev.SizeBytes - file.size
+				file.size = prev.SizeBytes
+			}
+			pending = append(pending, pendingFile{
+				file:     file,
+				fileHash: prev.FileSHA256,
+				blockIDs: prev.BlockIDs,
+			})
+			stats.deduplicatedBytes += file.size
+			continue
+		}
+
+		var (
+			item     pendingFile
+			unstable bool
+		)
+		if resourceType == "mails" {
+			if mailSrc == nil {
+				c.finishOrFail(ctx, job, run, "RUNNING", errors.New("backup source does not support mail streaming"), stats)
+				return
+			}
+			item, err = c.backupMailMessage(ctx, job, mailSrc, file, &stats, builder)
+		} else {
+			item, unstable, err = c.backupFile(ctx, job, resourceType, source, file, &stats, builder)
+		}
 		if err != nil {
+			if resourceType == "mails" && errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrIMAPUIDValidityChanged) {
+				// The user deleted or moved the message after the scan. The
+				// mailbox no longer contains it, and neither does the snapshot.
+				stats.totalFiles--
+				stats.totalBytes -= file.size
+				stats.vanishedFiles++
+				continue
+			}
+			if errors.Is(err, storage.ErrServerUnreachable) && downloaded > 0 && ctx.Err() == nil {
+				// Keep what this run has stored and go on later. A run that stored
+				// nothing new fails instead, so that it cannot wait forever.
+				err = fmt.Errorf("%w: %w: %w", storage.ErrIMAPRateLimit, &storage.RetryAfterError{After: mailServerRetryDelay}, err)
+			}
+			if errors.Is(err, storage.ErrIMAPRateLimit) {
+				if flushErr := builder.flush(ctx); flushErr != nil {
+					c.finishOrFail(ctx, job, run, "RUNNING", flushErr, stats)
+					return
+				}
+				if len(pending) > 0 {
+					checkpointItems := make([]db.BatchSnapshotItem, 0, len(pending))
+					for _, p := range pending {
+						resolvedBlockIDs := make([]string, len(p.blockIDs))
+						for i, id := range p.blockIDs {
+							resolvedBlockIDs[i] = builder.resolveBlockID(id)
+						}
+						checkpointItems = append(checkpointItems, db.BatchSnapshotItem{
+							RelativePath: p.file.relativePath,
+							IsDir:        false,
+							SizeBytes:    p.file.size,
+							Mtime:        p.file.mtime,
+							Metadata:     p.file.metadata,
+							FileSHA256:   p.fileHash[:],
+							State:        "AVAILABLE",
+							BlockIDs:     resolvedBlockIDs,
+						})
+						stats.processedFiles++
+						stats.processedBytes += p.file.size
+					}
+					if writeErr := c.store.BatchCreateBackupSnapshotItemsAndBlocksContext(ctx, snapshotID, checkpointItems); writeErr != nil {
+						c.finishOrFail(ctx, job, run, "RUNNING", errors.New("backup catalog write failed"), stats)
+						return
+					}
+				}
+				c.pauseForRateLimit(ctx, job, run, "RUNNING", err, stats)
+				return
+			}
 			c.finishOrFail(ctx, job, run, "RUNNING", err, stats)
 			return
 		}
@@ -723,10 +849,14 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			stats.unstableFiles++
 			continue
 		}
+		downloaded++
 		pending = append(pending, item)
 	}
 	if !c.runActive(ctx, job, run, snapshotID) {
 		return
+	}
+	if stats.vanishedFiles > 0 {
+		logger.Info("backup_messages_deleted_during_run", slog.Int("messages", stats.vanishedFiles))
 	}
 	if err := builder.flush(ctx); err != nil {
 		c.finishOrFail(ctx, job, run, "RUNNING", err, stats)
@@ -756,6 +886,7 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			IsDir:        false,
 			SizeBytes:    item.file.size,
 			Mtime:        item.file.mtime,
+			Metadata:     item.file.metadata,
 			FileSHA256:   item.fileHash[:],
 			State:        "AVAILABLE",
 			BlockIDs:     resolvedBlockIDs,
@@ -881,6 +1012,7 @@ func (c *Coordinator) defaultProviders(ctx context.Context, job *db.BackupJob) (
 		PasswordEncrypted:      job.SourcePasswordEncrypted,
 		MegaSessionIDEncrypted: job.SourceMegaSessionIDEncrypted.String,
 		MegaMasterKeyEncrypted: job.SourceMegaMasterKeyEncrypted.String,
+		SessionTokenRefresher:  c.backupSessionTokenRefresher(job, "source"),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -904,6 +1036,7 @@ func (c *Coordinator) openTarget(ctx context.Context, job *db.BackupJob) (Target
 		PasswordEncrypted:      job.TargetPasswordEncrypted,
 		MegaSessionIDEncrypted: job.TargetMegaSessionIDEncrypted.String,
 		MegaMasterKeyEncrypted: job.TargetMegaMasterKeyEncrypted.String,
+		SessionTokenRefresher:  c.backupSessionTokenRefresher(job, "target"),
 	})
 	if err != nil {
 		return nil, err
@@ -925,7 +1058,7 @@ func (c *Coordinator) recordAccounts(ctx context.Context, job *db.BackupJob) {
 		{"source", job.SourceProvider, job.SourcePasswordEncrypted, job.SourceAccountID.Valid},
 		{"target", job.TargetProvider, job.TargetPasswordEncrypted, job.TargetAccountID.Valid},
 	} {
-		if side.recorded || !oauth.IsProvider(side.provider) {
+		if side.recorded || !oauth.ReportsAccount(side.provider) {
 			continue
 		}
 		if err := c.recordAccount(ctx, job.ID, side.role, side.provider, side.accessEncrypted); err != nil {
@@ -957,9 +1090,12 @@ func (c *Coordinator) recordAccount(ctx context.Context, jobID, role, provider, 
 // token. After a reload job is the stored job, so that credentials replaced
 // during a run stay consistent with the connection they belong to.
 func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJob, role string) error {
-	provider := job.SourceProvider
+	provider, endpoint := job.SourceProvider, job.SourceURL
 	if role == "target" {
-		provider = job.TargetProvider
+		provider, endpoint = job.TargetProvider, job.TargetURL
+	}
+	if !oauth.UsesOAuth(provider, endpoint) {
+		return nil
 	}
 	jobID, userID := job.ID, job.UserID
 	fresh, err := c.refresher().EnsureFresh(ctx, oauth.TokenOwner{
@@ -988,6 +1124,32 @@ func (c *Coordinator) ensureFreshOAuthToken(ctx context.Context, job *db.BackupJ
 	return nil
 }
 
+func (c *Coordinator) backupSessionTokenRefresher(job *db.BackupJob, role string) func(context.Context, bool) (string, error) {
+	provider, endpoint := job.SourceProvider, job.SourceURL
+	refreshToken := job.SourceRefreshTokenEncrypted
+	if role == "target" {
+		provider, endpoint = job.TargetProvider, job.TargetURL
+		refreshToken = job.TargetRefreshTokenEncrypted
+	}
+	if !oauth.UsesOAuth(provider, endpoint) || !refreshToken.Valid || refreshToken.String == "" {
+		return nil
+	}
+	jobID, userID := job.ID, job.UserID
+	return c.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   userID,
+		Provider: provider,
+		Label:    "backup job " + jobID + " " + role,
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			stored, err := c.store.GetBackupJobForOwnerContext(ctx, jobID, userID)
+			if err != nil {
+				return oauth.StoredToken{}, err
+			}
+			return backupJobToken(stored, role), nil
+		},
+		Sink: func() db.OAuthTokenSink { return c.store.BackupJobTokenSink(jobID, role) },
+	})
+}
+
 func backupJobToken(job *db.BackupJob, role string) oauth.StoredToken {
 	if role == "target" {
 		return oauth.StoredToken{Access: job.TargetPasswordEncrypted, Refresh: job.TargetRefreshTokenEncrypted, ExpiresAt: job.TargetTokenExpiresAt}
@@ -1008,18 +1170,18 @@ func (c *Coordinator) refresher() *oauth.Refresher {
 	})
 }
 
-func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, source fileBackupSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, bool, error) {
+func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, resourceType string, source fileBackupSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, bool, error) {
 	// A file that changes during both attempts is deliberately omitted, rather
 	// than publishing content whose recorded metadata is no longer truthful.
 	for attempt := 0; attempt < 2; attempt++ {
-		current, err := source.InspectResource(ctx, "files", file.sourcePath)
+		current, err := source.InspectResource(ctx, resourceType, file.sourcePath)
 		if err != nil {
 			return pendingFile{}, false, err
 		}
 		if !sameSource(file, current) {
 			continue
 		}
-		reader, err := source.StreamDownload(ctx, "files", file.sourcePath)
+		reader, err := source.StreamDownload(ctx, resourceType, file.sourcePath)
 		if err != nil {
 			return pendingFile{}, false, err
 		}
@@ -1072,7 +1234,7 @@ func (c *Coordinator) backupFile(ctx context.Context, job *db.BackupJob, source 
 		if sha1Hasher != nil && !strings.EqualFold(hex.EncodeToString(sha1Hasher.Sum(nil)), expectedSHA1) {
 			return pendingFile{}, false, fmt.Errorf("backup source sha1 mismatch for %s", file.relativePath)
 		}
-		after, err := source.InspectResource(ctx, "files", file.sourcePath)
+		after, err := source.InspectResource(ctx, resourceType, file.sourcePath)
 		if err != nil {
 			return pendingFile{}, false, err
 		}
@@ -1314,7 +1476,7 @@ func findMarker(ctx context.Context, format backuprepo.Format, target packVerifi
 	return true, nil
 }
 
-func scanFiles(ctx context.Context, source sourceScanner, selected []string, excludedRoot string) ([]scannedFile, []scannedDirectory, runStats, error) {
+func scanFiles(ctx context.Context, source sourceScanner, resourceType string, selected []string, excludedRoot string) ([]scannedFile, []scannedDirectory, runStats, error) {
 	files := make([]scannedFile, 0)
 	directories := make([]scannedDirectory, 0)
 	seen := make(map[string]struct{})
@@ -1330,7 +1492,7 @@ func scanFiles(ctx context.Context, source sourceScanner, selected []string, exc
 		if isBackupPathWithin(excludedRoot, root) {
 			continue
 		}
-		resource, err := source.InspectResource(ctx, "files", root)
+		resource, err := source.InspectResource(ctx, resourceType, root)
 		if err != nil {
 			return nil, nil, runStats{}, err
 		}
@@ -1381,7 +1543,7 @@ func scanFiles(ctx context.Context, source sourceScanner, selected []string, exc
 		currentDir := dirQueue[0]
 		dirQueue = dirQueue[1:]
 
-		children, err := source.GetDirectoryListing(ctx, "files", currentDir)
+		children, err := source.GetDirectoryListing(ctx, resourceType, currentDir)
 		if err != nil {
 			return nil, nil, runStats{}, err
 		}
@@ -1527,6 +1689,40 @@ func safeRemotePath(value string) error {
 		}
 	}
 	return nil
+}
+
+// pauseForRateLimit lets the run wait and continue with its draft snapshot. It is
+// also used when the mail server cannot be reached for a while.
+func (c *Coordinator) pauseForRateLimit(ctx context.Context, job *db.BackupJob, run *db.BackupRun, state string, cause error, stats runStats) {
+	logger := backupRunLogger(ctx, job, run)
+	if claim.Lost(ctx) {
+		logger.Warn("backup_run_claim_lost", observability.Error(context.Cause(ctx)))
+		return
+	}
+	resumeAfter := time.Now().UTC().Add(storage.IMAPRateLimitDelay(cause))
+	paused, err := c.store.PauseBackupRunForRateLimitContext(
+		context.Background(), job.ID, run.Generation, run.ID, state, resumeAfter,
+		db.BackupRunProgress{
+			TotalFiles: stats.totalFiles, TotalBytes: stats.totalBytes,
+			ProcessedFiles: stats.processedFiles, ProcessedBytes: stats.processedBytes,
+			DeduplicatedBytes: stats.deduplicatedBytes, FailedFiles: stats.failedFiles,
+		},
+	)
+	if err != nil {
+		logger.Error("backup_rate_limit_pause_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		return
+	}
+	if !paused {
+		logger.Warn("backup_rate_limit_pause_claim_lost")
+		return
+	}
+	run.State = "WAITING_RATE_LIMIT"
+	logger.Info("backup_run_waiting_rate_limit",
+		slog.String("state", state),
+		slog.Time("resume_after", resumeAfter),
+		slog.Int("processed_files", stats.processedFiles),
+		slog.Int("total_files", stats.totalFiles),
+	)
 }
 
 func (c *Coordinator) finishOrFail(ctx context.Context, job *db.BackupJob, run *db.BackupRun, state string, err error, stats runStats) {

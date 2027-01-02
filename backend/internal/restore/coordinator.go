@@ -4,7 +4,6 @@ package restore
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -110,7 +109,10 @@ type Store interface {
 	CompleteRestoreDirectoryContext(ctx context.Context, lease db.Lease, runID string) error
 	WarnRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 	RetryRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) (bool, error)
+	PauseRestoreRunForRateLimitContext(ctx context.Context, lease db.Lease, runID string, resumeAfter time.Time) (bool, error)
+	ResumeDueRateLimitedRestoreRunsContext(ctx context.Context, now time.Time) (int, error)
 	FailRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
+	FailRestoreRunContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 	SkipRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 
 	GetRestoreRunTargetConnectionContext(ctx context.Context, runID string) (*db.RestoreRunTargetConnection, error)
@@ -228,6 +230,9 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	} else if recovered > 0 {
 		return true, nil
 	}
+	if _, err := c.store.ResumeDueRateLimitedRestoreRunsContext(ctx, time.Now()); err != nil {
+		return false, fmt.Errorf("resume due rate-limited restore runs: %w", err)
+	}
 	if err := c.store.ExpireRestorePreviewsContext(ctx); err != nil {
 		return false, fmt.Errorf("expire restore previews: %w", err)
 	}
@@ -313,7 +318,31 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		logItemFailure(ctx, item, err)
+		if errors.Is(err, storage.ErrIMAPRateLimit) {
+			resumeAfter := time.Now().UTC().Add(storage.IMAPRateLimitDelay(err))
+			if _, pauseErr := c.store.PauseRestoreRunForRateLimitContext(failureCtx, item.Lease(), item.RestoreRunID, resumeAfter); pauseErr != nil {
+				return true, fmt.Errorf("pause restore run for rate limit: %w", pauseErr)
+			}
+			slog.InfoContext(ctx, "restore_run_waiting_rate_limit", slog.String("restore_run_id", item.RestoreRunID), slog.Time("resume_after", resumeAfter))
+			return true, nil
+		}
+		if errors.Is(err, storage.ErrIMAPMailboxFull) {
+			_ = c.store.FailRestoreRunContext(failureCtx, item.Lease(), item.RestoreRunID, "IMAP_MAILBOX_FULL")
+			return true, nil
+		}
+		if errors.Is(err, storage.ErrIMAPAuth) {
+			_ = c.store.FailRestoreRunContext(failureCtx, item.Lease(), item.RestoreRunID, "IMAP_AUTH_FAILED")
+			return true, nil
+		}
 		errorCode := "RESTORE_TRANSFER_FAILED"
+		switch {
+		case errors.Is(err, storage.ErrIMAPMessageTooLarge):
+			errorCode = "IMAP_MESSAGE_TOO_LARGE"
+		case errors.Is(err, storage.ErrIMAPMessageRejected):
+			errorCode = "IMAP_MESSAGE_REJECTED"
+		case errors.Is(err, storage.ErrIMAPContentMismatch):
+			errorCode = "IMAP_CONTENT_MISMATCH"
+		}
 		if errors.Is(err, ErrRestoreTypeConflict) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
 		}
@@ -342,6 +371,17 @@ func (c *Coordinator) planRun(ctx context.Context, job *db.RestoreJob, run *db.R
 		return fmt.Errorf("list restore items: %w", err)
 	}
 	// The answer comes from the preview. The run can only become more careful.
+	if restoreResourceType(job.ResourceType) == db.MailBackupResourceType {
+		run.TargetCaseSensitive = true
+		targets, err := planMailRestoreTargets(mailPlacementRules{
+			targetRoot: job.TargetRoot, mapping: job.MailFolderMapping, selected: job.SelectedPaths, targetIsGmail: job.TargetProvider == "gmail",
+		}, items)
+		if err != nil {
+			return fmt.Errorf("plan mail restore target paths: %w", err)
+		}
+		_, err = c.store.PlanRestoreRunContext(ctx, job, run, targets)
+		return err
+	}
 	if run.TargetCaseSensitive {
 		run.TargetCaseSensitive = c.confirmKeepsCase(ctx, job, run)
 		if err := ctx.Err(); err != nil {
@@ -388,9 +428,17 @@ type conflictExample struct {
 	Outcome string `json:"outcome"`
 }
 
+func restoreResourceType(resourceType string) string {
+	if resourceType == "" {
+		return db.DefaultBackupResourceType
+	}
+	return resourceType
+}
+
 // previewTargetWithItems expects the items in the order of the run, as
 // ListRestorePreviewItemsContext returns them.
 func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.RestorePreview, items []db.RestorePreviewItem) (db.RestorePreviewStats, error) {
+	resourceType := restoreResourceType(preview.ResourceType)
 	if preview.TargetPasswordEncrypted.String == "" && preview.TargetProvider != "local" {
 		return db.RestorePreviewStats{}, errors.New("restore preview target credential is unavailable")
 	}
@@ -406,12 +454,15 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 	if ok, err := target.Connect(ctx); err != nil || !ok {
 		return db.RestorePreviewStats{}, errors.New("restore preview target connection failed")
 	}
+	if resourceType == db.MailBackupResourceType {
+		return previewMailTarget(ctx, target, preview, items)
+	}
 
-	targetTree, err := enumeratePreviewTargetTree(ctx, target, preview.TargetRoot)
+	targetTree, err := enumeratePreviewTargetTree(ctx, target, resourceType, preview.TargetRoot)
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
-	caseSensitive, err := previewKeepsCase(ctx, target, preview, items, targetTree)
+	caseSensitive, err := previewKeepsCase(ctx, target, resourceType, preview, items, targetTree)
 	if err != nil {
 		return db.RestorePreviewStats{}, err
 	}
@@ -517,14 +568,15 @@ func previewTargetPath(root, relative string) (string, error) {
 	return path.Join("/", root, relative), nil
 }
 
-func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, root string) (map[string]storage.CloudResource, error) {
+func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, resourceType, root string) (map[string]storage.CloudResource, error) {
+	resourceType = restoreResourceType(resourceType)
 	result := make(map[string]storage.CloudResource)
 	root = path.Clean(root)
 	if root == "." {
 		root = "/"
 	}
 	if root != "/" {
-		exists, _, err := target.FileExists(ctx, "files", root)
+		exists, _, err := target.FileExists(ctx, resourceType, root)
 		if err != nil {
 			return nil, err
 		}
@@ -541,7 +593,7 @@ func enumeratePreviewTargetTree(ctx context.Context, target previewTreeReader, r
 			continue
 		}
 		visited[current] = struct{}{}
-		entries, err := target.GetDirectoryListing(ctx, "files", current)
+		entries, err := target.GetDirectoryListing(ctx, resourceType, current)
 		if err != nil {
 			return nil, err
 		}
@@ -588,7 +640,10 @@ func isPermanentRestoreError(err error) bool {
 // A retry always receives a fresh preview, and terminalization clears this
 // snapshot, so neither a profile nor a historical restore job retains a
 // runnable direct credential.
-func (c *Coordinator) ensureFreshRestoreTargetOAuthToken(ctx context.Context, userID, runID, provider string, current oauth.StoredToken) (string, error) {
+func (c *Coordinator) ensureFreshRestoreTargetOAuthToken(ctx context.Context, userID, runID, provider, targetURL string, current oauth.StoredToken) (string, error) {
+	if !oauth.UsesOAuth(provider, targetURL) {
+		return current.Access, nil
+	}
 	fresh, err := c.refresher().EnsureFresh(ctx, oauth.TokenOwner{
 		UserID:   userID,
 		Provider: provider,
@@ -684,7 +739,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	if targetPasswordEncrypted == "" && runTarget.TargetProvider != "local" {
 		return errors.New("restore target credential snapshot is unavailable")
 	}
-	targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, oauth.StoredToken{
+	targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, runTarget.TargetURL, oauth.StoredToken{
 		Access: targetPasswordEncrypted, Refresh: runTarget.TargetRefreshEncrypted, ExpiresAt: runTarget.TargetTokenExpiresAt,
 	})
 	if err != nil {
@@ -696,7 +751,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		id:        repository.MegaSessionIDEncrypted.String,
 		masterKey: repository.MegaMasterKeyEncrypted.String,
 		errLabel:  "load repository mega session",
-	})
+	}, c.repositorySessionTokenRefresher(repository))
 	if err != nil {
 		return err
 	}
@@ -705,7 +760,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		id:        runTarget.TargetMegaSessionEncrypted.String,
 		masterKey: runTarget.TargetMegaMasterKeyEncrypted.String,
 		errLabel:  "load restore target mega session",
-	})
+	}, c.restoreTargetSessionTokenRefresher(repository.UserID, item.RestoreRunID, runTarget.TargetProvider, runTarget.TargetURL, runTarget.TargetRefreshEncrypted))
 	if err != nil {
 		return err
 	}
@@ -733,7 +788,10 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 			}
 		}
 	}
-	if ok, err := targetProvider.Connect(ctx); err != nil || !ok {
+	if ok, err := targetProvider.Connect(ctx); err != nil {
+		// The type of the error decides between a pause, a failed run and a retry.
+		return fmt.Errorf("restore target connection failed: %w", err)
+	} else if !ok {
 		return errors.New("restore target connection failed")
 	}
 	if megaProvider, ok := targetProvider.(*storage.MegaProvider); ok {
@@ -756,14 +814,19 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 			}
 		}
 	}
+	resourceType := restoreResourceType(runTarget.ResourceType)
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
+	if resourceType == db.MailBackupResourceType {
+		return c.transferMailItem(ctx, shutdown, held, heldCtx, item, runTarget, repositoryProvider, targetProvider, format, dataKeys, throttler)
+	}
 	if !item.IsDir && item.ClaimEpoch > 1 && targetProvider.SupportsAtomicRename() {
 		// Before the conflict check, which may choose another target path.
-		if err := recoverInterruptedPromotion(ctx, targetProvider, item); err != nil {
+		if err := recoverInterruptedPromotion(ctx, targetProvider, resourceType, item); err != nil {
 			return err
 		}
 	}
 	pathRequest := restorePathRequest(runTarget.TargetProvider, runTarget.TargetRoot, runTarget.ConflictStrategy, item.TargetPath, item.IsDir)
+	pathRequest.ResourceType = resourceType
 	pathRequest.Target, pathRequest.Inspector = targetProvider, targetProvider
 	pathRequest.Reservations = itemReservations{coordinator: c, item: item, provider: runTarget.TargetProvider, caseSensitive: runTarget.TargetCaseSensitive}
 	res, err := targetpath.Resolve(ctx, pathRequest)
@@ -780,40 +843,16 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		return c.applyRestoreDirectory(heldCtx, targetProvider, item, res)
+		return c.applyRestoreDirectory(heldCtx, targetProvider, resourceType, item, res)
 	}
-	if err := targetProvider.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
+	if err := targetProvider.CreateParentDirectories(ctx, resourceType, item.TargetPath); err != nil {
 		return err
 	}
-	blocks, err := c.store.ListRestoreItemBlocksContext(ctx, item.ID, item.RestoreRunID)
+	// Fails before the upload starts, because that may replace a file.
+	recipes, expected, err := c.loadRestoreItemRecipes(ctx, item, format, dataKeys)
 	if err != nil {
 		return err
 	}
-	recipes := make([]BlockRecipe, len(blocks))
-	for i, block := range blocks {
-		if len(block.PackSHA256) != sha256.Size || len(block.BlockSHA256) != sha256.Size {
-			return errors.New("invalid restore block hash")
-		}
-		copy(recipes[i].PackSHA256[:], block.PackSHA256)
-		copy(recipes[i].BlockSHA256[:], block.BlockSHA256)
-		recipes[i].PackPath, recipes[i].PayloadOffset, recipes[i].PayloadLength, recipes[i].PlaintextSize = block.PackPath, block.PayloadOffset, block.PayloadLength, block.PlaintextSize
-		if !format.Encrypted() {
-			continue
-		}
-		if len(block.PackBlockID) != len(recipes[i].BlockID) {
-			return errors.New("invalid restore block ID")
-		}
-		copy(recipes[i].BlockID[:], block.PackBlockID)
-		// Fail before the upload starts, because it may replace a file.
-		if recipes[i].Key = dataKeys[block.DataKeyID]; recipes[i].Key == nil {
-			return backuprepo.ErrDataKeyUnavailable
-		}
-	}
-	var expected [sha256.Size]byte
-	if len(item.FileSHA256) != sha256.Size {
-		return errors.New("invalid restore file hash")
-	}
-	copy(expected[:], item.FileSHA256)
 	// Once the file is in place, a cancelled run still verifies and records it.
 	// Only a lost claim or a shutdown stops that.
 	finishing, stopFinishing := context.WithCancel(heldCtx)
@@ -831,7 +870,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 		Source:          source,
 		Target:          targetProvider,
 		TargetProvider:  runTarget.TargetProvider,
-		ResourceType:    "files",
+		ResourceType:    resourceType,
 		TargetPath:      item.TargetPath,
 		UploadOptions:   opts,
 		FileSize:        item.SizeBytes,
@@ -859,7 +898,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	ctx = finishing
 	verificationKind := "SIZE_VERIFIED"
 	if targetProvider.VerificationMode() == storage.VerificationCryptographicHash {
-		targetHash, err := targetProvider.GetFileHash(ctx, "files", item.TargetPath)
+		targetHash, err := targetProvider.GetFileHash(ctx, resourceType, item.TargetPath)
 		if err != nil && !errors.Is(err, storage.ErrHashNotSupported) && !errors.Is(err, storage.ErrChecksumNotAvailable) {
 			return fmt.Errorf("verify restore target hash: %w", err)
 		}
@@ -889,10 +928,10 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	if !completed {
 		return claim.ErrLost
 	}
-	return c.applyItemMetadata(ctx, targetProvider, item)
+	return c.applyItemMetadata(ctx, targetProvider, resourceType, item)
 }
 
-func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *db.RestoreItem) error {
+func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, resourceType string, item *db.RestoreItem) error {
 	if !item.SourceMTime.Valid && len(item.SourceMetadata) == 0 {
 		return nil
 	}
@@ -905,7 +944,7 @@ func (c *Coordinator) applyItemMetadata(ctx context.Context, target any, item *d
 	if item.SourceMTime.Valid {
 		metadata.ModifiedTime = item.SourceMTime.Time
 	}
-	if err := storage.ApplyMetadata(ctx, target, "files", item.TargetPath, metadata); err != nil {
+	if err := storage.ApplyMetadata(ctx, target, resourceType, item.TargetPath, metadata); err != nil {
 		if errors.Is(err, storage.ErrCapabilityUnsupported) {
 			return c.store.WarnRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, "RESTORE_METADATA_UNSUPPORTED")
 		}
@@ -1002,45 +1041,45 @@ func restoreBackupPath(item *db.RestoreItem) string {
 // original that was moved aside but not replaced goes back to its place, so that
 // it is neither lost nor missed by the conflict check. Old staging files are only
 // clutter, because every claim uses its own name.
-func recoverInterruptedPromotion(ctx context.Context, target transfer.Promoter, item *db.RestoreItem) error {
+func recoverInterruptedPromotion(ctx context.Context, target transfer.Promoter, resourceType string, item *db.RestoreItem) error {
 	backupPath := restoreBackupPath(item)
-	backupExists, _, err := target.FileExists(ctx, "files", backupPath)
+	backupExists, _, err := target.FileExists(ctx, resourceType, backupPath)
 	if err != nil {
 		return fmt.Errorf("look for an interrupted restore: %w", err)
 	}
 	if backupExists {
-		targetExists, _, err := target.FileExists(ctx, "files", item.TargetPath)
+		targetExists, _, err := target.FileExists(ctx, resourceType, item.TargetPath)
 		if err != nil {
 			return fmt.Errorf("look for an interrupted restore: %w", err)
 		}
 		if !targetExists {
-			if err := target.RenameFile(ctx, "files", backupPath, item.TargetPath); err != nil {
+			if err := target.RenameFile(ctx, resourceType, backupPath, item.TargetPath); err != nil {
 				return fmt.Errorf("put the original file back: %w", err)
 			}
 		}
 	}
 	for epoch := int64(1); epoch < item.ClaimEpoch; epoch++ {
 		stale := restoreStagingPath(item, epoch)
-		if exists, _, err := target.FileExists(ctx, "files", stale); err == nil && exists {
-			_ = target.DeleteFile(ctx, "files", stale)
+		if exists, _, err := target.FileExists(ctx, resourceType, stale); err == nil && exists {
+			_ = target.DeleteFile(ctx, resourceType, stale)
 		}
 	}
 	return nil
 }
 
-func (c *Coordinator) applyRestoreDirectory(ctx context.Context, target directoryRestorer, item *db.RestoreItem, res targetpath.Result) error {
+func (c *Coordinator) applyRestoreDirectory(ctx context.Context, target directoryRestorer, resourceType string, item *db.RestoreItem, res targetpath.Result) error {
 	if res.ExistingDirectory {
 		return c.store.CompleteRestoreDirectoryContext(ctx, item.Lease(), item.RestoreRunID)
 	}
 	if res.OverwriteExisting {
-		if err := target.DeleteFile(ctx, "files", item.TargetPath); err != nil {
+		if err := target.DeleteFile(ctx, resourceType, item.TargetPath); err != nil {
 			return err
 		}
 	}
-	if err := target.CreateParentDirectories(ctx, "files", item.TargetPath); err != nil {
+	if err := target.CreateParentDirectories(ctx, resourceType, item.TargetPath); err != nil {
 		return err
 	}
-	if err := target.CreateDirectory(ctx, "files", item.TargetPath); err != nil {
+	if err := target.CreateDirectory(ctx, resourceType, item.TargetPath); err != nil {
 		return err
 	}
 	return c.store.CompleteRestoreDirectoryContext(ctx, item.Lease(), item.RestoreRunID)
@@ -1065,7 +1104,7 @@ func (c *Coordinator) restoreDirectory(ctx context.Context, target directoryRest
 			return err
 		}
 	}
-	return c.applyRestoreDirectory(ctx, target, item, res)
+	return c.applyRestoreDirectory(ctx, target, db.DefaultBackupResourceType, item, res)
 }
 
 type encryptedMegaSession struct {
@@ -1074,19 +1113,63 @@ type encryptedMegaSession struct {
 	errLabel  string
 }
 
-func (c *Coordinator) newRepositorySource(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession) (RepositorySource, error) {
-	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega,
+func (c *Coordinator) newRepositorySource(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession, tokenRefresher ...func(context.Context, bool) (string, error)) (RepositorySource, error) {
+	var ref func(context.Context, bool) (string, error)
+	if len(tokenRefresher) > 0 {
+		ref = tokenRefresher[0]
+	}
+	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega, ref,
 		c.repositorySourceFactory)
 }
 
 func (c *Coordinator) newPreviewTarget(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession) (PreviewTargetClient, error) {
-	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega,
+	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega, nil,
 		c.previewTargetFactory)
 }
 
-func (c *Coordinator) newRestoreTarget(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession) (RestoreTarget, error) {
-	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega,
+func (c *Coordinator) newRestoreTarget(ctx context.Context, provider, endpoint, username, encryptedPassword string, mega encryptedMegaSession, tokenRefresher ...func(context.Context, bool) (string, error)) (RestoreTarget, error) {
+	var ref func(context.Context, bool) (string, error)
+	if len(tokenRefresher) > 0 {
+		ref = tokenRefresher[0]
+	}
+	return openWithDecryptedCredentials(c, ctx, provider, endpoint, username, encryptedPassword, mega, ref,
 		c.restoreTargetFactory)
+}
+
+func (c *Coordinator) restoreTargetSessionTokenRefresher(userID, runID, provider, targetURL string, refreshEncrypted sql.NullString) func(context.Context, bool) (string, error) {
+	if !oauth.UsesOAuth(provider, targetURL) || !refreshEncrypted.Valid || refreshEncrypted.String == "" {
+		return nil
+	}
+	return c.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   userID,
+		Provider: provider,
+		Label:    "restore run " + runID + " target",
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			access, refresh, expiresAt, err := c.store.GetRestoreRunCredentialSnapshotContext(ctx, runID)
+			return oauth.StoredToken{Access: access, Refresh: refresh, ExpiresAt: expiresAt}, err
+		},
+		Sink: func() db.OAuthTokenSink { return c.store.RestoreRunTokenSink(runID) },
+	})
+}
+
+func (c *Coordinator) repositorySessionTokenRefresher(connection *db.BackupRepositoryConnection) func(context.Context, bool) (string, error) {
+	if connection == nil || !oauth.UsesOAuth(connection.Provider, connection.URL) || !connection.RefreshTokenEncrypted.Valid || connection.RefreshTokenEncrypted.String == "" {
+		return nil
+	}
+	backupJobID := connection.BackupJobID
+	return c.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   connection.UserID,
+		Provider: connection.Provider,
+		Label:    "backup repository " + backupJobID,
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			stored, err := c.store.GetBackupRepositoryConnectionContext(ctx, backupJobID)
+			if err != nil {
+				return oauth.StoredToken{}, err
+			}
+			return repositoryToken(stored), nil
+		},
+		Sink: func() db.OAuthTokenSink { return c.store.BackupRepositoryTokenSink(backupJobID) },
+	})
 }
 
 func openWithDecryptedCredentials[T any](
@@ -1094,6 +1177,7 @@ func openWithDecryptedCredentials[T any](
 	ctx context.Context,
 	provider, endpoint, username, encryptedPassword string,
 	mega encryptedMegaSession,
+	sessionTokenRefresher func(context.Context, bool) (string, error),
 	factory func(ctx context.Context, provider, endpoint, username, password string, opts ...storage.ProviderOption) (T, error),
 ) (T, error) {
 	conn := providerconn.New(c.encryptionKey, nil)
@@ -1104,6 +1188,7 @@ func openWithDecryptedCredentials[T any](
 		PasswordEncrypted:      encryptedPassword,
 		MegaSessionIDEncrypted: mega.id,
 		MegaMasterKeyEncrypted: mega.masterKey,
+		SessionTokenRefresher:  sessionTokenRefresher,
 	}, factory)
 	if err != nil {
 		var zero T

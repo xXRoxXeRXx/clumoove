@@ -185,9 +185,20 @@ func (api *accountAPI) handleOAuthCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	username, err := api.oauthCredentials.GetUserInfo(ctx, provider, tokenResp.AccessToken)
+	account, err := api.oauthCredentials.AccountFromToken(ctx, provider, tokenResp)
+	username := account.Name
+	// IMAP signs in with the mailbox address, so a placeholder name would only
+	// make a connection that never works.
+	needsMailbox := provider == "outlook" || provider == "gmail"
+	if err == nil && needsMailbox && !strings.Contains(username, "@") {
+		err = errors.New("provider did not report a mailbox address")
+	}
 	if err != nil {
 		logger.WarnContext(r.Context(), "oauth_user_info_unavailable", slog.String("operation", "get_user_info"), slog.String("provider", provider), observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
+		if needsMailbox {
+			api.renderOAuthResultHTML(w, r, "", "", "", 0, "", "", origin, nil, ErrOauthExchangeFailed)
+			return
+		}
 		username = "OAuth User"
 	}
 

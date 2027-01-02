@@ -32,11 +32,13 @@ describe('useSnapshotRestore', () => {
   let answers: Record<string, unknown>;
   let onError: ReturnType<typeof vi.fn<(message: string) => void>>;
 
-  function Probe({ encrypted }: { encrypted: boolean }) {
-    latest = useSnapshotRestore({ jobID: 'job-1', encrypted, onError });
+  function Probe({ encrypted, isMailBackup = false }: { encrypted: boolean; isMailBackup?: boolean }) {
+    latest = useSnapshotRestore({ jobID: 'job-1', encrypted, isMailBackup, onError });
     return null;
   }
-  const mount = async (encrypted = false) => { await act(async () => { root.render(<Probe encrypted={encrypted} />); }); };
+  const mount = async (encrypted = false, isMailBackup = false) => {
+    await act(async () => { root.render(<Probe encrypted={encrypted} isMailBackup={isMailBackup} />); });
+  };
   const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
   const calls = (url: string) => vi.mocked(apiJson).mock.calls.filter(([called]) => called === url);
   const createPreview = async () => {
@@ -183,6 +185,99 @@ describe('useSnapshotRestore', () => {
       await act(async () => { await latest.cancelPreview(); });
       expect(latest.preview).toBeNull();
       expect(latest.passphraseField.value).toBe('');
+    });
+  });
+
+  describe('mail backup restore defaults', () => {
+    it('uses localized dated folder, SKIP strategy, 4 threads, and filters to mailbox profiles', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      answers['/api/profiles'] = {
+        profiles: [
+          { id: 'p-nc', name: 'Cloud', provider: 'nextcloud' },
+          { id: 'p-imap', name: 'Work Mail', provider: 'imap' },
+          { id: 'p-gmail', name: 'Gmail', provider: 'gmail' },
+          { id: 'p-immich', name: 'Photos', provider: 'immich' },
+        ],
+      };
+
+      await i18n.changeLanguage('en');
+      await mount(false, true);
+      expect(latest.form.targetRoot).toBe('/Restored 2027-01-02');
+      expect(latest.form.strategy).toBe('SKIP');
+      expect(latest.form.threads).toBe(4);
+      expect(latest.form.directProvider).toBe('imap');
+
+      await act(async () => { latest.changeOpen(true); });
+      expect(latest.profiles.map((p) => p.id)).toEqual(['p-imap', 'p-gmail']);
+    });
+
+    it('uses German dated folder when language is de', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      await i18n.changeLanguage('de');
+      await mount(false, true);
+      expect(latest.form.targetRoot).toBe('/Wiederhergestellt 2027-01-02');
+      expect(latest.form.mailRestoreMode).toBe('dated');
+    });
+
+    it('supports original folders mode with editable special folder mapping', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      answers['/api/backup/job-1/snapshots/snap-1/restore/mail-folders'] = {
+        success: true,
+        source_folders: [
+          { path: '/INBOX', name: 'INBOX', role: 'inbox' },
+          { path: '/Sent', name: 'Sent', role: 'sent' },
+          { path: '/Projects', name: 'Projects' },
+        ],
+        target_folders: [
+          { path: '/INBOX', name: 'INBOX', role: 'inbox' },
+          { path: '/Gesendete Objekte', name: 'Gesendete Objekte', role: 'sent' },
+        ],
+        default_mapping: {
+          '/INBOX': '/INBOX',
+          '/Sent': '/Gesendete Objekte',
+          '/Projects': '/Projects',
+        },
+      };
+
+      await i18n.changeLanguage('en');
+      await mount(false, true);
+      await act(async () => { latest.changeOpen(true); });
+      await act(async () => { latest.updateForm({ targetProfileID: 'p-imap', mailRestoreMode: 'original' }); });
+
+      await act(async () => { await latest.loadMailFolders('snap-1', ['']); });
+      expect(latest.mailMapping).toEqual({
+        '/INBOX': '/INBOX',
+        '/Sent': '/Gesendete Objekte',
+        '/Projects': '/Projects',
+      });
+
+      await act(async () => { latest.updateMailMapping('/Projects', '/Archive/Projects'); });
+      await act(async () => { await latest.createPreview('snap-1', ['']); });
+
+      const previewCalls = calls('/api/backup/job-1/snapshots/snap-1/restore/previews');
+      expect(previewCalls).toHaveLength(1);
+      const sentPayload = JSON.parse(String(previewCalls[0][1]!.body));
+      expect(sentPayload.target_root).toBe('/');
+      expect(sentPayload.mail_folder_mapping).toEqual({
+        '/INBOX': '/INBOX',
+        '/Sent': '/Gesendete Objekte',
+        '/Projects': '/Archive/Projects',
+      });
+    });
+
+    it('uses dated folder and omits mail_folder_mapping in dated mode', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      await i18n.changeLanguage('en');
+      await mount(false, true);
+      await act(async () => { latest.changeOpen(true); });
+      await act(async () => { latest.updateForm({ targetProfileID: 'p-imap' }); });
+      await act(async () => { await latest.createPreview('snap-1', ['']); });
+
+      const previewCalls = calls('/api/backup/job-1/snapshots/snap-1/restore/previews');
+      expect(previewCalls).toHaveLength(1);
+      const sentPayload = JSON.parse(String(previewCalls[0][1]!.body));
+      expect(sentPayload.target_root).toBe('/Restored 2027-01-02');
+      expect(sentPayload.mail_folder_mapping).toBeUndefined();
     });
   });
 });

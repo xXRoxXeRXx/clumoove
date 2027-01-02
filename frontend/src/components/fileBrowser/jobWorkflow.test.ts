@@ -94,6 +94,38 @@ describe('buildJobRequest', () => {
     });
   });
 
+  it('builds a mail migration request with mails, empty paths, and SKIP strategy', () => {
+    const mailCredentials = {
+      ...baseCredentials,
+      source_provider: 'imap' as const,
+      target_provider: 'imap' as const,
+      source_url: 'imaps://src.example.test:993',
+      target_url: 'imaps://tgt.example.test:993',
+    };
+    const result = buildJobRequest(
+      'migration',
+      makeSelection({ paths: ['/INBOX', '/Work'] }),
+      makeOptions({ credentials: mailCredentials, conflictStrategy: 'OVERWRITE', threads: 4 }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      request: {
+        jobType: 'migration',
+        payload: {
+          ...mailCredentials,
+          conflict_strategy: 'SKIP',
+          paths: [],
+          mails: ['/INBOX', '/Work'],
+          calendars: [],
+          contacts: [],
+          target_dir: '/Target',
+          threads: 4,
+          bandwidth_limit_mbps: 0,
+        },
+      },
+    });
+  });
+
   it('validates migration scheduling time and includes ISO scheduled_time when valid', () => {
     const now = new Date('2026-11-27T12:00:00.000Z');
     expect(buildJobRequest('migration', makeSelection(), makeOptions({ enableScheduling: true, scheduledTime: '' }), now))
@@ -207,6 +239,26 @@ describe('buildJobRequest', () => {
         },
       },
     });
+
+    const mailBackup = buildJobRequest(
+      'backup',
+      makeSelection({ backupPaths: ['/'] }),
+      makeOptions({
+        credentials: { ...baseCredentials, source_provider: 'imap', target_provider: 'nextcloud' },
+        threads: 4,
+      }),
+    );
+    expect(mailBackup).toMatchObject({
+      ok: true,
+      request: {
+        jobType: 'backup',
+        payload: {
+          resource_type: 'mails',
+          selected_paths: ['/'],
+          threads: 4,
+        },
+      },
+    });
   });
 
   it('sends either a complete passphrase entry or the opt-out', () => {
@@ -224,6 +276,40 @@ describe('buildJobRequest', () => {
     for (const incomplete of [{ passphrase: 'elevenchars', confirmation: 'elevenchars' }, { confirmation: 'something else' }, { acknowledged: false }]) {
       expect(build({ ...complete, ...incomplete })).toEqual({ ok: false, messageKey: 'backup.encryptionIncomplete' });
     }
+  });
+
+  it('includes mail_folder_mapping in mail migration payloads including scheduled runs', () => {
+    const built = buildJobRequest(
+      'migration',
+      makeSelection({ paths: ['/INBOX', '/Gesendete Objekte'] }),
+      makeOptions({
+        credentials: {
+          ...makeOptions().credentials,
+          source_provider: 'imap',
+          target_provider: 'imap',
+        },
+        threads: 4,
+        enableScheduling: true,
+        scheduledTime: '2026-01-03T10:00:00Z',
+        mailFolderMapping: {
+          '/INBOX': '/INBOX',
+          '/Gesendete Objekte': '/Sent Items',
+        },
+      }),
+      new Date('2026-01-02T00:00:00Z'),
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.request.payload).toMatchObject({
+      mails: ['/INBOX', '/Gesendete Objekte'],
+      paths: [],
+      conflict_strategy: 'SKIP',
+      mail_folder_mapping: {
+        '/INBOX': '/INBOX',
+        '/Gesendete Objekte': '/Sent Items',
+      },
+      scheduled_time: '2026-01-03T10:00:00.000Z',
+    });
   });
 });
 

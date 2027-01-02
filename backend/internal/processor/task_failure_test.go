@@ -42,6 +42,7 @@ func TestTaskFailureDecision(t *testing.T) {
 		{name: "second connection loss of the task", earlier: []loss{{"job", "task"}}, attempt: 2, err: errTestConnectionLost, want: failureDecision{Action: actionRetryTask, RetryAfter: 30 * time.Second, ConnectionLost: true}},
 		{name: "third connection loss of the job", earlier: []loss{{"job", "a"}, {"job", "b"}}, attempt: 1, err: errTestConnectionLost, want: failureDecision{Action: actionPauseJob, ConnectionLost: true}},
 		{name: "third connection loss of the task alone", earlier: []loss{{"reset", "task"}, {"reset", "task"}}, attempt: 3, err: errTestConnectionLost, want: failureDecision{Action: actionPauseJob, ConnectionLost: true}},
+		{name: "unreachable mail server", attempt: 1, err: fmt.Errorf("append: %w", storage.ErrServerUnreachable), want: failureDecision{Action: actionRetryTask, RetryAfter: 10 * time.Second, ConnectionLost: true}},
 		{name: "connection losses of another job", earlier: []loss{{"other", "a"}, {"other", "b"}}, attempt: 1, err: errTestConnectionLost, want: failureDecision{Action: actionRetryTask, RetryAfter: 10 * time.Second, ConnectionLost: true}},
 
 		{name: "rejected password", source: "nextcloud", target: "nextcloud", attempt: 1, err: authErr, want: failureDecision{Action: actionFailJob}},
@@ -53,6 +54,9 @@ func TestTaskFailureDecision(t *testing.T) {
 		{name: "Google authError", source: "nextcloud", target: "nextcloud", attempt: 1, err: errors.New("googleapi: authError"), want: failureDecision{Action: actionFailJob}},
 		{name: "Google Invalid Credentials", source: "nextcloud", target: "nextcloud", attempt: 1, err: errors.New("googleapi: Invalid Credentials"), want: failureDecision{Action: actionFailJob}},
 		{name: "Google invalid authentication credentials", source: "nextcloud", target: "nextcloud", attempt: 1, err: errors.New("Request had invalid authentication credentials."), want: failureDecision{Action: actionFailJob}},
+		{name: "IMAP provider rate limit pauses migration without failing", source: "gmail", target: "imap", attempt: 1, err: fmt.Errorf("%w: %w", storage.ErrIMAPRateLimit, &storage.RetryAfterError{After: 2 * time.Hour}), want: failureDecision{Action: actionWaitRateLimit, RetryAfter: 2 * time.Hour}},
+		{name: "IMAP mailbox full fails job with typed code", source: "imap", target: "imap", attempt: 1, err: storage.ErrIMAPMailboxFull, want: failureDecision{Action: actionFailJob, FailJobErrorCode: "IMAP_MAILBOX_FULL"}},
+		{name: "IMAP invalid credentials fails job with typed code", source: "imap", target: "imap", attempt: 1, err: storage.ErrIMAPAuth, want: failureDecision{Action: actionFailJob, FailJobErrorCode: "IMAP_AUTH_FAILED"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -68,6 +72,25 @@ func TestTaskFailureDecision(t *testing.T) {
 				t.Fatalf("decide() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRepeatedTokenRefreshStopsTheJob(t *testing.T) {
+	// A refresh gives the attempt back, so the attempt number never grows.
+	failure := taskFailure{JobID: "job", TaskID: "task", SourceProvider: "gmail", SourceURL: "oauth://gmail", TargetProvider: "imap", TargetURL: "imaps://mail.example.test", Attempt: 1,
+		Err: fmt.Errorf("source: %w", storage.ErrIMAPAuth)}
+	var failures taskFailures
+	for i := 1; i <= maxTokenRefreshes; i++ {
+		if got := failures.decide(failure); got.Action != actionRefreshToken {
+			t.Fatalf("refresh %d: action = %v, want a token refresh", i, got.Action)
+		}
+	}
+	if got := failures.decide(failure); got.Action != actionFailJob || got.FailJobErrorCode != "IMAP_AUTH_FAILED" {
+		t.Fatalf("after %d refreshes: decide() = %+v, want the job to fail with IMAP_AUTH_FAILED", maxTokenRefreshes, got)
+	}
+	failures.taskSucceeded("job", "task")
+	if got := failures.decide(failure); got.Action != actionRefreshToken {
+		t.Fatalf("after a success: action = %v, want a token refresh", got.Action)
 	}
 }
 
@@ -106,16 +129,18 @@ func TestConnectionLossCounters(t *testing.T) {
 
 func TestOAuthAuthFailureRole(t *testing.T) {
 	tests := []struct {
-		name, source, target, err, want string
+		name, source, sourceURL, target, targetURL, err, want string
 	}{
-		{"onedrive source download", "onedrive", "nextcloud", "failed to download from source: onedrive download: authentication failed", "source"},
-		{"onedrive target upload", "nextcloud", "onedrive", "upload to target failed: onedrive upload: authentication failed", "target"},
-		{"only oauth side without direction", "onedrive", "nextcloud", "authentication failed", "source"},
-		{"ambiguous two oauth sides", "onedrive", "dropbox", "authentication failed", ""},
+		{"onedrive source download", "onedrive", "oauth://onedrive", "nextcloud", "", "failed to download from source: onedrive download: authentication failed", "source"},
+		{"onedrive target upload", "nextcloud", "", "onedrive", "oauth://onedrive", "upload to target failed: onedrive upload: authentication failed", "target"},
+		{"only oauth side without direction", "onedrive", "oauth://onedrive", "nextcloud", "", "authentication failed", "source"},
+		{"ambiguous two oauth sides", "onedrive", "oauth://onedrive", "dropbox", "oauth://dropbox", "authentication failed", ""},
+		{"gmail oauth source", "gmail", "oauth://gmail", "imap", "imaps://mail.example.test:993", "source: imap authentication failed", "source"},
+		{"gmail app password source is not oauth", "gmail", "imaps://imap.gmail.com:993", "imap", "imaps://mail.example.test:993", "source: imap authentication failed", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := oauthAuthFailureRole(tt.source, tt.target, tt.err); got != tt.want {
+			if got := oauthAuthFailureRole(tt.source, tt.sourceURL, tt.target, tt.targetURL, tt.err); got != tt.want {
 				t.Fatalf("oauthAuthFailureRole() = %q, want %q", got, tt.want)
 			}
 		})

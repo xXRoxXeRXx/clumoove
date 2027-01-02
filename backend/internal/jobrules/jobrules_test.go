@@ -12,6 +12,9 @@ var (
 	webdav  = Endpoint{Provider: "webdav"}
 	immich  = Endpoint{Provider: "immich"}
 	dropbox = Endpoint{Provider: "dropbox"}
+	imapEP  = Endpoint{Provider: "imap"}
+	gmailEP = Endpoint{Provider: "gmail", URL: "imaps://imap.gmail.com:993"}
+	outlook = Endpoint{Provider: "outlook", HasRefreshToken: true}
 )
 
 func assertRule(t *testing.T, got, want error) {
@@ -49,21 +52,38 @@ func TestNewMigration(t *testing.T) {
 		change func(*Migration)
 		want   error
 	}{
-		"valid":                    {func(*Migration) {}, nil},
-		"unknown provider":         {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
-		"nothing selected":         {func(m *Migration) { m.Paths = nil }, ErrNoSourcePaths},
-		"source without refresh":   {func(m *Migration) { m.Source = dropbox }, ErrRefreshTokenMissing},
-		"target without refresh":   {func(m *Migration) { m.Target = dropbox }, ErrRefreshTokenMissing},
-		"unsupported calendars":    {func(m *Migration) { m.Target = immich; m.Calendars = []string{"c"} }, ErrInvalidResourceType},
-		"unsupported contacts":     {func(m *Migration) { m.Target = immich; m.Contacts = []string{"c"} }, ErrInvalidResourceType},
-		"unknown strategy":         {func(m *Migration) { m.ConflictStrategy = "MERGE" }, ErrConflictStrategyInvalid},
-		"immich target overwrites": {func(m *Migration) { m.Target = immich; m.ConflictStrategy = "OVERWRITE" }, ErrImmichConflictStrategy},
-		"immich source overwrites": {func(m *Migration) { m.Source = immich; m.ConflictStrategy = "OVERWRITE" }, nil},
-		"too many threads":         {func(m *Migration) { m.Threads = 17 }, ErrThreadsOutOfRange},
-		"negative threads":         {func(m *Migration) { m.Threads = -1 }, ErrThreadsOutOfRange},
-		"too much bandwidth":       {func(m *Migration) { m.BandwidthLimitMbps = 1001 }, ErrBandwidthOutOfRange},
-		"malformed start time":     {func(m *Migration) { m.ScheduledTime = "tomorrow" }, ErrInvalidScheduledTime},
-		"past start time":          {func(m *Migration) { m.ScheduledTime = "2026-01-02T03:04:04Z" }, ErrScheduledTimePast},
+		"valid":                       {func(*Migration) {}, nil},
+		"unknown provider":            {func(m *Migration) { m.Source.Provider = "nope" }, ErrProviderUnsupported},
+		"imap to imap valid":          {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail app-pass to imap":      {func(m *Migration) { m.Source = gmailEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail oauth to imap":         {func(m *Migration) { m.Source = Endpoint{Provider: "gmail", URL: "oauth://gmail", HasRefreshToken: true}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail oauth without refresh": {func(m *Migration) { m.Source = Endpoint{Provider: "gmail", URL: "oauth://gmail"}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrRefreshTokenMissing},
+		"outlook to imap valid":       {func(m *Migration) { m.Source = outlook; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"outlook without refresh":     {func(m *Migration) { m.Source = Endpoint{Provider: "outlook"}; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrRefreshTokenMissing},
+		"imap to file export valid":   {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"gmail to file export valid":  {func(m *Migration) { m.Source = gmailEP; m.Target = Endpoint{Provider: "s3"}; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"outlook to file export":      {func(m *Migration) { m.Source = outlook; m.Target = Endpoint{Provider: "nextcloud"}; m.Paths = nil; m.Mails = []string{"/INBOX"} }, nil},
+		"imap to immich rejected":     {func(m *Migration) { m.Source = imapEP; m.Target = immich; m.Paths = nil; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"mail export overwrite":       {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "OVERWRITE" }, ErrMailConflictStrategy},
+		"mail export rename":          {func(m *Migration) { m.Source = imapEP; m.Target = webdav; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "RENAME" }, ErrMailConflictStrategy},
+		"file source to imap invalid": {func(m *Migration) { m.Source = webdav; m.Target = imapEP }, ErrInvalidResourceType},
+		"imap with files paths":       {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = []string{"/a"}; m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"imap overwrite rejected":     {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "OVERWRITE" }, ErrMailConflictStrategy},
+		"imap rename rejected":        {func(m *Migration) { m.Source = imapEP; m.Target = imapEP; m.Paths = nil; m.Mails = []string{"/INBOX"}; m.ConflictStrategy = "RENAME" }, ErrMailConflictStrategy},
+		"file source with mails":      {func(m *Migration) { m.Mails = []string{"/INBOX"} }, ErrInvalidResourceType},
+		"nothing selected":            {func(m *Migration) { m.Paths = nil }, ErrNoSourcePaths},
+		"source without refresh":      {func(m *Migration) { m.Source = dropbox }, ErrRefreshTokenMissing},
+		"target without refresh":      {func(m *Migration) { m.Target = dropbox }, ErrRefreshTokenMissing},
+		"unsupported calendars":       {func(m *Migration) { m.Target = immich; m.Calendars = []string{"c"} }, ErrInvalidResourceType},
+		"unsupported contacts":        {func(m *Migration) { m.Target = immich; m.Contacts = []string{"c"} }, ErrInvalidResourceType},
+		"unknown strategy":            {func(m *Migration) { m.ConflictStrategy = "MERGE" }, ErrConflictStrategyInvalid},
+		"immich target overwrites":    {func(m *Migration) { m.Target = immich; m.ConflictStrategy = "OVERWRITE" }, ErrImmichConflictStrategy},
+		"immich source overwrites":    {func(m *Migration) { m.Source = immich; m.ConflictStrategy = "OVERWRITE" }, nil},
+		"too many threads":            {func(m *Migration) { m.Threads = 17 }, ErrThreadsOutOfRange},
+		"negative threads":            {func(m *Migration) { m.Threads = -1 }, ErrThreadsOutOfRange},
+		"too much bandwidth":          {func(m *Migration) { m.BandwidthLimitMbps = 1001 }, ErrBandwidthOutOfRange},
+		"malformed start time":        {func(m *Migration) { m.ScheduledTime = "tomorrow" }, ErrInvalidScheduledTime},
+		"past start time":             {func(m *Migration) { m.ScheduledTime = "2026-01-02T03:04:04Z" }, ErrScheduledTimePast},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := Migration{Source: webdav, Target: webdav, Paths: []string{"/a"}}
@@ -87,6 +107,85 @@ func TestNewMigrationDefaultsAndStartTime(t *testing.T) {
 	if _, startAt, err = NewMigration(in, now); err != nil || !startAt.Equal(time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)) {
 		t.Fatalf("scheduled start = %v, %v", startAt, err)
 	}
+
+	// Mail migrations default to 4 parallel connections instead of 8.
+	mailIn := Migration{Source: imapEP, Target: imapEP, Mails: []string{"/INBOX"}}
+	mailGot, _, err := NewMigration(mailIn, now)
+	if err != nil {
+		t.Fatalf("NewMigration(mail) error = %v", err)
+	}
+	if mailGot.Threads != 4 {
+		t.Fatalf("mail default Threads = %d, want 4", mailGot.Threads)
+	}
+	if mailGot.ConflictStrategy != "SKIP" {
+		t.Fatalf("mail default ConflictStrategy = %q, want SKIP", mailGot.ConflictStrategy)
+	}
+
+	// Mail export to file storage defaults to 4 threads, SKIP, and preserves TargetDir.
+	exportIn := Migration{Source: imapEP, Target: webdav, Mails: []string{"/INBOX"}, TargetDir: "/MailExport"}
+	exportGot, _, err := NewMigration(exportIn, now)
+	if err != nil {
+		t.Fatalf("NewMigration(mail export) error = %v", err)
+	}
+	if exportGot.Threads != 4 || exportGot.ConflictStrategy != "SKIP" || exportGot.TargetDir != "/MailExport" {
+		t.Fatalf("mail export defaults = %+v, want Threads=4 ConflictStrategy=SKIP TargetDir=/MailExport", exportGot)
+	}
+}
+
+func TestNewMigrationMailFolderMapping(t *testing.T) {
+	// Valid mapping (including two source folders mapped to the same target) is normalized.
+	mailIn := Migration{
+		Source: imapEP,
+		Target: imapEP,
+		Mails:  []string{"/INBOX", "/Gesendete Objekte", "/OldSent"},
+		MailFolderMapping: map[string]string{
+			"Gesendete Objekte": "Sent Items",
+			"/OldSent":          "/Sent Items",
+		},
+		ScheduledTime: "2026-01-02T04:00:00Z",
+	}
+	got, startAt, err := NewMigration(mailIn, now)
+	if err != nil {
+		t.Fatalf("NewMigration(mail mapping) error = %v", err)
+	}
+	if startAt.IsZero() {
+		t.Fatalf("expected non-zero scheduled start time")
+	}
+	wantMap := map[string]string{
+		"/Gesendete Objekte": "/Sent Items",
+		"/OldSent":           "/Sent Items",
+	}
+	if !reflect.DeepEqual(got.MailFolderMapping, wantMap) {
+		t.Fatalf("MailFolderMapping = %v, want %v", got.MailFolderMapping, wantMap)
+	}
+
+	// Non-mail migration with mail_folder_mapping is rejected.
+	_, _, err = NewMigration(Migration{
+		Source:            webdav,
+		Target:            webdav,
+		Paths:             []string{"/a"},
+		MailFolderMapping: map[string]string{"/Sent": "/Sent Items"},
+	}, now)
+	assertRule(t, err, ErrInvalidResourceType)
+
+	// Invalid folder paths in mail_folder_mapping are rejected.
+	for name, badMap := range map[string]map[string]string{
+		"empty target":     {"/Sent": ""},
+		"root target":      {"/Sent": "/"},
+		"traversal target": {"/Sent": "/../Secret"},
+		"empty source":     {"": "/Sent"},
+		"root source":      {"/": "/Sent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := NewMigration(Migration{
+				Source:            imapEP,
+				Target:            imapEP,
+				Mails:             []string{"/INBOX"},
+				MailFolderMapping: badMap,
+			}, now)
+			assertRule(t, err, ErrMailFolderMappingInvalid)
+		})
+	}
 }
 
 func TestNewSync(t *testing.T) {
@@ -96,6 +195,12 @@ func TestNewSync(t *testing.T) {
 	}{
 		"unknown provider":   {func(s *Sync) { s.Target.Provider = "nope" }, ErrProviderUnsupported},
 		"immich":             {func(s *Sync) { s.Source = immich }, ErrImmichSyncUnsupported},
+		"imap source":        {func(s *Sync) { s.Source = imapEP }, ErrProviderUnsupported},
+		"imap target":        {func(s *Sync) { s.Target = imapEP }, ErrProviderUnsupported},
+		"gmail source":       {func(s *Sync) { s.Source = gmailEP }, ErrProviderUnsupported},
+		"gmail target":       {func(s *Sync) { s.Target = gmailEP }, ErrProviderUnsupported},
+		"outlook source":     {func(s *Sync) { s.Source = outlook }, ErrProviderUnsupported},
+		"outlook target":     {func(s *Sync) { s.Target = outlook }, ErrProviderUnsupported},
 		"missing refresh":    {func(s *Sync) { s.Source = dropbox }, ErrRefreshTokenMissing},
 		"with refresh":       {func(s *Sync) { s.Source = Endpoint{Provider: "dropbox", HasRefreshToken: true} }, nil},
 		"unlisted interval":  {func(s *Sync) { s.IntervalMinutes = 90 }, ErrSyncIntervalInvalid},
@@ -166,26 +271,40 @@ func TestEditSync(t *testing.T) {
 
 func TestNewBackup(t *testing.T) {
 	for name, tc := range map[string]struct {
-		change func(*Backup)
-		want   error
+		change   func(*Backup)
+		want     error
+		wantType string
 	}{
-		"valid":                  {func(*Backup) {}, nil},
-		"unknown provider":       {func(b *Backup) { b.Source.Provider = "nope" }, ErrProviderUnsupported},
-		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported},
-		"missing refresh":        {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing},
-		"no paths":               {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid},
-		"relative path":          {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid},
-		"parent reference":       {func(b *Backup) { b.SelectedPaths = []string{"/a/../b"} }, ErrBackupPathsInvalid},
-		"backslash":              {func(b *Backup) { b.SelectedPaths = []string{`/a\b`} }, ErrBackupPathsInvalid},
-		"duplicate paths":        {func(b *Backup) { b.SelectedPaths = []string{"/a", "/a/"} }, ErrBackupPathsInvalid},
-		"nested paths":           {func(b *Backup) { b.SelectedPaths = []string{"/a/b", "/a"} }, ErrBackupPathsInvalid},
-		"root and child":         {func(b *Backup) { b.SelectedPaths = []string{"/", "/a"} }, ErrBackupPathsInvalid},
-		"paths with same prefix": {func(b *Backup) { b.SelectedPaths = []string{"/a", "/ab"} }, nil},
-		"no target folder":       {func(b *Backup) { b.TargetDir = "" }, ErrFolderPathInvalid},
-		"target in source":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/docs/x" }, ErrBackupSourceTargetOverlap},
-		"source in target":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap},
-		"other account":          {func(b *Backup) { b.TargetDir = "/docs/x" }, nil},
-		"invalid tuning":         {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange},
+		"valid":                  {func(*Backup) {}, nil, "files"},
+		"unknown provider":       {func(b *Backup) { b.Source.Provider = "nope" }, ErrProviderUnsupported, ""},
+		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported, ""},
+		"imap source defaults to mails":    {func(b *Backup) { b.Source = imapEP; b.SelectedPaths = []string{"/"} }, nil, "mails"},
+		"imap source explicit mails":       {func(b *Backup) { b.Source = imapEP; b.ResourceType = "mails"; b.SelectedPaths = []string{"/INBOX"} }, nil, "mails"},
+		"imap source explicit files":       {func(b *Backup) { b.Source = imapEP; b.ResourceType = "files" }, ErrProviderUnsupported, ""},
+		"imap target":                      {func(b *Backup) { b.Target = imapEP }, ErrProviderUnsupported, ""},
+		"imap to imap":                     {func(b *Backup) { b.Source = imapEP; b.Target = imapEP; b.ResourceType = "mails" }, ErrProviderUnsupported, ""},
+		"gmail source":                     {func(b *Backup) { b.Source = gmailEP; b.SelectedPaths = []string{"/"} }, nil, "mails"},
+		"gmail target":                     {func(b *Backup) { b.Target = gmailEP }, ErrProviderUnsupported, ""},
+		"outlook source":                   {func(b *Backup) { b.Source = outlook; b.SelectedPaths = []string{"/"} }, nil, "mails"},
+		"outlook target":                   {func(b *Backup) { b.Target = outlook }, ErrProviderUnsupported, ""},
+		"missing refresh":                  {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing, ""},
+		"no paths":                         {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid, ""},
+		"relative path":                    {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid, ""},
+		"parent reference":                 {func(b *Backup) { b.SelectedPaths = []string{"/a/../b"} }, ErrBackupPathsInvalid, ""},
+		"backslash":                        {func(b *Backup) { b.SelectedPaths = []string{`/a\b`} }, ErrBackupPathsInvalid, ""},
+		"duplicate paths":                  {func(b *Backup) { b.SelectedPaths = []string{"/a", "/a/"} }, ErrBackupPathsInvalid, ""},
+		"nested paths":                     {func(b *Backup) { b.SelectedPaths = []string{"/a/b", "/a"} }, ErrBackupPathsInvalid, ""},
+		"root and child":                   {func(b *Backup) { b.SelectedPaths = []string{"/", "/a"} }, ErrBackupPathsInvalid, ""},
+		"paths with same prefix":           {func(b *Backup) { b.SelectedPaths = []string{"/a", "/ab"} }, nil, "files"},
+		"no target folder":                 {func(b *Backup) { b.TargetDir = "" }, ErrFolderPathInvalid, ""},
+		"target in source":                 {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/docs/x" }, ErrBackupSourceTargetOverlap, ""},
+		"source in target":                 {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap, ""},
+		"other account":                    {func(b *Backup) { b.TargetDir = "/docs/x" }, nil, "files"},
+		"invalid tuning":                   {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange, ""},
+		"explicit files":                   {func(b *Backup) { b.ResourceType = "files" }, nil, "files"},
+		"mails on file source":             {func(b *Backup) { b.ResourceType = "mails" }, ErrProviderUnsupported, ""},
+		"unsupported calendars resource":   {func(b *Backup) { b.ResourceType = "calendars" }, ErrInvalidResourceType, ""},
+		"unknown resource":                 {func(b *Backup) { b.ResourceType = "notes" }, ErrInvalidResourceType, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := Backup{
@@ -193,8 +312,11 @@ func TestNewBackup(t *testing.T) {
 				BackupTuning: BackupTuning{CronExpression: "0 4 * * *", Timezone: "UTC", RetentionCount: 7, Threads: 2},
 			}
 			tc.change(&b)
-			_, _, err := NewBackup(b, now)
+			got, _, err := NewBackup(b, now)
 			assertRule(t, err, tc.want)
+			if tc.want == nil && got.ResourceType != tc.wantType {
+				t.Errorf("ResourceType = %q, want %q", got.ResourceType, tc.wantType)
+			}
 		})
 	}
 }
@@ -222,4 +344,10 @@ func TestCheckBackupTuning(t *testing.T) {
 			assertRule(t, err, tc.want)
 		})
 	}
+}
+
+func TestCheckRefreshTokensGmailDualAuthMode(t *testing.T) {
+	assertRule(t, checkRefreshTokens(Endpoint{Provider: "gmail", URL: "oauth://gmail", HasRefreshToken: false}), ErrRefreshTokenMissing)
+	assertRule(t, checkRefreshTokens(Endpoint{Provider: "gmail", URL: "oauth://gmail", HasRefreshToken: true}), nil)
+	assertRule(t, checkRefreshTokens(Endpoint{Provider: "gmail", URL: "imaps://imap.gmail.com:993", HasRefreshToken: false}), nil)
 }

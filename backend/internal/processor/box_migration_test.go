@@ -522,9 +522,9 @@ func (c boxMigConn) QueryContext(_ context.Context, query string, args []driver.
 				"target_refresh_token_encrypted", "target_token_expires_at", "target_mega_session_id_encrypted", "target_mega_master_key_encrypted",
 				"status", "conflict_strategy", "total_files", "total_bytes", "processed_files",
 				"processed_bytes", "live_bytes", "verified_files", "skipped_files", "failed_files", "error_message",
-				"discovery_complete", "discovery_generation", "indexing_lease_until",
+				"discovery_complete", "discovery_generation", "indexing_lease_until", "resume_after",
 				"created_at", "updated_at", "target_dir", "threads", "bandwidth_limit_mbps",
-				"picker_session_id", "selected_paths", "selected_calendars", "selected_contacts",
+				"picker_session_id", "selected_paths", "selected_calendars", "selected_contacts", "selected_mails", "mail_folder_mapping",
 			},
 			rows: [][]driver.Value{{
 				c.state.migID, "user-1", nil, nil, "https://api.box.com", "box@example.test", c.state.encryptedPass, "box",
@@ -533,9 +533,9 @@ func (c boxMigConn) QueryContext(_ context.Context, query string, args []driver.
 				nil, nil, "", "",
 				c.state.status, "SKIP", c.state.totalFiles, c.state.totalBytes, c.state.processedFiles,
 				c.state.processedBytes, c.state.liveBytes, c.state.verifiedFiles, c.state.skippedFiles, c.state.failedFiles, nil,
-				false, int64(1), nil,
+				false, int64(1), nil, nil,
 				now, now, "/migrated", int64(4), int64(0),
-				"", pathsJSON, []byte("[]"), []byte("[]"),
+				"", pathsJSON, []byte("[]"), []byte("[]"), []byte("[]"), nil,
 			}},
 		}, nil
 	case strings.Contains(query, "UPDATE migrations SET indexing_lease_until"):

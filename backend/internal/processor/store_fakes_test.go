@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"backend/internal/db"
 )
@@ -25,6 +26,10 @@ func (stubMigrationStore) GetMigrationOwnerID(string) (string, error) {
 
 func (stubMigrationStore) PauseMigrationForConnectionLoss(context.Context, string) (bool, error) {
 	panic("unexpected call to MigrationStore.PauseMigrationForConnectionLoss")
+}
+
+func (stubMigrationStore) PauseMigrationForRateLimit(context.Context, string, time.Time) (bool, error) {
+	panic("unexpected call to MigrationStore.PauseMigrationForRateLimit")
 }
 
 func (stubMigrationStore) AddLiveBytes(context.Context, string, int64) error {
@@ -87,6 +92,10 @@ func (stubTaskStore) HeartbeatSyncTaskClaim(context.Context, db.Lease, int) (boo
 
 func (stubTaskStore) DequeueTask(context.Context, string) (*db.DequeuedTask, error) {
 	panic("unexpected call to TaskStore.DequeueTask")
+}
+
+func (stubTaskStore) HasCompletedMailDuplicate(context.Context, string, string, string) (bool, error) {
+	panic("unexpected call to TaskStore.HasCompletedMailDuplicate")
 }
 
 // stubSyncStore is a compile-time-verified concrete base for processor sync

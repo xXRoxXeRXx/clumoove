@@ -571,7 +571,7 @@ func TestScanFilesAvoidsRedundantInspectCalls(t *testing.T) {
 	source.files["/root/sub/file2.txt"] = mockFileRecord{data: []byte("file2-longer"), mtime: now}
 	source.files["/root/standalone.txt"] = mockFileRecord{data: []byte("standalone"), mtime: now}
 
-	files, dirs, stats, err := scanFiles(ctx, source, []string{"/root"}, "")
+	files, dirs, stats, err := scanFiles(ctx, source, "files", []string{"/root"}, "")
 	if err != nil {
 		t.Fatalf("scanFiles() error = %v", err)
 	}
@@ -608,7 +608,7 @@ func TestScanFilesSkipsDirectorySelfReferenceWithTrailingSlash(t *testing.T) {
 		{Path: "/root/file.txt", Size: 4, LastModified: now},
 	}
 
-	files, dirs, stats, err := scanFiles(ctx, source, []string{"/root"}, "")
+	files, dirs, stats, err := scanFiles(ctx, source, "files", []string{"/root"}, "")
 	if err != nil {
 		t.Fatalf("scanFiles() error = %v", err)
 	}
@@ -716,14 +716,14 @@ type mockIDRowsReader struct {
 	read bool
 }
 
-func (r *mockIDRowsReader) Columns() []string { return []string{"id"} }
+func (r *mockIDRowsReader) Columns() []string { return []string{"id", "replaced"} }
 func (r *mockIDRowsReader) Close() error      { return nil }
 func (r *mockIDRowsReader) Next(dest []driver.Value) error {
 	if r.read {
 		return io.EOF
 	}
 	r.read = true
-	dest[0] = r.id
+	dest[0], dest[1] = r.id, false
 	return nil
 }
 
@@ -746,7 +746,7 @@ type mockCatalogRowsReader struct {
 }
 
 func (r *mockCatalogRowsReader) Columns() []string {
-	return []string{"relative_path", "size_bytes", "mtime", "file_sha256", "ordinal", "backup_block_id", "state"}
+	return []string{"relative_path", "size_bytes", "mtime", "metadata", "file_sha256", "ordinal", "backup_block_id", "state"}
 }
 func (r *mockCatalogRowsReader) Close() error { return nil }
 func (r *mockCatalogRowsReader) Next(dest []driver.Value) error {
@@ -762,10 +762,11 @@ func (r *mockCatalogRowsReader) Next(dest []driver.Value) error {
 	} else {
 		dest[2] = row.mtime
 	}
-	dest[3] = row.fileSHA
-	dest[4] = int64(row.ordinal)
-	dest[5] = row.blockID
-	dest[6] = row.packState
+	dest[3] = nil
+	dest[4] = row.fileSHA
+	dest[5] = int64(row.ordinal)
+	dest[6] = row.blockID
+	dest[7] = row.packState
 	return nil
 }
 
@@ -859,7 +860,7 @@ type minimalBackupSource struct {
 	contents  map[string][]byte
 }
 
-func (s *minimalBackupSource) Close() error                       { return nil }
+func (s *minimalBackupSource) Close() error                          { return nil }
 func (s *minimalBackupSource) Connect(context.Context) (bool, error) { return true, nil }
 func (s *minimalBackupSource) InspectResource(_ context.Context, _, resourcePath string) (storage.CloudResource, error) {
 	res, ok := s.resources[resourcePath]
@@ -882,8 +883,9 @@ type minimalBackupTarget struct {
 	dirs  map[string][]storage.CloudResource
 }
 
-func (t *minimalBackupTarget) Close() error                       { return nil }
+func (t *minimalBackupTarget) Close() error                          { return nil }
 func (t *minimalBackupTarget) Connect(context.Context) (bool, error) { return true, nil }
+
 // GetDirectoryListing returns what a test set, or else what the stored files imply.
 func (t *minimalBackupTarget) GetDirectoryListing(_ context.Context, _, dir string) ([]storage.CloudResource, error) {
 	if t.dirs != nil {
@@ -960,7 +962,7 @@ func TestCoordinatorAcceptsMinimalBackupSourceAndTarget(t *testing.T) {
 		t.Fatalf("providers() = (%v, %v, %v)", gotSrc, gotTgt, err)
 	}
 
-	files, _, _, err := scanFiles(context.Background(), src, []string{"/docs"}, "")
+	files, _, _, err := scanFiles(context.Background(), src, "files", []string{"/docs"}, "")
 	if err != nil || len(files) != 1 || files[0].sourcePath != "/docs/note.txt" {
 		t.Fatalf("scanFiles() = (%+v, %v), want 1 file", files, err)
 	}

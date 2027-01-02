@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"regexp"
@@ -94,6 +95,31 @@ func dropConstraints(database *sql.DB, table string, names ...string) error {
 	}
 	_, err := database.Exec(`ALTER TABLE ` + table + ` ` + changes.String)
 	return err
+}
+
+// replaceIndex replaces an index unless its current definition already contains
+// current. When up to date it takes no table lock.
+func replaceIndex(database *sql.DB, name, current, createStatement string) error {
+	var upToDate bool
+	if err := database.QueryRow(`SELECT to_regclass($1) IS NOT NULL AND strpos(pg_get_indexdef(to_regclass($1)), $2) > 0`,
+		name, current).Scan(&upToDate); err != nil {
+		return err
+	}
+	if upToDate {
+		return nil
+	}
+	tx, err := database.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS ` + name); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(createStatement); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // setEmptyDefaults gives the text columns the default ” if they have none.

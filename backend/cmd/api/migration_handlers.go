@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"backend/internal/auth"
@@ -43,6 +45,9 @@ func normalizeProviderURL(provider, urlStr string) string {
 	if provider == "magentacloud" {
 		return "https://magentacloud.de/remote.php/webdav"
 	}
+	if provider == "gmail" && strings.TrimSpace(urlStr) == "" {
+		return "imaps://imap.gmail.com:993"
+	}
 	return urlStr
 }
 
@@ -57,7 +62,7 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.ResourceType != "calendars" && req.ResourceType != "contacts" && req.ResourceType != "files" {
+	if req.ResourceType != "calendars" && req.ResourceType != "contacts" && req.ResourceType != "files" && req.ResourceType != "mails" {
 		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
 		return
 	}
@@ -84,11 +89,7 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	ok, err := sourceClient.Connect(ctx)
 	if !ok {
 		api.logf(r, "handleBrowse: source connection failed for provider %s: %v", sourceConn.Provider, err)
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrSourceConnectionFailed})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
 		return
 	}
 
@@ -100,16 +101,20 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	items, err := sourceClient.GetDirectoryListing(ctx, req.ResourceType, reqPath)
 	if err != nil {
 		api.logf(r, "handleBrowse: failed to list %s for path %s (provider %s): %v", req.ResourceType, reqPath, sourceConn.Provider, err)
+		code := ErrListFailed
+		if errors.Is(err, storage.ErrUnsupportedResourceType) {
+			code = ErrInvalidResourceType
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"success":    false,
-			"error_code": ErrListFailed,
+			"error_code": code,
 		})
 		return
 	}
 
 	var collections []storage.CloudResource
 	for _, item := range items {
-		if req.ResourceType == "files" || req.ResourceType == "calendars" || req.ResourceType == "contacts" || item.IsDir {
+		if req.ResourceType == "files" || req.ResourceType == "calendars" || req.ResourceType == "contacts" || req.ResourceType == "mails" || item.IsDir {
 			collections = append(collections, item)
 		}
 	}
@@ -118,6 +123,182 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"items":   collections,
 		"files":   collections,
+	})
+}
+
+// mailFolderSize is the total size of the messages in one mail folder.
+type mailFolderSize struct {
+	Path      string `json:"path"`
+	Role      string `json:"role,omitempty"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// handleMailFolderSizes returns the size of every folder of the source mailbox,
+// so that the browser can estimate how long a provider limit stretches a job.
+func (api *migrationAPI) handleMailFolderSizes(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "mail-folder-sizes", connectRateLimit, connectRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+	var req BrowseRequest
+	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	conn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
+		ProfileID:       req.SourceProfileID,
+		DefaultProvider: "nextcloud",
+		NormalizeURL:    true,
+		Provider:        req.SourceProvider,
+		URL:             req.SourceURL,
+		Username:        req.SourceUsername,
+		Password:        req.SourcePassword,
+	})
+	if err != nil {
+		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleMailFolderSizes: failed to load source profile", ErrSourceUrlInvalid, err)
+		return
+	}
+	defer conn.Close()
+	lister, canList := conn.Client.(storage.MailFolderLister)
+	sizer, canMeasure := conn.Client.(storage.MailFolderSizer)
+	if !storage.IsMailProvider(conn.Provider) || !canList || !canMeasure {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+
+	// Below the write timeout of the server, which would cut the answer off.
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+	defer cancel()
+	fail := func(step string, err error, fallback APIErrorCode) {
+		api.logf(r, "handleMailFolderSizes: %s failed for provider %s: %v", step, conn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, fallback)})
+	}
+	if connected, err := conn.Client.Connect(ctx); !connected {
+		fail("connection", err, ErrSourceConnectionFailed)
+		return
+	}
+	folders, err := lister.ListMailFolders(ctx)
+	if err != nil {
+		fail("folder listing", err, ErrListFailed)
+		return
+	}
+	result := make([]mailFolderSize, 0, len(folders))
+	paths := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		if !folder.NoSelect {
+			result = append(result, mailFolderSize{Path: folder.Path, Role: folder.Role})
+			paths = append(paths, folder.Path)
+		}
+	}
+	sizes, err := sizer.MailFolderSizes(ctx, paths)
+	if err != nil {
+		fail("size query", err, ErrListFailed)
+		return
+	}
+	for i := range result {
+		result[i].SizeBytes = sizes[result[i].Path]
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "folders": result})
+}
+
+func (api *migrationAPI) handleMailFolders(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "mail-folders", connectRateLimit, connectRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+
+	var req ConnectRequest
+	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+
+	sourceConn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
+		ProfileID:       req.SourceProfileID,
+		DefaultProvider: "nextcloud",
+		NormalizeURL:    true,
+		Provider:        req.SourceProvider,
+		URL:             req.SourceURL,
+		Username:        req.SourceUsername,
+		Password:        req.SourcePassword,
+	})
+	if err != nil {
+		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleMailFolders: failed to load source profile", ErrSourceUrlInvalid, err)
+		return
+	}
+	defer sourceConn.Close()
+	if !storage.IsMailProvider(sourceConn.Provider) {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+	sourceLister, ok := sourceConn.Client.(storage.MailFolderLister)
+	if !ok {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+
+	targetConn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
+		ProfileID:       req.TargetProfileID,
+		DefaultProvider: "nextcloud",
+		NormalizeURL:    true,
+		Provider:        req.TargetProvider,
+		URL:             req.TargetURL,
+		Username:        req.TargetUsername,
+		Password:        req.TargetPassword,
+	})
+	if err != nil {
+		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleMailFolders: failed to load target profile", ErrTargetUrlInvalid, err)
+		return
+	}
+	defer targetConn.Close()
+	if !storage.IsMailProvider(targetConn.Provider) {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+	targetLister, ok := targetConn.Client.(storage.MailFolderLister)
+	if !ok {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+
+	srcCtx, srcCancel := context.WithTimeout(r.Context(), 20*time.Second)
+	srcOK, err := sourceConn.Client.Connect(srcCtx)
+	srcCancel()
+	if !srcOK {
+		api.logf(r, "handleMailFolders: source connection failed for provider %s: %v", sourceConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
+		return
+	}
+
+	tgtCtx, tgtCancel := context.WithTimeout(r.Context(), 20*time.Second)
+	tgtOK, err := targetConn.Client.Connect(tgtCtx)
+	tgtCancel()
+	if !tgtOK {
+		api.logf(r, "handleMailFolders: target connection failed for provider %s: %v", targetConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrTargetConnectionFailed)})
+		return
+	}
+
+	listCtx, listCancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer listCancel()
+	sourceFolders, err := sourceLister.ListMailFolders(listCtx)
+	if err != nil {
+		api.logf(r, "handleMailFolders: failed to list source mail folders (provider %s): %v", sourceConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrListFailed)})
+		return
+	}
+	targetFolders, err := targetLister.ListMailFolders(listCtx)
+	if err != nil {
+		api.logf(r, "handleMailFolders: failed to list target mail folders (provider %s): %v", targetConn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrListFailed)})
+		return
+	}
+
+	defaultMapping, defaultSelected := storage.BuildDefaultMailFolderMapping(sourceFolders, targetFolders)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success":          true,
+		"source_folders":   sourceFolders,
+		"target_folders":   targetFolders,
+		"default_mapping":  defaultMapping,
+		"default_selected": defaultSelected,
 	})
 }
 
@@ -352,6 +533,39 @@ func (api *migrationAPI) handleReindex(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{"success": true, "migration_id": id})
 }
 
+func (api *migrationAPI) handleCatchUp(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "migration-sync-mutation", jobMutationRateLimit, jobMutationRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+
+	mig, userID, ok := api.requireOwnedMigration(w, r)
+	if !ok {
+		return
+	}
+	id := mig.ID
+
+	// The status and mail-selection guard is part of the SQL UPDATE, so a
+	// preceding read can never race with an active run or another catch-up.
+	if err := api.store.StartMigrationCatchUp(r.Context(), id); err != nil {
+		if errors.Is(err, db.ErrMigrationNotCatchUpEligible) {
+			writeError(w, http.StatusConflict, ErrMigrationInvalidState)
+			return
+		}
+		api.logf(r, "Catch-up error for migration %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+
+	if api.startIndexer != nil {
+		go api.startIndexer(api.backgroundCtx, id)
+	}
+
+	api.writeAudit(r, db.AuditMigrationStarted, id, userID, map[string]interface{}{"catch_up": true})
+	api.infof(r, "Migration %s catch-up run triggered", id)
+	writeJSON(w, http.StatusAccepted, map[string]interface{}{"success": true, "migration_id": id})
+}
+
 func (api *migrationAPI) handleCancel(w http.ResponseWriter, r *http.Request) {
 	owned, userID, ok := api.requireOwnedMigration(w, r)
 	if !ok {
@@ -555,15 +769,11 @@ func (api *migrationAPI) handleConnectTest(w http.ResponseWriter, r *http.Reques
 	ok, err := client.Connect(ctx)
 	if !ok {
 		api.logf(r, "handleConnectTest: %s connection failed for provider %s: %v", role, conn.Provider, err)
-		code := ErrSourceConnectionFailed
+		fallback := ErrSourceConnectionFailed
 		if role == "target" {
-			code = ErrTargetConnectionFailed
+			fallback = ErrTargetConnectionFailed
 		}
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": code})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, fallback)})
 		return
 	}
 
@@ -637,16 +847,24 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 	defer targetConn.Close()
 	targetClient := targetConn.Client
 
+	// A mailbox can also be exported or backed up to file storage, but files
+	// cannot go into a mailbox.
+	mailSource := storage.IsMailProvider(sourceConn.Provider)
+	if (!mailSource && storage.IsMailProvider(targetConn.Provider)) ||
+		(mailSource && !storage.ProviderSupportsMailMigrationTarget(targetConn.Provider)) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrInvalidResourceType})
+		return
+	}
+	if mailSource && (req.ResourceType == "" || req.ResourceType == "files") {
+		req.ResourceType = "mails"
+	}
+
 	srcCtx, srcCancel := context.WithTimeout(r.Context(), 15*time.Second)
 	sourceOK, err := sourceClient.Connect(srcCtx)
 	srcCancel()
 	if !sourceOK {
 		api.logf(r, "handleConnect: source connection failed for provider %s: %v", sourceConn.Provider, err)
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrSourceConnectionFailed})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
 		return
 	}
 
@@ -655,11 +873,7 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 	tgtCancel()
 	if !targetOK {
 		api.logf(r, "handleConnect: target connection failed for provider %s: %v", targetConn.Provider, err)
-		if errors.Is(err, storage.ErrMegaMFARequired) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrTargetConnectionFailed})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrTargetConnectionFailed)})
 		return
 	}
 
@@ -684,14 +898,16 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 type StartRequest struct {
 	ConnectRequest
-	ConflictStrategy   string   `json:"conflict_strategy"`
-	Paths              []string `json:"paths"`
-	Calendars          []string `json:"calendars"`
-	Contacts           []string `json:"contacts"`
-	TargetDir          string   `json:"target_dir"`
-	Threads            int      `json:"threads"`
-	ScheduledTime      string   `json:"scheduled_time"`
-	BandwidthLimitMbps int      `json:"bandwidth_limit_mbps"`
+	ConflictStrategy   string            `json:"conflict_strategy"`
+	Paths              []string          `json:"paths"`
+	Calendars          []string          `json:"calendars"`
+	Contacts           []string          `json:"contacts"`
+	Mails              []string          `json:"mails"`
+	MailFolderMapping  map[string]string `json:"mail_folder_mapping"`
+	TargetDir          string            `json:"target_dir"`
+	Threads            int               `json:"threads"`
+	ScheduledTime      string            `json:"scheduled_time"`
+	BandwidthLimitMbps int               `json:"bandwidth_limit_mbps"`
 }
 
 func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
@@ -739,11 +955,13 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rules, scheduledAt, err := jobrules.NewMigration(jobrules.Migration{
-		Source:             jobrules.Endpoint{Provider: src.Provider, HasRefreshToken: src.HasRefreshToken},
-		Target:             jobrules.Endpoint{Provider: tgt.Provider, HasRefreshToken: tgt.HasRefreshToken},
+		Source:             jobrules.Endpoint{Provider: src.Provider, URL: src.URL, HasRefreshToken: src.HasRefreshToken},
+		Target:             jobrules.Endpoint{Provider: tgt.Provider, URL: tgt.URL, HasRefreshToken: tgt.HasRefreshToken},
 		Paths:              req.Paths,
 		Calendars:          req.Calendars,
 		Contacts:           req.Contacts,
+		Mails:              req.Mails,
+		MailFolderMapping:  req.MailFolderMapping,
 		ConflictStrategy:   req.ConflictStrategy,
 		TargetDir:          req.TargetDir,
 		Threads:            req.Threads,
@@ -812,6 +1030,8 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		SelectedPaths:                db.StringArray(rules.Paths),
 		SelectedCalendars:            db.StringArray(rules.Calendars),
 		SelectedContacts:             db.StringArray(rules.Contacts),
+		SelectedMails:                db.StringArray(rules.Mails),
+		MailFolderMapping:            db.StringMap(rules.MailFolderMapping),
 		Threads:                      rules.Threads,
 		BandwidthLimitMbps:           rules.BandwidthLimitMbps,
 		PickerSessionID:              req.SourcePickerSessionID,
@@ -1000,12 +1220,58 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 	writer := csv.NewWriter(w)
 	defer writer.Flush()
 
-	_ = writer.Write([]string{"File Path", "Size (Bytes)", "Retries", "WebDAV Error Message"})
+	isMail := storage.IsMailProvider(mig.SourceProvider)
+	if isMail {
+		folderReport, folderErr := api.store.GetMigrationMailFolderReportContext(r.Context(), id)
+		if folderErr != nil {
+			api.logf(r, "Download report error: failed to get mail folder report: %v\n", folderErr)
+		} else if len(folderReport) > 0 {
+			_ = writer.Write([]string{"Folder", "Found", "Transferred", "Skipped", "Failed"})
+			for _, row := range folderReport {
+				_ = writer.Write([]string{
+					csvCell(row.Folder),
+					fmt.Sprintf("%d", row.Found),
+					fmt.Sprintf("%d", row.Transferred),
+					fmt.Sprintf("%d", row.Skipped),
+					fmt.Sprintf("%d", row.Failed),
+				})
+			}
+		}
+	}
+
+	indexErrs, indexErr := api.store.GetIndexingErrorsForReport(id)
+	if indexErr != nil {
+		api.logf(r, "Download report error: failed to get indexing errors: %v\n", indexErr)
+	}
+
+	if isMail && len(tasks) == 0 && len(indexErrs) == 0 {
+		return
+	}
+	if isMail {
+		_ = writer.Write([]string{})
+	}
+
+	if isMail {
+		_ = writer.Write([]string{"Folder", "Subject", "Size (Bytes)", "Retries", "Error Message"})
+	} else {
+		_ = writer.Write([]string{"File Path", "Size (Bytes)", "Retries", "WebDAV Error Message"})
+	}
 
 	for _, task := range tasks {
 		errMsg := ""
 		if task.ErrorMessage.Valid {
 			errMsg = task.ErrorMessage.String
+		}
+		if isMail {
+			folder, subject := failedMailIdentity(task)
+			_ = writer.Write([]string{
+				csvCell(folder),
+				csvCell(subject),
+				fmt.Sprintf("%d", task.FileSize),
+				fmt.Sprintf("%d", task.Attempts),
+				csvCell(errMsg),
+			})
+			continue
 		}
 		displayPath := task.ResolvedTargetPath
 		if displayPath == "" {
@@ -1019,19 +1285,27 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 		})
 	}
 
-	indexErrs, err := api.store.GetIndexingErrorsForReport(id)
-	if err != nil {
-		api.logf(r, "Download report error: failed to get indexing errors: %v\n", err)
-	} else {
+	if indexErr == nil {
 		for _, ie := range indexErrs {
-			_ = writer.Write([]string{
-				csvCell(ie.Path),
-				"0",
-				"",
-				csvCell(fmt.Sprintf("[indexing/%s] %s", ie.ResourceType, ie.ErrorMessage)),
-			})
+			row := []string{csvCell(ie.Path)}
+			if isMail {
+				row = append(row, "")
+			}
+			_ = writer.Write(append(row, "0", "", csvCell(fmt.Sprintf("[indexing/%s] %s", ie.ResourceType, ie.ErrorMessage))))
 		}
 	}
+}
+
+// failedMailIdentity returns the source folder and the subject of a mail task. The
+// path of the task only contains the numbers that identify the message.
+func failedMailIdentity(task db.Task) (folder, subject string) {
+	var meta storage.FileMetadata
+	_ = json.Unmarshal(task.Metadata, &meta)
+	folder = meta.CustomProps["imap_folder"]
+	if folder == "" {
+		folder = task.FilePath
+	}
+	return folder, meta.CustomProps["mail_subject"]
 }
 
 func parseErrorListPagination(r *http.Request) (int, int) {
@@ -1096,7 +1370,7 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 	payload := map[string]interface{}{
 		"id":                   mig.ID,
 		"status":               mig.Status,
-		"allowed_actions":      db.AllowedMigrationActions(mig.Status),
+		"allowed_actions":      db.AllowedMigrationActionsFor(*mig),
 		"source_provider":      mig.SourceProvider,
 		"source_url":           mig.SourceURL,
 		"target_provider":      mig.TargetProvider,
@@ -1105,6 +1379,7 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"selected_paths":       mig.SelectedPaths,
 		"selected_calendars":   mig.SelectedCalendars,
 		"selected_contacts":    mig.SelectedContacts,
+		"selected_mails":       mig.SelectedMails,
 		"created_at":           mig.CreatedAt,
 		"total_files":          mig.TotalFiles,
 		"total_bytes":          mig.TotalBytes,
@@ -1119,6 +1394,13 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 		"active_files":         activeFiles,
 		"threads":              mig.Threads,
 		"bandwidth_limit_mbps": mig.BandwidthLimitMbps,
+		"resume_after":         nil,
+	}
+	if mig.ResumeAfter.Valid {
+		payload["resume_after"] = mig.ResumeAfter.Time.UTC()
+	}
+	if until := mig.CatchUpAvailableUntil(); until != nil {
+		payload["catch_up_available_until"] = until
 	}
 	if mig.ErrorMessage.Valid {
 		payload["error_message"] = sanitize.SanitizeError(mig.ErrorMessage.String)
@@ -1127,9 +1409,21 @@ func (api *migrationAPI) migrationDetailPayload(ctx context.Context, mig *db.Mig
 	stats, err := api.store.GetMigrationResourceStats(mig.ID)
 	if err != nil {
 		api.logfContext(ctx, "Migration detail resource stats error for %s: %v", mig.ID, err)
-		return payload
+	} else {
+		payload["resource_stats"] = stats
 	}
-	payload["resource_stats"] = stats
+
+	if storage.IsMailProvider(mig.SourceProvider) || (stats != nil && stats.Mails.Total > 0) {
+		folderReport, folderErr := api.store.GetMigrationMailFolderReportContext(ctx, mig.ID)
+		if folderErr != nil {
+			api.logfContext(ctx, "Migration detail mail folder report error for %s: %v", mig.ID, folderErr)
+		} else {
+			if folderReport == nil {
+				folderReport = []db.MailFolderReport{}
+			}
+			payload["mail_folder_report"] = folderReport
+		}
+	}
 	return payload
 }
 

@@ -47,6 +47,7 @@ type MigrationStore interface {
 	ListAllMigrationsContext(ctx context.Context, p MigrationListParams) ([]AdminMigrationView, int, error)
 	CountActiveMigrationsForUser(userID string) (int, error)
 	GetMigrationResourceStats(id string) (*MigrationResourceStats, error)
+	GetMigrationMailFolderReportContext(ctx context.Context, id string) ([]MailFolderReport, error)
 	ListFileManagerTransfers(ctx context.Context, userID, profileID, markerPrefix string) ([]FileManagerTransfer, error)
 
 	// Lifecycle. TransitionMigration and ResumeMigration report false when the
@@ -62,6 +63,7 @@ type MigrationStore interface {
 	CancelPendingTasks(id string) error
 	ResetFailedTasksForRetry(ctx context.Context, id string) (int, error)
 	ResetMigrationForReindex(ctx context.Context, id string) error
+	StartMigrationCatchUp(ctx context.Context, id string) error
 	GetFailedTasksForReport(id string) ([]Task, error)
 	GetIndexingErrorsForReport(id string) ([]IndexingError, error)
 	GetMigrationErrorsContext(ctx context.Context, id string, limit, offset int) ([]ErrorListItem, int, error)
@@ -106,7 +108,9 @@ type MigrationStore interface {
 
 	// Task processing and verification.
 	PauseMigrationForConnectionLoss(ctx context.Context, id string) (bool, error)
+	PauseMigrationForRateLimit(ctx context.Context, id string, resumeAfter time.Time) (bool, error)
 	RecoverConnectionLostMigration(id string) (recovered, needsDiscovery bool, err error)
+	ResumeDueRateLimitedMigrations(ctx context.Context, now time.Time) ([]ResumedMigration, error)
 	MaybeRetryFailedMigrationTasks(ctx context.Context, id string) (bool, error)
 	AddLiveBytes(ctx context.Context, id string, bytesDelta int64) error
 	ResetLiveBytes(ctx context.Context, id string) error
@@ -184,6 +188,10 @@ func (s postgresMigrationStore) GetMigrationResourceStats(id string) (*Migration
 	return getMigrationResourceStats(s.db, id)
 }
 
+func (s postgresMigrationStore) GetMigrationMailFolderReportContext(ctx context.Context, id string) ([]MailFolderReport, error) {
+	return getMigrationMailFolderReportContext(ctx, s.db, id)
+}
+
 func (s postgresMigrationStore) ListFileManagerTransfers(ctx context.Context, userID, profileID, markerPrefix string) ([]FileManagerTransfer, error) {
 	return listFileManagerTransfers(ctx, s.db, userID, profileID, markerPrefix)
 }
@@ -222,6 +230,10 @@ func (s postgresMigrationStore) ResetFailedTasksForRetry(ctx context.Context, id
 
 func (s postgresMigrationStore) ResetMigrationForReindex(ctx context.Context, id string) error {
 	return resetMigrationForReindex(s.db, ctx, id)
+}
+
+func (s postgresMigrationStore) StartMigrationCatchUp(ctx context.Context, id string) error {
+	return startMigrationCatchUp(s.db, ctx, id)
 }
 
 func (s postgresMigrationStore) GetFailedTasksForReport(id string) ([]Task, error) {
@@ -320,8 +332,16 @@ func (s postgresMigrationStore) PauseMigrationForConnectionLoss(ctx context.Cont
 	return pauseMigrationForConnectionLoss(ctx, s.db, id)
 }
 
+func (s postgresMigrationStore) PauseMigrationForRateLimit(ctx context.Context, id string, resumeAfter time.Time) (bool, error) {
+	return pauseMigrationForRateLimit(ctx, s.db, id, resumeAfter)
+}
+
 func (s postgresMigrationStore) RecoverConnectionLostMigration(id string) (bool, bool, error) {
 	return recoverConnectionLostMigration(s.db, id)
+}
+
+func (s postgresMigrationStore) ResumeDueRateLimitedMigrations(ctx context.Context, now time.Time) ([]ResumedMigration, error) {
+	return resumeDueRateLimitedMigrations(ctx, s.db, now)
 }
 
 func (s postgresMigrationStore) MaybeRetryFailedMigrationTasks(ctx context.Context, id string) (bool, error) {
@@ -406,7 +426,7 @@ func listFileManagerTransfers(ctx context.Context, database *sql.DB, userID, pro
 		WHERE m.user_id = $1 AND (m.source_profile_id = $2 OR m.target_profile_id = $2)
 		  AND m.picker_session_id LIKE $3 || '%'
 		  AND (
-		       m.status IN ('PENDING', 'INDEXING', 'RUNNING', 'VERIFYING', 'PAUSED', 'PAUSED_CONNECTION_LOSS')
+		       m.status IN ('PENDING', 'INDEXING', 'RUNNING', 'VERIFYING', 'PAUSED', 'PAUSED_CONNECTION_LOSS', 'WAITING_RATE_LIMIT')
 		       OR (m.status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS', 'FAILED') AND m.updated_at > NOW() - INTERVAL '1 minute')
 		  )
 		ORDER BY m.created_at DESC LIMIT 20`, userID, profileID, markerPrefix)

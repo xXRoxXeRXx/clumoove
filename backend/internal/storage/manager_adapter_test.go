@@ -999,6 +999,9 @@ func TestFileManagerDeleteMutateThumbnailAndProviderMatrix(t *testing.T) {
 			"seafile":      &SeafileProvider{},
 			"mega":         &MegaProvider{},
 			"box":          &BoxProvider{},
+			"imap":         &IMAPProvider{},
+			"gmail":        &IMAPProvider{providerType: "gmail"},
+			"outlook":      &IMAPProvider{},
 		}
 		if len(providers) != len(ValidProviders) {
 			t.Fatalf("provider matrix count = %d, want %d", len(providers), len(ValidProviders))

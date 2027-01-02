@@ -4,6 +4,12 @@ export function isOneDrivePersonalVault(file: CloudFile): boolean {
   return file.metadata?.custom_props?.onedrive_special_folder === 'vault';
 }
 
+/** Spam and trash are skipped with their parent folder and only count if chosen themselves. */
+export function isExcludedMailFolder(file: CloudFile): boolean {
+  const role = file.metadata?.custom_props?.imap_role ?? file.metadata?.custom_props?.imap_special_use;
+  return role === 'junk' || role === 'trash';
+}
+
 export function canExpandNode(file: CloudFile, isImmich: boolean): boolean {
   if (!file.is_dir) return false;
   if (isImmich) {
@@ -21,7 +27,7 @@ export function createInitialSelectedPaths(
       if (isImmich) {
         acc[file.path] = file.path === '/Library';
       } else {
-        acc[file.path] = !isOneDrivePersonalVault(file);
+        acc[file.path] = !isOneDrivePersonalVault(file) && !isExcludedMailFolder(file);
       }
       return acc;
     },
@@ -98,7 +104,7 @@ export function resolveHierarchicalSelectionState(
   const setLoadedSubtree = (path: string, selected: boolean) => {
     next[path] = selected;
     for (const child of directoryContents[path] || []) {
-      if (isOneDrivePersonalVault(child)) {
+      if (isOneDrivePersonalVault(child) || isExcludedMailFolder(child)) {
         next[child.path] = false;
         continue;
       }
@@ -112,6 +118,10 @@ export function resolveHierarchicalSelectionState(
   }
 
   setLoadedSubtree(filePath, false);
+  const parent = parentPath(filePath);
+  const entry = parent === null ? undefined : directoryContents[parent]?.find((file) => file.path === filePath);
+  // The parent folder never included it, so the parent keeps its selection.
+  if (entry && isExcludedMailFolder(entry)) return next;
   let excludedPath = filePath;
   let ancestorPath = parentPath(filePath);
   while (ancestorPath !== null) {
@@ -120,7 +130,7 @@ export function resolveHierarchicalSelectionState(
     // may contain earlier exclusions and must be preserved unchanged.
     if (prev[ancestorPath]) {
       for (const sibling of directoryContents[ancestorPath] || []) {
-        if (sibling.path !== excludedPath && !isOneDrivePersonalVault(sibling)) {
+        if (sibling.path !== excludedPath && !isOneDrivePersonalVault(sibling) && !isExcludedMailFolder(sibling)) {
           setLoadedSubtree(sibling.path, true);
         }
       }
@@ -155,21 +165,29 @@ export function inheritLoadedChildrenSelection(
       if (isImmich && folderPath === '/Albums') {
         next[child.path] = !!prev['/Albums'];
       } else {
-        next[child.path] = !!prev[folderPath] && !isOneDrivePersonalVault(child);
+        next[child.path] = !!prev[folderPath] && !isOneDrivePersonalVault(child) && !isExcludedMailFolder(child);
       }
     }
   }
   return next;
 }
 
-export function deriveSelectedPaths(selectedPaths: Record<string, boolean>): string[] {
+/**
+ * Returns the shortest list of paths for a selection. The contents are needed to
+ * list spam and trash in addition to a selected parent folder.
+ */
+export function deriveSelectedPaths(
+  selectedPaths: Record<string, boolean>,
+  directoryContents: Record<string, CloudFile[]> = {},
+): string[] {
+  const standalone = new Set(Object.values(directoryContents).flat().filter(isExcludedMailFolder).map((file) => file.path));
   const hasSelectedAncestor = (path: string) => {
     for (let ancestor = parentPath(path); ancestor !== null; ancestor = parentPath(ancestor)) {
       if (selectedPaths[ancestor]) return true;
     }
     return false;
   };
-  return Object.keys(selectedPaths).filter((path) => selectedPaths[path] && !hasSelectedAncestor(path));
+  return Object.keys(selectedPaths).filter((path) => selectedPaths[path] && (standalone.has(path) || !hasSelectedAncestor(path)));
 }
 
 function areAllRootItemsSelected(rootItems: CloudFile[], selectedPaths: Record<string, boolean>): boolean {
@@ -192,4 +210,22 @@ export function deriveSyncSelectedPaths(
   pathsToMigrate: string[],
 ): string[] {
   return areAllRootItemsSelected(rootItems, selectedPaths) ? [] : pathsToMigrate;
+}
+
+export function deriveMailBackupSelectedPaths(
+  rootItems: CloudFile[],
+  pathsToMigrate: string[],
+): string[] {
+  const defaultSelection = createInitialSelectedPaths(rootItems, false);
+  const defaultPaths = rootItems
+    .filter((item) => defaultSelection[item.path])
+    .map((item) => item.path);
+  if (
+    defaultPaths.length > 0 &&
+    pathsToMigrate.length === defaultPaths.length &&
+    defaultPaths.every((path) => pathsToMigrate.includes(path))
+  ) {
+    return ['/'];
+  }
+  return pathsToMigrate;
 }

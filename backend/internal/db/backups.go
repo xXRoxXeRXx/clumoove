@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,13 @@ import (
 
 	"github.com/lib/pq"
 )
+
+// DefaultBackupResourceType is the resource type used by backup jobs that do
+// not specify one (including jobs created before resource_type existed).
+const DefaultBackupResourceType = "files"
+
+// MailBackupResourceType is the resource type used by mailbox backup jobs.
+const MailBackupResourceType = "mails"
 
 type BackupJob struct {
 	ID                           string         `json:"id"`
@@ -40,6 +48,7 @@ type BackupJob struct {
 	TargetAccountID              sql.NullString `json:"-"`
 	SourceProvider               string         `json:"source_provider"`
 	TargetProvider               string         `json:"target_provider"`
+	ResourceType                 string         `json:"resource_type"`
 	SelectedPaths                StringArray    `json:"selected_paths"`
 	TargetDir                    string         `json:"target_dir"`
 	RepositoryID                 string         `json:"-"`
@@ -52,6 +61,7 @@ type BackupJob struct {
 	Threads                      int            `json:"threads"`
 	Status                       string         `json:"status"`
 	RunGeneration                int            `json:"-"`
+	ResumeAfter                  sql.NullTime   `json:"-"`
 	LastRunAt                    sql.NullTime   `json:"last_run_at,omitempty"`
 	LastRunStatus                sql.NullString `json:"last_run_status,omitempty"`
 	TotalFiles                   int            `json:"total_files"`
@@ -70,10 +80,20 @@ type BackupJob struct {
 	UpdatedAt                    time.Time      `json:"updated_at"`
 }
 
+// EffectiveResourceType returns the job's resource type, defaulting to "files"
+// for legacy rows or zero-valued structs.
+func (b BackupJob) EffectiveResourceType() string {
+	if b.ResourceType == "" {
+		return DefaultBackupResourceType
+	}
+	return b.ResourceType
+}
+
 // MarshalJSON serializes the backup job with nullable columns (sql.NullString,
 // sql.NullTime) resolved to plain JSON strings/null so frontend consumers don't
 // receive raw driver structs like {"String":"...","Valid":true}.
 func (b BackupJob) MarshalJSON() ([]byte, error) {
+	b.ResourceType = b.EffectiveResourceType()
 	type alias BackupJob
 	// null says that this version does not know the repository format.
 	var encrypted *bool
@@ -90,6 +110,7 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		LastRunAt            *string     `json:"last_run_at,omitempty"`
 		LastRunStatus        *string     `json:"last_run_status,omitempty"`
 		ErrorCode            *string     `json:"error_code,omitempty"`
+		ResumeAfter          *string     `json:"resume_after,omitempty"`
 		CatalogCopiedAt      *string     `json:"catalog_copied_at,omitempty"`
 		AllowedActions       []JobAction `json:"allowed_actions"`
 		Encrypted            *bool       `json:"encrypted"`
@@ -105,6 +126,7 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		CatalogCopiedAt:      nullTimeISO(b.CatalogCopiedAt),
 		LastRunStatus:        nullStringPtr(b.LastRunStatus),
 		ErrorCode:            nullStringPtr(b.ErrorCode),
+		ResumeAfter:          nullTimeISO(b.ResumeAfter),
 	})
 }
 
@@ -122,6 +144,7 @@ type BackupRun struct {
 	DeduplicatedBytes int64          `json:"deduplicated_bytes"`
 	FailedFiles       int            `json:"failed_files"`
 	ErrorCode         sql.NullString `json:"error_code,omitempty"`
+	ResumeAfter       sql.NullTime   `json:"-"`
 	StartedAt         sql.NullTime   `json:"started_at,omitempty"`
 	FinishedAt        sql.NullTime   `json:"finished_at,omitempty"`
 	CreatedAt         time.Time      `json:"created_at"`
@@ -137,12 +160,14 @@ func (r BackupRun) MarshalJSON() ([]byte, error) {
 		*alias
 		ScheduledLocalKey *string `json:"scheduled_local_key,omitempty"`
 		ErrorCode         *string `json:"error_code,omitempty"`
+		ResumeAfter       *string `json:"resume_after,omitempty"`
 		StartedAt         *string `json:"started_at,omitempty"`
 		FinishedAt        *string `json:"finished_at,omitempty"`
 	}{
 		alias:             (*alias)(&r),
 		ScheduledLocalKey: nullStringPtr(r.ScheduledLocalKey),
 		ErrorCode:         nullStringPtr(r.ErrorCode),
+		ResumeAfter:       nullTimeISO(r.ResumeAfter),
 		StartedAt:         nullTimeISO(r.StartedAt),
 		FinishedAt:        nullTimeISO(r.FinishedAt),
 	})
@@ -172,13 +197,59 @@ type BackupSnapshot struct {
 
 // BackupSnapshotItem describes one direct child in the read-only snapshot tree.
 type BackupSnapshotItem struct {
-	RelativePath string     `json:"relative_path"`
-	Name         string     `json:"name"`
-	IsDir        bool       `json:"is_dir"`
-	SizeBytes    int64      `json:"size_bytes"`
-	Mtime        *time.Time `json:"mtime,omitempty"`
-	State        string     `json:"state"`
-	ErrorCode    *string    `json:"error_code,omitempty"`
+	RelativePath string          `json:"relative_path"`
+	Name         string          `json:"name"`
+	IsDir        bool            `json:"is_dir"`
+	SizeBytes    int64           `json:"size_bytes"`
+	Mtime        *time.Time      `json:"mtime,omitempty"`
+	Metadata     json.RawMessage `json:"metadata,omitempty"`
+	State        string          `json:"state"`
+	ErrorCode    *string         `json:"error_code,omitempty"`
+}
+
+// BackupRunProgress holds the counters of a run that stops before its end.
+type BackupRunProgress struct {
+	TotalFiles, ProcessedFiles, FailedFiles       int
+	TotalBytes, ProcessedBytes, DeduplicatedBytes int64
+}
+
+// selectedSnapshotItemSQL matches the snapshot items i below the selected paths in
+// the JSON array parameter. A Gmail message is stored in one folder but belongs to
+// every folder in its folder_labels.
+func selectedSnapshotItemSQL(parameter string) string {
+	return `EXISTS (
+		SELECT 1 FROM jsonb_array_elements_text(` + parameter + `::jsonb) AS selected(path)
+		WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/')
+			OR EXISTS (
+				SELECT 1 FROM jsonb_object_keys(` + snapshotFolderLabelsSQL + `) AS folder(path)
+				WHERE folder.path = selected.path OR starts_with(folder.path, selected.path || '/')
+			)
+	)`
+}
+
+const snapshotFolderLabelsSQL = `CASE WHEN jsonb_typeof(i.metadata->'folder_labels') = 'object' THEN i.metadata->'folder_labels' ELSE '{}'::jsonb END`
+
+// MailSnapshotMetadata records the per-message mail metadata stored in
+// backup_snapshot_items.metadata (readable in the catalog, per ADR 0001).
+type MailSnapshotMetadata struct {
+	Folder      string     `json:"folder"`
+	Mailbox     string     `json:"mailbox,omitempty"`
+	UIDValidity uint32     `json:"uid_validity"`
+	UID         uint32     `json:"uid"`
+	GmailMsgID  uint64     `json:"gmail_msg_id,omitempty"`
+	ReceivedAt  *time.Time `json:"received_at,omitempty"`
+	Flags       []string   `json:"flags,omitempty"`
+	Keywords    []string   `json:"keywords,omitempty"`
+	Labels      []string   `json:"labels,omitempty"`
+	// FolderLabels maps each snapshot folder that shows a Gmail message to the
+	// label it stands for. The message itself is stored once, in one of them.
+	// "All Mail" has the empty label.
+	FolderLabels map[string]string `json:"folder_labels,omitempty"`
+	MessageID    string            `json:"message_id,omitempty"`
+	Subject      string            `json:"subject,omitempty"`
+	Sender       string            `json:"sender,omitempty"`
+	SentDate     string            `json:"sent_date,omitempty"`
+	SentAt       *time.Time        `json:"sent_at,omitempty"`
 }
 
 type BackupPack struct {
@@ -650,7 +721,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 	err = tx.QueryRowContext(ctx, `
 		SELECT `+backupJobColumns+`,
 			r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state, r.total_files, r.total_bytes, r.processed_files,
-			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
+			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.resume_after, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
 		JOIN backup_jobs j ON j.id = r.backup_job_id
 		WHERE r.state = 'QUEUED' AND j.status = 'QUEUED' AND j.run_generation = r.generation AND j.deletion_state = 'ACTIVE'
@@ -658,7 +729,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 		FOR UPDATE OF r SKIP LOCKED
 		LIMIT 1`).Scan(append(backupJobFields(job),
 		&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles,
-		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
+		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.ResumeAfter, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 	)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
@@ -668,10 +739,10 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 	}
 	// format_checked promises that this worker handles the format of the job. The
 	// database refuses to give encrypted jobs to workers that do not set it.
-	if _, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'SCANNING', format_checked = TRUE, started_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'QUEUED'`, run.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'SCANNING', format_checked = TRUE, resume_after = NULL, started_at = COALESCE(started_at, CURRENT_TIMESTAMP) WHERE id = $1 AND state = 'QUEUED'`, run.ID); err != nil {
 		return nil, nil, fmt.Errorf("mark backup run scanning: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'SCANNING' WHERE id = $1 AND run_generation = $2 AND status = 'QUEUED'`, job.ID, run.Generation)
+	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'SCANNING', resume_after = NULL WHERE id = $1 AND run_generation = $2 AND status = 'QUEUED'`, job.ID, run.Generation)
 	if err != nil {
 		return nil, nil, fmt.Errorf("mark backup job scanning: %w", err)
 	}
@@ -691,7 +762,14 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 
 func createBackupSnapshotDraftContext(ctx context.Context, database *sql.DB, jobID, runID string, selectedRoots StringArray) (string, error) {
 	var id string
-	err := database.QueryRowContext(ctx, `INSERT INTO backup_snapshots (backup_job_id, backup_run_id, selected_roots) VALUES ($1, $2, $3) RETURNING id`, jobID, runID, selectedRoots).Scan(&id)
+	err := database.QueryRowContext(ctx, `
+		INSERT INTO backup_snapshots (backup_job_id, backup_run_id, selected_roots)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (backup_job_id, backup_run_id) DO UPDATE
+		SET updated_at = CURRENT_TIMESTAMP
+		WHERE backup_snapshots.state = 'PUBLISHING'
+		RETURNING id
+	`, jobID, runID, selectedRoots).Scan(&id)
 	return id, err
 }
 
@@ -828,10 +906,18 @@ type BatchSnapshotItem struct {
 	IsDir        bool
 	SizeBytes    int64
 	Mtime        time.Time
+	Metadata     json.RawMessage
 	FileSHA256   []byte
 	State        string
 	ErrorCode    string
 	BlockIDs     []string
+}
+
+func nullableBackupJSON(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return []byte(raw)
 }
 
 func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, database *sql.DB, snapshotID string, items []BatchSnapshotItem) error {
@@ -847,9 +933,12 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 
 	stmtItem, err := tx.PrepareContext(ctx, `
 		INSERT INTO backup_snapshot_items (
-			backup_snapshot_id, relative_path, is_dir, size_bytes, mtime, file_sha256, state, error_code
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))
-		RETURNING id
+			backup_snapshot_id, relative_path, is_dir, size_bytes, mtime, metadata, file_sha256, state, error_code
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
+		ON CONFLICT (backup_snapshot_id, relative_path) DO UPDATE SET
+			is_dir = EXCLUDED.is_dir, size_bytes = EXCLUDED.size_bytes, mtime = EXCLUDED.mtime, metadata = EXCLUDED.metadata,
+			file_sha256 = EXCLUDED.file_sha256, state = EXCLUDED.state, error_code = EXCLUDED.error_code, updated_at = CURRENT_TIMESTAMP
+		RETURNING id, xmax <> 0
 	`)
 	if err != nil {
 		return err
@@ -868,6 +957,7 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 
 	for _, item := range items {
 		var itemID string
+		var replaced bool
 		var mtimeVal sql.NullTime
 		if !item.Mtime.IsZero() {
 			mtimeVal = sql.NullTime{Time: item.Mtime, Valid: true}
@@ -879,12 +969,20 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 			item.IsDir,
 			item.SizeBytes,
 			mtimeVal,
+			nullableBackupJSON(item.Metadata),
 			item.FileSHA256,
 			item.State,
 			item.ErrorCode,
-		).Scan(&itemID)
+		).Scan(&itemID, &replaced)
 		if err != nil {
 			return err
+		}
+		if replaced {
+			// The draft holds the item from before a pause. It comes again only if
+			// its content had to be stored again, so its old blocks are obsolete.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM backup_snapshot_item_blocks WHERE backup_snapshot_item_id = $1`, itemID); err != nil {
+				return err
+			}
 		}
 		for ordinal, blockID := range item.BlockIDs {
 			if _, err := stmtBlock.ExecContext(ctx, itemID, ordinal, blockID); err != nil {
@@ -918,6 +1016,7 @@ type BackupSnapshotCatalogItem struct {
 	RelativePath string
 	SizeBytes    int64
 	Mtime        time.Time
+	Metadata     json.RawMessage
 	FileSHA256   [sha256.Size]byte
 	BlockIDs     []string
 }
@@ -931,7 +1030,7 @@ type BackupSnapshotCatalogItem struct {
 // allocation and could be adapted in the future to stream/chunk rows or utilize DB-side set joins.
 func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, snapshotID string) (map[string]BackupSnapshotCatalogItem, error) {
 	rows, err := database.QueryContext(ctx, `
-		SELECT i.relative_path, i.size_bytes, i.mtime, i.file_sha256,
+		SELECT i.relative_path, i.size_bytes, i.mtime, i.metadata, i.file_sha256,
 			COALESCE(ib.ordinal, -1), COALESCE(ib.backup_block_id::text, ''), COALESCE(p.state, '')
 		FROM backup_snapshot_items i
 		LEFT JOIN backup_snapshot_item_blocks ib ON ib.backup_snapshot_item_id = i.id
@@ -948,6 +1047,7 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 	type catalogAcc struct {
 		sizeBytes   int64
 		mtime       sql.NullTime
+		metadata    json.RawMessage
 		fileSHA256  [sha256.Size]byte
 		hasSHA      bool
 		blockIDs    []string
@@ -961,12 +1061,13 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 			relPath   string
 			size      int64
 			mtime     sql.NullTime
+			metadata  []byte
 			fileSHA   []byte
 			ordinal   int
 			blockID   string
 			packState string
 		)
-		if err := rows.Scan(&relPath, &size, &mtime, &fileSHA, &ordinal, &blockID, &packState); err != nil {
+		if err := rows.Scan(&relPath, &size, &mtime, &metadata, &fileSHA, &ordinal, &blockID, &packState); err != nil {
 			return nil, err
 		}
 		acc, ok := accs[relPath]
@@ -974,6 +1075,7 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 			acc = &catalogAcc{
 				sizeBytes:   size,
 				mtime:       mtime,
+				metadata:    append(json.RawMessage(nil), metadata...),
 				blockIDs:    make([]string, 0),
 				expectedOrd: 0,
 				invalid:     false,
@@ -1005,16 +1107,24 @@ func getBackupSnapshotFileCatalogContext(ctx context.Context, database *sql.DB, 
 
 	result := make(map[string]BackupSnapshotCatalogItem, len(accs))
 	for relPath, acc := range accs {
-		if acc.invalid || !acc.mtime.Valid || acc.mtime.Time.IsZero() || !acc.hasSHA {
+		if acc.invalid || !acc.hasSHA {
+			continue
+		}
+		if len(acc.metadata) == 0 && (!acc.mtime.Valid || acc.mtime.Time.IsZero()) {
 			continue
 		}
 		if acc.sizeBytes > 0 && len(acc.blockIDs) == 0 {
 			continue
 		}
+		var mtimeVal time.Time
+		if acc.mtime.Valid {
+			mtimeVal = acc.mtime.Time
+		}
 		result[relPath] = BackupSnapshotCatalogItem{
 			RelativePath: relPath,
 			SizeBytes:    acc.sizeBytes,
-			Mtime:        acc.mtime.Time,
+			Mtime:        mtimeVal,
+			Metadata:     acc.metadata,
 			FileSHA256:   acc.fileSHA256,
 			BlockIDs:     acc.blockIDs,
 		}
@@ -1038,7 +1148,7 @@ func publishBackupSnapshotAndFinalizeContext(ctx context.Context, database *sql.
 	if err != nil || n != 1 {
 		return false, err
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, finished_at = CURRENT_TIMESTAMP WHERE id = $8 AND backup_job_id = $9 AND generation = $10 AND state = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, runID, jobID, generation)
+	result, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, resume_after = NULL, finished_at = CURRENT_TIMESTAMP WHERE id = $8 AND backup_job_id = $9 AND generation = $10 AND state = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, runID, jobID, generation)
 	if err != nil {
 		return false, err
 	}
@@ -1046,7 +1156,7 @@ func publishBackupSnapshotAndFinalizeContext(ctx context.Context, database *sql.
 	if err != nil || n != 1 {
 		return false, err
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'IDLE', last_run_at = CURRENT_TIMESTAMP, last_run_status = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, error_code = NULL WHERE id = $8 AND run_generation = $9 AND status = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, jobID, generation)
+	result, err = tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'IDLE', last_run_at = CURRENT_TIMESTAMP, last_run_status = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, error_code = NULL, resume_after = NULL WHERE id = $8 AND run_generation = $9 AND status = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, jobID, generation)
 	if err != nil {
 		return false, err
 	}
@@ -1106,12 +1216,12 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 	}
 	likePrefix := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix) + "%"
 	rows, err := database.QueryContext(ctx, `
-		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.state, i.error_code
+		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.metadata, i.state, i.error_code, `+snapshotFolderLabelsSQL+` ? $4
 		FROM backup_snapshot_items i
 		JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 		WHERE s.id = $1 AND s.backup_job_id = $2 AND s.state IN ('READY', 'PARTIAL', 'DAMAGED')
-			AND i.relative_path LIKE $3 ESCAPE '\'
-		ORDER BY i.is_dir DESC, i.relative_path`, snapshotID, jobID, likePrefix)
+			AND (i.relative_path LIKE $3 ESCAPE '\' OR `+snapshotFolderLabelsSQL+` ? $4)
+		ORDER BY i.is_dir DESC, i.relative_path`, snapshotID, jobID, likePrefix, directory)
 	if err != nil {
 		return nil, err
 	}
@@ -1120,17 +1230,196 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 	children := make([]BackupSnapshotItem, 0)
 	for rows.Next() {
 		var item BackupSnapshotItem
-		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &item.State, &item.ErrorCode); err != nil {
+		var rawMeta []byte
+		var labelled bool
+		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &rawMeta, &item.State, &item.ErrorCode, &labelled); err != nil {
 			return nil, err
 		}
 		remainder := strings.TrimPrefix(item.RelativePath, prefix)
+		if labelled {
+			// The message is stored in another folder of the same mailbox.
+			remainder = path.Base(item.RelativePath)
+		}
 		if remainder == "" || strings.Contains(remainder, "/") {
 			continue
 		}
 		item.Name = remainder
+		if len(rawMeta) > 0 {
+			item.Metadata = json.RawMessage(rawMeta)
+		}
 		children = append(children, item)
 	}
 	return children, rows.Err()
+}
+
+// listBackupSnapshotMailFoldersContext returns the distinct mail folder paths
+// in a restorable snapshot covered by selectedPaths (including parent folders
+// of directly selected messages).
+func listBackupSnapshotMailFoldersContext(ctx context.Context, database *sql.DB, jobID, snapshotID string, selectedPaths []string) ([]string, error) {
+	if len(selectedPaths) == 0 {
+		selectedPaths = []string{""}
+	}
+	encoded, err := json.Marshal(selectedPaths)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := database.QueryContext(ctx, `
+		SELECT DISTINCT folder_path FROM (
+			SELECT i.relative_path AS folder_path
+			FROM backup_snapshot_items i
+			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+			WHERE s.id = $1 AND s.backup_job_id = $2
+				AND s.state IN ('READY', 'PARTIAL') AND s.integrity_state <> 'DAMAGED'
+				AND i.is_dir
+				AND EXISTS (
+					SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path)
+					WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/')
+				)
+			UNION
+			SELECT regexp_replace(i.relative_path, '/[^/]+$', '') AS folder_path
+			FROM backup_snapshot_items i
+			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+			WHERE s.id = $1 AND s.backup_job_id = $2
+				AND s.state IN ('READY', 'PARTIAL') AND s.integrity_state <> 'DAMAGED'
+				AND NOT i.is_dir
+				AND position('/' in i.relative_path) > 0
+				AND EXISTS (
+					SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path)
+					WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/')
+				)
+			UNION
+			-- A message that was selected itself returns to all of its folders.
+			SELECT folder.path AS folder_path
+			FROM backup_snapshot_items i
+			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+			CROSS JOIN LATERAL jsonb_object_keys(`+snapshotFolderLabelsSQL+`) AS folder(path)
+			WHERE s.id = $1 AND s.backup_job_id = $2
+				AND s.state IN ('READY', 'PARTIAL') AND s.integrity_state <> 'DAMAGED'
+				AND NOT i.is_dir
+				AND i.relative_path IN (SELECT jsonb_array_elements_text($3::jsonb))
+		) folders
+		ORDER BY folder_path`, snapshotID, jobID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	folders := make([]string, 0)
+	for rows.Next() {
+		var folder string
+		if err := rows.Scan(&folder); err != nil {
+			return nil, err
+		}
+		if folder != "" {
+			folders = append(folders, folder)
+		}
+	}
+	return folders, rows.Err()
+}
+
+const (
+	DefaultSnapshotSearchLimit = 50
+	MaxSnapshotSearchLimit     = 200
+)
+
+// BackupSnapshotSearchFilter constrains a paginated search over mail messages
+// in a single backup snapshot. All fields are optional and combine with AND.
+type BackupSnapshotSearchFilter struct {
+	Subject string
+	Sender  string
+	From    *time.Time
+	To      *time.Time
+	Limit   int
+	Offset  int
+}
+
+// BackupSnapshotSearchPage is one page of snapshot search results.
+type BackupSnapshotSearchPage struct {
+	Items   []BackupSnapshotItem `json:"items"`
+	Limit   int                  `json:"limit"`
+	Offset  int                  `json:"offset"`
+	HasMore bool                 `json:"has_more"`
+}
+
+var sqlLikeReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func normalizeBackupSnapshotSearchFilter(f BackupSnapshotSearchFilter) BackupSnapshotSearchFilter {
+	out := BackupSnapshotSearchFilter{
+		From:   f.From,
+		To:     f.To,
+		Limit:  f.Limit,
+		Offset: f.Offset,
+	}
+	if s := strings.TrimSpace(f.Subject); s != "" {
+		out.Subject = "%" + sqlLikeReplacer.Replace(strings.ToLower(s)) + "%"
+	}
+	if s := strings.TrimSpace(f.Sender); s != "" {
+		out.Sender = "%" + sqlLikeReplacer.Replace(strings.ToLower(s)) + "%"
+	}
+	if out.Limit <= 0 {
+		out.Limit = DefaultSnapshotSearchLimit
+	} else if out.Limit > MaxSnapshotSearchLimit {
+		out.Limit = MaxSnapshotSearchLimit
+	}
+	if out.Offset < 0 {
+		out.Offset = 0
+	}
+	return out
+}
+
+// searchBackupSnapshotItemsContext searches non-directory items in a visible
+// snapshot owned by jobID by subject, sender, and date range using
+// parameterized SQL and limit+1 pagination.
+func searchBackupSnapshotItemsContext(ctx context.Context, database *sql.DB, jobID, snapshotID string, filter BackupSnapshotSearchFilter) (BackupSnapshotSearchPage, error) {
+	norm := normalizeBackupSnapshotSearchFilter(filter)
+	rows, err := database.QueryContext(ctx, `
+		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.metadata, i.state, i.error_code
+		FROM backup_snapshot_items i
+		JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+		WHERE s.id = $1 AND s.backup_job_id = $2 AND s.state IN ('READY', 'PARTIAL', 'DAMAGED')
+			AND NOT i.is_dir
+			AND ($3 = '' OR lower(COALESCE(i.metadata->>'subject', '')) LIKE $3 ESCAPE '\')
+			AND ($4 = '' OR lower(COALESCE(i.metadata->>'sender', '')) LIKE $4 ESCAPE '\')
+			AND ($5::timestamptz IS NULL OR i.mtime >= $5)
+			AND ($6::timestamptz IS NULL OR i.mtime < $6)
+		ORDER BY i.mtime DESC NULLS LAST, i.relative_path ASC
+		LIMIT $7 OFFSET $8`,
+		snapshotID, jobID, norm.Subject, norm.Sender, norm.From, norm.To, norm.Limit+1, norm.Offset)
+	if err != nil {
+		return BackupSnapshotSearchPage{}, err
+	}
+	defer rows.Close()
+
+	items := make([]BackupSnapshotItem, 0, DefaultSnapshotSearchLimit)
+	for rows.Next() {
+		var item BackupSnapshotItem
+		var rawMeta []byte
+		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &rawMeta, &item.State, &item.ErrorCode); err != nil {
+			return BackupSnapshotSearchPage{}, err
+		}
+		if idx := strings.LastIndex(item.RelativePath, "/"); idx >= 0 {
+			item.Name = item.RelativePath[idx+1:]
+		} else {
+			item.Name = item.RelativePath
+		}
+		if len(rawMeta) > 0 {
+			item.Metadata = json.RawMessage(rawMeta)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return BackupSnapshotSearchPage{}, err
+	}
+	hasMore := false
+	if len(items) > norm.Limit {
+		hasMore = true
+		items = items[:norm.Limit]
+	}
+	return BackupSnapshotSearchPage{
+		Items:   items,
+		Limit:   norm.Limit,
+		Offset:  norm.Offset,
+		HasMore: hasMore,
+	}, nil
 }
 
 // listBackupSnapshotPacksContext returns every immutable object referenced by a
@@ -1528,12 +1817,12 @@ func deleteUnusedBackupDataKeysContext(ctx context.Context, database *sql.DB, jo
 		DELETE FROM backup_data_keys k
 		WHERE k.backup_job_id = $1
 			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_job_id = k.backup_job_id AND b.data_key_id = k.id)
-			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING'))
+			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT'))
 			AND NOT EXISTS (
 				SELECT 1 FROM restore_item_blocks rb
 				JOIN restore_items i ON i.id = rb.restore_item_id
 				JOIN restore_runs r ON r.id = i.restore_run_id
-				WHERE rb.data_key_id = k.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')
+				WHERE rb.data_key_id = k.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING')
 			)`, jobID)
 	return err
 }
@@ -1578,8 +1867,16 @@ const backupPackNotUsedByImport = `
 				)
 			)`
 
-// backupPackUnneeded holds for a pack p that no active restore, active check or
-// visible snapshot needs.
+// backupSnapshotKeepsBlocks holds for a snapshot s whose blocks must stay: it is
+// visible, or it is the draft of an unfinished run. A run that waits for a
+// provider limit releases the repository lock and continues its draft later.
+const backupSnapshotKeepsBlocks = `(s.state IN ('READY', 'PARTIAL') OR (s.state = 'PUBLISHING' AND EXISTS (
+				SELECT 1 FROM backup_runs r WHERE r.id = s.backup_run_id
+				AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT')
+			)))`
+
+// backupPackUnneeded holds for a pack p that no active restore, active check,
+// visible snapshot or unfinished run needs.
 const backupPackUnneeded = backupPackNotUsedByImport + `
 			AND NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
 			AND NOT EXISTS (
@@ -1593,7 +1890,7 @@ const backupPackUnneeded = backupPackNotUsedByImport + `
 				JOIN backup_snapshot_item_blocks ib ON ib.backup_block_id = b.id
 				JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
 				JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
-				WHERE b.backup_pack_id = p.id AND s.state IN ('READY', 'PARTIAL')
+				WHERE b.backup_pack_id = p.id AND ` + backupSnapshotKeepsBlocks + `
 			)`
 
 // enqueueOverdueBackupPackReclamationContext queues RETENTION for jobs with a
@@ -1655,7 +1952,7 @@ func listBackupLiveBlocksContext(ctx context.Context, database *sql.DB, jobID, p
 			SELECT 1 FROM backup_snapshot_item_blocks ib
 			JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
 			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
-			WHERE ib.backup_block_id = b.id AND s.state IN ('READY', 'PARTIAL')
+			WHERE ib.backup_block_id = b.id AND `+backupSnapshotKeepsBlocks+`
 		)
 		ORDER BY b.id`, jobID, packID)
 	if err != nil {
@@ -1678,8 +1975,8 @@ func findBackupCompactionCandidateContext(ctx context.Context, database *sql.DB,
 	err := database.QueryRowContext(ctx, `
 		SELECT p.id, p.remote_rel_path, p.sha256, p.size_bytes, p.state, p.last_checked_at
 		FROM backup_packs p WHERE p.backup_job_id = $1 AND p.state = 'READY'
-			AND EXISTS (SELECT 1 FROM backup_blocks b JOIN backup_snapshot_item_blocks ib ON ib.backup_block_id = b.id JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE b.backup_pack_id = p.id AND s.state IN ('READY', 'PARTIAL'))
-			AND EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_pack_id = p.id AND NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks ib JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE ib.backup_block_id = b.id AND s.state IN ('READY', 'PARTIAL')))
+			AND EXISTS (SELECT 1 FROM backup_blocks b JOIN backup_snapshot_item_blocks ib ON ib.backup_block_id = b.id JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE b.backup_pack_id = p.id AND `+backupSnapshotKeepsBlocks+`)
+			AND EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_pack_id = p.id AND NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks ib JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE ib.backup_block_id = b.id AND `+backupSnapshotKeepsBlocks+`))
 		ORDER BY p.created_at LIMIT 1`, jobID).Scan(&pack.ID, &pack.RemotePath, &pack.SHA256, &pack.SizeBytes, &pack.State, &pack.LastCheckedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -1828,7 +2125,7 @@ func listBackupRunsForOwnerContext(ctx context.Context, database *sql.DB, backup
 	rows, err := database.QueryContext(ctx, `
 		SELECT r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state,
 			r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.deduplicated_bytes, r.failed_files,
-			r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
+			r.error_code, r.resume_after, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
 		JOIN backup_jobs j ON j.id = r.backup_job_id
 		WHERE r.backup_job_id = $1 AND j.user_id = $2
@@ -1845,7 +2142,7 @@ func listBackupRunsForOwnerContext(ctx context.Context, database *sql.DB, backup
 		if err := rows.Scan(
 			&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State,
 			&run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles,
-			&run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
+			&run.ErrorCode, &run.ResumeAfter, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1926,8 +2223,8 @@ type backupJobScanner interface {
 const backupJobColumns = `j.id, j.user_id, j.lock_id, j.source_profile_id, j.target_profile_id, j.source_url, j.source_username, j.source_password_encrypted,
 			j.source_refresh_token_encrypted, j.source_token_expires_at, j.source_mega_session_id_encrypted, j.source_mega_master_key_encrypted,
 			j.target_url, j.target_username, j.target_password_encrypted, j.target_refresh_token_encrypted, j.target_token_expires_at,
-			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.selected_paths,
-			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
+			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.resource_type, j.selected_paths,
+			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation, j.resume_after,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
 			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
 			j.catalog_copy_sequence, j.catalog_copied_at, j.catalog_copy_omitted, j.imported,
@@ -1939,8 +2236,8 @@ func backupJobFields(job *BackupJob) []any {
 		&job.ID, &job.UserID, &job.LockID, &job.SourceProfileID, &job.TargetProfileID, &job.SourceURL, &job.SourceUsername, &job.SourcePasswordEncrypted,
 		&job.SourceRefreshTokenEncrypted, &job.SourceTokenExpiresAt, &job.SourceMegaSessionIDEncrypted, &job.SourceMegaMasterKeyEncrypted,
 		&job.TargetURL, &job.TargetUsername, &job.TargetPasswordEncrypted, &job.TargetRefreshTokenEncrypted, &job.TargetTokenExpiresAt,
-		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.SelectedPaths,
-		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
+		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.ResourceType, &job.SelectedPaths,
+		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration, &job.ResumeAfter,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
 		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 		&job.CatalogCopySequence, &job.CatalogCopiedAt, &job.CatalogOmittedSnapshots, &job.Imported,
@@ -1978,7 +2275,7 @@ func claimBackupJobPassContext(ctx context.Context, database *sql.DB, jobID, tri
 	if err != nil {
 		return BackupPassClaim{}, err
 	}
-	if status == "QUEUED" || status == "SCANNING" || status == "RUNNING" || status == "VERIFYING" {
+	if status == "QUEUED" || status == "SCANNING" || status == "RUNNING" || status == "VERIFYING" || status == "WAITING_RATE_LIMIT" {
 		return BackupPassClaim{Outcome: BackupClaimOverlap}, nil
 	}
 	if !slices.Contains(backupActionSources[JobActionStart], status) {
@@ -2098,7 +2395,7 @@ func completeBackupRunContext(ctx context.Context, database *sql.DB, jobID strin
 	result, err := tx.ExecContext(ctx, `
 		UPDATE backup_runs
 		SET state = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5,
-			deduplicated_bytes = $6, failed_files = $7, error_code = $8, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+			deduplicated_bytes = $6, failed_files = $7, error_code = $8, resume_after = NULL, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $9 AND backup_job_id = $10 AND generation = $11 AND state = $12
 	`, terminalState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, nullableString(errorCode), runID, jobID, generation, expectedState)
 	if err != nil {
@@ -2114,7 +2411,7 @@ func completeBackupRunContext(ctx context.Context, database *sql.DB, jobID strin
 	result, err = tx.ExecContext(ctx, `
 		UPDATE backup_jobs
 		SET status = $1, last_run_at = CURRENT_TIMESTAMP, last_run_status = $2, total_files = $3, total_bytes = $4,
-			processed_files = $5, processed_bytes = $6, deduplicated_bytes = $7, failed_files = $8, error_code = $9, updated_at = CURRENT_TIMESTAMP
+			processed_files = $5, processed_bytes = $6, deduplicated_bytes = $7, failed_files = $8, error_code = $9, resume_after = NULL, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $10 AND run_generation = $11 AND status = $12
 	`, jobState, terminalState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, nullableString(errorCode), jobID, generation, expectedState)
 	if err != nil {
@@ -2141,4 +2438,124 @@ func nullableString(value *string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: *value, Valid: true}
+}
+
+// pauseBackupRunForRateLimitContext moves an active backup run and its job into
+// WAITING_RATE_LIMIT with resume_after while keeping any PUBLISHING draft
+// snapshot intact so already-stored packs and items are reused on resume.
+func pauseBackupRunForRateLimitContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, progress BackupRunProgress) (bool, error) {
+	if expectedState != "SCANNING" && expectedState != "RUNNING" {
+		return false, fmt.Errorf("invalid backup rate-limit pause state %q", expectedState)
+	}
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin backup rate-limit pause: %w", err)
+	}
+	defer tx.Rollback()
+
+	utc := resumeAfter.UTC()
+	result, err := tx.ExecContext(ctx, `
+		UPDATE backup_runs
+		SET state = 'WAITING_RATE_LIMIT',
+		    resume_after = $1,
+		    total_files = $2,
+		    total_bytes = $3,
+		    processed_files = $4,
+		    processed_bytes = $5,
+		    deduplicated_bytes = $6,
+		    failed_files = $7,
+		    error_code = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $8 AND backup_job_id = $9 AND generation = $10 AND state = $11
+	`, utc, progress.TotalFiles, progress.TotalBytes, progress.ProcessedFiles, progress.ProcessedBytes, progress.DeduplicatedBytes, progress.FailedFiles, runID, jobID, generation, expectedState)
+	if err != nil {
+		return false, fmt.Errorf("pause backup run for rate limit: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil || updated == 0 {
+		return false, err
+	}
+
+	result, err = tx.ExecContext(ctx, `
+		UPDATE backup_jobs
+		SET status = 'WAITING_RATE_LIMIT',
+		    resume_after = $1,
+		    total_files = $2,
+		    total_bytes = $3,
+		    processed_files = $4,
+		    processed_bytes = $5,
+		    deduplicated_bytes = $6,
+		    failed_files = $7,
+		    error_code = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $8 AND run_generation = $9 AND status = $10
+	`, utc, progress.TotalFiles, progress.TotalBytes, progress.ProcessedFiles, progress.ProcessedBytes, progress.DeduplicatedBytes, progress.FailedFiles, jobID, generation, expectedState)
+	if err != nil {
+		return false, fmt.Errorf("pause backup job for rate limit: %w", err)
+	}
+	updated, err = result.RowsAffected()
+	if err != nil || updated == 0 {
+		return false, fmt.Errorf("backup job state no longer matches run")
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit backup rate-limit pause: %w", err)
+	}
+	return true, nil
+}
+
+// resumeDueRateLimitedBackupRunsContext moves waiting backup runs whose
+// resume_after window has elapsed back to QUEUED so a worker claims them again.
+func resumeDueRateLimitedBackupRunsContext(ctx context.Context, database *sql.DB, now time.Time) (int, error) {
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin backup rate-limit resume: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+		UPDATE backup_runs r
+		SET state = 'QUEUED', resume_after = NULL, updated_at = CURRENT_TIMESTAMP
+		FROM backup_jobs j
+		WHERE j.id = r.backup_job_id
+		  AND j.run_generation = r.generation
+		  AND j.status = 'WAITING_RATE_LIMIT'
+		  AND j.deletion_state = 'ACTIVE'
+		  AND r.state = 'WAITING_RATE_LIMIT'
+		  AND r.resume_after IS NOT NULL
+		  AND r.resume_after <= $1
+		RETURNING r.backup_job_id, r.generation
+	`, now.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("resume due rate-limited backup runs: %w", err)
+	}
+	defer rows.Close()
+
+	type resumedJob struct {
+		jobID      string
+		generation int
+	}
+	var resumed []resumedJob
+	for rows.Next() {
+		var item resumedJob
+		if err := rows.Scan(&item.jobID, &item.generation); err != nil {
+			return 0, fmt.Errorf("scan resumed backup run: %w", err)
+		}
+		resumed = append(resumed, item)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate resumed backup runs: %w", err)
+	}
+	for _, item := range resumed {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE backup_jobs
+			SET status = 'QUEUED', resume_after = NULL, updated_at = CURRENT_TIMESTAMP
+			WHERE id = $1 AND run_generation = $2 AND status = 'WAITING_RATE_LIMIT'
+		`, item.jobID, item.generation); err != nil {
+			return 0, fmt.Errorf("requeue resumed backup job: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit backup rate-limit resume: %w", err)
+	}
+	return len(resumed), nil
 }

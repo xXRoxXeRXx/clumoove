@@ -508,4 +508,34 @@ describe('BackupDashboard', () => {
       expect(field('Passphrase')!.value).toBe('');
     });
   });
+
+  it('shows waiting for provider limit banner with next attempt time for rate-limited mail backup', async () => {
+    await i18n.changeLanguage('en');
+    const resumeAfter = '2026-08-21T06:00:00Z';
+    const job: BackupJob = {
+      ...createBackupJob('WAITING_RATE_LIMIT', ['pause']),
+      source_provider: 'gmail',
+      resource_type: 'mails',
+      resume_after: resumeAfter,
+    };
+
+    vi.mocked(apiJson).mockImplementation(async (url: string) => {
+      if (url.endsWith('/runs')) {
+        return jsonResult([{
+          ...createBackupRuns()[0],
+          state: 'WAITING_RATE_LIMIT',
+          resume_after: resumeAfter,
+        }]);
+      }
+      return jsonResult(job);
+    });
+
+    await act(async () => {
+      root.render(<BackupDashboard backupId="backup-123" onBack={vi.fn()} />);
+    });
+
+    expect(container.textContent).toContain('Waiting for provider limit');
+    expect(container.textContent).toContain('Next attempt:');
+    expect(container.textContent).toContain('Progress is preserved and the backup will resume automatically.');
+  });
 });

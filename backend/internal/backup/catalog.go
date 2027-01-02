@@ -167,7 +167,8 @@ func (c catalogCopier) run(ctx context.Context, job *db.BackupJob, format backup
 	defer file.remove()
 	hash := sha256.New()
 	buffered := bufio.NewWriterSize(io.MultiWriter(file, hash), 1<<20)
-	encrypted, err := backuprepo.NewCatalogWriter(buffered, job.RepositoryID, sequence, keys.KeyPair)
+	catalogVersion := backuprepo.CatalogVersionForResourceType(job.EffectiveResourceType())
+	encrypted, err := backuprepo.NewCatalogWriterForVersion(buffered, job.RepositoryID, sequence, catalogVersion, keys.KeyPair)
 	if err != nil {
 		return err
 	}
@@ -440,7 +441,16 @@ func (c catalogImport) importCopy(ctx context.Context, lease db.Lease, job *db.B
 	if err != nil {
 		return err
 	}
-	return c.store.ImportBackupCatalogContext(ctx, lease, job.ID, next)
+	checked := func(record *db.BackupCatalogRecord) error {
+		if err := next(record); err != nil {
+			return err
+		}
+		if record.Job != nil && header.Version < backuprepo.CatalogVersionForResourceType(record.Job.ResourceType) {
+			return db.ErrBackupCatalogInvalid
+		}
+		return nil
+	}
+	return c.store.ImportBackupCatalogContext(ctx, lease, job.ID, checked)
 }
 
 // catalogRecords returns a function that decodes one record after the other. It

@@ -2,6 +2,7 @@ import React from 'react';
 import {
   SiNextcloud,
   SiDropbox,
+  SiGmail,
   SiGoogledrive,
   SiDeutschetelekom,
   SiImmich,
@@ -17,6 +18,7 @@ import {
   CircleStackIcon,
   CloudIcon,
   CommandLineIcon,
+  EnvelopeIcon,
   GlobeAltIcon,
   LockClosedIcon,
   ServerStackIcon,
@@ -109,6 +111,13 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({ provider, className 
 
     case 'local':
       return <FiHardDrive className={iconCls} aria-hidden="true" />;
+
+    case 'imap':
+    case 'outlook':
+      return <EnvelopeIcon className={iconCls} aria-hidden="true" />;
+
+    case 'gmail':
+      return <SiGmail className={iconCls} aria-hidden="true" />;
 
     default:
       return <CircleStackIcon className={iconCls} aria-hidden="true" />;

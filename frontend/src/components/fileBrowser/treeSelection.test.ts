@@ -208,6 +208,25 @@ describe('treeSelection', () => {
     });
   });
 
+  it('skips spam and trash below a selected mail folder until they are chosen', () => {
+    const role = (imapRole: string) => ({ metadata: { custom_props: { imap_role: imapRole } } });
+    const children = [makeFile('/[Gmail]/Gesendet', true, role('sent')), makeFile('/[Gmail]/Papierkorb', true, role('trash'))];
+    const contents = { '/': [makeFile('/INBOX', true), makeFile('/[Gmail]', true)], '/[Gmail]': children };
+
+    const loaded = inheritLoadedChildrenSelection({ '/INBOX': true, '/[Gmail]': true }, '/[Gmail]', children, false);
+    expect(loaded['/[Gmail]/Gesendet']).toBe(true);
+    expect(loaded['/[Gmail]/Papierkorb']).toBe(false);
+    expect(deriveSelectedPaths(loaded, contents)).toEqual(['/INBOX', '/[Gmail]']);
+
+    const withTrash = resolveHierarchicalSelectionState(loaded, '/[Gmail]/Papierkorb', contents);
+    expect(deriveSelectedPaths(withTrash, contents)).toEqual(['/INBOX', '/[Gmail]', '/[Gmail]/Papierkorb']);
+    expect(resolveHierarchicalSelectionState(withTrash, '/[Gmail]/Papierkorb', contents)).toEqual(loaded);
+
+    const withoutParent = resolveHierarchicalSelectionState(loaded, '/[Gmail]', contents);
+    const again = resolveHierarchicalSelectionState(withoutParent, '/[Gmail]', contents);
+    expect(again['/[Gmail]/Papierkorb']).toBe(false);
+  });
+
   it('derives minimal migration paths and sync paths', () => {
     const selected = {
       '/Docs': true,

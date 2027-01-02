@@ -27,12 +27,29 @@ export type Provider =
   | 'local'
   | 'immich'
   | 'mega'
-  | 'box';
+  | 'box'
+  | 'imap'
+  | 'gmail'
+  | 'outlook';
 
 
 export type ProviderId = Provider;
 
-export const OAUTH_PROVIDERS = ['dropbox', 'google', 'onedrive', 'sharepoint', 'hidrive', 'box'] as const satisfies readonly Provider[];
+export const OAUTH_PROVIDERS = ['dropbox', 'google', 'gmail', 'onedrive', 'sharepoint', 'outlook', 'hidrive', 'box'] as const satisfies readonly Provider[];
+
+export const MAIL_PROVIDERS = ['imap', 'gmail', 'outlook'] as const satisfies readonly Provider[];
+
+export function isMailProvider(provider: string): provider is (typeof MAIL_PROVIDERS)[number] {
+  return (MAIL_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function isMailExportTargetProvider(provider: string): boolean {
+  return (RESTORE_TARGET_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function isMailMigrationTargetProvider(provider: string): boolean {
+  return isMailProvider(provider) || isMailExportTargetProvider(provider);
+}
 
 export const RESTORE_TARGET_PROVIDERS = [
   'nextcloud',
@@ -53,10 +70,18 @@ export const RESTORE_TARGET_PROVIDERS = [
   'seafile',
   'mega',
   'local',
-] as const satisfies readonly Exclude<Provider, 'immich'>[];
+] as const satisfies readonly Exclude<Provider, 'immich' | 'imap' | 'gmail' | 'outlook'>[];
 
 export function isOAuthProvider(provider: string): provider is (typeof OAUTH_PROVIDERS)[number] {
   return (OAUTH_PROVIDERS as readonly string[]).includes(provider);
+}
+
+export function isOAuthConnection(provider: string, url?: string): boolean {
+  if (!isOAuthProvider(provider)) return false;
+  if (provider === 'gmail') {
+    return (url ?? '').trim().toLowerCase() === 'oauth://gmail';
+  }
+  return true;
 }
 
 export interface MigrationConfig {
@@ -87,6 +112,7 @@ export type JobStatus =
   | 'VERIFYING'
   | 'PAUSED'
   | 'PAUSED_CONNECTION_LOSS'
+  | 'WAITING_RATE_LIMIT'
   | 'COMPLETED'
   | 'COMPLETED_WITH_ERRORS'
   | 'FAILED'
@@ -94,7 +120,7 @@ export type JobStatus =
   | 'IDLE';
 
 /** User actions the backend allows for a job in its current status. */
-export type JobAction = 'start' | 'pause' | 'resume' | 'cancel' | 'edit_scope';
+export type JobAction = 'start' | 'pause' | 'resume' | 'cancel' | 'edit_scope' | 'catch_up';
 
 export interface User {
   id?: string;
@@ -121,6 +147,8 @@ export interface Migration {
   source_profile_id?: string | null;
   target_profile_id?: string | null;
   selected_paths?: string[];
+  selected_mails?: string[];
+  catch_up_available_until?: string | null;
   processed_files: number;
   total_files: number;
   processed_bytes: number;
@@ -129,6 +157,7 @@ export interface Migration {
   verified_files?: number;
   skipped_files?: number;
   failed_files?: number;
+  resume_after?: string | null;
   created_at: string;
 }
 
@@ -171,6 +200,7 @@ export interface SyncJob {
 export interface BackupJob {
   id: string;
   status: string;
+  resource_type?: string;
   allowed_actions?: JobAction[];
   /** Null if the server does not know the repository format of the backup. */
   encrypted: boolean | null;
@@ -195,6 +225,7 @@ export interface BackupJob {
   last_run_at: string | null;
   last_run_status: string | null;
   error_code: string | null;
+  resume_after?: string | null;
   /** When the target last received a copy of the catalog, from which another instance can restore. */
   catalog_copied_at?: string | null;
   /** Oldest backup points that the copy leaves out because it would become too large. */
@@ -218,6 +249,7 @@ export interface BackupRun {
   deduplicated_bytes: number;
   failed_files: number;
   error_code?: string | null;
+  resume_after?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;

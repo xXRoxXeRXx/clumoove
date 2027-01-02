@@ -11,7 +11,7 @@ import {
 } from './icons';
 import { Button } from './Button';
 import { useTranslation } from 'react-i18next';
-import type { CloudFile, MigrationConfig, ProviderId } from '../types';
+import { isMailMigrationTargetProvider, isMailProvider, type CloudFile, type MigrationConfig, type ProviderId } from '../types';
 
 import { useApiError } from '../utils/apiError';
 import { useOAuthPopup, type OAuthPopupOptions } from '../hooks/useOAuthPopup';
@@ -42,8 +42,12 @@ interface ConnectFormProps {
   onBack?: () => void;
 }
 
-function resetDraftForProvider(provider: ProviderId): ConnectionDraft {
-  return { ...createConnectionDraft(), provider };
+function resetDraftForProvider(provider: ProviderId, gmailOAuthEnabled: boolean): ConnectionDraft {
+  return {
+    ...createConnectionDraft(),
+    provider,
+    gmailAuthMode: provider === 'gmail' && !gmailOAuthEnabled ? 'app_password' : 'oauth',
+  };
 }
 
 export const ConnectForm: React.FC<ConnectFormProps> = ({
@@ -129,13 +133,18 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
         const scopes = msg.scopes ?? [];
         const patch: Partial<ConnectionDraft> = {
           oauthUser: msg.username || provider,
-          url: provider === 'sharepoint' ? '' : provider === 'onedrive' ? 'oauth://onedrive' : `https://api.${provider}.com`,
+          url: provider === 'sharepoint'
+            ? ''
+            : provider === 'onedrive' || provider === 'gmail'
+              ? `oauth://${provider}`
+              : `https://api.${provider}.com`,
           username: msg.username || provider,
           password: msg.token,
           refreshToken: msg.refreshToken || '',
           tokenExpiresIn: msg.expiresIn || 3600,
           oauthScopes: scopes,
           includeOutlook: hasOutlookPermissions(scopes),
+          ...(provider === 'gmail' ? { gmailAuthMode: 'oauth' as const } : {}),
         };
         if (role === 'source') patchSource(patch);
         else patchTarget(patch);
@@ -220,6 +229,18 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
         return;
       }
       setSourceVerified(true);
+      const srcIsMail = isMailProvider(sourceDraft.provider);
+      if (srcIsMail && !isMailMigrationTargetProvider(targetDraft.provider)) {
+        setTargetChoice('imap');
+        setTargetDraft(resetDraftForProvider('imap', Boolean(oauthProviders.gmail)));
+        setTargetSaveProfile(false);
+        setTargetProfileName('');
+      } else if (!srcIsMail && isMailProvider(targetDraft.provider)) {
+        setTargetChoice('nextcloud');
+        setTargetDraft(resetDraftForProvider('nextcloud', Boolean(oauthProviders.gmail)));
+        setTargetSaveProfile(false);
+        setTargetProfileName('');
+      }
       setSubStep(2);
     } finally {
       setLoading(false);
@@ -229,6 +250,16 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
   const providerOptions = useMemo(
     () => buildProviderOptions({ localStorageEnabled, oauthProviders }),
     [localStorageEnabled, oauthProviders],
+  );
+
+  const sourceIsMail = isMailProvider(sourceDraft.provider);
+  const targetProviderOptions = useMemo(
+    () => providerOptions.filter((opt) => (sourceIsMail ? isMailMigrationTargetProvider(opt.id) : opt.category !== 'mail')),
+    [providerOptions, sourceIsMail],
+  );
+  const targetProfiles = useMemo(
+    () => profiles.filter((p) => (sourceIsMail ? isMailMigrationTargetProvider(p.provider) : !isMailProvider(p.provider))),
+    [profiles, sourceIsMail],
   );
 
   return (
@@ -273,7 +304,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                   selectedProvider={sourceChoice}
                   onSelectProvider={(val) => {
                     setSourceChoice(val);
-                    setSourceDraft(resetDraftForProvider(toBackendProvider(val)));
+                    setSourceDraft(resetDraftForProvider(toBackendProvider(val), Boolean(oauthProviders.gmail)));
                     setSourceSaveProfile(false);
                     setSourceProfileName('');
                   }}
@@ -347,6 +378,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                     onChange={patchSource}
                     idPrefix="source"
                     providerChoice={sourceChoice}
+                    gmailOAuthEnabled={Boolean(oauthProviders.gmail)}
                     onOpenOAuthPopup={(options) => startOAuth(sourceDraft.provider, 'source', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />
@@ -376,18 +408,18 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
               <div className="md:col-span-6 border-r-0 md:border-r border-[var(--color-border-light)] md:pr-6 space-y-5">
                 <ProfileSelect
                   idPrefix="target"
-                  profiles={profiles}
+                  profiles={targetProfiles}
                   selectedId={targetDraft.profileId}
                   onSelect={(id) => applyProfile('target', id)}
                   onClear={() => { patchTarget({ profileId: '' }); setTargetSaveProfile(false); setTargetProfileName(''); }}
                 />
 
                 <ProviderSelector<ProviderChoiceId>
-                  providers={providerOptions}
+                  providers={targetProviderOptions}
                   selectedProvider={targetChoice}
                   onSelectProvider={(val) => {
                     setTargetChoice(val);
-                    setTargetDraft(resetDraftForProvider(toBackendProvider(val)));
+                    setTargetDraft(resetDraftForProvider(toBackendProvider(val), Boolean(oauthProviders.gmail)));
                     setTargetSaveProfile(false);
                     setTargetProfileName('');
                   }}
@@ -431,6 +463,7 @@ export const ConnectForm: React.FC<ConnectFormProps> = ({
                     onChange={patchTarget}
                     idPrefix="target"
                     providerChoice={targetChoice}
+                    gmailOAuthEnabled={Boolean(oauthProviders.gmail)}
                     onOpenOAuthPopup={(options) => startOAuth(targetDraft.provider, 'target', options)}
                     onToggleHelp={() => setShowHelp((prev) => !prev)}
                   />

@@ -63,6 +63,14 @@ func (s backupSide) sameAccount(account oauth.Account, repositoryFound, confirme
 		return nil
 	}
 	name := strings.TrimSpace(s.username)
+	if !oauth.ReportsAccount(s.provider) {
+		// The name is the mailbox address that the connection signed in with, which
+		// identifies the account.
+		if !strings.Contains(name, "@") || !strings.EqualFold(name, strings.TrimSpace(account.Name)) {
+			return errBackupAccountMismatch
+		}
+		return nil
+	}
 	if backup.UnknownOAuthName(name, s.provider) || name != strings.TrimSpace(account.Name) {
 		return errBackupAccountMismatch
 	}
@@ -156,7 +164,7 @@ func (api *backupAPI) handleReplaceBackupCredentials(w http.ResponseWriter, r *h
 		writeError(w, http.StatusInternalServerError, ErrEncryptionFailed)
 		return
 	}
-	if oauth.IsProvider(profile.Provider) && !persisted.RefreshTokenEncrypted.Valid {
+	if oauth.UsesOAuth(profile.Provider, profile.URL) && !persisted.RefreshTokenEncrypted.Valid {
 		writeValidationError(w, ErrRefreshTokenMissing)
 		return
 	}
@@ -213,7 +221,7 @@ func (api *backupAPI) checkReplacementConnection(connection *ownedProfileConnect
 			return "", false, err
 		}
 	}
-	if !oauth.IsProvider(side.provider) {
+	if !oauth.UsesOAuth(side.provider, side.url) {
 		return "", repositoryFound, nil
 	}
 	account, err := connection.OAuthAccount(ctx)

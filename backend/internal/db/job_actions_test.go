@@ -18,6 +18,7 @@ func TestAllowedMigrationActions(t *testing.T) {
 		"VERIFYING":              {JobActionCancel},
 		"PAUSED":                 {JobActionResume, JobActionCancel},
 		"PAUSED_CONNECTION_LOSS": {JobActionResume, JobActionCancel},
+		"WAITING_RATE_LIMIT":     {JobActionCancel},
 		"COMPLETED":              {},
 		"COMPLETED_WITH_ERRORS":  {},
 		"FAILED":                 {},
@@ -56,15 +57,16 @@ func TestAllowedSyncActions(t *testing.T) {
 
 func TestAllowedBackupActions(t *testing.T) {
 	cases := map[string][]JobAction{
-		"IDLE":      {JobActionStart, JobActionPause},
-		"FAILED":    {JobActionStart, JobActionPause},
-		"QUEUED":    {JobActionPause},
-		"SCANNING":  {JobActionPause},
-		"RUNNING":   {JobActionPause},
-		"VERIFYING": {JobActionPause},
-		"PAUSED":    {JobActionResume},
-		"DELETING":  {},
-		"UNKNOWN":   {},
+		"IDLE":               {JobActionStart, JobActionPause},
+		"FAILED":             {JobActionStart, JobActionPause},
+		"QUEUED":             {JobActionPause},
+		"SCANNING":           {JobActionPause},
+		"RUNNING":            {JobActionPause},
+		"VERIFYING":          {JobActionPause},
+		"WAITING_RATE_LIMIT": {JobActionPause},
+		"PAUSED":             {JobActionResume},
+		"DELETING":           {},
+		"UNKNOWN":            {},
 	}
 	for status, want := range cases {
 		if got := AllowedBackupActions(status); !reflect.DeepEqual(got, want) {

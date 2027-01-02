@@ -1408,6 +1408,7 @@ type backupModuleRestorePreviewRecord struct {
 	targetMegaMasterEnc      sql.NullString
 	targetConnectionIdentity string
 	targetRoot               string
+	mailFolderMapping        driver.Value
 	conflictStrategy         string
 	threads                  int
 	bandwidthMbps            int
@@ -1448,6 +1449,7 @@ type backupModuleRestoreJobRecord struct {
 	targetUsername           string
 	targetConnectionIdentity string
 	targetRoot               string
+	mailFolderMapping        driver.Value
 	conflictStrategy         string
 	threads                  int
 	bandwidthMbps            int
@@ -1787,8 +1789,8 @@ func jobRowValues(j *backupModuleJobRecord) []driver.Value {
 		j.id, j.userID, lockID, srcProfile, tgtProfile, j.sourceURL, j.sourceUsername, j.sourcePasswordEnc,
 		srcRefresh, srcExp, srcMegaSess, srcMegaKey,
 		j.targetURL, j.targetUsername, j.targetPasswordEnc, tgtRefresh, tgtExp,
-		tgtMegaSess, tgtMegaKey, j.sourceProvider, j.targetProvider, pathsRaw,
-		j.targetDir, j.repositoryID, j.repositoryRoot, j.cronExpression, j.timezone, int64(j.retentionCount), int64(j.threads), j.status, int64(j.runGeneration),
+		tgtMegaSess, tgtMegaKey, j.sourceProvider, j.targetProvider, "files", pathsRaw,
+		j.targetDir, j.repositoryID, j.repositoryRoot, j.cronExpression, j.timezone, int64(j.retentionCount), int64(j.threads), j.status, int64(j.runGeneration), nil,
 		lastRun, lastRunStatus, int64(j.totalFiles), j.totalBytes, int64(j.processedFiles), j.processedBytes, j.deduplicatedBytes, int64(j.failedFiles),
 		errCode, j.deletionState, j.createdAt, j.updatedAt, int64(1), nil, int64(0), nil, int64(0), false, nil, nil,
 	}
@@ -1831,7 +1833,7 @@ func restoreRunRowValues(r *backupModuleRestoreRunRecord) []driver.Value {
 	}
 	return []driver.Value{
 		r.id, r.restoreJobID, int64(r.generation), r.status, int64(r.totalFiles), r.totalBytes,
-		int64(r.processedFiles), r.processedBytes, int64(r.failedFiles), errCode,
+		int64(r.processedFiles), r.processedBytes, int64(r.failedFiles), errCode, nil,
 		started, finished, r.createdAt, r.updatedAt,
 	}
 }
@@ -1907,7 +1909,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 				rows = append(rows, jobRowValues(j))
 			}
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 51}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 53}, nil
 
 	case strings.Contains(query, "SELECT cron_expression, timezone FROM backup_jobs WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[]) FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]
@@ -1919,9 +1921,9 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "FROM backup_jobs j WHERE id = $1 AND user_id = $2"):
 		j, ok := s.jobs[asString(args[0].Value)]
 		if !ok || j.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 51}, nil
+			return &backupProfileConnectionRows{columns: 53}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 51}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 53}, nil
 
 	case strings.Contains(query, "SELECT status, run_generation FROM backup_jobs WHERE id = $1 FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]
@@ -1954,7 +1956,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		jobID, userID := asString(args[0].Value), asString(args[1].Value)
 		j, ok := s.jobs[jobID]
 		if !ok || j.userID != userID {
-			return &backupProfileConnectionRows{columns: 17}, nil
+			return &backupProfileConnectionRows{columns: 18}, nil
 		}
 		var rows [][]driver.Value
 		for _, r := range s.runs {
@@ -1977,10 +1979,10 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			rows = append(rows, []driver.Value{
 				r.id, r.backupJobID, int64(r.generation), r.trigger, schedKey, r.state,
 				int64(r.totalFiles), r.totalBytes, int64(r.processedFiles), r.processedBytes, r.deduplicatedBytes, int64(r.failedFiles),
-				errCode, started, finished, r.createdAt, r.updatedAt,
+				errCode, nil, started, finished, r.createdAt, r.updatedAt,
 			})
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 17}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 18}, nil
 
 	case strings.Contains(query, "FROM backup_snapshots") && strings.Contains(query, "ORDER BY created_at DESC"):
 		jobID := asString(args[0].Value)
@@ -2013,7 +2015,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		prefix = strings.NewReplacer(`\\`, `\`, `\%`, `%`, `\_`, `_`).Replace(prefix)
 		sn, ok := s.snapshots[snapID]
 		if !ok || sn.backupJobID != jobID || (sn.state != "READY" && sn.state != "PARTIAL" && sn.state != "DAMAGED") {
-			return &backupProfileConnectionRows{columns: 6}, nil
+			return &backupProfileConnectionRows{columns: 8}, nil
 		}
 		var rows [][]driver.Value
 		for _, item := range s.snapshotItems {
@@ -2027,9 +2029,9 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			if item.errorCode.Valid {
 				errCode = item.errorCode.String
 			}
-			rows = append(rows, []driver.Value{item.relativePath, item.isDir, item.sizeBytes, mtime, item.state, errCode})
+			rows = append(rows, []driver.Value{item.relativePath, item.isDir, item.sizeBytes, mtime, nil, item.state, errCode, false})
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 6}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 8}, nil
 
 	case strings.Contains(query, "INSERT INTO backup_maintenance"):
 		jobID, userID, mode := asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)
@@ -2141,7 +2143,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "INSERT INTO restore_previews"):
 		now := time.Now().UTC()
 		id := s.nextID("preview")
-		fp, _ := args[19].Value.([]byte)
+		fp, _ := args[20].Value.([]byte)
 		s.restorePreviews[id] = &backupModuleRestorePreviewRecord{
 			id:                       id,
 			userID:                   asString(args[0].Value),
@@ -2160,9 +2162,10 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			targetMegaMasterEnc:      asNullString(args[13].Value),
 			targetConnectionIdentity: asString(args[14].Value),
 			targetRoot:               asString(args[15].Value),
-			conflictStrategy:         asString(args[16].Value),
-			threads:                  asInt(args[17].Value),
-			bandwidthMbps:            asInt(args[18].Value),
+			mailFolderMapping:        args[16].Value,
+			conflictStrategy:         asString(args[17].Value),
+			threads:                  asInt(args[18].Value),
+			bandwidthMbps:            asInt(args[19].Value),
 			configFingerprint:        append([]byte(nil), fp...),
 			status:                   "QUEUED",
 			createdAt:                now,
@@ -2173,7 +2176,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "FROM restore_previews WHERE id = $1 AND user_id = $2 FOR UPDATE"):
 		p, ok := s.restorePreviews[asString(args[0].Value)]
 		if !ok || p.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 42}, nil
+			return &backupProfileConnectionRows{columns: 43}, nil
 		}
 		pathsRaw, _ := p.selectedPaths.Value()
 		var conflictsRaw driver.Value = []byte("[]")
@@ -2220,16 +2223,16 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{
 			p.id, p.userID, p.backupJobID, p.backupSnapshotID, retryID, tgtProfile, pathsRaw, p.targetProvider, p.targetURL, p.targetUsername,
-			pwd, ref, tokExp, megaSess, megaKey, p.targetConnectionIdentity, p.targetRoot, p.conflictStrategy, int64(p.threads), int64(p.bandwidthMbps),
+			pwd, ref, tokExp, megaSess, megaKey, p.targetConnectionIdentity, p.targetRoot, p.mailFolderMapping, p.conflictStrategy, int64(p.threads), int64(p.bandwidthMbps),
 			p.configFingerprint, p.status, int64(p.totalFiles), int64(p.totalDirectories), p.totalBytes, int64(p.existingFileConflicts), int64(p.mergeableDirectories),
 			int64(p.typeConflicts), int64(p.unavailableItems), int64(p.expectedSkips), int64(p.expectedRenames), int64(p.metadataWarnings), conflictsRaw,
 			errCode, int64(p.coordinatorGeneration), lease, workerHash, readyAt, expiresAt, p.createdAt, p.updatedAt, false,
-		}}, columns: 42}, nil
+		}}, columns: 43}, nil
 
 	case strings.Contains(query, "FROM restore_previews WHERE id = $1 AND user_id = $2"):
 		p, ok := s.restorePreviews[asString(args[0].Value)]
 		if !ok || p.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 30}, nil
+			return &backupProfileConnectionRows{columns: 31}, nil
 		}
 		pathsRaw, _ := p.selectedPaths.Value()
 		var conflictsRaw driver.Value = []byte("[]")
@@ -2253,16 +2256,16 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			expiresAt = p.expiresAt.Time
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{
-			p.id, p.userID, p.backupJobID, p.backupSnapshotID, retryID, tgtProfile, pathsRaw, p.targetProvider, p.targetRoot, p.conflictStrategy,
+			p.id, p.userID, p.backupJobID, p.backupSnapshotID, retryID, tgtProfile, pathsRaw, p.targetProvider, p.targetRoot, p.mailFolderMapping, p.conflictStrategy,
 			int64(p.threads), int64(p.bandwidthMbps), p.configFingerprint, p.status, int64(p.totalFiles), int64(p.totalDirectories), p.totalBytes,
 			int64(p.existingFileConflicts), int64(p.mergeableDirectories), int64(p.typeConflicts), int64(p.unavailableItems), int64(p.expectedSkips),
 			int64(p.expectedRenames), int64(p.metadataWarnings), conflictsRaw, errCode, readyAt, expiresAt, p.createdAt, p.updatedAt,
-		}}, columns: 30}, nil
+		}}, columns: 31}, nil
 
 	case strings.Contains(query, "FROM restore_jobs WHERE id = $1 AND user_id = $2 FOR UPDATE"):
 		rj, ok := s.restoreJobs[asString(args[0].Value)]
 		if !ok || rj.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 17}, nil
+			return &backupProfileConnectionRows{columns: 18}, nil
 		}
 		pathsRaw, _ := rj.selectedPaths.Value()
 		var tgtProfile driver.Value
@@ -2271,8 +2274,8 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{
 			rj.id, rj.userID, rj.backupJobID, rj.backupSnapshotID, tgtProfile, pathsRaw, rj.targetProvider, rj.targetURL, rj.targetUsername,
-			rj.targetConnectionIdentity, rj.targetRoot, rj.conflictStrategy, int64(rj.threads), int64(rj.bandwidthMbps), rj.configFingerprint, rj.createdAt, rj.updatedAt,
-		}}, columns: 17}, nil
+			rj.targetConnectionIdentity, rj.targetRoot, rj.mailFolderMapping, rj.conflictStrategy, int64(rj.threads), int64(rj.bandwidthMbps), rj.configFingerprint, rj.createdAt, rj.updatedAt,
+		}}, columns: 18}, nil
 
 	case strings.Contains(query, "SELECT NOT EXISTS (SELECT 1 FROM restore_runs WHERE restore_job_id = $1"):
 		jobID := asString(args[0].Value)
@@ -2288,7 +2291,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "INSERT INTO restore_jobs"):
 		now := time.Now().UTC()
 		id := s.nextID("rjob")
-		fp, _ := args[13].Value.([]byte)
+		fp, _ := args[14].Value.([]byte)
 		rj := &backupModuleRestoreJobRecord{
 			id:                       id,
 			userID:                   asString(args[0].Value),
@@ -2303,9 +2306,10 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			targetUsername:           asString(args[7].Value),
 			targetConnectionIdentity: asString(args[8].Value),
 			targetRoot:               asString(args[9].Value),
-			conflictStrategy:         asString(args[10].Value),
-			threads:                  asInt(args[11].Value),
-			bandwidthMbps:            asInt(args[12].Value),
+			mailFolderMapping:        args[10].Value,
+			conflictStrategy:         asString(args[11].Value),
+			threads:                  asInt(args[12].Value),
+			bandwidthMbps:            asInt(args[13].Value),
 			configFingerprint:        append([]byte(nil), fp...),
 			createdAt:                now,
 			updatedAt:                now,
@@ -2318,8 +2322,8 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		}
 		return &backupProfileConnectionRows{rows: [][]driver.Value{{
 			rj.id, rj.userID, rj.backupJobID, rj.backupSnapshotID, tgtProfile, pathsRaw, rj.targetProvider, rj.targetURL, rj.targetUsername,
-			rj.targetConnectionIdentity, rj.targetRoot, rj.conflictStrategy, int64(rj.threads), int64(rj.bandwidthMbps), rj.createdAt, rj.updatedAt,
-		}}, columns: 16}, nil
+			rj.targetConnectionIdentity, rj.targetRoot, rj.mailFolderMapping, rj.conflictStrategy, int64(rj.threads), int64(rj.bandwidthMbps), rj.createdAt, rj.updatedAt,
+		}}, columns: 17}, nil
 
 	case strings.Contains(query, "INSERT INTO restore_runs"):
 		now := time.Now().UTC()
@@ -2355,19 +2359,19 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 				rows = append(rows, restoreRunRowValues(rr))
 			}
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 15}, nil
 
 	case strings.Contains(query, "FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1 AND j.user_id = $2"):
 		runID, userID := asString(args[0].Value), asString(args[1].Value)
 		rr, ok := s.restoreRuns[runID]
 		if !ok {
-			return &backupProfileConnectionRows{columns: 14}, nil
+			return &backupProfileConnectionRows{columns: 15}, nil
 		}
 		rj := s.restoreJobs[rr.restoreJobID]
 		if rj == nil || rj.userID != userID {
-			return &backupProfileConnectionRows{columns: 14}, nil
+			return &backupProfileConnectionRows{columns: 15}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{restoreRunRowValues(rr)}, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{restoreRunRowValues(rr)}, columns: 15}, nil
 
 	case strings.Contains(query, "FROM restore_items i JOIN restore_runs r"):
 		runID, userID := asString(args[0].Value), asString(args[1].Value)
@@ -2461,8 +2465,19 @@ func (s *backupModuleTestState) execUpdate(query string, args []driver.NamedValu
 		jobID := asString(args[0].Value)
 		var n int64
 		for _, r := range s.runs {
-			if r.backupJobID == jobID && (r.state == "QUEUED" || r.state == "SCANNING" || r.state == "RUNNING" || r.state == "VERIFYING") {
+			if r.backupJobID == jobID && (r.state == "QUEUED" || r.state == "SCANNING" || r.state == "RUNNING" || r.state == "VERIFYING" || r.state == "WAITING_RATE_LIMIT") {
 				r.state = "CANCELLED"
+				n++
+			}
+		}
+		return driver.RowsAffected(n), nil
+
+	case strings.Contains(query, "DELETE FROM backup_snapshots WHERE backup_job_id = $1 AND state = 'PUBLISHING'"):
+		jobID := asString(args[0].Value)
+		var n int64
+		for id, sn := range s.snapshots {
+			if sn.backupJobID == jobID && sn.state == "PUBLISHING" {
+				delete(s.snapshots, id)
 				n++
 			}
 		}

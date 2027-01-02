@@ -148,3 +148,60 @@ func TestBackupJobMarshalJSONNeverGuessesTheEncryptionOfAnUnknownFormat(t *testi
 		}
 	}
 }
+
+func TestBackupJobResourceTypeDefaultsToFiles(t *testing.T) {
+	if got := (BackupJob{}).EffectiveResourceType(); got != DefaultBackupResourceType {
+		t.Fatalf("EffectiveResourceType() on zero job = %q, want %q", got, DefaultBackupResourceType)
+	}
+	if got := (BackupJob{ResourceType: "mails"}).EffectiveResourceType(); got != "mails" {
+		t.Fatalf("EffectiveResourceType() on mails job = %q, want %q", got, "mails")
+	}
+
+	payload, err := json.Marshal(BackupJob{ID: "job-legacy"})
+	if err != nil {
+		t.Fatalf("Marshal() error: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("Unmarshal() error: %v", err)
+	}
+	if got := decoded["resource_type"]; got != DefaultBackupResourceType {
+		t.Errorf("marshaled resource_type = %#v, want %q", got, DefaultBackupResourceType)
+	}
+}
+
+func TestBackupCatalogImportJobResourceTypeCompatibility(t *testing.T) {
+	// Pre-217 catalog copies have no resource_type field and must remain importable as "files".
+	var legacy BackupCatalogRecord
+	if err := json.Unmarshal([]byte(`{"job":{"source_provider":"nextcloud","selected_paths":["/docs"]}}`), &legacy); err != nil {
+		t.Fatalf("Unmarshal legacy job record: %v", err)
+	}
+	imp := &catalogImport{}
+	if err := imp.addJob(legacy.Job); err != nil {
+		t.Fatalf("addJob(legacy) error = %v, want nil", err)
+	}
+	if imp.jobResourceType != DefaultBackupResourceType {
+		t.Errorf("legacy jobResourceType = %q, want %q", imp.jobResourceType, DefaultBackupResourceType)
+	}
+
+	explicit := &catalogImport{}
+	if err := explicit.addJob(&BackupCatalogJob{SourceProvider: "nextcloud", ResourceType: "files", SelectedPaths: []string{"/docs"}}); err != nil {
+		t.Fatalf("addJob(files) error = %v, want nil", err)
+	}
+	if explicit.jobResourceType != DefaultBackupResourceType {
+		t.Errorf("explicit jobResourceType = %q, want %q", explicit.jobResourceType, DefaultBackupResourceType)
+	}
+
+	mails := &catalogImport{}
+	if err := mails.addJob(&BackupCatalogJob{SourceProvider: "imap", ResourceType: MailBackupResourceType, SelectedPaths: []string{"/INBOX"}}); err != nil {
+		t.Fatalf("addJob(mails) error = %v, want nil", err)
+	}
+	if mails.jobResourceType != MailBackupResourceType {
+		t.Errorf("mails jobResourceType = %q, want %q", mails.jobResourceType, MailBackupResourceType)
+	}
+
+	unsupported := &catalogImport{}
+	if err := unsupported.addJob(&BackupCatalogJob{SourceProvider: "nextcloud", ResourceType: "calendars", SelectedPaths: []string{"/cal"}}); err != ErrBackupCatalogInvalid {
+		t.Errorf("addJob(calendars) error = %v, want ErrBackupCatalogInvalid", err)
+	}
+}

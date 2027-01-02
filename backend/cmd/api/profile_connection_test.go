@@ -891,7 +891,7 @@ func TestOwnedProfileAccessEncryptProfileSecrets(t *testing.T) {
 	const key = "01234567890123456789012345678901"
 	access := &ownedProfileAccess{encryptionKey: key}
 
-	passEnc, refreshEnc, err := access.EncryptProfileSecrets("google", "access-secret", "refresh-secret")
+	passEnc, refreshEnc, err := access.EncryptProfileSecrets("google", "oauth://google", "access-secret", "refresh-secret")
 	if err != nil {
 		t.Fatalf("EncryptProfileSecrets() error = %v", err)
 	}
@@ -904,7 +904,23 @@ func TestOwnedProfileAccessEncryptProfileSecrets(t *testing.T) {
 		t.Fatalf("decrypted refresh = (%q, %v), want refresh-secret", gotRefresh, err)
 	}
 
-	basicPassEnc, emptyRefreshEnc, err := access.EncryptProfileSecrets("nextcloud", "basic-secret", "")
+	gmailOAuthEnc, _, err := access.EncryptProfileSecrets("gmail", "oauth://gmail", "gmail-access", "gmail-refresh")
+	if err != nil {
+		t.Fatalf("EncryptProfileSecrets(gmail oauth) error = %v", err)
+	}
+	if got, err := crypto.DecryptWithDomain(gmailOAuthEnc, key, crypto.DomainOAuthAccessToken); err != nil || got != "gmail-access" {
+		t.Fatalf("decrypted gmail oauth = (%q, %v), want gmail-access", got, err)
+	}
+
+	gmailAppEnc, gmailEmptyRefresh, err := access.EncryptProfileSecrets("gmail", "imaps://imap.gmail.com:993", "app-pass", "")
+	if err != nil {
+		t.Fatalf("EncryptProfileSecrets(gmail app password) error = %v", err)
+	}
+	if got, err := crypto.DecryptWithDomain(gmailAppEnc, key, crypto.ConnectionCredentialDomain(false)); err != nil || got != "app-pass" || gmailEmptyRefresh != "" {
+		t.Fatalf("decrypted gmail app password = (%q, %v, %q), want app-pass and empty refresh", got, err, gmailEmptyRefresh)
+	}
+
+	basicPassEnc, emptyRefreshEnc, err := access.EncryptProfileSecrets("nextcloud", "https://cloud.example.test", "basic-secret", "")
 	if err != nil {
 		t.Fatalf("EncryptProfileSecrets(nextcloud) error = %v", err)
 	}
@@ -1117,5 +1133,81 @@ func TestOwnedProfileAccessRequestProviderAndSnapshot(t *testing.T) {
 	}
 	if dec, _ := crypto.DecryptWithDomain(snap.Creds.RefreshTokenEncrypted.String, key, crypto.DomainOAuthRefreshToken); dec != "direct-refresh" {
 		t.Fatalf("snapshot refresh = %q, want direct-refresh", dec)
+	}
+}
+
+func TestOwnedProfileAccessOpenOwnedWiresOAuthTokenRefresherForGmailAndOutlook(t *testing.T) {
+	const key = "01234567890123456789012345678901"
+	now := time.Date(2026, time.November, 13, 12, 0, 0, 0, time.UTC)
+	accessEnc, _ := crypto.EncryptWithDomain("initial-access", key, crypto.DomainOAuthAccessToken)
+	refreshEnc, _ := crypto.EncryptWithDomain("initial-refresh", key, crypto.DomainOAuthRefreshToken)
+	appPassEnc, _ := crypto.EncryptWithDomain("app-password", key, crypto.ConnectionCredentialDomain(false))
+
+	gmailOAuthRow := profileTestRow("gmail-oauth", "user-1", "gmail", "oauth://gmail", "ada@gmail.com", accessEnc)
+	gmailOAuthRow[7] = refreshEnc
+	gmailOAuthRow[8] = now.Add(time.Hour)
+
+	outlookRow := profileTestRow("outlook-oauth", "user-1", "outlook", "imaps://outlook.office365.com:993", "ada@outlook.com", accessEnc)
+	outlookRow[7] = refreshEnc
+	outlookRow[8] = now.Add(time.Hour)
+
+	gmailAppRow := profileTestRow("gmail-app", "user-1", "gmail", "imaps://imap.gmail.com:993", "ada@gmail.com", appPassEnc)
+
+	database, _ := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
+		"gmail-oauth":   gmailOAuthRow,
+		"outlook-oauth": outlookRow,
+		"gmail-app":     gmailAppRow,
+	})
+
+	cases := []struct {
+		profileID     string
+		wantRefresher bool
+	}{
+		{profileID: "gmail-oauth", wantRefresher: true},
+		{profileID: "outlook-oauth", wantRefresher: true},
+		{profileID: "gmail-app", wantRefresher: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.profileID, func(t *testing.T) {
+			var capturedOpts []storage.ProviderOption
+			access := &ownedProfileAccess{
+				db:            database,
+				encryptionKey: key,
+				now:           func() time.Time { return now },
+				refreshOAuth: func(context.Context, string, string) (*oauth.TokenResponse, error) {
+					return &oauth.TokenResponse{AccessToken: "refreshed-access", RefreshToken: "refreshed-refresh", ExpiresIn: 3600}, nil
+				},
+				providerFactory: func(_ context.Context, _, _, _, _ string, opts ...storage.ProviderOption) (profileProvider, error) {
+					capturedOpts = append([]storage.ProviderOption(nil), opts...)
+					return &connectionOnlyProvider{}, nil
+				},
+			}
+
+			conn, err := access.OpenOwned(context.Background(), "user-1", tc.profileID)
+			if err != nil {
+				t.Fatalf("OpenOwned(%s) error = %v", tc.profileID, err)
+			}
+			defer conn.Close()
+
+			var resolved storage.ProviderOptions
+			for _, opt := range capturedOpts {
+				opt(&resolved)
+			}
+			if tc.wantRefresher {
+				if resolved.OAuthTokenRefresher == nil {
+					t.Fatalf("OpenOwned(%s) did not attach OAuthTokenRefresher", tc.profileID)
+				}
+				tok, err := resolved.OAuthTokenRefresher(context.Background(), true)
+				if err != nil {
+					t.Fatalf("OAuthTokenRefresher(%s) error = %v", tc.profileID, err)
+				}
+				if tok != "refreshed-access" {
+					t.Fatalf("OAuthTokenRefresher(%s) = %q, want refreshed-access", tc.profileID, tok)
+				}
+			} else if resolved.OAuthTokenRefresher != nil {
+				t.Fatalf("OpenOwned(%s) unexpectedly attached OAuthTokenRefresher", tc.profileID)
+			}
+		})
 	}
 }

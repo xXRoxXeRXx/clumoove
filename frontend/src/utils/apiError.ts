@@ -20,3 +20,15 @@ export const useApiError = () => {
     return t('errors.UNKNOWN');
   }, [t]);
 };
+
+/**
+ * Translates the stored error of a job or file. Mail jobs store a machine-readable
+ * code there; every other job stores a readable text, which stays unchanged.
+ */
+export const useStoredError = () => {
+  const translateApiError = useApiError();
+  return useCallback(
+    (message: string): string => (/^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(message.trim()) ? translateApiError(message.trim()) : message),
+    [translateApiError],
+  );
+};

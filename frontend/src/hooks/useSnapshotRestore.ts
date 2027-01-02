@@ -8,10 +8,13 @@ import {
   downloadRestoreReport,
   getRestorePreview,
   getRestoreRun,
+  listRestoreMailFolders,
   listRestoreRunItems,
   listRestoreRuns,
 } from '../api/backups';
+import type { MailFolder } from '../api/migrations';
 import { listConnectionProfiles } from '../api/profiles';
+import { isMailProvider } from '../types';
 import { apiResponseError } from '../utils/apiClient';
 import { useApiError } from '../utils/apiError';
 import { usePassphraseRequest } from './usePassphraseRequest';
@@ -41,6 +44,7 @@ export type RestoreRun = {
   total_bytes: number;
   processed_bytes: number;
   failed_files: number;
+  resume_after?: string | null;
 };
 
 export type RestoreItem = {
@@ -62,6 +66,7 @@ const initialForm = {
   directUsername: '',
   directPassword: '',
   directRefreshToken: '',
+  mailRestoreMode: 'dated' as 'dated' | 'original',
   targetRoot: '/',
   strategy: 'RENAME',
   threads: 8,
@@ -74,24 +79,48 @@ export function isRestoreFinished(run: RestoreRun): boolean {
   return ['COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(run.status);
 }
 
+function formatLocalISODate(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export interface UseSnapshotRestoreOptions {
   jobID: string;
   /** Starting a restore of an encrypted backup needs its passphrase. */
   encrypted: boolean;
+  /** Mail backups restore into mailbox targets with a dated folder and SKIP strategy by default. */
+  isMailBackup?: boolean;
   /** Receives a translated message, or an empty string when a new attempt starts. */
   onError: (message: string) => void;
 }
 
 /** Owns restoring from a snapshot: the dialog, its preview, the started run and the restore history. */
-export function useSnapshotRestore({ jobID, encrypted, onError }: UseSnapshotRestoreOptions) {
+export function useSnapshotRestore({ jobID, encrypted, isMailBackup = false, onError }: UseSnapshotRestoreOptions) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const { passphrase, error: startError, busy: starting, send, clear: clearPassphrase, field: passphraseField } = usePassphraseRequest();
   const [open, setOpen] = useState(false);
   const [profiles, setProfiles] = useState<Array<{ id: string; name: string; provider: string }>>([]);
-  const [form, setForm] = useState<RestoreForm>(initialForm);
+  const [form, setForm] = useState<RestoreForm>(() => (
+    isMailBackup
+      ? {
+          ...initialForm,
+          directProvider: 'imap',
+          targetRoot: `/${t('backup.restoreDefaultMailFolder', { date: formatLocalISODate() })}`,
+          strategy: 'SKIP',
+          threads: 4,
+        }
+      : initialForm
+  ));
   const [preview, setPreview] = useState<RestorePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [mailSourceFolders, setMailSourceFolders] = useState<MailFolder[]>([]);
+  const [mailTargetFolders, setMailTargetFolders] = useState<MailFolder[]>([]);
+  const [mailMapping, setMailMapping] = useState<Record<string, string>>({});
+  const [mailFoldersLoading, setMailFoldersLoading] = useState(false);
+  const [mailFoldersError, setMailFoldersError] = useState('');
   const [run, setRun] = useState<RestoreRun | null>(null);
   const [history, setHistory] = useState<RestoreRun[]>([]);
   const [items, setItems] = useState<RestoreItem[]>([]);
@@ -107,8 +136,12 @@ export function useSnapshotRestore({ jobID, encrypted, onError }: UseSnapshotRes
   useEffect(() => {
     if (!open || profiles.length > 0) return;
     void listConnectionProfiles()
-      .then((result) => result.ok !== false && setProfiles((result.data?.profiles || []).filter((profile) => profile.provider !== 'immich')));
-  }, [profiles.length, open]);
+      .then((result) => result.ok !== false && setProfiles((result.data?.profiles || []).filter((profile) => (
+        isMailBackup
+          ? isMailProvider(profile.provider)
+          : profile.provider !== 'immich' && !isMailProvider(profile.provider)
+      ))));
+  }, [profiles.length, open, isMailBackup]);
 
   usePolling({
     id: history.some((entry) => !isRestoreFinished(entry)) ? 'history' : null,
@@ -147,27 +180,67 @@ export function useSnapshotRestore({ jobID, encrypted, onError }: UseSnapshotRes
     ? Boolean(form.targetProfileID)
     : Boolean(form.directPassword) || form.directProvider === 'local';
 
+  const buildTargetPayload = () => (
+    form.targetMode === 'profile'
+      ? { target_profile_id: form.targetProfileID }
+      : {
+          target_provider: form.directProvider,
+          target_url: form.directURL,
+          target_username: form.directUsername,
+          target_password: form.directPassword,
+          target_refresh_token: form.directRefreshToken,
+        }
+  );
+
+  const loadMailFolders = async (snapshotID: string, selectedPaths: string[]) => {
+    if (!isMailBackup || !targetReady) return;
+    setMailFoldersLoading(true);
+    setMailFoldersError('');
+    try {
+      const result = await listRestoreMailFolders({
+        backupId: jobID,
+        snapshotId: snapshotID,
+        payload: {
+          ...buildTargetPayload(),
+          selected_paths: selectedPaths,
+        },
+      });
+      if (result.ok === false) {
+        setMailFoldersError(translateApiError(result.errorCode));
+        return;
+      }
+      if (!result.data?.success) {
+        setMailFoldersError(translateApiError(result.data?.error_code));
+        return;
+      }
+      setMailSourceFolders(result.data.source_folders || []);
+      setMailTargetFolders(result.data.target_folders || []);
+      setMailMapping(result.data.default_mapping || {});
+    } catch {
+      setMailFoldersError(t('backup.restoreFailed'));
+    } finally {
+      setMailFoldersLoading(false);
+    }
+  };
+
+  const updateMailMapping = (sourcePath: string, targetPath: string) => {
+    setMailMapping((current) => ({ ...current, [sourcePath]: targetPath }));
+  };
+
   const createPreview = async (snapshotID: string, selectedPaths: string[]) => {
     if (selectedPaths.length === 0 || !targetReady) return;
     setPreviewLoading(true);
     onError('');
     try {
-      const target = form.targetMode === 'profile'
-        ? { target_profile_id: form.targetProfileID }
-        : {
-            target_provider: form.directProvider,
-            target_url: form.directURL,
-            target_username: form.directUsername,
-            target_password: form.directPassword,
-            target_refresh_token: form.directRefreshToken,
-          };
+      const isOriginalFolders = isMailBackup && form.mailRestoreMode === 'original';
       const result = await createRestorePreview({
         backupId: jobID,
         snapshotId: snapshotID,
         payload: {
-          ...target,
+          ...buildTargetPayload(),
           selected_paths: selectedPaths,
-          target_root: form.targetRoot,
+          target_root: isOriginalFolders ? '/' : form.targetRoot,
+          ...(isOriginalFolders && Object.keys(mailMapping).length > 0 ? { mail_folder_mapping: mailMapping } : {}),
           conflict_strategy: form.strategy,
           threads: form.threads,
           bandwidth_mbps: form.bandwidthMbps,
@@ -254,6 +327,8 @@ export function useSnapshotRestore({ jobID, encrypted, onError }: UseSnapshotRes
 
   return {
     open, changeOpen, profiles, form, updateForm, targetReady,
+    mailSourceFolders, mailTargetFolders, mailMapping, mailFoldersLoading, mailFoldersError,
+    loadMailFolders, updateMailMapping,
     preview, previewLoading, createPreview, cancelPreview,
     passphraseField, canStart, starting, startError, start,
     run, cancelRun,

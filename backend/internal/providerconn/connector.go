@@ -44,7 +44,7 @@ type Spec struct {
 	URL      string
 	Username string
 
-	// PasswordEncrypted is decrypted with crypto.ConnectionCredentialDomain(oauth.IsProvider(Provider))
+	// PasswordEncrypted is decrypted with crypto.ConnectionCredentialDomain(oauth.UsesOAuth(Provider, URL))
 	// unless PlaintextPassword is non-empty.
 	PasswordEncrypted string
 	// PlaintextPassword, when non-empty, is used directly without decrypting
@@ -57,6 +57,12 @@ type Spec struct {
 	// RefreshOAuth, when non-nil, is invoked after decrypting PasswordEncrypted
 	// to obtain a fresh OAuth access token before provider construction.
 	RefreshOAuth OAuthRefreshFunc
+
+	// SessionTokenRefresher, when non-nil and oauth.UsesOAuth(Provider, URL) is
+	// true, is forwarded via storage.WithOAuthTokenRefresher so long-lived
+	// sessions (such as Gmail/Outlook IMAP XOAUTH2) can refresh expired access
+	// tokens mid-session without aborting the operation.
+	SessionTokenRefresher func(ctx context.Context, force bool) (string, error)
 
 	// MegaSessionIDEncrypted and MegaMasterKeyEncrypted are decoded via
 	// megasecret.DecodeProviderMegaSession when Provider == "mega" and
@@ -116,7 +122,7 @@ func OpenWith[T any](ctx context.Context, c *Connector, spec Spec, factory Typed
 	if spec.PlaintextPassword != "" {
 		password = spec.PlaintextPassword
 	} else if spec.PasswordEncrypted != "" {
-		plain, err := crypto.DecryptBytesWithDomain(spec.PasswordEncrypted, encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(spec.Provider)))
+		plain, err := crypto.DecryptBytesWithDomain(spec.PasswordEncrypted, encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(spec.Provider, spec.URL)))
 		if err != nil {
 			if !spec.IgnoreDecryptError {
 				return zero, fmt.Errorf("%w: %w", ErrDecryptCredential, err)
@@ -155,9 +161,12 @@ func OpenWith[T any](ctx context.Context, c *Connector, spec Spec, factory Typed
 		defer clear(megaSession.MasterKey)
 	}
 
-	opts := make([]storage.ProviderOption, 0, len(spec.Options)+1)
+	opts := make([]storage.ProviderOption, 0, len(spec.Options)+2)
 	if spec.Provider == "mega" {
 		opts = append(opts, storage.WithProviderMegaSession(megaSession))
+	}
+	if spec.SessionTokenRefresher != nil && oauth.UsesOAuth(spec.Provider, spec.URL) {
+		opts = append(opts, storage.WithOAuthTokenRefresher(spec.SessionTokenRefresher))
 	}
 	opts = append(opts, spec.Options...)
 

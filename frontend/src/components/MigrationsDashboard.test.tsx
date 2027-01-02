@@ -526,6 +526,33 @@ describe('MigrationsDashboard tabs', () => {
       expect(isControlDisabled(control(i18n.t('dashboard.resume')) ?? control(i18n.t('dashboard.pause')))).toBe(true);
     });
 
+    it('renders catch-up action and deadline for completed mail migration and starts catch-up', async () => {
+      await renderWith({
+        migrations: [{
+          ...createMigration('imaps://mail.example.test:993', 'COMPLETED'),
+          source_provider: 'imap',
+          target_provider: 'imap',
+          selected_mails: ['/INBOX'],
+          allowed_actions: ['catch_up'],
+          catch_up_available_until: '2026-04-01T12:00:00Z',
+        }],
+      });
+
+      const catchUpBtn = control(i18n.t('dashboard.catchUp'));
+      expect(catchUpBtn).not.toBeNull();
+      expect(isControlDisabled(catchUpBtn)).toBe(false);
+      expect(container.textContent).toContain('2026');
+
+      await act(async () => {
+        catchUpBtn?.click();
+        await Promise.resolve();
+      });
+      expect(vi.mocked(apiJson)).toHaveBeenCalledWith(
+        '/api/migration/imaps%3A%2F%2Fmail.example.test%3A993/catch-up',
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+
     it.each([
       ['PAUSED', ['resume'] as const, 'sync.resume', false],
       ['IDLE', ['start', 'pause'] as const, 'sync.pause', false],

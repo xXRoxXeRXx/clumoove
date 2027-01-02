@@ -82,7 +82,7 @@ func (api *profileAPI) handleCreateProfile(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	passEnc, refreshEncStr, err := api.profiles.EncryptProfileSecrets(req.Provider, req.Password, req.RefreshToken)
+	passEnc, refreshEncStr, err := api.profiles.EncryptProfileSecrets(req.Provider, urlStr, req.Password, req.RefreshToken)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, ErrEncryptionFailed)
 		return
@@ -204,7 +204,11 @@ func (api *profileAPI) handleUpdateConnectionProfile(w http.ResponseWriter, r *h
 	if r.URL.Query().Get("username") == "1" || req.Username != "" {
 		in.Username = &req.Username
 	}
-	passEnc, refreshEnc, err := api.profiles.EncryptProfileSecrets(credentialProvider, req.Password, req.RefreshToken)
+	credentialURL := existing.URL
+	if in.URL != nil {
+		credentialURL = *in.URL
+	}
+	passEnc, refreshEnc, err := api.profiles.EncryptProfileSecrets(credentialProvider, credentialURL, req.Password, req.RefreshToken)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, ErrEncryptionFailed)
 		return
@@ -325,10 +329,8 @@ func (api *profileAPI) handleTestProfile(w http.ResponseWriter, r *http.Request)
 		}
 		if errors.Is(err, errProfileConnectFailed) {
 			api.logf(r, "handleTestProfile: connection failed for profile %s (provider %s): %v", id, provider, err)
-			if errors.Is(err, storage.ErrMegaMFARequired) {
-				writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrMegaMFAUnsupported})
-				return
-			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, ErrSourceConnectionFailed)})
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrSourceConnectionFailed})
 		return

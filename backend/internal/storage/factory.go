@@ -32,12 +32,23 @@ var (
 
 // ProviderOptions carries explicit session-specific settings for NewProvider.
 type ProviderOptions struct {
-	MegaSession MegaSession
-	Threads     int
+	MegaSession         MegaSession
+	Threads             int
+	OAuthTokenRefresher func(ctx context.Context, force bool) (string, error)
 }
 
 // ProviderOption configures a provider created via NewProvider.
 type ProviderOption func(*ProviderOptions)
+
+// WithOAuthTokenRefresher supplies a callback that returns a fresh OAuth access
+// token for long-lived sessions (such as IMAP XOAUTH2) when a token expires.
+func WithOAuthTokenRefresher(fn func(ctx context.Context, force bool) (string, error)) ProviderOption {
+	return func(opts *ProviderOptions) {
+		if fn != nil {
+			opts.OAuthTokenRefresher = fn
+		}
+	}
+}
 
 // WithProviderMegaSession attaches MEGA session material explicitly for
 // provider construction instead of passing secrets via context.Context.
@@ -147,6 +158,13 @@ type JobSupport struct {
 	Restore   bool
 }
 
+// DailyTransferLimits declares documented per-day transfer quotas for a
+// provider (in bytes per day). Zero means no known daily limit.
+type DailyTransferLimits struct {
+	DownloadBytesPerDay int64 `json:"download_bytes_per_day,omitempty"`
+	UploadBytesPerDay   int64 `json:"upload_bytes_per_day,omitempty"`
+}
+
 func (j JobSupport) any() bool {
 	return j.Migration || j.Sync || j.Backup || j.Restore
 }
@@ -233,6 +251,7 @@ type providerRegistration struct {
 	SupportsAtomicRename         bool
 	OnlySkipConflictStrategy     bool
 	VerifiesByTargetResourceID   bool
+	DailyLimits                  DailyTransferLimits
 	// AcceptsTargetFile reports whether the provider accepts a file with the
 	// given name as a migration target. Nil means all file names are accepted.
 	AcceptsTargetFile         func(name string) bool
@@ -988,6 +1007,51 @@ var providerCatalogueEntries = []providerRegistration{
 			return NewBoxProvider(password)
 		},
 	},
+	{
+		Type:                     "imap",
+		RequiresHost:             true,
+		RequiresEgressValidation: true,
+		RejectsURLUserinfo:       true,
+		ValidateURL:              ValidateIMAPConnectionURL,
+		Jobs:                     JobSupport{Migration: true, Backup: true, Restore: true},
+		NameRules:                posixNameRules,
+		SupportedResourceTypes:   map[string]bool{"mails": true},
+		SupportsAtomicRename:     false,
+		OnlySkipConflictStrategy: true,
+		VerificationMode:         VerificationSizeOnly,
+		Construct: func(ctx context.Context, urlStr, username, password string) (StorageProvider, error) {
+			return NewIMAPProvider(ctx, urlStr, username, password)
+		},
+	},
+	{
+		Type:                     "gmail",
+		ValidateURL:              ValidateGmailConnectionURL,
+		Jobs:                     JobSupport{Migration: true, Backup: true, Restore: true},
+		NameRules:                posixNameRules,
+		SupportedResourceTypes:   map[string]bool{"mails": true},
+		SupportsAtomicRename:     false,
+		OnlySkipConflictStrategy: true,
+		DailyLimits: DailyTransferLimits{
+			DownloadBytesPerDay: 2500 * 1000 * 1000, // 2,500 MB/day documented Gmail IMAP download limit
+			UploadBytesPerDay:   500 * 1000 * 1000,  // 500 MB/day documented Gmail IMAP upload limit
+		},
+		VerificationMode: VerificationSizeOnly,
+		ConstructWithOptions: func(_ context.Context, urlStr, username, password string, opts ProviderOptions) (StorageProvider, error) {
+			return NewGmailProvider(urlStr, username, password, opts.OAuthTokenRefresher)
+		},
+	},
+	{
+		Type:                     "outlook",
+		Jobs:                     JobSupport{Migration: true, Backup: true, Restore: true},
+		NameRules:                posixNameRules,
+		SupportedResourceTypes:   map[string]bool{"mails": true},
+		SupportsAtomicRename:     false,
+		OnlySkipConflictStrategy: true,
+		VerificationMode:         VerificationSizeOnly,
+		ConstructWithOptions: func(_ context.Context, _, username, password string, opts ProviderOptions) (StorageProvider, error) {
+			return NewOutlookIMAPProvider(username, password, opts.OAuthTokenRefresher)
+		},
+	},
 }
 
 // NewManagerRenamer selects a provider's dedicated manager implementation
@@ -1040,6 +1104,39 @@ func ProviderSupportsTargetResourceType(providerType, resourceType string) bool 
 	return defaultProviderCatalogue.providerSupportsTargetResourceType(providerType, resourceType)
 }
 
+// IsMailProvider reports whether providerType is a mailbox provider (supports "mails").
+func IsMailProvider(providerType string) bool {
+	return ProviderSupportsSourceResourceType(providerType, "mails")
+}
+
+// ProviderSupportsMailExportTarget reports whether providerType is a file
+// storage provider that can receive exported .eml files in folders.
+// Virtual providers (such as Immich) and providers that reject .eml files
+// return false.
+func ProviderSupportsMailExportTarget(providerType string) bool {
+	if IsMailProvider(providerType) {
+		return false
+	}
+	if !ProviderSupportsJob(providerType, JobKindMigration) {
+		return false
+	}
+	if !ProviderSupportsTargetResourceType(providerType, "files") {
+		return false
+	}
+	if IsVirtualProvider(providerType) {
+		return false
+	}
+	return TargetAcceptsFile(providerType, "message.eml")
+}
+
+// ProviderSupportsMailMigrationTarget reports whether providerType can be the
+// target of a mail migration (either another mailbox or a mail-export file
+// storage target).
+func ProviderSupportsMailMigrationTarget(providerType string) bool {
+	return ProviderSupportsTargetResourceType(providerType, "mails") ||
+		ProviderSupportsMailExportTarget(providerType)
+}
+
 // IsVirtualProvider reports whether providerType uses virtual item references rather than filesystem paths.
 func IsVirtualProvider(providerType string) bool {
 	return defaultProviderCatalogue.isVirtualProvider(providerType)
@@ -1054,6 +1151,16 @@ func NameRulesFor(providerType string) (NameRules, bool) {
 // JobSupportFor returns which background job types providerType supports.
 func JobSupportFor(providerType string) JobSupport {
 	return defaultProviderCatalogue.jobSupportFor(providerType)
+}
+
+// DailyLimitsFor returns the documented daily transfer limits for providerType.
+// Providers without known daily limits return the zero DailyTransferLimits.
+func DailyLimitsFor(providerType string) DailyTransferLimits {
+	entry, ok := defaultProviderCatalogue.lookup(providerType)
+	if !ok {
+		return DailyTransferLimits{}
+	}
+	return entry.DailyLimits
 }
 
 // ProviderSupportsJob reports whether providerType can be used for kind.

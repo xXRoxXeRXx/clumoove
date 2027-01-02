@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"backend/internal/db"
 )
@@ -35,6 +36,12 @@ func (stubStore) BackupRunActiveContext(context.Context, string, int, string) (b
 }
 func (stubStore) TransitionBackupRunContext(context.Context, string, int, string, string, string) (bool, error) {
 	panic("unexpected call to Store.TransitionBackupRunContext")
+}
+func (stubStore) PauseBackupRunForRateLimitContext(context.Context, string, int, string, string, time.Time, db.BackupRunProgress) (bool, error) {
+	panic("unexpected call to Store.PauseBackupRunForRateLimitContext")
+}
+func (stubStore) ResumeDueRateLimitedBackupRunsContext(context.Context, time.Time) (int, error) {
+	return 0, nil
 }
 func (stubStore) FinalizeBackupRunContext(context.Context, string, int, string, string, string, int, int64, int, int64, int64, int, *string) (bool, error) {
 	panic("unexpected call to Store.FinalizeBackupRunContext")

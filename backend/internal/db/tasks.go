@@ -412,9 +412,9 @@ func updateMigrationTaskAndProgress(db *sql.DB, ctx context.Context, t *Task, fi
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE tasks SET status = $1, attempts = $2, error_message = $3, next_retry_at = $4, worker_hash = $5,
-			source_hash = $6, target_hash = $7, checksum_verified = $8, updated_at = CURRENT_TIMESTAMP
+			source_hash = $6, target_hash = $7, checksum_verified = $8, file_size = $12, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $9 AND migration_id = $10 AND status = 'RUNNING' AND claim_epoch = $11
-	`, t.Status, t.Attempts, t.ErrorMessage, t.NextRetryAt, t.WorkerHash, t.SourceHash, t.TargetHash, t.ChecksumVerified, t.ID, t.MigrationID, t.ClaimEpoch)
+	`, t.Status, t.Attempts, t.ErrorMessage, t.NextRetryAt, t.WorkerHash, t.SourceHash, t.TargetHash, t.ChecksumVerified, t.ID, t.MigrationID, t.ClaimEpoch, t.FileSize)
 	if err != nil {
 		return err
 	}
@@ -566,7 +566,7 @@ func failMigrationForAuthentication(db *sql.DB, ctx context.Context, t *Task, er
 		return false, err
 	}
 	res, err = tx.ExecContext(ctx, `UPDATE migrations m SET
-		status='FAILED', error_message=$1, notification_generation=CASE WHEN m.status NOT IN ('COMPLETED','COMPLETED_WITH_ERRORS','FAILED') THEN m.notification_generation+1 ELSE m.notification_generation END,
+		status='FAILED', error_message=$1, resume_after=NULL, notification_generation=CASE WHEN m.status NOT IN ('COMPLETED','COMPLETED_WITH_ERRORS','FAILED') THEN m.notification_generation+1 ELSE m.notification_generation END,
 		processed_files=s.processed, processed_bytes=s.bytes, live_bytes=s.bytes, skipped_files=s.skipped, failed_files=s.failed, updated_at=CURRENT_TIMESTAMP
 		FROM (SELECT COUNT(*) FILTER (WHERE status IN ('COMPLETED','SKIPPED','FAILED','CANCELLED'))::int AS processed,
 		COALESCE(SUM(file_size) FILTER (WHERE status='COMPLETED'),0)::bigint AS bytes,
@@ -574,7 +574,8 @@ func failMigrationForAuthentication(db *sql.DB, ctx context.Context, t *Task, er
 		COUNT(*) FILTER (WHERE status IN ('FAILED','CANCELLED'))::int AS failed FROM tasks WHERE migration_id=$2) s
 		-- Do not overwrite a user cancellation that committed after the worker
 		-- claimed its task. Returning no row rolls back all task changes above.
-		WHERE m.id=$2 AND m.status IN ('RUNNING','INDEXING')`, errMsg, t.MigrationID)
+		-- Another thread may have just paused the migration for a provider limit.
+		WHERE m.id=$2 AND m.status IN ('RUNNING','INDEXING','WAITING_RATE_LIMIT')`, errMsg, t.MigrationID)
 	if err != nil {
 		return false, err
 	}
@@ -725,6 +726,38 @@ func resetMigrationForReindex(db *sql.DB, ctx context.Context, migrationID strin
 	}
 
 	return tx.Commit()
+}
+
+// startMigrationCatchUp transitions a completed mail migration back to INDEXING
+// while keeping all previously recorded tasks intact, so the indexer scans the
+// source for newly arrived messages without re-transferring existing ones.
+func startMigrationCatchUp(database *sql.DB, ctx context.Context, migrationID string) error {
+	res, err := database.ExecContext(ctx, `
+		UPDATE migrations
+		SET status = 'INDEXING',
+		    discovery_complete = FALSE,
+		    discovery_generation = discovery_generation + 1,
+		    indexing_lease_until = NULL,
+		    failed_retry_done = FALSE,
+		    error_message = NULL,
+		    email_sent = FALSE,
+		    notification_generation = notification_generation + 1,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1
+		  AND status = ANY($2::text[])
+		  AND CASE WHEN jsonb_typeof(selected_mails) = 'array' THEN jsonb_array_length(selected_mails) > 0 ELSE FALSE END
+	`, migrationID, pq.Array(migrationCatchUpFrom))
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrMigrationNotCatchUpEligible
+	}
+	return nil
 }
 
 func getFailedTasksForReport(db *sql.DB, migrationID string) ([]Task, error) {
@@ -941,4 +974,26 @@ func deleteIndexingErrors(db *sql.DB, migrationID string) error {
 	query := `DELETE FROM indexing_errors WHERE migration_id = $1`
 	_, err := db.Exec(query, migrationID)
 	return err
+}
+
+// hasCompletedMailDuplicate reports whether migrationID already completed a
+// mail task with the same content/target-folder fingerprint, excluding the
+// current task. This detects duplicates from the migration's own record even
+// if UIDVALIDITY changed on the source.
+func hasCompletedMailDuplicate(db *sql.DB, ctx context.Context, migrationID, excludeTaskID, fingerprint string) (bool, error) {
+	if fingerprint == "" {
+		return false, nil
+	}
+	var exists bool
+	err := db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM tasks
+			WHERE migration_id = $1
+			  AND resource_type = 'mails'
+			  AND status = 'COMPLETED'
+			  AND id <> $2
+			  AND metadata->'custom_props'->>'mail_fingerprint' = $3
+		)
+	`, migrationID, excludeTaskID, fingerprint).Scan(&exists)
+	return exists, err
 }

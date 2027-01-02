@@ -28,7 +28,7 @@ import {
   type ProviderChoiceId,
   type ProviderOption,
 } from './connect/providerOptions';
-import { isOAuthProvider, type ProviderId } from '../types';
+import { isMailProvider, isOAuthConnection, type ProviderId } from '../types';
 
 export interface ConnectionManagerProps {
   apiUrl: string;
@@ -152,6 +152,82 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
     [localStorageEnabled, oauthProviders],
   );
 
+  const storageProfiles = useMemo(
+    () => profiles.filter((p) => !isMailProvider(p.provider)),
+    [profiles],
+  );
+  const mailProfiles = useMemo(
+    () => profiles.filter((p) => isMailProvider(p.provider)),
+    [profiles],
+  );
+
+  const renderProfileCard = (p: ConnectionProfilePublic) => {
+    const exp = formatExpiry(p.token_expires_at);
+    const provName = p.provider === 'onedrive'
+      ? 'OneDrive / M365'
+      : (providerOptions.find((o) => o.id === p.provider)?.name || p.provider);
+    return (
+      <Card key={p.id} padding={5}>
+        <div className="space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <ProviderIcon provider={p.provider} className="w-5 h-5 shrink-0" />
+                <span className="font-display font-semibold text-sm text-[var(--color-text-primary)] truncate">{p.name}</span>
+                <Badge variant="neutral" label={provName} />
+              </div>
+              {p.oauth_user && (
+                <p className="text-xs text-[var(--color-text-secondary)] mt-1 truncate">
+                  {t('settings.connections.oauthConnectedAs', { user: p.oauth_user })}
+                  {exp !== null && (
+                    <span className="text-[var(--color-text-secondary)]">
+                      {' · '}
+                      {exp < 0 ? t('settings.connections.tokenExpired') : t('settings.connections.tokenExpiresIn', { days: exp })}
+                    </span>
+                  )}
+                </p>
+              )}
+              {!p.oauth_user && p.username && (
+                <p className="text-xs text-[var(--color-text-secondary)] mt-1 truncate">{p.username}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => { setCreating(false); setEditing(p); }}>
+              {t('settings.connections.edit')}
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => handleTest(p)}>
+              {t('settings.connections.test')}
+            </Button>
+            {isOAuthConnection(p.provider, p.url) && (
+              <ReauthorizeButton
+                apiUrl={apiUrl}
+                profile={p}
+                includeOutlook={p.provider === 'onedrive' && hasOutlookPermissions(p.oauth_scopes)}
+                onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
+                onError={(msg) => setMessage({ text: msg, type: 'error' })}
+              />
+            )}
+            {p.provider === 'onedrive' && !hasOutlookPermissions(p.oauth_scopes) && (
+              <ReauthorizeButton
+                apiUrl={apiUrl}
+                profile={p}
+                includeOutlook
+                label={t('connect.reconnectWithOutlook')}
+                onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
+                onError={(msg) => setMessage({ text: msg, type: 'error' })}
+              />
+            )}
+            <Button variant="danger" size="sm" onClick={() => handleDelete(p)}>
+              {t('settings.connections.delete')}
+            </Button>
+          </div>
+        </div>
+      </Card>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <Card padding={6}>
@@ -184,73 +260,36 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
           <EmptyState title={t('settings.connections.noProfiles')} isCompact />
         </Card>
       ) : (
-        <div className="grid gap-4">
-          {profiles.map((p) => {
-            const exp = formatExpiry(p.token_expires_at);
-            const provName = p.provider === 'onedrive'
-              ? 'OneDrive / M365'
-              : (providerOptions.find((o) => o.id === p.provider)?.name || p.provider);
-            return (
-              <Card key={p.id} padding={5}>
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <ProviderIcon provider={p.provider} className="w-5 h-5 shrink-0" />
-                        <span className="font-display font-semibold text-sm text-[var(--color-text-primary)] truncate">{p.name}</span>
-                        <Badge variant="neutral" label={provName} />
-                      </div>
-                      {p.oauth_user && (
-                        <p className="text-xs text-[var(--color-text-secondary)] mt-1 truncate">
-                          {t('settings.connections.oauthConnectedAs', { user: p.oauth_user })}
-                          {exp !== null && (
-                            <span className="text-[var(--color-text-secondary)]">
-                              {' · '}
-                              {exp < 0 ? t('settings.connections.tokenExpired') : t('settings.connections.tokenExpiresIn', { days: exp })}
-                            </span>
-                          )}
-                        </p>
-                      )}
-                      {!p.oauth_user && p.username && (
-                        <p className="text-xs text-[var(--color-text-secondary)] mt-1 truncate">{p.username}</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="secondary" size="sm" onClick={() => { setCreating(false); setEditing(p); }}>
-                      {t('settings.connections.edit')}
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={() => handleTest(p)}>
-                      {t('settings.connections.test')}
-                    </Button>
-                    {isOAuthProvider(p.provider) && (
-                      <ReauthorizeButton
-                        apiUrl={apiUrl}
-                        profile={p}
-                        includeOutlook={p.provider === 'onedrive' && hasOutlookPermissions(p.oauth_scopes)}
-                        onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
-                        onError={(msg) => setMessage({ text: msg, type: 'error' })}
-                      />
-                    )}
-                    {p.provider === 'onedrive' && !hasOutlookPermissions(p.oauth_scopes) && (
-                      <ReauthorizeButton
-                        apiUrl={apiUrl}
-                        profile={p}
-                        includeOutlook
-                        label={t('connect.reconnectWithOutlook')}
-                        onReauthorized={() => { setMessage({ text: t('settings.connections.updated'), type: 'success' }); loadProfiles(); }}
-                        onError={(msg) => setMessage({ text: msg, type: 'error' })}
-                      />
-                    )}
-                    <Button variant="danger" size="sm" onClick={() => handleDelete(p)}>
-                      {t('settings.connections.delete')}
-                    </Button>
-                  </div>
-                </div>
+        <div className="space-y-6">
+          <section className="space-y-3" aria-label={t('connect.providerGroup.storage')}>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+              {t('connect.providerGroup.storage')}
+            </h4>
+            {storageProfiles.length === 0 ? (
+              <Card padding={5}>
+                <EmptyState title={t('settings.connections.noStorageProfiles')} isCompact />
               </Card>
-            );
-          })}
+            ) : (
+              <div className="grid gap-4">
+                {storageProfiles.map(renderProfileCard)}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-3" aria-label={t('connect.providerGroup.mail')}>
+            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--color-text-muted)]">
+              {t('connect.providerGroup.mail')}
+            </h4>
+            {mailProfiles.length === 0 ? (
+              <Card padding={5}>
+                <EmptyState title={t('settings.connections.noMailProfiles')} isCompact />
+              </Card>
+            ) : (
+              <div className="grid gap-4">
+                {mailProfiles.map(renderProfileCard)}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
@@ -258,6 +297,7 @@ export function ConnectionManager({ apiUrl, localStorageEnabled = false, oauthPr
         <ProfileEditor
           apiUrl={apiUrl}
           providerOptions={providerOptions}
+          gmailOAuthEnabled={Boolean(oauthProviders.gmail)}
           editing={editing}
           onClose={() => { setCreating(false); setEditing(null); }}
           onSaved={() => { setCreating(false); setEditing(null); setMessage({ text: editing ? t('settings.connections.updated') : t('settings.connections.saved'), type: 'success' }); loadProfiles(); }}
@@ -337,13 +377,14 @@ function ReauthorizeButton({ apiUrl, profile, includeOutlook = false, label, onR
 interface ProfileEditorProps {
   apiUrl: string;
   providerOptions: ProviderOption[];
+  gmailOAuthEnabled: boolean;
   editing: ConnectionProfilePublic | null;
   onClose: () => void;
   onSaved: () => void;
   onError: (msg: string) => void;
 }
 
-function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onError }: ProfileEditorProps) {
+function ProfileEditor({ apiUrl, providerOptions, gmailOAuthEnabled, editing, onClose, onSaved, onError }: ProfileEditorProps) {
   const { t } = useTranslation();
   const translateApiError = useApiError();
   const nameId = useId();
@@ -371,6 +412,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
       ...prev,
       provider: newProvider,
       ...(newProvider === 'sharepoint' && prev.provider !== 'sharepoint' ? { url: '' } : {}),
+      ...(newProvider === 'gmail' ? { gmailAuthMode: gmailOAuthEnabled ? 'oauth' : 'app_password' } : {}),
       smb: { ...prev.smb, port: prev.smb.port || '445' },
       s3: { ...prev.s3, region: prev.s3.region || 'us-east-1' },
       sftp: { ...prev.sftp, port: prev.sftp.port || '22' },
@@ -474,6 +516,7 @@ function ProfileEditor({ apiUrl, providerOptions, editing, onClose, onSaved, onE
                 providerChoice={selectedChoice}
                 editing={!!editing}
                 editingProfileId={editing?.id}
+                gmailOAuthEnabled={gmailOAuthEnabled}
                 onOpenOAuthPopup={openOAuthPopup}
               />
 

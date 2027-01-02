@@ -155,7 +155,7 @@ func TestDataKeyIsKeptWhileARunBlockOrRestoreNeedsIt(t *testing.T) {
 		t.Fatalf("reclaimable packs = %v, want one", packs)
 	}
 	c.reclaim(packs[0].ID)
-	for _, state := range []string{"QUEUED", "PLANNING", "RUNNING", "VERIFYING", "CANCELLING"} {
+	for _, state := range []string{"QUEUED", "PLANNING", "RUNNING", "WAITING_RATE_LIMIT", "VERIFYING", "CANCELLING"} {
 		_, err := c.Exec(`UPDATE restore_runs SET status = $2 WHERE id = $1`, restoreRunID, state)
 		c.must(err)
 		c.assertKeys("restore in state "+state, 1)

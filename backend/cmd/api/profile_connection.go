@@ -37,14 +37,14 @@ func newOAuthRotationCache() *oauthRotationCache {
 // OAuth token refresh, MEGA session persistence, and provider construction so
 // feature handlers interact with owned profiles only at intent level.
 type ownedProfileAccess struct {
-	db              *sql.DB
-	store           db.ProfileStore
-	syncs           db.SyncStore
-	encryptionKey   string
-	providerFactory profileProviderFactory
-	refreshOAuth    func(context.Context, string, string) (*oauth.TokenResponse, error)
-	fetchAccount    func(context.Context, string, string) (oauth.Account, error)
-	now             func() time.Time
+	db               *sql.DB
+	store            db.ProfileStore
+	syncs            db.SyncStore
+	encryptionKey    string
+	providerFactory  profileProviderFactory
+	refreshOAuth     func(context.Context, string, string) (*oauth.TokenResponse, error)
+	fetchAccount     func(context.Context, string, string) (oauth.Account, error)
+	now              func() time.Time
 	oauthRotations   *oauth.RotationCache
 	oauthLocker      oauth.TokenLocker
 	oauthCredentials *oauth.CredentialSource
@@ -158,10 +158,10 @@ func (a *ownedProfileAccess) LoadOwned(ctx context.Context, userID, profileID st
 	return profile, nil
 }
 
-func (a *ownedProfileAccess) EncryptProfileSecrets(provider, password, refreshToken string) (string, string, error) {
+func (a *ownedProfileAccess) EncryptProfileSecrets(provider, urlStr, password, refreshToken string) (string, string, error) {
 	var passwordEnc string
 	if password != "" {
-		enc, err := crypto.EncryptWithDomain(password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(provider)))
+		enc, err := crypto.EncryptWithDomain(password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(provider, urlStr)))
 		if err != nil {
 			return "", "", fmt.Errorf("%w: %w", errProfileSecret, err)
 		}
@@ -205,8 +205,8 @@ type ownedProfileConnection struct {
 }
 
 func (c *ownedProfileConnection) Profile() *db.ConnectionProfile { return c.profile }
-func (c *ownedProfileConnection) Provider() profileProvider    { return c.provider }
-func (c *ownedProfileConnection) Context() context.Context     { return c.ctx }
+func (c *ownedProfileConnection) Provider() profileProvider      { return c.provider }
+func (c *ownedProfileConnection) Context() context.Context       { return c.ctx }
 
 func (c *ownedProfileConnection) PersistSession(ctx context.Context) error {
 	return c.access.persistMegaSession(ctx, c.profile, c.provider)
@@ -228,6 +228,9 @@ func (c *ownedProfileConnection) EncryptedCredentials() (persistedProfileCreds, 
 
 // OAuthAccount asks the provider whose account this connection uses.
 func (c *ownedProfileConnection) OAuthAccount(ctx context.Context) (oauth.Account, error) {
+	if !oauth.ReportsAccount(c.creds.Provider) {
+		return oauth.Account{Name: c.profile.Username}, nil
+	}
 	return c.access.oauthAccount(ctx, c.creds.Provider, c.creds.Password)
 }
 
@@ -249,7 +252,7 @@ func (a *ownedProfileAccess) snapshotOAuthAccount(ctx context.Context, snapshot 
 }
 
 func (c *ownedProfileConnection) SyncJobOAuthTokens(syncJobID, role, expectedRefreshEncrypted string) error {
-	if !oauth.IsProvider(c.creds.Provider) || c.creds.RefreshToken == "" {
+	if !oauth.UsesOAuth(c.creds.Provider, c.creds.URL) || c.creds.RefreshToken == "" {
 		return nil
 	}
 	accessEncrypted, err := crypto.EncryptWithDomain(c.creds.Password, c.access.encryptionKey, crypto.DomainOAuthAccessToken)
@@ -284,12 +287,36 @@ func (a *ownedProfileAccess) openOwnedWithPolicy(ctx context.Context, userID, pr
 		return nil, err
 	}
 	providerCtx := storage.WithLocalUserScope(ctx, userID)
-	provider, err := a.openProvider(providerCtx, creds.toSpec())
+	spec := creds.toSpec()
+	if profile != nil && oauth.UsesOAuth(creds.Provider, creds.URL) && profile.RefreshTokenEncrypted != "" {
+		spec.SessionTokenRefresher = a.profileTokenRefresher(userID, profile)
+	}
+	provider, err := a.openProvider(providerCtx, spec)
 	if err != nil {
 		creds.clear()
 		return nil, err
 	}
 	return &ownedProfileConnection{access: a, profile: profile, provider: provider, ctx: providerCtx, creds: creds}, nil
+}
+
+func (a *ownedProfileAccess) profileTokenRefresher(userID string, profile *db.ConnectionProfile) func(context.Context, bool) (string, error) {
+	profileID := profile.ID
+	return a.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   userID,
+		Provider: profile.Provider,
+		Label:    "connection profile " + profileID,
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			stored, err := a.profileStore().GetConnectionProfile(ctx, profileID)
+			if err != nil {
+				return oauth.StoredToken{}, err
+			}
+			if stored == nil || stored.UserID != userID {
+				return oauth.StoredToken{}, errProfileNotOwned
+			}
+			return profileToken(stored), nil
+		},
+		Sink: func() db.OAuthTokenSink { return a.profileStore().TokenSink(profileID) },
+	})
 }
 
 func (a *ownedProfileAccess) OpenOwned(ctx context.Context, userID, profileID string) (*ownedProfileConnection, error) {
@@ -551,7 +578,7 @@ type persistedProfileCreds struct {
 }
 
 func (a *ownedProfileAccess) encryptCreds(creds profileCreds) (persistedProfileCreds, error) {
-	password, err := crypto.EncryptWithDomain(creds.Password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(creds.Provider)))
+	password, err := crypto.EncryptWithDomain(creds.Password, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(creds.Provider, creds.URL)))
 	if err != nil {
 		return persistedProfileCreds{}, err
 	}
@@ -671,7 +698,7 @@ func (a *ownedProfileAccess) resolveCredentials(ctx context.Context, userID, pro
 		creds.Username = profile.Username
 	}
 	if profile.PasswordEncrypted != "" && base.Password == "" {
-		plain, decryptErr := crypto.DecryptBytesWithDomain(profile.PasswordEncrypted, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.IsProvider(creds.Provider)))
+		plain, decryptErr := crypto.DecryptBytesWithDomain(profile.PasswordEncrypted, a.encryptionKey, crypto.ConnectionCredentialDomain(oauth.UsesOAuth(creds.Provider, creds.URL)))
 		if decryptErr != nil {
 			if secretFailurePolicy == failOnProfileSecretError {
 				creds.clear()
@@ -705,7 +732,7 @@ func (a *ownedProfileAccess) resolveCredentials(ctx context.Context, userID, pro
 	if base.Password == "" && base.RefreshToken == "" {
 		creds.TokenExpiresAt = profile.TokenExpiresAt
 	}
-	if creds.RefreshToken != "" && oauth.IsProvider(profile.Provider) {
+	if creds.RefreshToken != "" && oauth.UsesOAuth(creds.Provider, creds.URL) {
 		var err error
 		creds, err = a.resolveAndRefreshOAuth(ctx, userID, base.Password == "", base.RefreshToken, profile, creds, refreshPolicy)
 		if err != nil {

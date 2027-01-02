@@ -29,8 +29,10 @@ const (
 	ErrThreadsOutOfRange       Error = "THREADS_OUT_OF_RANGE"
 	ErrBandwidthOutOfRange     Error = "BANDWIDTH_OUT_OF_RANGE"
 
-	ErrImmichConflictStrategy Error = "IMMICH_CONFLICT_STRATEGY_INVALID"
-	ErrInvalidScheduledTime   Error = "INVALID_SCHEDULED_TIME"
+	ErrImmichConflictStrategy   Error = "IMMICH_CONFLICT_STRATEGY_INVALID"
+	ErrMailConflictStrategy     Error = "MAIL_CONFLICT_STRATEGY_INVALID"
+	ErrMailFolderMappingInvalid Error = "MAIL_FOLDER_MAPPING_INVALID"
+	ErrInvalidScheduledTime     Error = "INVALID_SCHEDULED_TIME"
 	ErrScheduledTimePast      Error = "SCHEDULED_TIME_PAST"
 
 	ErrImmichSyncUnsupported Error = "IMMICH_SYNC_UNSUPPORTED"
@@ -46,15 +48,17 @@ const (
 )
 
 const (
-	defaultThreads   = 8
-	maxThreads       = 16
-	maxBandwidthMbps = 1000
-	defaultTargetDir = "/"
+	defaultThreads     = 8
+	defaultMailThreads = 4
+	maxThreads         = 16
+	maxBandwidthMbps   = 1000
+	defaultTargetDir   = "/"
 )
 
 // Endpoint is what the rules need to know about one side of a job.
 type Endpoint struct {
 	Provider        string
+	URL             string
 	HasRefreshToken bool
 }
 
@@ -105,7 +109,7 @@ func checkProviders(source, target Endpoint, kind storage.JobKind, unsupported E
 // their access token expires long before most jobs are done.
 func checkRefreshTokens(endpoints ...Endpoint) error {
 	for _, endpoint := range endpoints {
-		if oauth.IsProvider(endpoint.Provider) && !endpoint.HasRefreshToken {
+		if oauth.UsesOAuth(endpoint.Provider, endpoint.URL) && !endpoint.HasRefreshToken {
 			return ErrRefreshTokenMissing
 		}
 	}

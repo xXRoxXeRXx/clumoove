@@ -53,6 +53,41 @@ func (s *StringArray) Scan(src interface{}) error {
 	return json.Unmarshal(b, s)
 }
 
+// StringMap is a map[string]string that implements sql.Scanner and driver.Valuer
+// for seamless JSONB <-> Go string map conversion with lib/pq.
+type StringMap map[string]string
+
+// Value implements driver.Valuer, encoding the map as a JSON byte slice
+// suitable for PostgreSQL JSONB columns.
+func (m StringMap) Value() (driver.Value, error) {
+	if len(m) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("StringMap.Value: %w", err)
+	}
+	return b, nil
+}
+
+// Scan implements sql.Scanner, decoding a JSONB column value into the string map.
+func (m *StringMap) Scan(src interface{}) error {
+	if src == nil {
+		*m = nil
+		return nil
+	}
+	var b []byte
+	switch v := src.(type) {
+	case []byte:
+		b = v
+	case string:
+		b = []byte(v)
+	default:
+		return fmt.Errorf("StringMap.Scan: unsupported type %T", src)
+	}
+	return json.Unmarshal(b, m)
+}
+
 // ValidRoles enumerates the roles a user may hold.
 var ValidRoles = map[string]bool{
 	"USER":  true,
@@ -531,6 +566,7 @@ $$ language 'plpgsql'`)
 				threads INT NOT NULL DEFAULT 8,
 				bandwidth_limit_mbps INT NOT NULL DEFAULT 0,
 				indexing_lease_until TIMESTAMP WITH TIME ZONE,
+				resume_after TIMESTAMP WITH TIME ZONE,
 				email_sent BOOLEAN NOT NULL DEFAULT FALSE,
 				error_message TEXT,
 				created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -609,6 +645,21 @@ $$ language 'plpgsql'`)
 			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_contacts JSONB`)
 			if err != nil {
 				log.Printf("Failed schema migration (selected_contacts): %v\n", err)
+			}
+
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS selected_mails JSONB`)
+			if err != nil {
+				log.Printf("Failed schema migration (selected_mails): %v\n", err)
+			}
+
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS mail_folder_mapping JSONB`)
+			if err != nil {
+				log.Printf("Failed schema migration (mail_folder_mapping): %v\n", err)
+			}
+
+			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`)
+			if err != nil {
+				log.Printf("Failed schema migration (migrations resume_after): %v\n", err)
 			}
 
 			err = execIfMissing(db, `ALTER TABLE migrations ADD COLUMN IF NOT EXISTS verification_generation INT NOT NULL DEFAULT 0`)
@@ -974,6 +1025,10 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_sync_verifying): %v\n", err)
 			}
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_migration_mail_fingerprint ON tasks(migration_id, (metadata->'custom_props'->>'mail_fingerprint')) WHERE resource_type = 'mails'`)
+			if err != nil {
+				log.Printf("Failed schema migration (idx_tasks_migration_mail_fingerprint): %v\n", err)
+			}
 
 			_, err = db.Exec(`
 				CREATE TABLE IF NOT EXISTS migration_path_reservations (
@@ -1162,10 +1217,10 @@ $$ language 'plpgsql'`)
 				lock_id BIGSERIAL UNIQUE NOT NULL, source_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL, target_profile_id UUID REFERENCES connection_profiles(id) ON DELETE SET NULL,
 				source_url TEXT NOT NULL, source_username TEXT NOT NULL, source_password_encrypted TEXT NOT NULL, source_refresh_token_encrypted TEXT, source_token_expires_at TIMESTAMP WITH TIME ZONE, source_mega_session_id_encrypted TEXT, source_mega_master_key_encrypted TEXT,
 				target_url TEXT NOT NULL, target_username TEXT NOT NULL, target_password_encrypted TEXT NOT NULL, target_refresh_token_encrypted TEXT, target_token_expires_at TIMESTAMP WITH TIME ZONE, target_mega_session_id_encrypted TEXT, target_mega_master_key_encrypted TEXT,
-				source_provider TEXT NOT NULL, target_provider TEXT NOT NULL, selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_dir TEXT NOT NULL,
+				source_provider TEXT NOT NULL, target_provider TEXT NOT NULL, resource_type TEXT NOT NULL DEFAULT 'files', selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_dir TEXT NOT NULL,
 				repository_id UUID NOT NULL DEFAULT gen_random_uuid(), repository_root TEXT NOT NULL, format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1), cron_expression TEXT NOT NULL, timezone TEXT NOT NULL,
 				retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
-				status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')), run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
+				status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')), run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0), resume_after TIMESTAMP WITH TIME ZONE,
 				last_run_at TIMESTAMP WITH TIME ZONE, last_run_status TEXT, total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT,
 				deletion_state TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (deletion_state IN ('ACTIVE','REQUESTED','DELETING','DELETED')), created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)`)
@@ -1177,13 +1232,22 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs.format_version): %v\n", err)
 			}
+			// Jobs created before resource_type existed back up files.
+			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS resource_type TEXT NOT NULL DEFAULT 'files'`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs.resource_type): %v\n", err)
+			}
 			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS catalog_copy_sequence BIGINT NOT NULL DEFAULT 0 CHECK (catalog_copy_sequence >= 0), ADD COLUMN IF NOT EXISTS catalog_copied_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS imported BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS import_copies JSONB, ADD COLUMN IF NOT EXISTS catalog_copy_hash BYTEA, ADD COLUMN IF NOT EXISTS catalog_copy_omitted INT NOT NULL DEFAULT 0 CHECK (catalog_copy_omitted >= 0), ADD COLUMN IF NOT EXISTS catalog_copy_outdated_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS import_size BIGINT NOT NULL DEFAULT 0 CHECK (import_size >= 0)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs catalog copies): %v\n", err)
 			}
-			err = replaceConstraint(db, "backup_jobs", "backup_jobs_status_check", "'IMPORT_FAILED'", `CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED'))`)
+			err = replaceConstraint(db, "backup_jobs", "backup_jobs_status_check", "'WAITING_RATE_LIMIT'", `CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED'))`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs.status): %v\n", err)
+			}
+			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs.resume_after): %v\n", err)
 			}
 			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS source_account_id TEXT, ADD COLUMN IF NOT EXISTS target_account_id TEXT`)
 			if err != nil {
@@ -1213,16 +1277,22 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_runs (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0),
 				trigger TEXT NOT NULL CHECK (trigger IN ('manual','schedule','catch_up')), scheduled_local_key TEXT,
-				state TEXT NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','COMPLETED','PARTIAL','FAILED','CANCELLED')),
-				total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT,
+				state TEXT NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','COMPLETED','PARTIAL','FAILED','CANCELLED')),
+				total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, resume_after TIMESTAMP WITH TIME ZONE,
 				started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (backup_job_id, generation), UNIQUE (backup_job_id, id)
 			)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_runs): %v\n", err)
 			}
+			err = replaceConstraint(db, "backup_runs", "backup_runs_state_check", "'WAITING_RATE_LIMIT'", `CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','COMPLETED','PARTIAL','FAILED','CANCELLED'))`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_runs.state): %v\n", err)
+			}
 			err = execIfMissing(db,
+				`ALTER TABLE backup_runs ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`,
 				`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_runs_scheduled_local_key ON backup_runs(backup_job_id, scheduled_local_key) WHERE scheduled_local_key IS NOT NULL`,
 				`CREATE INDEX IF NOT EXISTS idx_backup_runs_queued ON backup_runs(created_at) WHERE state = 'QUEUED'`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_runs_waiting_rate_limit ON backup_runs(resume_after) WHERE state = 'WAITING_RATE_LIMIT'`,
 				`CREATE INDEX IF NOT EXISTS idx_backup_runs_job_created ON backup_runs(backup_job_id, created_at DESC)`,
 			)
 			if err != nil {
@@ -1356,6 +1426,19 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_snapshot_items index): %v\n", err)
 			}
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_snapshot_mail_mtime ON backup_snapshot_items(backup_snapshot_id, mtime DESC, relative_path) WHERE NOT is_dir`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_snapshot_items mail mtime index): %v\n", err)
+			}
+			// Subjects and senders have no length limit, which a btree index would impose.
+			_, err = db.Exec(`DROP INDEX IF EXISTS idx_backup_snapshot_items_mail_subject`)
+			if err != nil {
+				log.Printf("Failed schema migration (drop backup_snapshot_items mail subject index): %v\n", err)
+			}
+			_, err = db.Exec(`DROP INDEX IF EXISTS idx_backup_snapshot_items_mail_sender`)
+			if err != nil {
+				log.Printf("Failed schema migration (drop backup_snapshot_items mail sender index): %v\n", err)
+			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_snapshot_item_blocks (
 				backup_snapshot_item_id UUID NOT NULL REFERENCES backup_snapshot_items(id) ON DELETE CASCADE, ordinal INT NOT NULL CHECK (ordinal >= 0), backup_block_id UUID NOT NULL REFERENCES backup_blocks(id) ON DELETE RESTRICT,
@@ -1448,14 +1531,23 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (restore_jobs columns and indexes): %v\n", err)
 			}
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_runs (
-				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_job_id, generation)
+				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, resume_after TIMESTAMP WITH TIME ZONE, started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_job_id, generation)
 			)`)
 			if err != nil {
 				log.Printf("Failed schema migration (restore_runs): %v\n", err)
 			}
+			err = replaceConstraint(db, "restore_runs", "restore_runs_status_check", "'WAITING_RATE_LIMIT'", `CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED'))`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_runs.status): %v\n", err)
+			}
+			err = replaceIndex(db, "idx_restore_runs_active", "'WAITING_RATE_LIMIT'", `CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING')`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_runs active index): %v\n", err)
+			}
 			err = execIfMissing(db,
-				`CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')`,
+				`ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`,
 				`CREATE INDEX IF NOT EXISTS idx_restore_runs_claim ON restore_runs(created_at) WHERE status = 'QUEUED'`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_runs_waiting_rate_limit ON restore_runs(resume_after) WHERE status = 'WAITING_RATE_LIMIT'`,
 			)
 			if err != nil {
 				log.Printf("Failed schema migration (restore_runs columns and indexes): %v\n", err)
@@ -1509,8 +1601,8 @@ $$ language 'plpgsql'`)
 			err = execIfMissing(db,
 				`ALTER TABLE backup_maintenance ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT`,
 				`ALTER TABLE backup_verify_targets ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS claim_deadline TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT, ADD COLUMN IF NOT EXISTS cursor JSONB NOT NULL DEFAULT '{}'::jsonb`,
-				`ALTER TABLE restore_previews ADD COLUMN IF NOT EXISTS retry_restore_job_id UUID, ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS total_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS existing_file_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS mergeable_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS type_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS unavailable_items INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_skips INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_renames INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS metadata_warnings INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS conflict_examples JSONB NOT NULL DEFAULT '[]'::jsonb, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT`,
-				`ALTER TABLE restore_jobs ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE restore_previews ADD COLUMN IF NOT EXISTS retry_restore_job_id UUID, ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS mail_folder_mapping JSONB, ADD COLUMN IF NOT EXISTS total_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS existing_file_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS mergeable_directories INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS type_conflicts INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS unavailable_items INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_skips INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS expected_renames INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS metadata_warnings INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS conflict_examples JSONB NOT NULL DEFAULT '[]'::jsonb, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT`,
+				`ALTER TABLE restore_jobs ADD COLUMN IF NOT EXISTS target_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_username TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS target_connection_identity TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS mail_folder_mapping JSONB`,
 				`ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS threads INT NOT NULL DEFAULT 8, ADD COLUMN IF NOT EXISTS bandwidth_mbps INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS target_password_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_refresh_token_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_token_expires_at TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS target_mega_session_id_encrypted TEXT, ADD COLUMN IF NOT EXISTS target_mega_master_key_encrypted TEXT, ADD COLUMN IF NOT EXISTS coordinator_generation INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS coordinator_lease_until TIMESTAMP WITH TIME ZONE, ADD COLUMN IF NOT EXISTS worker_hash TEXT`,
 				`ALTER TABLE restore_items ADD COLUMN IF NOT EXISTS parent_item_id UUID, ADD COLUMN IF NOT EXISTS resolved_target_path TEXT, ADD COLUMN IF NOT EXISTS outcome_code TEXT, ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS worker_hash TEXT, ADD COLUMN IF NOT EXISTS claim_deadline TIMESTAMP WITH TIME ZONE`,
 			)

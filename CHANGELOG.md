@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Duration Estimate for Mailboxes**: Jobs under a daily provider limit, such as Gmail, now show how many days the selected mail folders take. The new endpoint `POST /api/migration/mail-folders/sizes` reports the folder sizes.
+- **Mailbox Export as `.eml` Files**:
+  - Mailboxes (`imap`, `gmail`, `outlook`) can now be migrated to any folder-capable file storage target (excluding virtual/media-only targets such as Immich) as readable, unchanged `.eml` files named `YYYY-MM-DD_HHMM_<subject>_<short id>.eml`.
+  - Uses stable message short IDs, target provider filename/folder sanitization, `SKIP` conflict handling, target hash or size verification, Gmail label-to-folder and label-less Archive rules, and manual catch-up runs for newly arrived messages.
+  - Displays a pre-start notice informing users that message state (such as read or flagged) is not exported in `.eml` files, and adds the glossary term **Export** distinguished from **Catalog Copy**.
+- **Gmail Mailbox Connections (`gmail`)**:
+  - Added `gmail` as the 22nd whitelisted provider (supporting the `mails` resource type), sharing the IMAP implementation with fixed host `imap.gmail.com:993` over implicit TLS.
+  - Supports both **Sign in with Google** (SASL XOAUTH2 reusing the operator's configured `google` OAuth client credentials and requesting `https://mail.google.com/` exclusively for mail connections, leaving existing Google Drive/Calendar/Contacts scopes unchanged) and **Google App Password** (working without any configured Google OAuth client).
+  - Transparently refreshes expired access tokens and reconnects long-lived IMAP XOAUTH2 sessions without counting as a failed transfer; revoked or expired refresh tokens route into the existing reconnect flow.
+  - Documented the restricted mail scope, Google verification requirement, 7-day refresh token expiry for apps in Testing mode, and the app-password alternative in `docs/05-storage-providers.md`.
+- **Outlook / Microsoft 365 Mailbox Connections (`outlook`)**:
+  - Added `outlook` as the 21st whitelisted provider (supporting the `mails` resource type) sharing the `IMAPProvider` implementation over implicit TLS on the fixed host `outlook.office365.com:993` with SASL XOAUTH2 authentication.
+  - Reuses the operator's existing Microsoft (`onedrive`) OAuth client credentials and `MICROSOFT_OAUTH_TENANT` setting, requesting `openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All` only for `outlook` connections while keeping OneDrive and SharePoint scopes unchanged.
+  - Extracts the signed-in user's mailbox address from the OIDC `id_token` without calling Microsoft Graph, preserves the mail scope on token refresh, automatically reconnects long sessions on token expiry, and maps missing admin consent (`OAUTH_ADMIN_CONSENT_REQUIRED`) and disabled IMAP (`IMAP_DISABLED`) to typed, translated errors.
+- **IMAP Mailbox Connections (`imap`)**:
+  - Added `imap` as the 20th whitelisted provider (supporting the `mails` resource type) so users can connect any IMAP server with host, username, and password or app password, save it as a connection profile, test the connection, and browse nested folders including non-ASCII names.
+  - Enforced implicit TLS (`imaps://`) or STARTTLS (`imap://...?tls=starttls`) with valid certificates (credentials are never sent before TLS is established) and SSRF egress validation dialing the validated address.
+  - Added typed connection-test error codes (`IMAP_AUTH_FAILED`, `IMAP_DISABLED`, `IMAP_CERTIFICATE_INVALID`, `IMAP_SERVER_UNREACHABLE`) in German and English without logging email addresses, subjects, or message contents.
+  - Split connection selection and the saved profile list into separate **Storage** and **Mail** blocks. Mailboxes support one-time migration, export, backup, and restore, but not sync jobs or the file manager.
 - **Encrypted Backups**:
   - New backups are encrypted by default with a passphrase that only the user holds. The server can write scheduled backups with a public key but cannot read stored ones, except while a restore runs. A lost passphrase cannot be reset.
   - After every backup, Clumoove stores an encrypted recovery copy of the catalog at the target. With access to the target and the passphrase, any Clumoove instance can import the backup and restore from it. Imports never change the target. Unencrypted backups can still be restored only with their original database.

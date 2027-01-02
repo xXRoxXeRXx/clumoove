@@ -31,6 +31,7 @@ type CreateBackupJobParams struct {
 	UserID         string
 	Source         BackupConnectionSnapshot
 	Target         BackupConnectionSnapshot
+	ResourceType   string
 	SelectedPaths  StringArray
 	TargetDir      string
 	CronExpression string
@@ -50,6 +51,10 @@ type CreateBackupJobParams struct {
 // transaction and returns the job id. The repository format follows from
 // KeyPair and cannot change later.
 func createBackupJobContext(ctx context.Context, database *sql.DB, p CreateBackupJobParams) (string, error) {
+	resourceType := p.ResourceType
+	if resourceType == "" {
+		resourceType = DefaultBackupResourceType
+	}
 	formatVersion := backuprepo.FormatVersion
 	// The key columns of an unencrypted job stay NULL.
 	var publicKey, privateKey, salt, kdfTime, kdfMemory, kdfThreads any
@@ -65,15 +70,15 @@ func createBackupJobContext(ctx context.Context, database *sql.DB, p CreateBacku
 			INSERT INTO backup_jobs (user_id, source_profile_id, target_profile_id, source_url, source_username, source_password_encrypted,
 				source_refresh_token_encrypted, source_token_expires_at, source_mega_session_id_encrypted, source_mega_master_key_encrypted,
 				target_url, target_username, target_password_encrypted, target_refresh_token_encrypted, target_token_expires_at, target_mega_session_id_encrypted,
-				target_mega_master_key_encrypted, source_provider, target_provider, selected_paths, target_dir, repository_id, repository_root,
+				target_mega_master_key_encrypted, source_provider, target_provider, resource_type, selected_paths, target_dir, repository_id, repository_root,
 				cron_expression, timezone, retention_count, threads, format_version,
 				encryption_public_key, encrypted_private_key, private_key_salt, private_key_kdf_time, private_key_kdf_memory_kib, private_key_kdf_threads)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $26::uuid,
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $34, $20, $21, $26::uuid,
 				$21 || '/.clumoove-backup/' || $26::uuid::text, $22, $23, $24, $25, $27, $28, $29, $30, $31, $32, $33) RETURNING id`,
 			p.UserID, p.Source.ProfileID, p.Target.ProfileID, p.Source.URL, p.Source.Username, p.Source.PasswordEncrypted, p.Source.RefreshTokenEncrypted, p.Source.TokenExpiresAt, p.Source.MegaSessionIDEncrypted, p.Source.MegaMasterKeyEncrypted,
 			p.Target.URL, p.Target.Username, p.Target.PasswordEncrypted, p.Target.RefreshTokenEncrypted, p.Target.TokenExpiresAt, p.Target.MegaSessionIDEncrypted, p.Target.MegaMasterKeyEncrypted, p.Source.Provider, p.Target.Provider, p.SelectedPaths, p.TargetDir,
 			p.CronExpression, p.Timezone, p.RetentionCount, p.Threads,
-			p.RepositoryID, formatVersion, publicKey, privateKey, salt, kdfTime, kdfMemory, kdfThreads).Scan(&id)
+			p.RepositoryID, formatVersion, publicKey, privateKey, salt, kdfTime, kdfMemory, kdfThreads, resourceType).Scan(&id)
 	}
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO schedules (user_id, task_type, task_id, cron_expression, next_run_at, is_active) VALUES ($1, 'backup', $2, $3, $4, TRUE)`, p.UserID, id, p.CronExpression, p.NextRun)
@@ -100,7 +105,7 @@ func pauseBackupJobContext(ctx context.Context, database *sql.DB, jobID, userID 
 	}
 	defer tx.Rollback()
 
-	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'PAUSED' WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[])`, jobID, userID, pq.Array(BackupActionSources(JobActionPause)))
+	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'PAUSED', resume_after = NULL WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[])`, jobID, userID, pq.Array(BackupActionSources(JobActionPause)))
 	if err != nil {
 		return false, err
 	}
@@ -111,7 +116,10 @@ func pauseBackupJobContext(ctx context.Context, database *sql.DB, jobID, userID 
 	if updated != 1 {
 		return false, nil
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'CANCELLED', finished_at = CURRENT_TIMESTAMP WHERE backup_job_id = $1 AND state IN ('QUEUED','SCANNING','RUNNING','VERIFYING')`, jobID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'CANCELLED', resume_after = NULL, finished_at = CURRENT_TIMESTAMP WHERE backup_job_id = $1 AND state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT')`, jobID); err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM backup_snapshots WHERE backup_job_id = $1 AND state = 'PUBLISHING'`, jobID); err != nil {
 		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE schedules SET is_active = FALSE WHERE task_type = 'backup' AND task_id = $1`, jobID); err != nil {

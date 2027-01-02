@@ -44,7 +44,7 @@ export function BackupTab({
   onOpenFileManager,
 }: BackupTabProps) {
   const { t } = useTranslation();
-  const { formatBytes } = useFormat();
+  const { formatBytes, formatDateTime } = useFormat();
   const translateApiError = useApiError();
   const toast = useToast();
   const confirm = useConfirm();
@@ -172,6 +172,11 @@ export function BackupTab({
                 </td>
                 <td data-label={t('migrations.status')} className="px-4 py-4">
                   <StatusBadge status={badgeStatus} size="sm" />
+                  {job.status === 'WAITING_RATE_LIMIT' && job.resume_after && (
+                    <p className="mt-1 text-[10px] text-[var(--color-text-muted)]">
+                      {t('migrations.nextAttempt', { time: formatDateTime(job.resume_after) })}
+                    </p>
+                  )}
                   {typeof job.error_code === 'string' && job.error_code.trim() !== '' && (
                     <p className="mt-2 max-w-64 text-xs text-[var(--color-error-text)]" role="alert">
                       {translateApiError(job.error_code)}

@@ -88,6 +88,9 @@ time, description, tags, etc.) after a successful upload.
 | `seafile` | `seafile.go` | Seafile Web API v2.1 | server URL + user/pass (or Personal Access Token) | files only |
 | `mega` | `mega.go` | MEGA Cloud Drive API over HTTPS | email/password; encrypted reusable session | files only |
 | `box` | `box.go` | Box Content API v2 | OAuth2 (single-use rotating refresh tokens) | files only |
+| `imap` | `imap.go` | IMAP4rev1 (implicit TLS or enforced STARTTLS) | user/pass or app password | mails only |
+| `gmail` | `imap.go`, `imap_gmail.go` | IMAP4rev1 over implicit TLS (fixed host `imap.gmail.com:993`) with the Gmail extensions | OAuth2 SASL XOAUTH2 or Google app password | mails only |
+| `outlook` | `imap.go` | IMAP4rev1 over implicit TLS (fixed host `outlook.office365.com:993`) | OAuth2 SASL XOAUTH2 (reuses `onedrive` app credentials, `IMAP.AccessAsUser.All`) | mails only |
 
 SMB clients require SMB message signing, so an SMB server that cannot negotiate signing is rejected. The
 current `go-smb2` API enables SMB3 encryption when the server or mounted share requires it, but does not expose
@@ -260,6 +263,92 @@ The API and worker containers need outbound TCP access to the FTPS control port 
 990 for implicit FTPS) and to the passive data-port range configured on the specific FTPS server. No
 inbound Docker port publication is required for FTPS. A server that requires a distinct passive data host
 is intentionally unsupported because data channels are pinned to the validated control host.
+
+### IMAP (`imap`)
+
+`imap` connects to any standard IMAP4rev1 mail server using username and password (or app password) and
+supports only the `mails` resource type.
+
+- **Allowed URLs:** `imaps://<host>[:993]` (implicit TLS) and `imap://<host>[:143]?tls=starttls`
+  (enforced STARTTLS). Plaintext `imap://` without `tls=starttls`, URL userinfo, paths, and fragments
+  are rejected.
+- **TLS & credential safety:** Standard CA certificate validation with SNI targeting the configured
+  hostname (`TLS 1.2+`). Ignoring certificate errors is not offered. Credentials are never transmitted
+  before TLS is established.
+- **SSRF protection:** User-supplied hosts pass `ssrf.go` validation at construction time and are dialed
+  through `egressDialer(host)` so the TCP connection goes to the validated IP.
+- **Diagnostics:** Connection tests return typed error codes distinguishing wrong credentials
+  (`IMAP_AUTH_FAILED`), disabled IMAP (`IMAP_DISABLED`), invalid TLS certificate or refused STARTTLS
+  (`IMAP_CERTIFICATE_INVALID`), and unreachable servers (`IMAP_SERVER_UNREACHABLE`). No email addresses,
+  subjects, or message contents are written to server logs.
+- **Folder browsing:** Folders are listed with their nesting and Modified UTF-7 / non-ASCII names decoded
+  to UTF-8. Sync and the Cloud File Manager reject `imap` with typed error codes.
+
+### Gmail (`gmail`)
+
+`gmail` connects to Gmail mailboxes over IMAP (`imap.gmail.com:993`, implicit TLS) using the shared IMAP
+implementation and supports only the `mails` resource type. Server settings are fixed; users do not enter
+a host, port, or TLS mode.
+
+- **Two sign-in methods:**
+  1. **Sign in with Google (OAuth 2.0 / SASL XOAUTH2):** Reuses the operator's existing Google OAuth
+     client credentials (`instance_oauth_providers` entry for `google`). Requests the mail scope
+     `https://mail.google.com/` (plus `userinfo.email` and `userinfo.profile`) **only** for `gmail`
+     connections. Existing `google` (Google Drive / Calendar / Contacts) connections keep their original
+     scopes and require no re-authorization.
+  2. **App Password (`LOGIN` over implicit TLS):** Works without any configured Google OAuth client. The
+     user enters their Gmail address and a 16-character Google App Password (requires 2-Step Verification
+     on the Google account).
+- **Operator notes on Google OAuth for mail:**
+  - **Restricted scope & verification:** `https://mail.google.com/` is a Google **restricted scope**.
+    Publishing a public OAuth app with this scope requires Google's OAuth app verification, including an
+    annual CASA security assessment.
+  - **7-day token expiry in Testing mode:** If the Google Cloud OAuth consent screen remains in
+    **Testing** mode (up to 100 test users), Google issues refresh tokens that **expire after 7 days**,
+    which interrupts multi-week migrations or recurring backups until the user re-authorizes.
+  - **App password alternative:** Instances that do not verify a Google OAuth app for restricted mail
+    scopes can leave Google OAuth unconfigured (or let users switch to **App password**) so Gmail users
+    are never blocked.
+- **Session token refresh & reconnect:** Long-lived IMAP XOAUTH2 sessions transparently refresh the
+  access token and reconnect when a session ends due to token expiry without counting as a failed
+  transfer. If the refresh token is revoked or expired, the connection enters the standard OAuth
+  reconnect flow.
+
+### Outlook / Microsoft 365 Mailbox (`outlook`)
+
+`outlook` connects to the signed-in user's own Microsoft 365 or Outlook.com mailbox over IMAP
+(`outlook.office365.com:993`, implicit TLS) using SASL XOAUTH2 and shares the `IMAPProvider` implementation.
+
+- **OAuth credentials & scopes:** Reuses the operator's existing Microsoft (`onedrive`) app registration
+  and respects `MICROSOFT_OAUTH_TENANT` (including `/consumers` retry on `AADSTS9002331`). Requests only
+  `openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All`, keeping existing
+  OneDrive and SharePoint scopes unchanged.
+- **Identity without Graph:** Because Microsoft access tokens are scoped to a single resource, mail
+  tokens cannot call Microsoft Graph. The mailbox address is extracted from the OIDC `id_token` returned
+  by the token endpoint during sign-in; shared and delegated mailboxes cannot be selected.
+- **Token refresh & long sessions:** Token refreshes preserve the IMAP scope, and long-lived IMAP
+  sessions automatically refresh and reconnect on token expiry. Missing admin consent maps to
+  `OAUTH_ADMIN_CONSENT_REQUIRED`, and disabled IMAP (including Exchange Online's
+  `User is authenticated but not connected.`) maps to `IMAP_DISABLED`.
+
+### Mailbox Export as `.eml` Files
+
+Mailboxes (`imap`, `gmail`, `outlook`) can be exported to any file storage provider that supports
+migration targets with folders (all 18 non-virtual file storage providers; media-only providers such
+as `immich` are excluded, and file storage to mailbox is rejected):
+
+- **File format & naming:** Each message is streamed read-only from the source mailbox and written as
+  one unchanged `.eml` file named `YYYY-MM-DD_HHMM_<subject>_<short id>.eml` in the corresponding
+  folder path under the chosen target directory. The 8-character short id is derived from normalized
+  message identity headers so repeated runs and catch-up runs produce the same filename and create no
+  duplicates. Folder and file names follow the target provider's sanitization, length, and case rules;
+  messages without a subject use `no_subject`.
+- **Gmail labels:** Follow the non-Gmail mailbox rules — one `.eml` file per label folder, with
+  label-less messages from `[Gmail]/All Mail` exported into `/Archive`.
+- **Conflict handling, verification & catch-up:** Exports always use `SKIP` and apply the target's
+  standard cryptographic hash or size verification. Message state (such as read, flagged, answered,
+  or keywords) is not stored in `.eml` files; users are informed before starting and directed to mail
+  backups when state must be preserved. A manual catch-up run adds only newly arrived messages.
 
 ---
 

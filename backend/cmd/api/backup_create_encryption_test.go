@@ -59,6 +59,7 @@ func newCreationTest(t *testing.T) *creationTest {
 
 	profiles, _ := newBackupModuleTestDB(t, map[string][]driver.Value{
 		"p-src":              profileTestRow("p-src", "user-1", "nextcloud", "https://src.example.test", "alice", secret),
+		"p-imap":             profileTestRow("p-imap", "user-1", "imap", "imaps://mail.example.test:993", "alice@example.test", secret),
 		"p-tgt":              profileTestRow("p-tgt", "user-1", "webdav", "https://tgt.example.test", "bob", secret),
 		"p-other":            profileTestRow("p-other", "user-2", "webdav", "https://other.example.test", "mallory", secret),
 		"p-oauth":            oauthWithRefresh,

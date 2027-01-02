@@ -137,9 +137,19 @@ const (
 	ErrSourceConnectionFailed       APIErrorCode = "SOURCE_CONNECTION_FAILED"
 	ErrTargetConnectionFailed       APIErrorCode = "TARGET_CONNECTION_FAILED"
 	ErrMegaMFAUnsupported           APIErrorCode = "MEGA_MFA_UNSUPPORTED"
+	ErrIMAPAuthFailed               APIErrorCode = "IMAP_AUTH_FAILED"
+	ErrIMAPDisabled                 APIErrorCode = "IMAP_DISABLED"
+	ErrIMAPCertificateInvalid       APIErrorCode = "IMAP_CERTIFICATE_INVALID"
+	ErrIMAPServerUnreachable        APIErrorCode = "IMAP_SERVER_UNREACHABLE"
+	ErrIMAPMailboxFull              APIErrorCode = "IMAP_MAILBOX_FULL"
+	ErrIMAPMessageRejected          APIErrorCode = "IMAP_MESSAGE_REJECTED"
+	ErrIMAPMessageTooLarge          APIErrorCode = "IMAP_MESSAGE_TOO_LARGE"
+	ErrIMAPContentMismatch          APIErrorCode = "IMAP_CONTENT_MISMATCH"
+	ErrIMAPRateLimited              APIErrorCode = "IMAP_RATE_LIMITED"
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
 	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
 	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)
+	ErrMailFolderMappingInvalid                  = APIErrorCode(jobrules.ErrMailFolderMappingInvalid)
 	ErrFolderCreateFailed           APIErrorCode = "FOLDER_CREATE_FAILED"
 	ErrInvalidResourceType                       = APIErrorCode(jobrules.ErrInvalidResourceType)
 	ErrOauthProviderMissing         APIErrorCode = "OAUTH_PROVIDER_MISSING"
@@ -296,6 +306,7 @@ const (
 	ErrURLContainsCredentials APIErrorCode = "URL_CONTAINS_CREDENTIALS"
 	ErrImmichSyncUnsupported               = APIErrorCode(jobrules.ErrImmichSyncUnsupported)
 	ErrImmichConflictStrategy              = APIErrorCode(jobrules.ErrImmichConflictStrategy)
+	ErrMailConflictStrategy                = APIErrorCode(jobrules.ErrMailConflictStrategy)
 
 	// Cloud file manager
 	ErrFilesInvalidRef            APIErrorCode = "FILES_INVALID_REF"
@@ -332,6 +343,28 @@ func providerURLErrorCode(err error, fallback APIErrorCode) APIErrorCode {
 		return ErrURLContainsCredentials
 	}
 	return fallback
+}
+
+// connectionErrorCode maps typed storage connection errors to machine-readable
+// API error codes so connection tests distinguish wrong credentials, disabled
+// IMAP, invalid certificates, and unreachable servers without leaking raw text.
+func connectionErrorCode(err error, fallback APIErrorCode) APIErrorCode {
+	switch {
+	case errors.Is(err, storage.ErrMegaMFARequired):
+		return ErrMegaMFAUnsupported
+	case errors.Is(err, storage.ErrIMAPRateLimit):
+		return ErrIMAPRateLimited
+	case errors.Is(err, storage.ErrIMAPAuth):
+		return ErrIMAPAuthFailed
+	case errors.Is(err, storage.ErrIMAPDisabled):
+		return ErrIMAPDisabled
+	case errors.Is(err, storage.ErrTLSCertificate):
+		return ErrIMAPCertificateInvalid
+	case errors.Is(err, storage.ErrServerUnreachable):
+		return ErrIMAPServerUnreachable
+	default:
+		return fallback
+	}
 }
 
 func writeValidationError(w http.ResponseWriter, code APIErrorCode) {

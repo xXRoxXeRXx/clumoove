@@ -57,3 +57,21 @@ _Avoid_: Master key
 **Data Key**:
 A random secret that protects the blocks written by one backup run. It can be recovered only with the repository's private key, except from the temporary copy that a running restore keeps.
 _Avoid_: Repository key
+
+### Mail
+
+**Mailbox**:
+An email account accessed over IMAP, organized into folders containing messages.
+_Avoid_: Inbox, mail storage
+
+**Message**:
+A single email stored in a mailbox folder in its original RFC 5322 format, together with its received date, flags, keywords, and labels.
+_Avoid_: File, mail item
+
+**Catch-up run**:
+A manual follow-up pass on a completed mail migration that scans the source mailbox again and transfers only missing messages, without deleting anything or changing the state of messages already at the target. Available until the migration is removed 30 days after completion.
+_Avoid_: Delta sync, incremental sync, resync
+
+**Export**:
+A one-time migration of a mailbox to a file storage target that saves each message as an unchanged, readable `.eml` file in matching folders, without preserving mailbox state such as read or flagged. Distinct from a catalog copy, which is the encrypted backup recovery file stored alongside a backup repository.
+_Avoid_: Mail backup, catalog copy

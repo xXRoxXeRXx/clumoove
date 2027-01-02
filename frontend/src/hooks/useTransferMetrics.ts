@@ -44,6 +44,8 @@ export function useTransferMetrics() {
         return '-';
       case 'PAUSED_CONNECTION_LOSS':
         return t('dashboard.eta.waitingConn');
+      case 'WAITING_RATE_LIMIT':
+        return t('dashboard.eta.waitingRateLimit');
       default:
         return undefined;
     }

@@ -1,4 +1,4 @@
-import type { MigrationConfig } from '../../types';
+import { isMailProvider, type MigrationConfig } from '../../types';
 import type { ApiJsonResult } from '../../utils/apiClient';
 import { createBackup } from '../../api/backups';
 import { startMigration } from '../../api/migrations';
@@ -32,6 +32,7 @@ export interface JobOptions {
   backupTimezone: string;
   backupRetentionCount: number;
   backupEncryption: BackupEncryption;
+  mailFolderMapping?: Record<string, string>;
 }
 
 export type JobRequest =
@@ -74,6 +75,7 @@ export function buildJobRequest(
     if (!isBackupEncryptionComplete(encryption)) {
       return { ok: false, messageKey: INCOMPLETE_ENCRYPTION };
     }
+    const mailSource = isMailProvider(options.credentials.source_provider);
     return {
       ok: true,
       request: {
@@ -81,6 +83,7 @@ export function buildJobRequest(
         payload: {
           source_profile_id: options.credentials.source_profile_id,
           target_profile_id: options.credentials.target_profile_id,
+          ...(mailSource ? { resource_type: 'mails' } : {}),
           selected_paths: selection.backupPaths,
           target_dir: options.targetDir,
           cron_expression: options.backupCronExpression,
@@ -145,12 +148,18 @@ export function buildJobRequest(
     scheduledTimeISO = scheduledDate.toISOString();
   }
 
+  const mailSource = isMailProvider(options.credentials.source_provider);
+  const mailFolderMapping = mailSource && options.mailFolderMapping && Object.keys(options.mailFolderMapping).length > 0
+    ? options.mailFolderMapping
+    : undefined;
   const payload: Record<string, unknown> = {
     ...options.credentials,
-    conflict_strategy: options.conflictStrategy,
-    paths: selection.paths,
-    calendars,
-    contacts,
+    conflict_strategy: mailSource ? 'SKIP' : options.conflictStrategy,
+    paths: mailSource ? [] : selection.paths,
+    ...(mailSource ? { mails: selection.paths } : {}),
+    ...(mailFolderMapping ? { mail_folder_mapping: mailFolderMapping } : {}),
+    calendars: mailSource ? [] : calendars,
+    contacts: mailSource ? [] : contacts,
     target_dir: options.targetDir,
     threads: options.threads,
     bandwidth_limit_mbps: options.bandwidthLimit,
