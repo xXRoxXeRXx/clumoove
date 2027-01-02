@@ -265,9 +265,20 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 		writeValidationError(w, ErrRestoreRepositoryOverlap)
 		return
 	}
-	if req.ConflictStrategy, err = jobrules.ConflictStrategyOrDefault(req.ConflictStrategy, "RENAME"); err != nil {
+	defaultConflict := "RENAME"
+	if backupJob.EffectiveResourceType() == db.MailBackupResourceType {
+		defaultConflict = "SKIP"
+	}
+	if req.ConflictStrategy, err = jobrules.ConflictStrategyOrDefault(req.ConflictStrategy, defaultConflict); err != nil {
 		writeJobRuleError(w, err)
 		return
+	}
+	if !storage.ProviderSupportsTargetConflictStrategy(targetSnap.Provider, req.ConflictStrategy) {
+		writeValidationError(w, ErrConflictStrategyInvalid)
+		return
+	}
+	if req.Threads == 0 && backupJob.EffectiveResourceType() == db.MailBackupResourceType {
+		req.Threads = 4
 	}
 	if req.Threads, err = jobrules.ThreadsOrDefault(req.Threads); err != nil {
 		writeJobRuleError(w, err)

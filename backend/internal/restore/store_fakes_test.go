@@ -105,6 +105,9 @@ func (stubStore) RetryRestoreItemContext(context.Context, db.Lease, string, stri
 func (stubStore) FailRestoreItemContext(context.Context, db.Lease, string, string) error {
 	panic("unexpected call to Store.FailRestoreItemContext")
 }
+func (stubStore) FailRestoreRunContext(context.Context, db.Lease, string, string) error {
+	panic("unexpected call to Store.FailRestoreRunContext")
+}
 func (stubStore) SkipRestoreItemContext(context.Context, db.Lease, string, string) error {
 	panic("unexpected call to Store.SkipRestoreItemContext")
 }

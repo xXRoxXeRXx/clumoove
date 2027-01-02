@@ -42,6 +42,7 @@ type RestoreStore interface {
 	WarnRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error
 	RetryRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) (bool, error)
 	FailRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error
+	FailRestoreRunContext(ctx context.Context, lease Lease, runID, errorCode string) error
 	SkipRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error
 
 	// Target credential snapshot owned by the restore run.
@@ -173,6 +174,10 @@ func (s postgresRestoreStore) RetryRestoreItemContext(ctx context.Context, lease
 
 func (s postgresRestoreStore) FailRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error {
 	return failRestoreItemContext(ctx, s.db, lease, runID, errorCode)
+}
+
+func (s postgresRestoreStore) FailRestoreRunContext(ctx context.Context, lease Lease, runID, errorCode string) error {
+	return failRestoreRunContext(ctx, s.db, lease, runID, errorCode)
 }
 
 func (s postgresRestoreStore) SkipRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error {

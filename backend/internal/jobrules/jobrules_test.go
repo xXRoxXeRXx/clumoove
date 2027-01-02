@@ -256,35 +256,40 @@ func TestEditSync(t *testing.T) {
 
 func TestNewBackup(t *testing.T) {
 	for name, tc := range map[string]struct {
-		change func(*Backup)
-		want   error
+		change   func(*Backup)
+		want     error
+		wantType string
 	}{
-		"valid":                  {func(*Backup) {}, nil},
-		"unknown provider":       {func(b *Backup) { b.Source.Provider = "nope" }, ErrProviderUnsupported},
-		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported},
-		"imap source":            {func(b *Backup) { b.Source = imapEP }, ErrProviderUnsupported},
-		"imap target":            {func(b *Backup) { b.Target = imapEP }, ErrProviderUnsupported},
-		"gmail source":           {func(b *Backup) { b.Source = gmailEP }, ErrProviderUnsupported},
-		"gmail target":           {func(b *Backup) { b.Target = gmailEP }, ErrProviderUnsupported},
-		"outlook source":         {func(b *Backup) { b.Source = outlook }, ErrProviderUnsupported},
-		"outlook target":         {func(b *Backup) { b.Target = outlook }, ErrProviderUnsupported},
-		"missing refresh":        {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing},
-		"no paths":               {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid},
-		"relative path":          {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid},
-		"parent reference":       {func(b *Backup) { b.SelectedPaths = []string{"/a/../b"} }, ErrBackupPathsInvalid},
-		"backslash":              {func(b *Backup) { b.SelectedPaths = []string{`/a\b`} }, ErrBackupPathsInvalid},
-		"duplicate paths":        {func(b *Backup) { b.SelectedPaths = []string{"/a", "/a/"} }, ErrBackupPathsInvalid},
-		"nested paths":           {func(b *Backup) { b.SelectedPaths = []string{"/a/b", "/a"} }, ErrBackupPathsInvalid},
-		"root and child":         {func(b *Backup) { b.SelectedPaths = []string{"/", "/a"} }, ErrBackupPathsInvalid},
-		"paths with same prefix": {func(b *Backup) { b.SelectedPaths = []string{"/a", "/ab"} }, nil},
-		"no target folder":       {func(b *Backup) { b.TargetDir = "" }, ErrFolderPathInvalid},
-		"target in source":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/docs/x" }, ErrBackupSourceTargetOverlap},
-		"source in target":       {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap},
-		"other account":          {func(b *Backup) { b.TargetDir = "/docs/x" }, nil},
-		"invalid tuning":         {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange},
-		"explicit files":         {func(b *Backup) { b.ResourceType = "files" }, nil},
-		"non-files resource":     {func(b *Backup) { b.ResourceType = "mails" }, ErrInvalidResourceType},
-		"unknown resource":       {func(b *Backup) { b.ResourceType = "notes" }, ErrInvalidResourceType},
+		"valid":                  {func(*Backup) {}, nil, "files"},
+		"unknown provider":       {func(b *Backup) { b.Source.Provider = "nope" }, ErrProviderUnsupported, ""},
+		"immich":                 {func(b *Backup) { b.Target = immich }, ErrImmichBackupUnsupported, ""},
+		"imap source defaults to mails":    {func(b *Backup) { b.Source = imapEP; b.SelectedPaths = []string{"/"} }, nil, "mails"},
+		"imap source explicit mails":       {func(b *Backup) { b.Source = imapEP; b.ResourceType = "mails"; b.SelectedPaths = []string{"/INBOX"} }, nil, "mails"},
+		"imap source explicit files":       {func(b *Backup) { b.Source = imapEP; b.ResourceType = "files" }, ErrProviderUnsupported, ""},
+		"imap target":                      {func(b *Backup) { b.Target = imapEP }, ErrProviderUnsupported, ""},
+		"imap to imap":                     {func(b *Backup) { b.Source = imapEP; b.Target = imapEP; b.ResourceType = "mails" }, ErrProviderUnsupported, ""},
+		"gmail source":                     {func(b *Backup) { b.Source = gmailEP; b.SelectedPaths = []string{"/"} }, nil, "mails"},
+		"gmail target":                     {func(b *Backup) { b.Target = gmailEP }, ErrProviderUnsupported, ""},
+		"outlook source":                   {func(b *Backup) { b.Source = outlook; b.SelectedPaths = []string{"/"} }, nil, "mails"},
+		"outlook target":                   {func(b *Backup) { b.Target = outlook }, ErrProviderUnsupported, ""},
+		"missing refresh":                  {func(b *Backup) { b.Target = dropbox }, ErrRefreshTokenMissing, ""},
+		"no paths":                         {func(b *Backup) { b.SelectedPaths = nil }, ErrBackupPathsInvalid, ""},
+		"relative path":                    {func(b *Backup) { b.SelectedPaths = []string{"a"} }, ErrBackupPathsInvalid, ""},
+		"parent reference":                 {func(b *Backup) { b.SelectedPaths = []string{"/a/../b"} }, ErrBackupPathsInvalid, ""},
+		"backslash":                        {func(b *Backup) { b.SelectedPaths = []string{`/a\b`} }, ErrBackupPathsInvalid, ""},
+		"duplicate paths":                  {func(b *Backup) { b.SelectedPaths = []string{"/a", "/a/"} }, ErrBackupPathsInvalid, ""},
+		"nested paths":                     {func(b *Backup) { b.SelectedPaths = []string{"/a/b", "/a"} }, ErrBackupPathsInvalid, ""},
+		"root and child":                   {func(b *Backup) { b.SelectedPaths = []string{"/", "/a"} }, ErrBackupPathsInvalid, ""},
+		"paths with same prefix":           {func(b *Backup) { b.SelectedPaths = []string{"/a", "/ab"} }, nil, "files"},
+		"no target folder":                 {func(b *Backup) { b.TargetDir = "" }, ErrFolderPathInvalid, ""},
+		"target in source":                 {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/docs/x" }, ErrBackupSourceTargetOverlap, ""},
+		"source in target":                 {func(b *Backup) { b.SameAccount = true; b.TargetDir = "/" }, ErrBackupSourceTargetOverlap, ""},
+		"other account":                    {func(b *Backup) { b.TargetDir = "/docs/x" }, nil, "files"},
+		"invalid tuning":                   {func(b *Backup) { b.Threads = 17 }, ErrThreadsOutOfRange, ""},
+		"explicit files":                   {func(b *Backup) { b.ResourceType = "files" }, nil, "files"},
+		"mails on file source":             {func(b *Backup) { b.ResourceType = "mails" }, ErrProviderUnsupported, ""},
+		"unsupported calendars resource":   {func(b *Backup) { b.ResourceType = "calendars" }, ErrInvalidResourceType, ""},
+		"unknown resource":                 {func(b *Backup) { b.ResourceType = "notes" }, ErrInvalidResourceType, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := Backup{
@@ -294,8 +299,8 @@ func TestNewBackup(t *testing.T) {
 			tc.change(&b)
 			got, _, err := NewBackup(b, now)
 			assertRule(t, err, tc.want)
-			if tc.want == nil && got.ResourceType != "files" {
-				t.Errorf("ResourceType = %q, want %q", got.ResourceType, "files")
+			if tc.want == nil && got.ResourceType != tc.wantType {
+				t.Errorf("ResourceType = %q, want %q", got.ResourceType, tc.wantType)
 			}
 		})
 	}

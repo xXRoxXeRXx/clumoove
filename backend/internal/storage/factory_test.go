@@ -1340,7 +1340,7 @@ func TestProviderCatalogueJobSupportAndTargetCapabilities(t *testing.T) {
 			case "immich":
 				wantJobs = JobSupport{Migration: true}
 			case "imap", "gmail", "outlook":
-				wantJobs = JobSupport{Migration: true, Backup: true}
+				wantJobs = JobSupport{Migration: true, Backup: true, Restore: true}
 			}
 			if jobs != wantJobs {
 				t.Fatalf("JobSupportFor(%q) = %+v, want %+v", providerType, jobs, wantJobs)

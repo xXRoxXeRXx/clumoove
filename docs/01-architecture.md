@@ -151,6 +151,13 @@ passive data-port range; no inbound port publishing is needed.
 1. **Phase 1: Restore Preview (Read-Only)** — `POST /api/backup/{id}/snapshots/{snapshotID}/restore/previews` inspects the target directory, calculating conflict counts, type mismatches, directory merges, and expected skip/overwrite/rename actions. Results have a 30-minute TTL.
 2. **Phase 2: Restore Run (Execution)** — `POST /api/restore/previews/{previewID}/consume` creates a `restore_runs` entry. For an encrypted backup it requires the passphrase, and the run keeps the data keys it needs until it ends, so that it survives a worker restart. Workers claim the restore run, fetch required blocks (using Range requests or `MAX_RESTORE_PACK_READERS` bounded pack caches), assemble target files, and apply modification timestamps.
 
+### Mail Backups, Retention & Restore
+
+- **Mail backup & deduplication:** Mail backup jobs (`resource_type = "mails"`) back up an IMAP, Gmail, or Outlook mailbox to any file-storage target using the same 4-MiB block, 64-MiB pack, encryption (format v2), and catalog-copy pipeline as file backups. Unchanged messages are detected by `(folder, UIDVALIDITY, UID)` without re-downloading message bodies, while flags and keywords are refreshed on every run.
+- **Retention:** Mail backups use the same `retention_count` setting (1–365 snapshots) as file backups. After each completed run, snapshots beyond `retention_count` are pruned automatically and unreferenced blocks/packs are reclaimed during compaction.
+- **Not a legally compliant archive:** Clumoove mail backups are operational point-in-time backups governed by user-configured retention pruning. They are **not** a legally compliant email archive (for example under GoBD) and do not provide audit-proof, immutable, or statutory long-term archiving.
+- **Mail restore:** Mail snapshots restore through the same two-phase preview and execution flow into the original mailbox or any other mailbox (even after the original account no longer exists), including from encrypted backups and imported catalog copies. By default, messages are restored into a new dated folder (`Restored <date>` / `Wiederhergestellt <date>`) with the original folder structure below it. Existing messages are never overwritten or deleted (`SKIP` only), duplicate checks prevent duplicates on repeated or interrupted restores, per-message rejections are logged while the run continues (`IMAP_MESSAGE_REJECTED`), and a full target mailbox stops the run with `IMAP_MAILBOX_FULL`.
+
 ---
 
 ## 4. Resilience & Queue Architecture

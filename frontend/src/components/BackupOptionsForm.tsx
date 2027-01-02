@@ -26,6 +26,7 @@ interface BackupOptionsFormProps {
   threads: number;
   setThreads: (value: number) => void;
   error?: string | null;
+  isMailBackup?: boolean;
   /** Encryption settings of a new backup, or what an existing one is fixed to. */
   encryption: ReactNode;
 }
@@ -68,6 +69,7 @@ export function BackupOptionsForm({
   threads,
   setThreads,
   error,
+  isMailBackup = false,
   encryption,
 }: BackupOptionsFormProps) {
   const { t } = useTranslation();
@@ -434,6 +436,12 @@ export function BackupOptionsForm({
           <p className="text-xs text-[var(--color-text-muted)]">{t('backup.threadsHint')}</p>
         </div>
       </div>
+
+      {isMailBackup && (
+        <div role="note">
+          <Banner status="info" title={t('backup.mailRetentionNote')} />
+        </div>
+      )}
 
       {error && (
         <div role="alert">

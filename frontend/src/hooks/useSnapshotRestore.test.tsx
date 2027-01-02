@@ -32,11 +32,13 @@ describe('useSnapshotRestore', () => {
   let answers: Record<string, unknown>;
   let onError: ReturnType<typeof vi.fn<(message: string) => void>>;
 
-  function Probe({ encrypted }: { encrypted: boolean }) {
-    latest = useSnapshotRestore({ jobID: 'job-1', encrypted, onError });
+  function Probe({ encrypted, isMailBackup = false }: { encrypted: boolean; isMailBackup?: boolean }) {
+    latest = useSnapshotRestore({ jobID: 'job-1', encrypted, isMailBackup, onError });
     return null;
   }
-  const mount = async (encrypted = false) => { await act(async () => { root.render(<Probe encrypted={encrypted} />); }); };
+  const mount = async (encrypted = false, isMailBackup = false) => {
+    await act(async () => { root.render(<Probe encrypted={encrypted} isMailBackup={isMailBackup} />); });
+  };
   const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
   const calls = (url: string) => vi.mocked(apiJson).mock.calls.filter(([called]) => called === url);
   const createPreview = async () => {
@@ -183,6 +185,37 @@ describe('useSnapshotRestore', () => {
       await act(async () => { await latest.cancelPreview(); });
       expect(latest.preview).toBeNull();
       expect(latest.passphraseField.value).toBe('');
+    });
+  });
+
+  describe('mail backup restore defaults', () => {
+    it('uses localized dated folder, SKIP strategy, 4 threads, and filters to mailbox profiles', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      answers['/api/profiles'] = {
+        profiles: [
+          { id: 'p-nc', name: 'Cloud', provider: 'nextcloud' },
+          { id: 'p-imap', name: 'Work Mail', provider: 'imap' },
+          { id: 'p-gmail', name: 'Gmail', provider: 'gmail' },
+          { id: 'p-immich', name: 'Photos', provider: 'immich' },
+        ],
+      };
+
+      await i18n.changeLanguage('en');
+      await mount(false, true);
+      expect(latest.form.targetRoot).toBe('/Restored 2027-01-02');
+      expect(latest.form.strategy).toBe('SKIP');
+      expect(latest.form.threads).toBe(4);
+      expect(latest.form.directProvider).toBe('imap');
+
+      await act(async () => { latest.changeOpen(true); });
+      expect(latest.profiles.map((p) => p.id)).toEqual(['p-imap', 'p-gmail']);
+    });
+
+    it('uses German dated folder when language is de', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      await i18n.changeLanguage('de');
+      await mount(false, true);
+      expect(latest.form.targetRoot).toBe('/Wiederhergestellt 2027-01-02');
     });
   });
 });
