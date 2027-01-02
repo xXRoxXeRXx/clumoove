@@ -75,6 +75,7 @@ export function buildJobRequest(
     if (!isBackupEncryptionComplete(encryption)) {
       return { ok: false, messageKey: INCOMPLETE_ENCRYPTION };
     }
+    const mailSource = isMailProvider(options.credentials.source_provider);
     return {
       ok: true,
       request: {
@@ -82,6 +83,7 @@ export function buildJobRequest(
         payload: {
           source_profile_id: options.credentials.source_profile_id,
           target_profile_id: options.credentials.target_profile_id,
+          ...(mailSource ? { resource_type: 'mails' } : {}),
           selected_paths: selection.backupPaths,
           target_dir: options.targetDir,
           cron_expression: options.backupCronExpression,

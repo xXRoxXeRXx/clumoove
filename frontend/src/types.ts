@@ -200,6 +200,7 @@ export interface SyncJob {
 export interface BackupJob {
   id: string;
   status: string;
+  resource_type?: string;
   allowed_actions?: JobAction[];
   /** Null if the server does not know the repository format of the backup. */
   encrypted: boolean | null;

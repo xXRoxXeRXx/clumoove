@@ -42,9 +42,13 @@ func NewBackup(b Backup, now time.Time) (Backup, time.Time, error) {
 
 	b.ResourceType = strings.ToLower(strings.TrimSpace(b.ResourceType))
 	if b.ResourceType == "" {
-		b.ResourceType = "files"
+		if storage.IsMailProvider(b.Source.Provider) {
+			b.ResourceType = "mails"
+		} else {
+			b.ResourceType = "files"
+		}
 	}
-	if b.ResourceType != "files" {
+	if b.ResourceType != "files" && b.ResourceType != "mails" {
 		return fail(ErrInvalidResourceType)
 	}
 	unsupported := ErrProviderUnsupported

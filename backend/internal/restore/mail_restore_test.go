@@ -1,0 +1,773 @@
+package restore
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"path"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"backend/internal/backuprepo"
+	"backend/internal/crypto"
+	"backend/internal/db"
+	"backend/internal/imaptest"
+	"backend/internal/storage"
+)
+
+type mailTestRepoSource struct {
+	packs map[string][]byte
+}
+
+func (r *mailTestRepoSource) Close() error                       { return nil }
+func (r *mailTestRepoSource) Connect(context.Context) (bool, error) { return true, nil }
+func (r *mailTestRepoSource) StreamDownload(_ context.Context, _, p string) (io.ReadCloser, error) {
+	b, ok := r.packs[p]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(bytes.Clone(b))), nil
+}
+
+type mailTestMessageSpec struct {
+	folder       string
+	relPath      string
+	body         []byte
+	receivedAt   time.Time
+	flags        []string
+	keywords     []string
+	messageID    string
+	sender       string
+	subject      string
+	sentDate     string
+}
+
+type inMemoryMailRestoreStore struct {
+	stubStore
+	mu           sync.Mutex
+	repoConn     *db.BackupRepositoryConnection
+	runTarget    *db.RestoreRunTargetConnection
+	preview      *db.RestorePreview
+	previewStats *db.RestorePreviewStats
+	previewErr   string
+	previewItems []db.RestorePreviewItem
+	blocksByPath map[string][]db.RestoreItemBlock
+	hashesByPath map[string][]byte
+	dataKeys     db.RestoreDataKeys
+
+	job          *db.RestoreJob
+	run          *db.RestoreRun
+	runQueued    bool
+	items        []*db.RestoreItem
+	nextItemIdx  int
+	runStatus    string
+	runErrorCode string
+}
+
+func (s *inMemoryMailRestoreStore) GetBackupRepositoryConnectionContext(context.Context, string) (*db.BackupRepositoryConnection, error) {
+	return s.repoConn, nil
+}
+func (s *inMemoryMailRestoreStore) GetRestoreRunTargetConnectionContext(context.Context, string) (*db.RestoreRunTargetConnection, error) {
+	return s.runTarget, nil
+}
+func (s *inMemoryMailRestoreStore) GetRestoreRunDataKeysContext(context.Context, string) (db.RestoreDataKeys, error) {
+	return s.dataKeys, nil
+}
+func (s *inMemoryMailRestoreStore) BackupRepositoryTokenSink(string) db.OAuthTokenSink { return nil }
+func (s *inMemoryMailRestoreStore) RestoreRunTokenSink(string) db.OAuthTokenSink       { return nil }
+func (s *inMemoryMailRestoreStore) RecoverStaleRestoreItemsContext(context.Context) (int64, error) {
+	return 0, nil
+}
+func (s *inMemoryMailRestoreStore) ExpireRestorePreviewsContext(context.Context) error { return nil }
+func (s *inMemoryMailRestoreStore) RecoverStaleRestorePlanningContext(context.Context) error {
+	return nil
+}
+func (s *inMemoryMailRestoreStore) ClaimNextRestorePreviewForWorkerContext(context.Context, string) (*db.RestorePreview, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.preview == nil || s.preview.Status != "QUEUED" {
+		return nil, nil
+	}
+	s.preview.Status = "RUNNING"
+	s.preview.CoordinatorGeneration++
+	return s.preview, nil
+}
+func (s *inMemoryMailRestoreStore) RenewRestorePreviewLeaseContext(context.Context, string, int, string) (bool, error) {
+	return true, nil
+}
+func (s *inMemoryMailRestoreStore) CompleteRestorePreviewWithStatsFencedContext(_ context.Context, _ string, _ int, _ string, stats db.RestorePreviewStats) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := stats
+	s.previewStats = &cp
+	if s.preview != nil {
+		s.preview.Status = "READY"
+	}
+	return true, nil
+}
+func (s *inMemoryMailRestoreStore) FailRestorePreviewFencedContext(_ context.Context, _ string, _ int, _, errCode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.previewErr = errCode
+	if s.preview != nil {
+		s.preview.Status = "FAILED"
+	}
+	return nil
+}
+func (s *inMemoryMailRestoreStore) ListRestorePreviewItemsContext(context.Context, *db.RestorePreview) ([]db.RestorePreviewItem, error) {
+	return s.previewItems, nil
+}
+func (s *inMemoryMailRestoreStore) ClaimNextQueuedRestoreRunForWorkerContext(context.Context, string) (*db.RestoreJob, *db.RestoreRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.runQueued {
+		return nil, nil, nil
+	}
+	s.runQueued = false
+	s.run.Status = "PLANNING"
+	s.runStatus = "PLANNING"
+	return s.job, s.run, nil
+}
+func (s *inMemoryMailRestoreStore) PlanRestoreRunContext(_ context.Context, _ *db.RestoreJob, run *db.RestoreRun, targets []db.RestoreTargetPath) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	targetByRel := make(map[string]string, len(targets))
+	for _, tgt := range targets {
+		targetByRel[tgt.RelativePath] = tgt.TargetPath
+	}
+	s.items = nil
+	for idx, pi := range s.previewItems {
+		tp := targetByRel[pi.RelativePath]
+		if tp == "" {
+			tp = path.Join("/", s.job.TargetRoot, pi.RelativePath)
+		}
+		s.items = append(s.items, &db.RestoreItem{
+			ID:                   fmt.Sprintf("ritem-%d", idx+1),
+			RestoreRunID:         run.ID,
+			SnapshotRelativePath: pi.RelativePath,
+			IsDir:                pi.IsDir,
+			SizeBytes:            pi.SizeBytes,
+			FileSHA256:           bytes.Clone(s.hashesByPath[pi.RelativePath]),
+			SourceMTime:          pi.SourceMTime,
+			SourceMetadata:       append(json.RawMessage(nil), pi.Metadata...),
+			TargetPath:           tp,
+			Status:               "PENDING",
+			ClaimEpoch:           1,
+		})
+	}
+	s.nextItemIdx = 0
+	s.run.Status = "RUNNING"
+	s.runStatus = "RUNNING"
+	return true, nil
+}
+func (s *inMemoryMailRestoreStore) SkipBlockedRestoreItemsContext(context.Context) (int64, error) {
+	return 0, nil
+}
+func (s *inMemoryMailRestoreStore) ClaimNextRestoreItemForWorkerContext(context.Context, string) (*db.RestoreItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runStatus != "RUNNING" {
+		return nil, nil
+	}
+	for s.nextItemIdx < len(s.items) {
+		it := s.items[s.nextItemIdx]
+		s.nextItemIdx++
+		if it.Status == "PENDING" {
+			it.Status = "RUNNING"
+			return it, nil
+		}
+	}
+	return nil, nil
+}
+func (s *inMemoryMailRestoreStore) HeartbeatRestoreItemContext(context.Context, db.Lease, string, string) (db.RestoreClaimState, error) {
+	return db.RestoreClaimHeld, nil
+}
+func (s *inMemoryMailRestoreStore) ListRestoreItemBlocksContext(_ context.Context, itemID, _ string) ([]db.RestoreItemBlock, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == itemID {
+			return s.blocksByPath[it.SnapshotRelativePath], nil
+		}
+	}
+	return nil, nil
+}
+func (s *inMemoryMailRestoreStore) CompleteRestoreDirectoryContext(_ context.Context, lease db.Lease, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == lease.ID {
+			it.Status = "COMPLETED"
+		}
+	}
+	return nil
+}
+func (s *inMemoryMailRestoreStore) CompleteRestoreItemContext(_ context.Context, lease db.Lease, _ string, _ int64, verificationKind string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == lease.ID {
+			it.Status = "COMPLETED"
+			it.VerificationKind = sql.NullString{String: verificationKind, Valid: true}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (s *inMemoryMailRestoreStore) WarnRestoreItemContext(_ context.Context, lease db.Lease, _, errorCode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == lease.ID {
+			it.Status = "WARNING"
+			it.ErrorCode = sql.NullString{String: errorCode, Valid: true}
+		}
+	}
+	return nil
+}
+func (s *inMemoryMailRestoreStore) SkipRestoreItemContext(_ context.Context, lease db.Lease, _, errorCode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == lease.ID {
+			it.Status = "SKIPPED"
+			it.ErrorCode = sql.NullString{String: errorCode, Valid: true}
+		}
+	}
+	return nil
+}
+func (s *inMemoryMailRestoreStore) FailRestoreItemContext(_ context.Context, lease db.Lease, _, errorCode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == lease.ID {
+			it.Status = "FAILED"
+			it.ErrorCode = sql.NullString{String: errorCode, Valid: true}
+		}
+	}
+	return nil
+}
+func (s *inMemoryMailRestoreStore) FailRestoreRunContext(_ context.Context, lease db.Lease, _, errorCode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range s.items {
+		if it.ID == lease.ID {
+			it.Status = "FAILED"
+			it.ErrorCode = sql.NullString{String: errorCode, Valid: true}
+		} else if it.Status == "PENDING" {
+			it.Status = "CANCELLED"
+			it.ErrorCode = sql.NullString{String: errorCode, Valid: true}
+		}
+	}
+	s.runStatus = "FAILED"
+	s.runErrorCode = errorCode
+	return nil
+}
+func (s *inMemoryMailRestoreStore) RetryRestoreItemContext(_ context.Context, lease db.Lease, _, errorCode string) (bool, error) {
+	return false, s.FailRestoreItemContext(context.Background(), lease, "", errorCode)
+}
+func (s *inMemoryMailRestoreStore) FinalizeCompletedRestoreRunsContext(context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runStatus != "RUNNING" {
+		return 0, nil
+	}
+	completed, imperfect := 0, 0
+	for _, it := range s.items {
+		switch it.Status {
+		case "COMPLETED", "WARNING":
+			completed++
+		case "FAILED", "SKIPPED", "CANCELLED":
+			imperfect++
+		}
+	}
+	if imperfect > 0 && completed > 0 {
+		s.runStatus = "PARTIAL"
+	} else if imperfect > 0 || completed == 0 {
+		s.runStatus = "FAILED"
+	} else {
+		s.runStatus = "COMPLETED"
+	}
+	return 1, nil
+}
+func (s *inMemoryMailRestoreStore) FinalizeCancellingRestoreRunsContext(context.Context) (int, error) {
+	return 0, nil
+}
+
+func newTestIMAPTarget(t *testing.T, srv *imaptest.Server, username, password string) *storage.IMAPProvider {
+	t.Helper()
+	dialer := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, srv.Addr())
+	}
+	p, err := storage.NewIMAPProviderWithTransport("imaps://localhost:"+srv.Port(), username, password, dialer, srv.CertPool())
+	if err != nil {
+		t.Fatalf("NewIMAPProviderWithTransport: %v", err)
+	}
+	return p
+}
+
+func testMailboxMessages(srv *imaptest.Server, name string) []imaptest.Message {
+	mb, ok := srv.GetMailbox(name)
+	if !ok {
+		return nil
+	}
+	return mb.Messages
+}
+
+func buildMailTestSnapshot(
+	t *testing.T,
+	formatVersion int,
+	targetRoot string,
+	targetPass string,
+	folders []string,
+	msgs []mailTestMessageSpec,
+) (*mailTestRepoSource, *inMemoryMailRestoreStore) {
+	t.Helper()
+	format, err := backuprepo.FormatForVersion(formatVersion)
+	if err != nil {
+		t.Fatalf("FormatForVersion: %v", err)
+	}
+	var dataKey *backuprepo.DataKey
+	var runDataKeys db.RestoreDataKeys
+	const dataKeyID = "dk-1"
+	if format.Encrypted() {
+		kp, err := backuprepo.GenerateKeyPair("repo-mail-1", []byte("correct-horse-battery-staple"))
+		if err != nil {
+			t.Fatalf("GenerateKeyPair: %v", err)
+		}
+		dataKey, _, err = backuprepo.NewDataKey("repo-mail-1", kp.PublicKey)
+		if err != nil {
+			t.Fatalf("NewDataKey: %v", err)
+		}
+		encKey, err := crypto.EncryptWithDomain(string(dataKey.Bytes()), encryptedTestSecret, crypto.DomainRestoreDataKey)
+		if err != nil {
+			t.Fatalf("EncryptWithDomain: %v", err)
+		}
+		runDataKeys = db.RestoreDataKeys{dataKeyID: encKey}
+	}
+
+	repo := &mailTestRepoSource{packs: make(map[string][]byte)}
+	previewItems := make([]db.RestorePreviewItem, 0, len(folders)+len(msgs))
+	for _, f := range folders {
+		previewItems = append(previewItems, db.RestorePreviewItem{
+			RelativePath: f,
+			IsDir:        true,
+			State:        "AVAILABLE",
+		})
+	}
+	blocksByPath := make(map[string][]db.RestoreItemBlock, len(msgs))
+	hashesByPath := make(map[string][]byte, len(msgs))
+
+	for i, m := range msgs {
+		sum := sha256.Sum256(m.body)
+		hashesByPath[m.relPath] = sum[:]
+		sealed, err := format.SealBlock(backuprepo.Entry{Hash: sum, Data: m.body}, dataKey)
+		if err != nil {
+			t.Fatalf("SealBlock: %v", err)
+		}
+		var packBuf bytes.Buffer
+		packInfo, err := format.EncodePack(&packBuf, []backuprepo.StoredBlock{sealed})
+		if err != nil {
+			t.Fatalf("EncodePack: %v", err)
+		}
+		var offset int64
+		if _, err := format.ValidatePack(bytes.NewReader(packBuf.Bytes()), packInfo.ID, func(off int64, _ backuprepo.StoredBlock) error {
+			offset = off
+			return nil
+		}); err != nil {
+			t.Fatalf("ValidatePack: %v", err)
+		}
+		packPath := fmt.Sprintf("/repo/packs/p-%d.pack", i+1)
+		repo.packs[packPath] = packBuf.Bytes()
+
+		blk := db.RestoreItemBlock{
+			Ordinal:       0,
+			PackPath:      packPath,
+			PackSHA256:    packInfo.ID[:],
+			PackSizeBytes: packInfo.Size,
+			PayloadOffset: offset,
+			PayloadLength: len(sealed.Payload),
+			BlockSHA256:   sum[:],
+			PlaintextSize: len(m.body),
+		}
+		if format.Encrypted() {
+			blk.PackBlockID = sealed.ID[:]
+			blk.DataKeyID = dataKeyID
+		}
+		blocksByPath[m.relPath] = []db.RestoreItemBlock{blk}
+
+		recv := m.receivedAt.UTC()
+		metaBytes, err := json.Marshal(db.MailSnapshotMetadata{
+			Folder:     m.folder,
+			ReceivedAt: &recv,
+			Flags:      m.flags,
+			Keywords:   m.keywords,
+			MessageID:  m.messageID,
+			Subject:    m.subject,
+			Sender:     m.sender,
+			SentDate:   m.sentDate,
+		})
+		if err != nil {
+			t.Fatalf("marshal mail meta: %v", err)
+		}
+		previewItems = append(previewItems, db.RestorePreviewItem{
+			RelativePath: m.relPath,
+			IsDir:        false,
+			SizeBytes:    int64(len(m.body)),
+			State:        "AVAILABLE",
+			SourceMTime:  sql.NullTime{Time: recv, Valid: true},
+			Metadata:     metaBytes,
+		})
+	}
+
+	targetPassEnc, err := crypto.EncryptWithDomain(targetPass, encryptedTestSecret, crypto.ConnectionCredentialDomain(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &inMemoryMailRestoreStore{
+		repoConn: &db.BackupRepositoryConnection{
+			BackupJobID:   "bjob-mail-1",
+			FormatVersion: formatVersion,
+			RepositoryID:  "repo-mail-1",
+			UserID:        "user-1",
+			Provider:      "local",
+			URL:           "local:///",
+		},
+		runTarget: &db.RestoreRunTargetConnection{
+			BackupJobID:             "bjob-mail-1",
+			ResourceType:            db.MailBackupResourceType,
+			TargetProvider:          "imap",
+			TargetURL:               "imaps://localhost:993",
+			TargetUsername:          "alice@example.test",
+			TargetRoot:              targetRoot,
+			ConflictStrategy:        "SKIP",
+			TargetPasswordEncrypted: targetPassEnc,
+			TargetCaseSensitive:     true,
+		},
+		preview: &db.RestorePreview{
+			ID:                      "prev-1",
+			UserID:                  "user-1",
+			BackupJobID:             "bjob-mail-1",
+			BackupSnapshotID:        "snap-1",
+			ResourceType:            db.MailBackupResourceType,
+			SelectedPaths:           db.StringArray{""},
+			TargetProvider:          "imap",
+			TargetURL:               "imaps://localhost:993",
+			TargetUsername:          "alice@example.test",
+			TargetPasswordEncrypted: sql.NullString{String: targetPassEnc, Valid: true},
+			TargetRoot:              targetRoot,
+			ConflictStrategy:        "SKIP",
+			Status:                  "QUEUED",
+		},
+		previewItems: previewItems,
+		blocksByPath: blocksByPath,
+		hashesByPath: hashesByPath,
+		dataKeys:     runDataKeys,
+		job: &db.RestoreJob{
+			ID:               "rjob-1",
+			UserID:           "user-1",
+			BackupJobID:      sql.NullString{String: "bjob-mail-1", Valid: true},
+			BackupSnapshotID: sql.NullString{String: "snap-1", Valid: true},
+			ResourceType:     db.MailBackupResourceType,
+			SelectedPaths:    db.StringArray{""},
+			TargetProvider:   "imap",
+			TargetURL:        "imaps://localhost:993",
+			TargetUsername:   "alice@example.test",
+			TargetRoot:       targetRoot,
+			ConflictStrategy: "SKIP",
+			Threads:          4,
+		},
+		run: &db.RestoreRun{
+			ID:                  "rrun-1",
+			RestoreJobID:        "rjob-1",
+			Generation:          1,
+			Status:              "QUEUED",
+			TargetCaseSensitive: true,
+		},
+		runQueued: true,
+		runStatus: "QUEUED",
+	}
+	return repo, store
+}
+
+func TestMailRestorePreviewExecuteAndNoDuplicates(t *testing.T) {
+	t1 := time.Date(2026, 3, 10, 9, 15, 0, 0, time.UTC)
+	t2 := time.Date(2026, 4, 2, 18, 45, 0, 0, time.UTC)
+	msg1 := []byte("From: bob@example.test\r\nTo: alice@example.test\r\nSubject: Welcome\r\nDate: Tue, 10 Mar 2026 09:15:00 +0000\r\nMessage-ID: <m1@example.test>\r\n\r\nHello!\r\n")
+	msg2 := []byte("From: carol@example.test\r\nTo: alice@example.test\r\nSubject: Roadmap\r\nDate: Thu, 02 Apr 2026 18:45:00 +0000\r\nMessage-ID: <m2@example.test>\r\n\r\nPlan.\r\n")
+	existing := []byte("From: news@example.test\r\nSubject: Keep\r\nDate: Fri, 03 Apr 2026 10:00:00 +0000\r\nMessage-ID: <keep@example.test>\r\n\r\nSafe.\r\n")
+
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		Users: map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{
+				Name:        "INBOX",
+				Delimiter:   '/',
+				UIDValidity: 500,
+				Messages: []imaptest.Message{
+					{UID: 1, Flags: []string{`\Seen`}, InternalDate: t2, Body: existing},
+				},
+			},
+		},
+	})
+
+	repo, rStore := buildMailTestSnapshot(t, 1, "/Restored 2027-01-01", "secret", []string{"INBOX", "Work/Projects"}, []mailTestMessageSpec{
+		{
+			folder: "/INBOX", relPath: "INBOX/101-1.eml", body: msg1, receivedAt: t1,
+			flags: []string{`\Seen`, `\Flagged`}, keywords: []string{`$Important`},
+			messageID: "<m1@example.test>", sender: "bob@example.test", subject: "Welcome", sentDate: "Tue, 10 Mar 2026 09:15:00 +0000",
+		},
+		{
+			folder: "/Work/Projects", relPath: "Work/Projects/202-5.eml", body: msg2, receivedAt: t2,
+			flags: []string{`\Answered`}, keywords: []string{`ProjectA`},
+			messageID: "<m2@example.test>", sender: "carol@example.test", subject: "Roadmap", sentDate: "Thu, 02 Apr 2026 18:45:00 +0000",
+		},
+	})
+
+	coord := mustNewTestCoordinator(t, Config{
+		Store:         rStore,
+		EncryptionKey: encryptedTestSecret,
+		PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+			return repo, nil
+		},
+		RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+	})
+
+	for i := 0; i < 30; i++ {
+		worked, err := coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("PollOnce #%d: %v", i, err)
+		}
+		if !worked {
+			break
+		}
+	}
+
+	if rStore.previewStats == nil {
+		t.Fatalf("expected preview stats, got err=%q", rStore.previewErr)
+	}
+	if rStore.previewStats.Files != 2 || rStore.previewStats.Directories != 2 {
+		t.Fatalf("preview stats = %d files / %d dirs, want 2 / 2", rStore.previewStats.Files, rStore.previewStats.Directories)
+	}
+	if rStore.runStatus != "COMPLETED" {
+		t.Fatalf("runStatus = %q (err=%q), want COMPLETED", rStore.runStatus, rStore.runErrorCode)
+	}
+
+	inboxMsgs := testMailboxMessages(tgtSrv, "Restored 2027-01-01/INBOX")
+	if len(inboxMsgs) != 1 || !bytes.Equal(inboxMsgs[0].Body, msg1) {
+		t.Fatalf("restored INBOX mismatch: count=%d", len(inboxMsgs))
+	}
+	if !inboxMsgs[0].InternalDate.UTC().Equal(t1) {
+		t.Fatalf("restored INBOX date = %v, want %v", inboxMsgs[0].InternalDate.UTC(), t1)
+	}
+	for _, f := range []string{`\Seen`, `\Flagged`, `$Important`} {
+		if !slices.Contains(inboxMsgs[0].Flags, f) {
+			t.Fatalf("restored INBOX flags = %v, missing %q", inboxMsgs[0].Flags, f)
+		}
+	}
+
+	projMsgs := testMailboxMessages(tgtSrv, "Restored 2027-01-01/Work/Projects")
+	if len(projMsgs) != 1 || !bytes.Equal(projMsgs[0].Body, msg2) {
+		t.Fatalf("restored Work/Projects mismatch: count=%d", len(projMsgs))
+	}
+	for _, f := range []string{`\Answered`, `ProjectA`} {
+		if !slices.Contains(projMsgs[0].Flags, f) {
+			t.Fatalf("restored Work/Projects flags = %v, missing %q", projMsgs[0].Flags, f)
+		}
+	}
+
+	// Existing unrelated message in target INBOX must remain untouched.
+	if got := testMailboxMessages(tgtSrv, "INBOX"); len(got) != 1 || !bytes.Equal(got[0].Body, existing) {
+		t.Fatalf("target INBOX was modified")
+	}
+
+	// Repeated restore to the same dated folder must create NO duplicates.
+	rStore.preview = nil
+	rStore.runQueued = true
+	rStore.runStatus = "QUEUED"
+	for i := 0; i < 20; i++ {
+		worked, err := coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("repeat PollOnce #%d: %v", i, err)
+		}
+		if !worked {
+			break
+		}
+	}
+	if got := len(testMailboxMessages(tgtSrv, "Restored 2027-01-01/INBOX")); got != 1 {
+		t.Fatalf("repeated restore created duplicates in INBOX: %d", got)
+	}
+	if got := len(testMailboxMessages(tgtSrv, "Restored 2027-01-01/Work/Projects")); got != 1 {
+		t.Fatalf("repeated restore created duplicates in Work/Projects: %d", got)
+	}
+}
+
+func TestMailRestoreEncryptedFormatV2AndDroppedKeywordsWarning(t *testing.T) {
+	t1 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	body := []byte("From: cfo@example.test\r\nSubject: Secret\r\nDate: Fri, 01 May 2026 12:00:00 +0000\r\nMessage-ID: <enc1@example.test>\r\n\r\nEncrypted.\r\n")
+
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		Users:      map[string]string{"alice@example.test": "secret"},
+		NoKeywords: true,
+		Mailboxes:  []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/', UIDValidity: 1}},
+	})
+	repo, rStore := buildMailTestSnapshot(t, int(backuprepo.FormatVersionEncrypted), "/Wiederhergestellt 2027-01-01", "secret", []string{"INBOX"}, []mailTestMessageSpec{
+		{
+			folder: "/INBOX", relPath: "INBOX/77-10.eml", body: body, receivedAt: t1,
+			flags: []string{`\Seen`, `\Draft`}, keywords: []string{`$CustomTag`},
+			messageID: "<enc1@example.test>", sender: "cfo@example.test", subject: "Secret", sentDate: "Fri, 01 May 2026 12:00:00 +0000",
+		},
+	})
+	rStore.preview = nil
+
+	coord := mustNewTestCoordinator(t, Config{
+		Store:         rStore,
+		EncryptionKey: encryptedTestSecret,
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+			return repo, nil
+		},
+		RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+	})
+	for i := 0; i < 20; i++ {
+		worked, err := coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("PollOnce #%d: %v", i, err)
+		}
+		if !worked {
+			break
+		}
+	}
+
+	restored := testMailboxMessages(tgtSrv, "Wiederhergestellt 2027-01-01/INBOX")
+	if len(restored) != 1 || !bytes.Equal(restored[0].Body, body) {
+		t.Fatalf("encrypted restored mismatch: count=%d", len(restored))
+	}
+	if !restored[0].InternalDate.UTC().Equal(t1) {
+		t.Fatalf("date = %v, want %v", restored[0].InternalDate.UTC(), t1)
+	}
+	if !slices.Contains(restored[0].Flags, `\Seen`) || !slices.Contains(restored[0].Flags, `\Draft`) {
+		t.Fatalf("flags = %v, want \\Seen and \\Draft", restored[0].Flags)
+	}
+	if slices.Contains(restored[0].Flags, `$CustomTag`) {
+		t.Fatalf("unsupported keyword should not be appended when NoKeywords=true")
+	}
+}
+
+func TestMailRestoreRejectedMessageContinuesAndMailboxFullStopsRun(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)
+	badBody := []byte("From: a@example.test\r\nSubject: Oversized\r\nDate: Mon, 01 Jun 2026 08:00:00 +0000\r\nMessage-ID: <bad@example.test>\r\n\r\nREJECT_ME\r\n")
+	goodBody := []byte("From: a@example.test\r\nSubject: Good\r\nDate: Mon, 01 Jun 2026 08:01:00 +0000\r\nMessage-ID: <good@example.test>\r\n\r\nOK\r\n")
+	specs := []mailTestMessageSpec{
+		{folder: "/INBOX", relPath: "INBOX/10-1.eml", body: badBody, receivedAt: t1, flags: []string{`\Seen`}, messageID: "<bad@example.test>", sender: "a@example.test", subject: "Oversized", sentDate: "Mon, 01 Jun 2026 08:00:00 +0000"},
+		{folder: "/INBOX", relPath: "INBOX/10-2.eml", body: goodBody, receivedAt: t1, flags: []string{`\Seen`}, messageID: "<good@example.test>", sender: "a@example.test", subject: "Good", sentDate: "Mon, 01 Jun 2026 08:01:00 +0000"},
+	}
+
+	t.Run("rejected message is listed while restore continues", func(t *testing.T) {
+		tgtSrv := imaptest.New(t, imaptest.Options{
+			Users:     map[string]string{"alice@example.test": "secret"},
+			Mailboxes: []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/', UIDValidity: 1}},
+			RejectMessageFunc: func(_ string, body []byte) (bool, string) {
+				return bytes.Contains(body, []byte("REJECT_ME")), "message too large"
+			},
+		})
+		repo, rStore := buildMailTestSnapshot(t, 1, "/Restored 2027-01-01", "secret", []string{"INBOX"}, specs)
+		rStore.preview = nil
+		coord := mustNewTestCoordinator(t, Config{
+			Store:         rStore,
+			EncryptionKey: encryptedTestSecret,
+			RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+				return repo, nil
+			},
+			RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+				return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+			},
+		})
+		for i := 0; i < 20; i++ {
+			worked, err := coord.PollOnce(context.Background())
+			if err != nil {
+				t.Fatalf("PollOnce #%d: %v", i, err)
+			}
+			if !worked {
+				break
+			}
+		}
+		if rStore.runStatus != "PARTIAL" {
+			t.Fatalf("runStatus = %q, want PARTIAL", rStore.runStatus)
+		}
+		var rejected, completed int
+		for _, it := range rStore.items {
+			if it.IsDir {
+				continue
+			}
+			if it.Status == "FAILED" && it.ErrorCode.String == "IMAP_MESSAGE_REJECTED" {
+				rejected++
+			}
+			if it.Status == "COMPLETED" {
+				completed++
+			}
+		}
+		if rejected != 1 || completed != 1 {
+			t.Fatalf("rejected=%d completed=%d, want 1 and 1", rejected, completed)
+		}
+		restored := testMailboxMessages(tgtSrv, "Restored 2027-01-01/INBOX")
+		if len(restored) != 1 || !bytes.Equal(restored[0].Body, goodBody) {
+			t.Fatalf("good message should still be restored, got %d messages", len(restored))
+		}
+	})
+
+	t.Run("full mailbox stops restore immediately with IMAP_MAILBOX_FULL", func(t *testing.T) {
+		tgtSrv := imaptest.New(t, imaptest.Options{
+			Users:       map[string]string{"alice@example.test": "secret"},
+			Mailboxes:   []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/', UIDValidity: 1}},
+			MailboxFull: true,
+		})
+		repo, rStore := buildMailTestSnapshot(t, 1, "/Restored 2027-01-01", "secret", []string{"INBOX"}, specs)
+		rStore.preview = nil
+		coord := mustNewTestCoordinator(t, Config{
+			Store:         rStore,
+			EncryptionKey: encryptedTestSecret,
+			RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+				return repo, nil
+			},
+			RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+				return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+			},
+		})
+		for i := 0; i < 20; i++ {
+			worked, err := coord.PollOnce(context.Background())
+			if err != nil {
+				t.Fatalf("PollOnce #%d: %v", i, err)
+			}
+			if !worked {
+				break
+			}
+		}
+		if rStore.runStatus != "FAILED" || rStore.runErrorCode != "IMAP_MAILBOX_FULL" {
+			t.Fatalf("runStatus=%q errorCode=%q, want FAILED / IMAP_MAILBOX_FULL", rStore.runStatus, rStore.runErrorCode)
+		}
+		var cancelled int
+		for _, it := range rStore.items {
+			if !it.IsDir && it.Status == "CANCELLED" && it.ErrorCode.String == "IMAP_MAILBOX_FULL" {
+				cancelled++
+			}
+		}
+		if cancelled != 1 {
+			t.Fatalf("expected remaining pending message to be cancelled, got %d", cancelled)
+		}
+	})
+}

@@ -142,6 +142,7 @@ const (
 	ErrIMAPCertificateInvalid       APIErrorCode = "IMAP_CERTIFICATE_INVALID"
 	ErrIMAPServerUnreachable        APIErrorCode = "IMAP_SERVER_UNREACHABLE"
 	ErrIMAPMailboxFull              APIErrorCode = "IMAP_MAILBOX_FULL"
+	ErrIMAPMessageRejected          APIErrorCode = "IMAP_MESSAGE_REJECTED"
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
 	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
 	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)

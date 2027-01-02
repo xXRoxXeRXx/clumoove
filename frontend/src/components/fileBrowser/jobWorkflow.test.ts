@@ -239,6 +239,26 @@ describe('buildJobRequest', () => {
         },
       },
     });
+
+    const mailBackup = buildJobRequest(
+      'backup',
+      makeSelection({ backupPaths: ['/'] }),
+      makeOptions({
+        credentials: { ...baseCredentials, source_provider: 'imap', target_provider: 'nextcloud' },
+        threads: 4,
+      }),
+    );
+    expect(mailBackup).toMatchObject({
+      ok: true,
+      request: {
+        jobType: 'backup',
+        payload: {
+          resource_type: 'mails',
+          selected_paths: ['/'],
+          threads: 4,
+        },
+      },
+    });
   });
 
   it('sends either a complete passphrase entry or the opt-out', () => {

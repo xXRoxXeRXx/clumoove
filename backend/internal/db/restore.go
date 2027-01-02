@@ -1179,6 +1179,60 @@ func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, run *R
 	return true, nil
 }
 
+// failRestoreRunContext aborts an active restore run immediately with a typed
+// error code (for example when the target mailbox is full or credentials are no
+// longer valid). The failing item is marked FAILED, remaining PENDING items are
+// marked CANCELLED, pack pins and temporary credentials are cleared, and the
+// run transitions to FAILED.
+func failRestoreRunContext(ctx context.Context, database *sql.DB, lease Lease, runID, errorCode string) error {
+	if err := lease.validate(); err != nil {
+		return err
+	}
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE restore_items SET status = 'FAILED', error_code = $4, outcome_code = $4, worker_hash = NULL, claim_deadline = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND restore_run_id = $2 AND claim_epoch = $3 AND status = 'RUNNING'`, lease.ID, runID, lease.Epoch, errorCode); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE restore_items SET status = 'CANCELLED', error_code = $2, updated_at = CURRENT_TIMESTAMP WHERE restore_run_id = $1 AND status = 'PENDING'`, runID, errorCode); err != nil {
+		return err
+	}
+	var completed, imperfect int
+	var bytes int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE status IN ('COMPLETED','WARNING')), COUNT(*) FILTER (WHERE status IN ('FAILED','SKIPPED','WARNING','CANCELLED')), COALESCE(SUM(size_bytes) FILTER (WHERE status IN ('COMPLETED','WARNING')), 0) FROM restore_items WHERE restore_run_id = $1`, runID).Scan(&completed, &imperfect, &bytes); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status = 'FAILED', error_code = $2, processed_files = $3, processed_bytes = $4, failed_files = $5, finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+` WHERE id = $1 AND status = 'RUNNING'`, runID, errorCode, completed, bytes, imperfect)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	var userID string
+	if n == 1 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1`, runID); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT j.user_id FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1`, runID).Scan(&userID); err != nil {
+			return err
+		}
+		if err := createRestoreNotificationEventTx(tx, runID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if n == 1 {
+		writeAuditLog(database, AuditEntry{UserID: sql.NullString{String: userID, Valid: true}, Action: AuditRestoreFailed, Target: runID})
+	}
+	return nil
+}
+
 // createRestorePreviewContext records a pending preview only after the API has
 // verified ownership and provider capabilities. The worker owns all target-tree
 // enumeration and marks it READY later.

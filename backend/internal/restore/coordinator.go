@@ -111,6 +111,7 @@ type Store interface {
 	WarnRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 	RetryRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) (bool, error)
 	FailRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
+	FailRestoreRunContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 	SkipRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 
 	GetRestoreRunTargetConnectionContext(ctx context.Context, runID string) (*db.RestoreRunTargetConnection, error)
@@ -313,7 +314,18 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		logItemFailure(ctx, item, err)
+		if errors.Is(err, storage.ErrIMAPMailboxFull) {
+			_ = c.store.FailRestoreRunContext(failureCtx, item.Lease(), item.RestoreRunID, "IMAP_MAILBOX_FULL")
+			return true, nil
+		}
+		if errors.Is(err, storage.ErrIMAPAuth) {
+			_ = c.store.FailRestoreRunContext(failureCtx, item.Lease(), item.RestoreRunID, "IMAP_AUTH_FAILED")
+			return true, nil
+		}
 		errorCode := "RESTORE_TRANSFER_FAILED"
+		if errors.Is(err, storage.ErrIMAPMessageRejected) {
+			errorCode = "IMAP_MESSAGE_REJECTED"
+		}
 		if errors.Is(err, ErrRestoreTypeConflict) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
 		}
@@ -342,7 +354,9 @@ func (c *Coordinator) planRun(ctx context.Context, job *db.RestoreJob, run *db.R
 		return fmt.Errorf("list restore items: %w", err)
 	}
 	// The answer comes from the preview. The run can only become more careful.
-	if run.TargetCaseSensitive {
+	if restoreResourceType(job.ResourceType) == db.MailBackupResourceType {
+		run.TargetCaseSensitive = true
+	} else if run.TargetCaseSensitive {
 		run.TargetCaseSensitive = c.confirmKeepsCase(ctx, job, run)
 		if err := ctx.Err(); err != nil {
 			return err // The check was interrupted, so its answer means nothing.
@@ -413,6 +427,9 @@ func (c *Coordinator) previewTargetWithItems(ctx context.Context, preview *db.Re
 	defer target.Close()
 	if ok, err := target.Connect(ctx); err != nil || !ok {
 		return db.RestorePreviewStats{}, errors.New("restore preview target connection failed")
+	}
+	if resourceType == db.MailBackupResourceType {
+		return previewMailTarget(ctx, target, preview, items)
 	}
 
 	targetTree, err := enumeratePreviewTargetTree(ctx, target, resourceType, preview.TargetRoot)
@@ -767,6 +784,9 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	}
 	resourceType := restoreResourceType(runTarget.ResourceType)
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
+	if resourceType == db.MailBackupResourceType {
+		return c.transferMailItem(ctx, shutdown, held, heldCtx, item, repositoryProvider, targetProvider, format, dataKeys, throttler)
+	}
 	if !item.IsDir && item.ClaimEpoch > 1 && targetProvider.SupportsAtomicRename() {
 		// Before the conflict check, which may choose another target path.
 		if err := recoverInterruptedPromotion(ctx, targetProvider, resourceType, item); err != nil {

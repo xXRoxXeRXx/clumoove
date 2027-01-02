@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
-import type { BackupJob, BackupRun } from '../types';
+import { isMailProvider, type BackupJob, type BackupRun } from '../types';
 import { useTranslation } from 'react-i18next';
 import { useFormat, formatDuration } from '../utils/format';
 import { useApiError } from '../utils/apiError';
@@ -592,6 +592,7 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
             <BackupSnapshotBrowser
               jobID={backupId}
               encrypted={job.encrypted === true}
+              isMailBackup={job.resource_type === 'mails' || isMailProvider(job.source_provider)}
               onBack={() => setActiveTab('overview')}
             />
           </div>

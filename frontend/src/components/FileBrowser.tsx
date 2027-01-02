@@ -80,7 +80,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const hasMailEndpoint = isMailSource || isMailTarget;
   const hasImmichEndpoint = isImmichSource || isImmichTarget;
   const backupAvailable = !hasImmichEndpoint
-    && !hasMailEndpoint
+    && !isMailTarget
     && Boolean(credentials.source_profile_id)
     && Boolean(credentials.target_profile_id);
 
@@ -787,6 +787,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               threads={threads}
               setThreads={setThreads}
               error={error}
+              isMailBackup={isMailSource}
               encryption={
                 <BackupEncryptionFields
                   value={backupEncryption}
