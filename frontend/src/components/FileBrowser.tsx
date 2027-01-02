@@ -23,6 +23,7 @@ import { isMailProvider, type CloudFile, type MigrationConfig } from "../types";
 import { getTransferLimitEstimate } from "../utils/providerLimits";
 import { useTranslation } from "react-i18next";
 import { useApiError } from "../utils/apiError";
+import { useFormat } from "../utils/format";
 import { hasOutlookPermissions } from "../utils/oauth";
 import { browseMigrationSource, fetchMailFolderMapping, type MailFolder } from '../api/migrations';
 import { buildJobRequest, INCOMPLETE_ENCRYPTION, submitJob } from './fileBrowser/jobWorkflow';
@@ -36,6 +37,7 @@ import {
   deriveMailBackupSelectedPaths,
   deriveSyncSelectedPaths,
 } from './fileBrowser/treeSelection';
+import { mailSelectionBytes, useMailFolderSizes } from './fileBrowser/mailFolderSizes';
 import { useSourceTree } from './fileBrowser/useSourceTree';
 import { useTargetFolderPicker } from './fileBrowser/useTargetFolderPicker';
 import { logger } from "../utils/logger";
@@ -73,8 +75,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   onBack,
   onStartSuccess,
 }) => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const translateApiError = useApiError();
+  const { formatNumber } = useFormat();
   const isImmichSource = credentials.source_provider === "immich";
   const isImmichTarget = credentials.target_provider === "immich";
   const isMailSource = isMailProvider(credentials.source_provider);
@@ -157,7 +160,13 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       .filter((f) => !f.no_select && mailSelectedFolders[f.path])
       .map((f) => f.path);
   }, [isMailToMail, mailSelectedFolders, mailSourceFolders, treeSelectedPaths]);
+  // Folders have no size of their own, so a mailbox with a daily limit is measured.
+  const mailFolderSizes = useMailFolderSizes(
+    credentials,
+    isMailSource && getTransferLimitEstimate(credentials.source_provider, credentials.target_provider) !== null,
+  );
   const selectedTotalBytes = useMemo(() => {
+    if (mailFolderSizes) return mailSelectionBytes(mailFolderSizes, pathsToMigrate, !isMailToMail);
     const selectedSet = new Set(pathsToMigrate);
     let sum = 0;
     for (const items of Object.values(directoryContents)) {
@@ -168,7 +177,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       }
     }
     return sum;
-  }, [directoryContents, pathsToMigrate]);
+  }, [directoryContents, isMailToMail, mailFolderSizes, pathsToMigrate]);
   const providerLimitEstimate = useMemo(
     () => getTransferLimitEstimate(
       credentials.source_provider,
@@ -775,7 +784,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                         : "fileBrowser.providerLimitDownloadEstimate",
                       {
                         provider: providerLimitEstimate.limitingProvider,
-                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
+                        limitMB: formatNumber(providerLimitEstimate.limitMBPerDay),
                         days: providerLimitEstimate.estimatedDays,
                       },
                     )
@@ -785,7 +794,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                         : "fileBrowser.providerLimitDownloadNotice",
                       {
                         provider: providerLimitEstimate.limitingProvider,
-                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
+                        limitMB: formatNumber(providerLimitEstimate.limitMBPerDay),
                       },
                     )
               }
@@ -799,12 +808,12 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 providerLimitEstimate.estimatedDays !== null
                   ? t("fileBrowser.backupProviderLimitDownloadEstimate", {
                       provider: providerLimitEstimate.limitingProvider,
-                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
+                      limitMB: formatNumber(providerLimitEstimate.limitMBPerDay),
                       days: providerLimitEstimate.estimatedDays,
                     })
                   : t("fileBrowser.backupProviderLimitDownloadNotice", {
                       provider: providerLimitEstimate.limitingProvider,
-                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
+                      limitMB: formatNumber(providerLimitEstimate.limitMBPerDay),
                     })
               }
             />

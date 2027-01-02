@@ -1270,23 +1270,28 @@ func getMigrationResourceStats(db *sql.DB, migrationID string) (*MigrationResour
 func getMigrationMailFolderReportContext(ctx context.Context, db *sql.DB, migrationID string) ([]MailFolderReport, error) {
 	query := `
 		SELECT
-			COALESCE(
+			folders.folder,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir') AS found,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'COMPLETED') AS transferred,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'SKIPPED') AS skipped,
+			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'FAILED') AS failed
+		FROM tasks
+		-- A Gmail message is transferred once but counts in each of its folders.
+		CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(
+			NULLIF(metadata->'custom_props'->>'mail_source_folders_json', '')::jsonb,
+			jsonb_build_array(COALESCE(
 				NULLIF(metadata->'custom_props'->>'imap_folder', ''),
 				CASE
 					WHEN COALESCE(metadata->>'action', '') = 'mkdir' THEN file_path
 					WHEN POSITION('/' IN file_path) > 0 THEN REGEXP_REPLACE(file_path, '/[^/]+$', '')
 					ELSE '/INBOX'
 				END
-			) AS folder,
-			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir') AS found,
-			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'COMPLETED') AS transferred,
-			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'SKIPPED') AS skipped,
-			COUNT(*) FILTER (WHERE COALESCE(metadata->>'action', '') <> 'mkdir' AND status = 'FAILED') AS failed
-		FROM tasks
+			))
+		)) AS folders(folder)
 		WHERE migration_id = $1
 		  AND resource_type = 'mails'
-		GROUP BY folder
-		ORDER BY folder ASC
+		GROUP BY folders.folder
+		ORDER BY folders.folder ASC
 	`
 	rows, err := db.QueryContext(ctx, query, migrationID)
 	if err != nil {

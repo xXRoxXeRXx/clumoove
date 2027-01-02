@@ -23,7 +23,7 @@ type BackupStore interface {
 	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
-	PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error)
+	PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, progress BackupRunProgress) (bool, error)
 	ResumeDueRateLimitedBackupRunsContext(ctx context.Context, now time.Time) (int, error)
 	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
 	FailBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, errorCode string) (bool, error)
@@ -128,8 +128,8 @@ func (s postgresBackupStore) TransitionBackupRunContext(ctx context.Context, job
 	return transitionBackupRunContext(ctx, s.db, jobID, generation, runID, expectedState, nextState)
 }
 
-func (s postgresBackupStore) PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error) {
-	return pauseBackupRunForRateLimitContext(ctx, s.db, jobID, generation, runID, expectedState, resumeAfter, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles)
+func (s postgresBackupStore) PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, progress BackupRunProgress) (bool, error) {
+	return pauseBackupRunForRateLimitContext(ctx, s.db, jobID, generation, runID, expectedState, resumeAfter, progress)
 }
 
 func (s postgresBackupStore) ResumeDueRateLimitedBackupRunsContext(ctx context.Context, now time.Time) (int, error) {

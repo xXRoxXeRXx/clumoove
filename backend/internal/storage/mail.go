@@ -13,6 +13,10 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 // Typed sentinel errors for IMAP transfer outcomes.
@@ -26,6 +30,14 @@ var (
 	// single message (for example oversized or malformed). It wraps
 	// ErrPermanentTransfer so the task fails alone while the job continues.
 	ErrIMAPMessageRejected = fmt.Errorf("imap message rejected: %w", ErrPermanentTransfer)
+
+	// ErrIMAPMessageTooLarge is the rejection of a message that exceeds the size
+	// limit of the target.
+	ErrIMAPMessageTooLarge = fmt.Errorf("message too large: %w", ErrIMAPMessageRejected)
+
+	// ErrIMAPUIDValidityChanged reports that the server renumbered a folder, so
+	// that the recorded message identities no longer name the same messages.
+	ErrIMAPUIDValidityChanged = fmt.Errorf("imap folder was renumbered: %w", ErrNotFound)
 
 	// ErrIMAPRateLimit reports that the mail provider rejected a command
 	// because a temporary transfer or bandwidth limit was reached (distinct
@@ -103,6 +115,21 @@ type MailSource interface {
 	StreamMailMessage(ctx context.Context, mailbox string, uidValidity, uid uint32) (io.ReadCloser, error)
 }
 
+// sizedMailStream is a message stream of known length.
+type sizedMailStream struct {
+	io.ReadCloser
+	size int64
+}
+
+// MailStreamSize returns the real length of a stream from StreamMailMessage.
+// Some servers list a wrong size, which fallback would repeat.
+func MailStreamSize(stream io.Reader, fallback int64) int64 {
+	if sized, ok := stream.(*sizedMailStream); ok && sized.size > 0 {
+		return sized.size
+	}
+	return fallback
+}
+
 // MailTarget is an optional capability implemented by mailbox targets for
 // duplicate lookup and appending messages with date, flags, and keywords.
 type MailTarget interface {
@@ -124,6 +151,9 @@ type MailDuplicateMatch struct {
 // that support Gmail's X-GM-EXT-1 label extension.
 type MailLabelTarget interface {
 	SupportsGmailLabels(ctx context.Context) (bool, error)
+	// AllMailFolder returns the folder that holds every message, whatever its
+	// localized name is.
+	AllMailFolder(ctx context.Context) (string, error)
 	FindMailDuplicateWithLabels(ctx context.Context, targetFolder string, q MailDuplicateQuery) (MailDuplicateMatch, error)
 	ApplyMailLabels(ctx context.Context, mailbox string, uidValidity, uid uint32, labels []string) (applied []string, rejected []string, err error)
 }
@@ -194,22 +224,34 @@ func ParseMailHeaders(raw []byte) (messageID, date, from, subject string) {
 	if hdr == nil {
 		return "", "", "", ""
 	}
-	dec := new(mime.WordDecoder)
-	decodeVal := func(v string) string {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return ""
-		}
-		if decoded, err := dec.DecodeHeader(v); err == nil {
-			return strings.TrimSpace(decoded)
-		}
-		return v
-	}
 	messageID = strings.TrimSpace(hdr.Get("Message-Id"))
 	date = strings.TrimSpace(hdr.Get("Date"))
-	from = decodeVal(hdr.Get("From"))
-	subject = decodeVal(hdr.Get("Subject"))
+	from = decodeMailHeader(hdr.Get("From"))
+	subject = decodeMailHeader(hdr.Get("Subject"))
 	return messageID, date, from, subject
+}
+
+// decodeMailHeader decodes RFC 2047 words in any charset known to web browsers
+// and always returns valid UTF-8.
+func decodeMailHeader(v string) string {
+	v = strings.TrimSpace(v)
+	if !utf8.ValidString(v) {
+		// Raw 8-bit headers are not standard, but old mailers sent them.
+		if decoded, err := charmap.Windows1252.NewDecoder().String(v); err == nil {
+			v = decoded
+		}
+	}
+	dec := mime.WordDecoder{CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+		enc, err := htmlindex.Get(charset)
+		if err != nil {
+			return nil, err
+		}
+		return enc.NewDecoder().Reader(input), nil
+	}}
+	if decoded, err := dec.DecodeHeader(v); err == nil {
+		return strings.TrimSpace(strings.ToValidUTF8(decoded, "\uFFFD"))
+	}
+	return v
 }
 
 func normalizeMailMessageID(v string) string {

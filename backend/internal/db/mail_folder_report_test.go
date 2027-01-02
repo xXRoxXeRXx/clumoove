@@ -40,12 +40,16 @@ func TestGetMigrationMailFolderReportContext_Postgres(t *testing.T) {
 	defer database.Close()
 	ctx := context.Background()
 
+	var userID string
+	if err := database.QueryRowContext(ctx, `INSERT INTO users (email, password_hash, display_name) VALUES ('report@example.test', 'hash', 'Report') RETURNING id`).Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
 	var migID string
 	err = database.QueryRowContext(ctx, `
-		INSERT INTO migrations (source_provider, target_provider, source_url, target_url, status)
-		VALUES ('imap', 'imap', 'imaps://src.example.test:993', 'imaps://tgt.example.test:993', 'COMPLETED_WITH_ERRORS')
+		INSERT INTO migrations (user_id, source_provider, target_provider, source_url, source_username, source_password_encrypted, target_url, target_username, target_password_encrypted, status)
+		VALUES ($1, 'imap', 'imap', 'imaps://src.example.test:993', 'a', 'enc', 'imaps://tgt.example.test:993', 'b', 'enc', 'COMPLETED_WITH_ERRORS')
 		RETURNING id
-	`).Scan(&migID)
+	`, userID).Scan(&migID)
 	if err != nil {
 		t.Fatalf("insert migration: %v", err)
 	}
@@ -71,6 +75,9 @@ func TestGetMigrationMailFolderReportContext_Postgres(t *testing.T) {
 	insertTask("/Sent/2:1", "COMPLETED", `{"custom_props":{"imap_folder":"/Sent"}}`)
 	insertTask("/Sent/2:2", "COMPLETED", `{"custom_props":{"imap_folder":"/Sent"}}`)
 
+	// One Gmail message with two labels counts in both folders.
+	insertTask("/__gmail__/7", "COMPLETED", `{"custom_props":{"imap_folder":"/Sent","mail_source_folders_json":"[\"/Sent\",\"/Work\"]"}}`)
+
 	store := NewMigrationStore(database)
 	report, err := store.GetMigrationMailFolderReportContext(ctx, migID)
 	if err != nil {
@@ -80,7 +87,8 @@ func TestGetMigrationMailFolderReportContext_Postgres(t *testing.T) {
 	want := []MailFolderReport{
 		{Folder: "/EmptyFolder", Found: 0, Transferred: 0, Skipped: 0, Failed: 0},
 		{Folder: "/INBOX", Found: 3, Transferred: 1, Skipped: 1, Failed: 1},
-		{Folder: "/Sent", Found: 2, Transferred: 2, Skipped: 0, Failed: 0},
+		{Folder: "/Sent", Found: 3, Transferred: 3, Skipped: 0, Failed: 0},
+		{Folder: "/Work", Found: 1, Transferred: 1, Skipped: 0, Failed: 0},
 	}
 	if len(report) != len(want) {
 		t.Fatalf("report = %+v, want %+v", report, want)

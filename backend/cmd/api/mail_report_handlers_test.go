@@ -80,7 +80,8 @@ func TestMigrationDetailAndCSVIncludePerFolderMailReport(t *testing.T) {
 				FilePath:     "/INBOX/1:42",
 				FileSize:     2048,
 				Attempts:     1,
-				ErrorMessage: sql.NullString{String: `imap message content mismatch: folder=/INBOX subject="Broken" reason=text part 1 differs`, Valid: true},
+				ErrorMessage: sql.NullString{String: "IMAP_CONTENT_MISMATCH", Valid: true},
+				Metadata:     json.RawMessage(`{"custom_props":{"imap_folder":"/INBOX","mail_subject":"Broken"}}`),
 			},
 		},
 	}
@@ -136,7 +137,8 @@ func TestMigrationDetailAndCSVIncludePerFolderMailReport(t *testing.T) {
 			"Folder,Found,Transferred,Skipped,Failed",
 			"/Archive,3,2,1,0",
 			"/INBOX,5,3,1,1",
-			"/INBOX/1:42",
+			"Folder,Subject,Size (Bytes),Retries,Error Message",
+			"/INBOX,Broken,2048,1,IMAP_CONTENT_MISMATCH",
 		} {
 			if !strings.Contains(csvBody, want) {
 				t.Fatalf("CSV report missing %q:\n%s", want, csvBody)

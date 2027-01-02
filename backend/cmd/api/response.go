@@ -143,6 +143,9 @@ const (
 	ErrIMAPServerUnreachable        APIErrorCode = "IMAP_SERVER_UNREACHABLE"
 	ErrIMAPMailboxFull              APIErrorCode = "IMAP_MAILBOX_FULL"
 	ErrIMAPMessageRejected          APIErrorCode = "IMAP_MESSAGE_REJECTED"
+	ErrIMAPMessageTooLarge          APIErrorCode = "IMAP_MESSAGE_TOO_LARGE"
+	ErrIMAPContentMismatch          APIErrorCode = "IMAP_CONTENT_MISMATCH"
+	ErrIMAPRateLimited              APIErrorCode = "IMAP_RATE_LIMITED"
 	ErrListFailed                   APIErrorCode = "LIST_FAILED"
 	ErrProviderUnsupported                       = APIErrorCode(jobrules.ErrProviderUnsupported)
 	ErrFolderPathInvalid                         = APIErrorCode(jobrules.ErrFolderPathInvalid)
@@ -349,6 +352,8 @@ func connectionErrorCode(err error, fallback APIErrorCode) APIErrorCode {
 	switch {
 	case errors.Is(err, storage.ErrMegaMFARequired):
 		return ErrMegaMFAUnsupported
+	case errors.Is(err, storage.ErrIMAPRateLimit):
+		return ErrIMAPRateLimited
 	case errors.Is(err, storage.ErrIMAPAuth):
 		return ErrIMAPAuthFailed
 	case errors.Is(err, storage.ErrIMAPDisabled):

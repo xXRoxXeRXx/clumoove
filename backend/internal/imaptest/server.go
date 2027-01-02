@@ -78,6 +78,17 @@ type Options struct {
 	RejectMessageFunc     func(mailbox string, body []byte) (reject bool, reason string)
 	RewriteBodyFunc       func(mailbox string, body []byte) []byte
 	FailAfterAppend       func(mailbox string, uid uint32)
+	// LoginRefusal is the tagged NO text for every sign-in attempt, for example
+	// "[ALERT] Too many simultaneous connections.".
+	LoginRefusal string
+	// ListedSizeFunc returns the RFC822.SIZE reported for a body. Some servers
+	// report another size than the one they deliver.
+	ListedSizeFunc func(body []byte) int
+	// NamespacePrefix is the personal namespace prefix. When set, folders can only
+	// be created below it.
+	NamespacePrefix string
+	// RefuseSearch rejects every UID SEARCH.
+	RefuseSearch bool
 }
 
 // CommandRecord records a single IMAP command received by the server.
@@ -186,16 +197,16 @@ func New(t testing.TB, opts Options) *Server {
 	}
 
 	s := &Server{
-		ln:              ln,
-		tlsConfig:       tlsCfg,
-		certPool:        caPool,
-		opts:            opts,
-		mailboxes:       mailboxes,
-		oauthTokens:     oauthTokens,
-		nextUIDValidity: maxUIDVal + 1,
-		nextGmailMsgID:  maxGmailMsgID + 1,
-		expiredTokens:   make(map[string]bool),
-		rateLimited:     opts.RateLimited,
+		ln:               ln,
+		tlsConfig:        tlsCfg,
+		certPool:         caPool,
+		opts:             opts,
+		mailboxes:        mailboxes,
+		oauthTokens:      oauthTokens,
+		nextUIDValidity:  maxUIDVal + 1,
+		nextGmailMsgID:   maxGmailMsgID + 1,
+		expiredTokens:    make(map[string]bool),
+		rateLimited:      opts.RateLimited,
 		rateLimitMessage: opts.RateLimitMessage,
 	}
 
@@ -545,6 +556,9 @@ func (s *Server) capabilities(isTLS bool) string {
 	if s.opts.GmailExtensions {
 		caps = append(caps, "X-GM-EXT-1")
 	}
+	if s.opts.NamespacePrefix != "" {
+		caps = append(caps, "NAMESPACE")
+	}
 	caps = append(caps, s.opts.Capabilities...)
 	return strings.Join(caps, " ")
 }
@@ -674,6 +688,10 @@ func (s *Server) serveConn(conn net.Conn) {
 				_ = writeLine(tag + " NO [ALERT] LOGIN is disabled")
 				continue
 			}
+			if s.opts.LoginRefusal != "" {
+				_ = writeLine(tag + " NO " + s.opts.LoginRefusal)
+				continue
+			}
 			if s.opts.IMAPDisabled {
 				msg := s.opts.IMAPDisabledMessage
 				if msg == "" {
@@ -759,6 +777,36 @@ func (s *Server) serveConn(conn net.Conn) {
 			}
 			_ = writeLine(tag + " OK LIST completed")
 
+		case "NAMESPACE":
+			delim := s.opts.DefaultDelimiter
+			if delim == 0 {
+				delim = '/'
+			}
+			_ = writeLine(fmt.Sprintf("* NAMESPACE ((%s %q)) NIL NIL", quoteIMAPString(s.opts.NamespacePrefix), string(delim)))
+			_ = writeLine(tag + " OK NAMESPACE completed")
+
+		case "STATUS":
+			if !authenticated {
+				_ = writeLine(tag + " NO Not authenticated")
+				continue
+			}
+			args, parseErr := parseIMAPArgs(br, bw, rest)
+			if parseErr != nil || len(args) < 1 {
+				_ = writeLine(tag + " BAD STATUS requires mailbox name")
+				continue
+			}
+			mb, ok := s.GetMailbox(DecodeModifiedUTF7(args[0]))
+			if !ok {
+				_ = writeLine(tag + " NO Mailbox does not exist")
+				continue
+			}
+			total := 0
+			for _, msg := range mb.Messages {
+				total += s.listedSize(msg.Body)
+			}
+			_ = writeLine(fmt.Sprintf("* STATUS %s (SIZE %d)", quoteIMAPString(args[0]), total))
+			_ = writeLine(tag + " OK STATUS completed")
+
 		case "EXAMINE", "SELECT":
 			if !authenticated {
 				_ = writeLine(tag + " NO Not authenticated")
@@ -809,6 +857,10 @@ func (s *Server) serveConn(conn net.Conn) {
 				continue
 			}
 			mbName := DecodeModifiedUTF7(args[0])
+			if prefix := s.opts.NamespacePrefix; prefix != "" && !strings.HasPrefix(mbName, prefix) {
+				_ = writeLine(tag + " NO Client tried to access nonexistent namespace")
+				continue
+			}
 			s.mu.Lock()
 			if s.findMailboxLocked(mbName) >= 0 {
 				s.mu.Unlock()
@@ -877,6 +929,38 @@ func (s *Server) serveConn(conn net.Conn) {
 					}
 				}
 				_ = writeLine(tag + " OK UID FETCH completed")
+			case "SEARCH":
+				if selectedMailbox == "" {
+					_ = writeLine(tag + " BAD No mailbox selected")
+					continue
+				}
+				if s.opts.RefuseSearch {
+					_ = writeLine(tag + " NO SEARCH not available")
+					continue
+				}
+				args, parseErr := parseIMAPArgs(br, bw, subRest)
+				if parseErr != nil {
+					_ = writeLine(tag + " BAD malformed SEARCH")
+					continue
+				}
+				mb, _ := s.GetMailbox(selectedMailbox)
+				var uids []string
+				for _, msg := range mb.Messages {
+					matched, known := s.matchesSearch(msg, args)
+					if !known {
+						parseErr = fmt.Errorf("unsupported criteria")
+						break
+					}
+					if matched {
+						uids = append(uids, strconv.FormatUint(uint64(msg.UID), 10))
+					}
+				}
+				if parseErr != nil {
+					_ = writeLine(tag + " BAD unsupported SEARCH criteria")
+					continue
+				}
+				_ = writeLine(strings.TrimRight("* SEARCH "+strings.Join(uids, " "), " "))
+				_ = writeLine(tag + " OK UID SEARCH completed")
 			case "STORE":
 				if selectedMailbox == "" {
 					_ = writeLine(tag + " BAD No mailbox selected")
@@ -1001,6 +1085,45 @@ func (s *Server) serveConn(conn net.Conn) {
 	}
 }
 
+func (s *Server) listedSize(body []byte) int {
+	if s.opts.ListedSizeFunc != nil {
+		return s.opts.ListedSizeFunc(body)
+	}
+	return len(body)
+}
+
+// matchesSearch evaluates the HEADER, LARGER, and SMALLER criteria. known is
+// false for all others.
+func (s *Server) matchesSearch(msg Message, args []string) (matched, known bool) {
+	matched = true
+	for i := 0; i < len(args); {
+		switch key := strings.ToUpper(args[i]); {
+		case key == "CHARSET" && i+1 < len(args):
+			i += 2
+		case key == "HEADER" && i+2 < len(args):
+			hdr := string(filterHeaders(msg.Body, []string{args[i+1]}))
+			_, value, _ := strings.Cut(hdr, ":")
+			if !strings.Contains(strings.ToLower(value), strings.ToLower(args[i+2])) {
+				matched = false
+			}
+			i += 3
+		case (key == "LARGER" || key == "SMALLER") && i+1 < len(args):
+			limit, err := strconv.Atoi(args[i+1])
+			if err != nil {
+				return false, false
+			}
+			size := s.listedSize(msg.Body)
+			if (key == "LARGER" && size <= limit) || (key == "SMALLER" && size >= limit) {
+				matched = false
+			}
+			i += 2
+		default:
+			return false, false
+		}
+	}
+	return matched, true
+}
+
 func splitFirstWord(s string) (string, string) {
 	s = strings.TrimLeft(s, " ")
 	i := strings.IndexByte(s, ' ')
@@ -1093,7 +1216,7 @@ func (s *Server) writeFetchResponse(bw *bufio.Writer, seqNum int, msg Message, i
 		parts = append(parts, fmt.Sprintf("INTERNALDATE %q", msg.InternalDate.UTC().Format("02-Jan-2006 15:04:05 -0700")))
 	}
 	if strings.Contains(upper, "RFC822.SIZE") {
-		parts = append(parts, fmt.Sprintf("RFC822.SIZE %d", len(msg.Body)))
+		parts = append(parts, fmt.Sprintf("RFC822.SIZE %d", s.listedSize(msg.Body)))
 	}
 	if s.opts.GmailExtensions && strings.Contains(upper, "X-GM-MSGID") {
 		parts = append(parts, fmt.Sprintf("X-GM-MSGID %d", msg.GmailMsgID))

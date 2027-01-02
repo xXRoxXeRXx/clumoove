@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/emersion/go-imap/v2"
 )
 
 // imapGmailMeta holds Gmail X-GM-EXT-1 attributes fetched for a single UID.
@@ -28,6 +31,9 @@ type imapGmailExtSession struct {
 	br   *bufio.Reader
 	bw   *bufio.Writer
 	tag  int
+	// failure is the lowercased text after the status of the last command that
+	// was not accepted. It is only classified, never logged or returned.
+	failure string
 }
 
 func (s *imapGmailExtSession) close() {
@@ -56,23 +62,70 @@ func (s *imapGmailExtSession) runCmd(cmd string) (status string, untagged []stri
 		return "", nil, err
 	}
 	for {
-		line, readErr := s.br.ReadString('\n')
+		line, readErr := s.readLine()
 		if readErr != nil {
 			return "", untagged, readErr
 		}
-		line = strings.TrimRight(line, "\r\n")
 		if strings.HasPrefix(line, tag+" ") {
 			rest := strings.TrimPrefix(line, tag+" ")
 			fields := strings.Fields(rest)
 			if len(fields) == 0 {
 				return "", untagged, errors.New("malformed tagged IMAP response")
 			}
-			return strings.ToUpper(fields[0]), untagged, nil
+			status = strings.ToUpper(fields[0])
+			s.failure = ""
+			if status != "OK" {
+				s.failure = strings.ToLower(strings.Join(fields[1:], " "))
+			}
+			return status, untagged, nil
 		}
 		if strings.HasPrefix(line, "* ") {
 			untagged = append(untagged, line)
 		}
 	}
+}
+
+// readLine reads one response line. Labels may arrive as literals, which span
+// several lines, so they are folded back into quoted strings.
+func (s *imapGmailExtSession) readLine() (string, error) {
+	var line strings.Builder
+	for {
+		part, err := s.br.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		part = strings.TrimRight(part, "\r\n")
+		open := strings.LastIndexByte(part, '{')
+		if open < 0 || !strings.HasSuffix(part, "}") {
+			line.WriteString(part)
+			return line.String(), nil
+		}
+		size, err := strconv.ParseUint(part[open+1:len(part)-1], 10, 16)
+		if err != nil {
+			line.WriteString(part)
+			return line.String(), nil
+		}
+		literal := make([]byte, size)
+		if _, err := io.ReadFull(s.br, literal); err != nil {
+			return "", err
+		}
+		line.WriteString(part[:open])
+		line.WriteString(quoteIMAPAtomOrString(string(literal)))
+	}
+}
+
+// commandError types the failure of the last command.
+func (s *imapGmailExtSession) commandError(operation string) error {
+	var code imap.ResponseCode
+	if strings.HasPrefix(s.failure, "[") {
+		if end := strings.IndexAny(s.failure, " ]"); end > 0 {
+			code = imap.ResponseCode(strings.ToUpper(s.failure[1:end]))
+		}
+	}
+	if isIMAPRateLimitError(code, s.failure) {
+		return imapRateLimitError(s.failure)
+	}
+	return fmt.Errorf("imap gmail %s failed", operation)
 }
 
 func (p *IMAPProvider) ensureGmailExtSessionLocked(ctx context.Context) (*imapGmailExtSession, error) {
@@ -185,6 +238,9 @@ func (p *IMAPProvider) dialGmailExtSessionLocked(ctx context.Context, refreshed 
 			if strings.HasPrefix(line, tag+" ") {
 				fields := strings.Fields(strings.TrimPrefix(line, tag+" "))
 				authOK = len(fields) > 0 && strings.EqualFold(fields[0], "OK")
+				if !authOK && len(fields) > 1 {
+					sess.failure = strings.ToLower(strings.Join(fields[1:], " "))
+				}
 				break
 			}
 		}
@@ -199,6 +255,9 @@ func (p *IMAPProvider) dialGmailExtSessionLocked(ctx context.Context, refreshed 
 
 	if !authOK {
 		sess.close()
+		if limited := sess.commandError("login"); errors.Is(limited, ErrIMAPRateLimit) {
+			return nil, limited
+		}
 		if p.authMode == imapAuthXOAUTH2 && !refreshed && p.tokenRefresher != nil {
 			tok, refreshErr := p.tokenRefresher(ctx, true)
 			if refreshErr != nil || tok == "" {
@@ -228,7 +287,7 @@ func (p *IMAPProvider) fetchGmailMetaLocked(ctx context.Context, mailbox, uidSet
 		return nil, ErrServerUnreachable
 	}
 	if status != "OK" {
-		return nil, fmt.Errorf("imap gmail examine failed: %s", status)
+		return nil, sess.commandError("examine")
 	}
 	status, untagged, err := sess.runCmd(fmt.Sprintf("UID FETCH %s (UID X-GM-MSGID X-GM-LABELS)", uidSet))
 	if err != nil {
@@ -237,15 +296,19 @@ func (p *IMAPProvider) fetchGmailMetaLocked(ctx context.Context, mailbox, uidSet
 		return nil, ErrServerUnreachable
 	}
 	if status != "OK" {
-		return nil, fmt.Errorf("imap gmail fetch failed: %s", status)
+		return nil, sess.commandError("fetch")
 	}
 
 	result := make(map[uint32]imapGmailMeta, len(untagged))
 	for _, line := range untagged {
 		uid, meta, ok := parseGmailFetchLine(line)
-		if ok && uid != 0 {
-			result[uid] = meta
+		if !ok {
+			if strings.Contains(strings.ToUpper(line), "X-GM-LABELS") {
+				return nil, errors.New("imap gmail label response is malformed")
+			}
+			continue
 		}
+		result[uid] = meta
 	}
 	return result, nil
 }
@@ -288,11 +351,11 @@ func (p *IMAPProvider) storeGmailLabelsLocked(ctx context.Context, mailbox strin
 		return nil, nil, ErrServerUnreachable
 	}
 	if status != "OK" {
-		return nil, nil, fmt.Errorf("imap gmail select failed: %s", status)
+		return nil, nil, sess.commandError("select")
 	}
 	if uidValidity != 0 {
 		if serverUV := parseUIDValidityFromUntagged(untagged); serverUV != 0 && serverUV != uidValidity {
-			return nil, nil, ErrNotFound
+			return nil, nil, ErrIMAPUIDValidityChanged
 		}
 	}
 
@@ -305,6 +368,10 @@ func (p *IMAPProvider) storeGmailLabelsLocked(ctx context.Context, mailbox strin
 	}
 	if status == "OK" {
 		return clean, nil, nil
+	}
+
+	if limited := sess.commandError("store"); errors.Is(limited, ErrIMAPRateLimit) {
+		return nil, nil, limited
 	}
 
 	// Fall back to applying one label at a time so a single disallowed system
@@ -366,10 +433,9 @@ func parseGmailFetchLine(line string) (uint32, imapGmailMeta, bool) {
 		meta.GmailMsgID = val
 	}
 	// Parse X-GM-LABELS (...)
-	if labels, ok := extractFetchGmailLabels(body); ok {
-		meta.Labels = labels
-	}
-	return uid, meta, uid != 0
+	labels, ok := extractFetchGmailLabels(body)
+	meta.Labels = labels
+	return uid, meta, ok && uid != 0
 }
 
 func extractFetchNumericField(body, field string) (uint64, bool) {

@@ -94,6 +94,48 @@ func GmailLabelForFolder(folderPath, folderRole string) string {
 	}
 }
 
+// IsGmailSystemFolder reports whether folderPath is the inbox or one of the
+// system folders, in contrast to a user label.
+func IsGmailSystemFolder(folderPath string) bool {
+	norm := strings.ToLower(NormalizeMailFolderPath(folderPath))
+	return norm == "/inbox" || strings.HasPrefix(norm, "/[gmail]/") || strings.HasPrefix(norm, "/[google mail]/")
+}
+
+// GmailLabelForMappedFolder returns the label for messages that move from
+// sourceFolder to targetFolder. A folder mapped elsewhere takes the label of its
+// new place, not the one of its role at the source.
+func GmailLabelForMappedFolder(sourceFolder, sourceRole, targetFolder string) string {
+	target := NormalizeMailFolderPath(targetFolder)
+	if target == NormalizeMailFolderPath(sourceFolder) {
+		return GmailLabelForFolder(target, sourceRole)
+	}
+	if !IsGmailSystemFolder(target) {
+		return strings.Trim(target, "/")
+	}
+	if role := DetectMailFolderRole(target, ""); role != "" {
+		return GmailLabelForFolder(target, role)
+	}
+	return GmailLabelForFolder(target, sourceRole)
+}
+
+// GmailFolderPriority ranks the folders of a message by how well each one suits
+// for storing it. Drafts and sent mail keep their kind only in their own folder,
+// while views such as "Starred" do not accept messages.
+func GmailFolderPriority(role string) int {
+	switch role {
+	case MailRoleSent, MailRoleDrafts:
+		return 5
+	case MailRoleInbox:
+		return 4
+	case "", MailRoleArchive:
+		return 3 // User label.
+	case MailRoleAll, MailRoleJunk, MailRoleTrash:
+		return 2
+	default:
+		return 1
+	}
+}
+
 // MissingGmailLabels returns the subset of desired labels not already present
 // in existing (ignoring empty entries and \All). System labels starting with
 // '\' are compared case-insensitively; user labels are compared exactly.

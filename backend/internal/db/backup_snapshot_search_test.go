@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -74,10 +75,10 @@ func TestSearchBackupSnapshotItemsAndChildrenMetadata(t *testing.T) {
 	ctx := context.Background()
 
 	var userID, otherUserID string
-	if err := database.QueryRowContext(ctx, `INSERT INTO users (email, password_hash, role) VALUES ('mailsearch@example.test', 'hash', 'user') RETURNING id`).Scan(&userID); err != nil {
+	if err := database.QueryRowContext(ctx, `INSERT INTO users (email, password_hash, display_name, role) VALUES ('mailsearch@example.test', 'hash', 'Search', 'user') RETURNING id`).Scan(&userID); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
-	if err := database.QueryRowContext(ctx, `INSERT INTO users (email, password_hash, role) VALUES ('other@example.test', 'hash', 'user') RETURNING id`).Scan(&otherUserID); err != nil {
+	if err := database.QueryRowContext(ctx, `INSERT INTO users (email, password_hash, display_name, role) VALUES ('other@example.test', 'hash', 'Other', 'user') RETURNING id`).Scan(&otherUserID); err != nil {
 		t.Fatalf("insert other user: %v", err)
 	}
 
@@ -105,10 +106,17 @@ func TestSearchBackupSnapshotItemsAndChildrenMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatalf("insert backup_job: %v", err)
 		}
+		var runID string
+		err = database.QueryRowContext(ctx, `
+			INSERT INTO backup_runs (backup_job_id, generation, trigger, state)
+			VALUES ($1, 1, 'manual', 'COMPLETED') RETURNING id`, jobID).Scan(&runID)
+		if err != nil {
+			t.Fatalf("insert backup_run: %v", err)
+		}
 		var snapID string
 		err = database.QueryRowContext(ctx, `
-			INSERT INTO backup_snapshots (backup_job_id, state, selected_roots, total_files, total_dirs, total_bytes)
-			VALUES ($1, 'READY', '["/"]'::jsonb, 3, 2, 300) RETURNING id`, jobID).Scan(&snapID)
+			INSERT INTO backup_snapshots (backup_job_id, backup_run_id, state, selected_roots, total_files, total_dirs, total_bytes)
+			VALUES ($1, $2, 'READY', '["/"]'::jsonb, 3, 2, 300) RETURNING id`, jobID, runID).Scan(&snapID)
 		if err != nil {
 			t.Fatalf("insert backup_snapshot: %v", err)
 		}
@@ -168,6 +176,7 @@ func TestSearchBackupSnapshotItemsAndChildrenMetadata(t *testing.T) {
 	otherJobID, _ := insertJobAndSnapshot(otherUserID, false)
 
 	store := NewBackupAPIStore(database)
+	testGmailMessageBelongsToAllItsFolders(t, ctx, database, store, jobID, snapID)
 
 	// 1. Children listing includes mail metadata.
 	children, err := store.ListBackupSnapshotChildrenContext(ctx, jobID, snapID, "INBOX")
@@ -255,5 +264,50 @@ func TestSearchBackupSnapshotItemsAndChildrenMetadata(t *testing.T) {
 	}
 	if len(impPage.Items) != 1 || impPage.Items[0].RelativePath != "INBOX/1-2.eml" {
 		t.Fatalf("imported search items = %+v, want [INBOX/1-2.eml]", impPage.Items)
+	}
+}
+
+// testGmailMessageBelongsToAllItsFolders stores one message below INBOX that Gmail
+// also showed in Work, and removes it again.
+func testGmailMessageBelongsToAllItsFolders(t *testing.T, ctx context.Context, database *sql.DB, store BackupAPIStore, jobID, snapID string) {
+	t.Helper()
+	const stored = "INBOX/9-9.eml"
+	if _, err := database.ExecContext(ctx, `
+		INSERT INTO backup_snapshot_items (backup_snapshot_id, relative_path, is_dir, size_bytes, state, metadata, file_sha256) VALUES
+			($1, 'Work', TRUE, 0, 'AVAILABLE', NULL, NULL),
+			($1, $2, FALSE, 10, 'AVAILABLE', $3::jsonb, $4)`, snapID, stored,
+		`{"folder":"/INBOX","labels":["Work","\\Inbox"],"folder_labels":{"INBOX":"\\Inbox","Work":"Work"}}`, make([]byte, 32)); err != nil {
+		t.Fatalf("insert Gmail message: %v", err)
+	}
+	defer func() {
+		if _, err := database.ExecContext(ctx, `DELETE FROM backup_snapshot_items WHERE backup_snapshot_id = $1 AND relative_path IN ('Work', $2)`, snapID, stored); err != nil {
+			t.Fatalf("delete Gmail message: %v", err)
+		}
+	}()
+
+	children, err := store.ListBackupSnapshotChildrenContext(ctx, jobID, snapID, "Work")
+	if err != nil {
+		t.Fatalf("ListBackupSnapshotChildrenContext: %v", err)
+	}
+	if len(children) != 1 || children[0].RelativePath != stored || children[0].Name != "9-9.eml" {
+		t.Fatalf("children of Work = %+v, want %s", children, stored)
+	}
+
+	items, err := listRestorePreviewItemsContext(ctx, database, &RestorePreview{BackupSnapshotID: snapID, BackupJobID: jobID, SelectedPaths: StringArray{"Work"}})
+	if err != nil {
+		t.Fatalf("listRestorePreviewItemsContext: %v", err)
+	}
+	if len(items) != 2 || items[0].RelativePath != "Work" || items[1].RelativePath != stored {
+		t.Fatalf("items of Work = %+v, want the folder and %s", items, stored)
+	}
+
+	for selected, want := range map[string][]string{"Work": {"Work"}, stored: {"INBOX", "Work"}} {
+		folders, err := listBackupSnapshotMailFoldersContext(ctx, database, jobID, snapID, []string{selected})
+		if err != nil {
+			t.Fatalf("listBackupSnapshotMailFoldersContext: %v", err)
+		}
+		if !slices.Equal(folders, want) {
+			t.Fatalf("folders of %q = %q, want %q", selected, folders, want)
+		}
 	}
 }

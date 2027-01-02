@@ -37,14 +37,14 @@ func newOAuthRotationCache() *oauthRotationCache {
 // OAuth token refresh, MEGA session persistence, and provider construction so
 // feature handlers interact with owned profiles only at intent level.
 type ownedProfileAccess struct {
-	db              *sql.DB
-	store           db.ProfileStore
-	syncs           db.SyncStore
-	encryptionKey   string
-	providerFactory profileProviderFactory
-	refreshOAuth    func(context.Context, string, string) (*oauth.TokenResponse, error)
-	fetchAccount    func(context.Context, string, string) (oauth.Account, error)
-	now             func() time.Time
+	db               *sql.DB
+	store            db.ProfileStore
+	syncs            db.SyncStore
+	encryptionKey    string
+	providerFactory  profileProviderFactory
+	refreshOAuth     func(context.Context, string, string) (*oauth.TokenResponse, error)
+	fetchAccount     func(context.Context, string, string) (oauth.Account, error)
+	now              func() time.Time
 	oauthRotations   *oauth.RotationCache
 	oauthLocker      oauth.TokenLocker
 	oauthCredentials *oauth.CredentialSource
@@ -205,8 +205,8 @@ type ownedProfileConnection struct {
 }
 
 func (c *ownedProfileConnection) Profile() *db.ConnectionProfile { return c.profile }
-func (c *ownedProfileConnection) Provider() profileProvider    { return c.provider }
-func (c *ownedProfileConnection) Context() context.Context     { return c.ctx }
+func (c *ownedProfileConnection) Provider() profileProvider      { return c.provider }
+func (c *ownedProfileConnection) Context() context.Context       { return c.ctx }
 
 func (c *ownedProfileConnection) PersistSession(ctx context.Context) error {
 	return c.access.persistMegaSession(ctx, c.profile, c.provider)
@@ -298,40 +298,22 @@ func (a *ownedProfileAccess) openOwnedWithPolicy(ctx context.Context, userID, pr
 
 func (a *ownedProfileAccess) profileTokenRefresher(userID string, profile *db.ConnectionProfile) func(context.Context, bool) (string, error) {
 	profileID := profile.ID
-	providerName := profile.Provider
-	return func(ctx context.Context, force bool) (string, error) {
-		latest, err := a.profileStore().GetConnectionProfile(ctx, profileID)
-		if err != nil {
-			return "", err
-		}
-		if latest == nil || latest.UserID != userID {
-			return "", errProfileNotOwned
-		}
-		fresh, err := a.refresher().EnsureFresh(ctx, oauth.TokenOwner{
-			UserID:   userID,
-			Provider: providerName,
-			Label:    "connection profile " + profileID,
-			Current:  profileToken(latest),
-			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
-				reloaded, err := a.profileStore().GetConnectionProfile(loadCtx, profileID)
-				if err != nil {
-					return oauth.StoredToken{}, err
-				}
-				if reloaded == nil || reloaded.UserID != userID {
-					return oauth.StoredToken{}, errProfileNotOwned
-				}
-				return profileToken(reloaded), nil
-			},
-			Sink: func() db.OAuthTokenSink { return a.profileStore().TokenSink(profileID) },
-		}, oauth.FreshOptions{Force: force})
-		if err != nil {
-			return "", err
-		}
-		if fresh.AccessToken != "" {
-			return fresh.AccessToken, nil
-		}
-		return crypto.DecryptWithDomain(fresh.Stored.Access, a.encryptionKey, crypto.DomainOAuthAccessToken)
-	}
+	return a.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   userID,
+		Provider: profile.Provider,
+		Label:    "connection profile " + profileID,
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			stored, err := a.profileStore().GetConnectionProfile(ctx, profileID)
+			if err != nil {
+				return oauth.StoredToken{}, err
+			}
+			if stored == nil || stored.UserID != userID {
+				return oauth.StoredToken{}, errProfileNotOwned
+			}
+			return profileToken(stored), nil
+		},
+		Sink: func() db.OAuthTokenSink { return a.profileStore().TokenSink(profileID) },
+	})
 }
 
 func (a *ownedProfileAccess) OpenOwned(ctx context.Context, userID, profileID string) (*ownedProfileConnection, error) {

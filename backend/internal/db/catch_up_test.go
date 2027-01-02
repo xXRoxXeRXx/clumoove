@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -152,9 +153,15 @@ func TestStartMigrationCatchUpAndGCProtection(t *testing.T) {
 	store := NewMigrationStore(database)
 	ctx := context.Background()
 
+	var userID string
+	if err := database.QueryRow(`INSERT INTO users (email, password_hash, display_name) VALUES ('catchup@example.test', 'hash', 'Catch Up') RETURNING id`).Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
 	newMailMigration := func(status string) string {
 		t.Helper()
 		id, err := store.CreateMigration(&Migration{
+			UserID:                  sql.NullString{String: userID, Valid: true},
 			SourceURL:               "imaps://source.example.test:993",
 			SourceUsername:          "alice@source.example.test",
 			SourcePasswordEncrypted: "enc",
@@ -231,6 +238,10 @@ func TestStartMigrationCatchUpAndGCProtection(t *testing.T) {
 		activeID := newMailMigration("COMPLETED")
 		expiredID := newMailMigration("COMPLETED")
 
+		// The trigger would overwrite every backdated updated_at.
+		if _, err := database.Exec(`ALTER TABLE migrations DISABLE TRIGGER update_migrations_updated_at`); err != nil {
+			t.Fatal(err)
+		}
 		// Backdate both to 31 days ago.
 		if _, err := database.Exec(`UPDATE migrations SET updated_at = NOW() - INTERVAL '31 days' WHERE id IN ($1, $2)`, activeID, expiredID); err != nil {
 			t.Fatal(err)

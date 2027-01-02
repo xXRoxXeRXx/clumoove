@@ -71,7 +71,7 @@ export function useSourceTree({
   }, [contents, expanded, isImmich]);
 
   const navigation = useTreeNavigation({ nodes, onToggleExpand: toggleExpand, onActivate: toggleSelect });
-  const selectedPaths = useMemo(() => deriveSelectedPaths(selection), [selection]);
+  const selectedPaths = useMemo(() => deriveSelectedPaths(selection, contents), [selection, contents]);
 
   return {
     contents,

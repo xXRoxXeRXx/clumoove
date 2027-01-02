@@ -873,11 +873,32 @@ describe("FileBrowser provider daily limit estimate", () => {
     const mailFolders: CloudFile[] = [{
       path: "/INBOX",
       name: "INBOX",
-      size: 2_000_000_000, // 2,000 MB -> 4 days at 500 MB/day
+      size: 0,
       is_dir: true,
       hash: "",
       last_modified: "2026-01-01T00:00:00Z",
     }];
+
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      const path = String(url);
+      if (path.endsWith("/mail-folders/sizes")) {
+        // 2,000 MB -> 4 days at 500 MB/day
+        return jsonResponse({ success: true, folders: [
+          { path: "/INBOX", role: "inbox", size_bytes: 2_000_000_000 },
+          { path: "/Trash", role: "trash", size_bytes: 9_000_000_000 },
+        ] });
+      }
+      if (path.endsWith("/mail-folders")) {
+        return jsonResponse({
+          success: true,
+          source_folders: [{ path: "/INBOX", name: "INBOX", mailbox: "INBOX" }, { path: "/Trash", name: "Trash", mailbox: "Trash" }],
+          target_folders: [],
+          default_mapping: { "/INBOX": "/INBOX" },
+          default_selected: ["/INBOX"],
+        });
+      }
+      return jsonResponse({ success: true, items: [] });
+    });
 
     container = document.createElement("div");
     document.body.append(container);
@@ -892,10 +913,11 @@ describe("FileBrowser provider daily limit estimate", () => {
         />,
       );
       await flush();
+      await flush();
     });
 
     expect(container.textContent).toContain("500 MB");
-    expect(container.textContent).toContain("4");
+    expect(container.textContent).toContain("~4 day(s)");
   });
 
   it("does not show a daily limit notice when neither provider has a known limit", async () => {

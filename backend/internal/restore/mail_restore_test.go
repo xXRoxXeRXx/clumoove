@@ -745,7 +745,7 @@ func TestMailRestoreRejectedMessageContinuesAndMailboxFullStopsRun(t *testing.T)
 			if it.IsDir {
 				continue
 			}
-			if it.Status == "FAILED" && it.ErrorCode.String == "IMAP_MESSAGE_REJECTED" {
+			if it.Status == "FAILED" && it.ErrorCode.String == "IMAP_MESSAGE_TOO_LARGE" {
 				rejected++
 			}
 			if it.Status == "COMPLETED" {

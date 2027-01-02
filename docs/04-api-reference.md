@@ -93,6 +93,8 @@ Transfers between connections accept `{ "refs", "target_profile_id", "target_par
 | `POST` | `/migration/connect` | JWT | Connection test for source **and** target; returns source listing. Rate-limited. |
 | `POST` | `/migration/connect/test` | JWT | Rate-limited single-side connection test. Body uses the source or target provider/credentials (or saved profile) plus `role: "source" | "target"`; logical failures use `{ success: false, error_code }`. |
 | `POST` | `/migration/browse` | JWT | Browse source directories/calendars/contacts. Rate-limited. |
+| `POST` | `/migration/mail-folders` | JWT | Folders of the source and the target mailbox with their roles, plus the suggested folder mapping and selection. Rate-limited. |
+| `POST` | `/migration/mail-folders/sizes` | JWT | Total message size of every source mail folder: `{ success, folders: [{ path, role, size_bytes }] }`. Takes the `source_*` fields of `/migration/browse` and serves the duration estimate under a daily provider limit. Logical failures use `{ success: false, error_code }`. Rate-limited. |
 | `POST` | `/migration/target/browse` | JWT | Browse target directories. Rate-limited. |
 | `POST` | `/migration/target/mkdir` | JWT | Create a target directory. Rate-limited. |
 | `POST` | `/migration/start` | JWT | Create + start a migration (optional `scheduled_time`). |
@@ -413,9 +415,10 @@ If a user suspension commits but a Redis sync-cancellation event cannot be publi
 ```
 
 Validation rules applied server-side:
-- At least one of `paths`/`calendars`/`contacts` required.
-- Provider values must be in the whitelist (`nextcloud`, `opencloud`, `webdav`, `dropbox`, `google`, `onedrive`, `hidrive`, `smb`, `s3`,
-   `sftp`, `ftp`, `magentacloud`, `koofr`, `local`, `immich`, `seafile`, `mega`, `box`).
+- At least one of `paths`/`calendars`/`contacts`/`mails` required.
+- Provider values must be in the whitelist (`nextcloud`, `opencloud`, `webdav`, `dropbox`, `google`, `onedrive`, `sharepoint`, `hidrive`, `smb`, `s3`,
+   `sftp`, `ftp`, `magentacloud`, `koofr`, `local`, `immich`, `seafile`, `mega`, `box`, `imap`, `gmail`, `outlook`).
+- `imap`, `gmail`, and `outlook` transfer only `mails`.
 - `ftp`, `magentacloud`, `koofr`, `onedrive`, `hidrive`, `local`, `seafile`, `immich`, `mega`, and `box` are files-only (reject calendars/contacts on source or target).
 - `ftp` accepts only `ftp://host:21?tls=explicit` for explicit FTPS or `ftps://host:990` for implicit FTPS. Plain FTP,
   URL userinfo, certificate-validation bypasses, and custom CAs are not supported. Credentials belong in the encrypted

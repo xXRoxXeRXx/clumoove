@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Card } from '@astryxdesign/core/Card';
 import { useFormat, type TFunc } from '../utils/format';
-import { useApiError } from '../utils/apiError';
+import { useApiError, useStoredError } from '../utils/apiError';
 import { useConfirm } from '../contexts/useConfirm';
 import { useToast } from '../contexts/useToast';
 import { useTransferMetrics } from '../hooks/useTransferMetrics';
@@ -153,8 +153,9 @@ const renderResourceSection = (title: string, stats: ResourceStats | undefined, 
 
 export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onReset }) => {
   const { t } = useTranslation();
-  const { formatBytes, formatDate, formatDateTime } = useFormat();
+  const { formatBytes, formatDate, formatDateTime, formatNumber } = useFormat();
   const translateApiError = useApiError();
+  const translateStoredError = useStoredError();
   const confirm = useConfirm();
   const toast = useToast();
   const { openOAuthPopup } = useOAuthPopup(apiUrl);
@@ -642,11 +643,11 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
                     {data.mail_folder_report.map((row) => (
                       <tr key={row.folder} className="border-b border-[var(--color-border-light)] last:border-b-0">
                         <td className="py-2 pr-4 font-mono text-[var(--color-text-primary)]">{row.folder}</td>
-                        <td className="py-2 px-2 text-right text-[var(--color-text-primary)]">{row.found}</td>
-                        <td className="py-2 px-2 text-right font-semibold text-[var(--color-success-text)]">{row.transferred}</td>
-                        <td className="py-2 px-2 text-right text-[var(--color-text-secondary)]">{row.skipped}</td>
+                        <td className="py-2 px-2 text-right text-[var(--color-text-primary)]">{formatNumber(row.found)}</td>
+                        <td className="py-2 px-2 text-right font-semibold text-[var(--color-success-text)]">{formatNumber(row.transferred)}</td>
+                        <td className="py-2 px-2 text-right text-[var(--color-text-secondary)]">{formatNumber(row.skipped)}</td>
                         <td className={`py-2 pl-2 text-right font-semibold ${row.failed > 0 ? 'text-[var(--color-error-text)]' : 'text-[var(--color-text-muted)]'}`}>
-                          {row.failed}
+                          {formatNumber(row.failed)}
                         </td>
                       </tr>
                     ))}
@@ -665,7 +666,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ migrationId, apiUrl, onRes
 
         {data.error_message.trim() !== '' && (
           <div role="alert">
-            <Banner status="error" title={data.error_message} />
+            <Banner status="error" title={translateStoredError(data.error_message)} />
           </div>
         )}
         </div>

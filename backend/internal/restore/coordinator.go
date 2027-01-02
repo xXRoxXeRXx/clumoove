@@ -4,7 +4,6 @@ package restore
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -336,8 +335,13 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		errorCode := "RESTORE_TRANSFER_FAILED"
-		if errors.Is(err, storage.ErrIMAPMessageRejected) {
+		switch {
+		case errors.Is(err, storage.ErrIMAPMessageTooLarge):
+			errorCode = "IMAP_MESSAGE_TOO_LARGE"
+		case errors.Is(err, storage.ErrIMAPMessageRejected):
 			errorCode = "IMAP_MESSAGE_REJECTED"
+		case errors.Is(err, storage.ErrIMAPContentMismatch):
+			errorCode = "IMAP_CONTENT_MISMATCH"
 		}
 		if errors.Is(err, ErrRestoreTypeConflict) {
 			errorCode = "RESTORE_TYPE_CONFLICT"
@@ -369,7 +373,9 @@ func (c *Coordinator) planRun(ctx context.Context, job *db.RestoreJob, run *db.R
 	// The answer comes from the preview. The run can only become more careful.
 	if restoreResourceType(job.ResourceType) == db.MailBackupResourceType {
 		run.TargetCaseSensitive = true
-		targets, err := planMailRestoreTargets(job.TargetRoot, job.MailFolderMapping, items)
+		targets, err := planMailRestoreTargets(mailPlacementRules{
+			targetRoot: job.TargetRoot, mapping: job.MailFolderMapping, selected: job.SelectedPaths, targetIsGmail: job.TargetProvider == "gmail",
+		}, items)
 		if err != nil {
 			return fmt.Errorf("plan mail restore target paths: %w", err)
 		}
@@ -782,7 +788,10 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 			}
 		}
 	}
-	if ok, err := targetProvider.Connect(ctx); err != nil || !ok {
+	if ok, err := targetProvider.Connect(ctx); err != nil {
+		// The type of the error decides between a pause, a failed run and a retry.
+		return fmt.Errorf("restore target connection failed: %w", err)
+	} else if !ok {
 		return errors.New("restore target connection failed")
 	}
 	if megaProvider, ok := targetProvider.(*storage.MegaProvider); ok {
@@ -839,35 +848,11 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	if err := targetProvider.CreateParentDirectories(ctx, resourceType, item.TargetPath); err != nil {
 		return err
 	}
-	blocks, err := c.store.ListRestoreItemBlocksContext(ctx, item.ID, item.RestoreRunID)
+	// Fails before the upload starts, because that may replace a file.
+	recipes, expected, err := c.loadRestoreItemRecipes(ctx, item, format, dataKeys)
 	if err != nil {
 		return err
 	}
-	recipes := make([]BlockRecipe, len(blocks))
-	for i, block := range blocks {
-		if len(block.PackSHA256) != sha256.Size || len(block.BlockSHA256) != sha256.Size {
-			return errors.New("invalid restore block hash")
-		}
-		copy(recipes[i].PackSHA256[:], block.PackSHA256)
-		copy(recipes[i].BlockSHA256[:], block.BlockSHA256)
-		recipes[i].PackPath, recipes[i].PayloadOffset, recipes[i].PayloadLength, recipes[i].PlaintextSize = block.PackPath, block.PayloadOffset, block.PayloadLength, block.PlaintextSize
-		if !format.Encrypted() {
-			continue
-		}
-		if len(block.PackBlockID) != len(recipes[i].BlockID) {
-			return errors.New("invalid restore block ID")
-		}
-		copy(recipes[i].BlockID[:], block.PackBlockID)
-		// Fail before the upload starts, because it may replace a file.
-		if recipes[i].Key = dataKeys[block.DataKeyID]; recipes[i].Key == nil {
-			return backuprepo.ErrDataKeyUnavailable
-		}
-	}
-	var expected [sha256.Size]byte
-	if len(item.FileSHA256) != sha256.Size {
-		return errors.New("invalid restore file hash")
-	}
-	copy(expected[:], item.FileSHA256)
 	// Once the file is in place, a cancelled run still verifies and records it.
 	// Only a lost claim or a shutdown stops that.
 	finishing, stopFinishing := context.WithCancel(heldCtx)
@@ -1155,60 +1140,36 @@ func (c *Coordinator) restoreTargetSessionTokenRefresher(userID, runID, provider
 	if !oauth.UsesOAuth(provider, targetURL) || !refreshEncrypted.Valid || refreshEncrypted.String == "" {
 		return nil
 	}
-	return func(ctx context.Context, force bool) (string, error) {
-		access, refresh, expiresAt, err := c.store.GetRestoreRunCredentialSnapshotContext(ctx, runID)
-		if err != nil {
-			return "", err
-		}
-		refresher := c.refresher()
-		fresh, err := refresher.EnsureFresh(ctx, oauth.TokenOwner{
-			UserID:   userID,
-			Provider: provider,
-			Label:    "restore run " + runID + " target",
-			Current:  oauth.StoredToken{Access: access, Refresh: refresh, ExpiresAt: expiresAt},
-			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
-				a, r, e, err := c.store.GetRestoreRunCredentialSnapshotContext(loadCtx, runID)
-				return oauth.StoredToken{Access: a, Refresh: r, ExpiresAt: e}, err
-			},
-			Sink: func() db.OAuthTokenSink { return c.store.RestoreRunTokenSink(runID) },
-		}, oauth.FreshOptions{Force: force})
-		if err != nil {
-			return "", fmt.Errorf("refresh restore OAuth token: %w", err)
-		}
-		return refresher.PlainAccessToken(fresh)
-	}
+	return c.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   userID,
+		Provider: provider,
+		Label:    "restore run " + runID + " target",
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			access, refresh, expiresAt, err := c.store.GetRestoreRunCredentialSnapshotContext(ctx, runID)
+			return oauth.StoredToken{Access: access, Refresh: refresh, ExpiresAt: expiresAt}, err
+		},
+		Sink: func() db.OAuthTokenSink { return c.store.RestoreRunTokenSink(runID) },
+	})
 }
 
 func (c *Coordinator) repositorySessionTokenRefresher(connection *db.BackupRepositoryConnection) func(context.Context, bool) (string, error) {
 	if connection == nil || !oauth.UsesOAuth(connection.Provider, connection.URL) || !connection.RefreshTokenEncrypted.Valid || connection.RefreshTokenEncrypted.String == "" {
 		return nil
 	}
-	userID, backupJobID, provider := connection.UserID, connection.BackupJobID, connection.Provider
-	return func(ctx context.Context, force bool) (string, error) {
-		latest, err := c.store.GetBackupRepositoryConnectionContext(ctx, backupJobID)
-		if err != nil {
-			return "", err
-		}
-		refresher := c.refresher()
-		fresh, err := refresher.EnsureFresh(ctx, oauth.TokenOwner{
-			UserID:   userID,
-			Provider: provider,
-			Label:    "backup repository " + backupJobID,
-			Current:  repositoryToken(latest),
-			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
-				reloaded, err := c.store.GetBackupRepositoryConnectionContext(loadCtx, backupJobID)
-				if err != nil {
-					return oauth.StoredToken{}, err
-				}
-				return repositoryToken(reloaded), nil
-			},
-			Sink: func() db.OAuthTokenSink { return c.store.BackupRepositoryTokenSink(backupJobID) },
-		}, oauth.FreshOptions{Force: force})
-		if err != nil {
-			return "", fmt.Errorf("refresh backup repository OAuth token: %w", err)
-		}
-		return refresher.PlainAccessToken(fresh)
-	}
+	backupJobID := connection.BackupJobID
+	return c.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   connection.UserID,
+		Provider: connection.Provider,
+		Label:    "backup repository " + backupJobID,
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			stored, err := c.store.GetBackupRepositoryConnectionContext(ctx, backupJobID)
+			if err != nil {
+				return oauth.StoredToken{}, err
+			}
+			return repositoryToken(stored), nil
+		},
+		Sink: func() db.OAuthTokenSink { return c.store.BackupRepositoryTokenSink(backupJobID) },
+	})
 }
 
 func openWithDecryptedCredentials[T any](

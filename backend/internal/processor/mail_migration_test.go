@@ -121,8 +121,8 @@ func (s *memMailWorkflowStore) FailMigrationWhileIndexingClaim(_ string, _ int64
 	}
 	return true, nil
 }
-func (s *memMailWorkflowStore) ReconcileMigrationProgress(string) error         { return nil }
-func (s *memMailWorkflowStore) TokenSink(string, string) db.OAuthReauthSink     { return nil }
+func (s *memMailWorkflowStore) ReconcileMigrationProgress(string) error     { return nil }
+func (s *memMailWorkflowStore) TokenSink(string, string) db.OAuthReauthSink { return nil }
 func (s *memMailWorkflowStore) PauseMigrationForConnectionLoss(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -624,10 +624,10 @@ func TestMailMigrationRejectedMessageContinuesAndMailboxFullStopsJob(t *testing.
 				errMsg = task.ErrorMessage.String
 			}
 		}
-		for _, want := range []string{"/INBOX", "Oversized Video", "Message exceeds size limit"} {
-			if !strings.Contains(errMsg, want) {
-				t.Fatalf("failed task error %q missing %q", errMsg, want)
-			}
+		// The interface translates the code and takes folder and subject from the
+		// task metadata; the server's own text stays out of it.
+		if errMsg != "IMAP_MESSAGE_TOO_LARGE" {
+			t.Fatalf("failed task error = %q, want IMAP_MESSAGE_TOO_LARGE", errMsg)
 		}
 	})
 
@@ -1225,8 +1225,8 @@ func TestMailMigration_DamagedContentFailsTaskWhileOtherMessagesContinue(t *test
 	if store.tasks[0].Status != "FAILED" {
 		t.Fatalf("damaged task status = %q, want FAILED", store.tasks[0].Status)
 	}
-	if !strings.Contains(store.tasks[0].ErrorMessage.String, "Damaged Mail") || !strings.Contains(store.tasks[0].ErrorMessage.String, "/INBOX") {
-		t.Fatalf("damaged task error = %q, want folder and subject", store.tasks[0].ErrorMessage.String)
+	if store.tasks[0].ErrorMessage.String != "IMAP_CONTENT_MISMATCH" {
+		t.Fatalf("damaged task error = %q, want IMAP_CONTENT_MISMATCH", store.tasks[0].ErrorMessage.String)
 	}
 	if store.tasks[1].Status != "COMPLETED" {
 		t.Fatalf("intact task status = %q (err=%v), want COMPLETED", store.tasks[1].Status, store.tasks[1].ErrorMessage)

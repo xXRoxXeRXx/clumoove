@@ -24,7 +24,7 @@
   - Refresh, logout and OAuth endpoints require the API's own public origin or an `allowedOrigins` match (`api.isTrustedOrigin`) to prevent CSRF.
 
 ## Egress Validation & SSRF Protection
-All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`, `ftp`, `immich`, `seafile`, custom S3) are validated via `storage/ssrf.go`:
+All user-configured endpoints (`nextcloud`, `opencloud`, `webdav`, `smb`, `sftp`, `ftp`, `immich`, `seafile`, `imap`, custom S3) are validated via `storage/ssrf.go`:
 - **Blocked Ranges**: Loopback (`127.0.0.0/8`, `::1`) and link-local/cloud metadata (`169.254.0.0/16`, `169.254.169.254`) are unconditionally blocked.
 - **Private Networks**: RFC1918/ULA ranges are blocked when `MIGRATION_BLOCK_PRIVATE=1` (permitted by default for homelab/internal servers).
 - **DNS Rebinding Defense (TOCTOU)**: Addresses are re-resolved and re-validated inside `egressDialer.DialContext` immediately before connection; the real hostname is preserved for TLS SNI and certificate verification.

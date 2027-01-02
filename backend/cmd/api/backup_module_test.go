@@ -2015,7 +2015,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		prefix = strings.NewReplacer(`\\`, `\`, `\%`, `%`, `\_`, `_`).Replace(prefix)
 		sn, ok := s.snapshots[snapID]
 		if !ok || sn.backupJobID != jobID || (sn.state != "READY" && sn.state != "PARTIAL" && sn.state != "DAMAGED") {
-			return &backupProfileConnectionRows{columns: 7}, nil
+			return &backupProfileConnectionRows{columns: 8}, nil
 		}
 		var rows [][]driver.Value
 		for _, item := range s.snapshotItems {
@@ -2029,9 +2029,9 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			if item.errorCode.Valid {
 				errCode = item.errorCode.String
 			}
-			rows = append(rows, []driver.Value{item.relativePath, item.isDir, item.sizeBytes, mtime, nil, item.state, errCode})
+			rows = append(rows, []driver.Value{item.relativePath, item.isDir, item.sizeBytes, mtime, nil, item.state, errCode, false})
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 7}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 8}, nil
 
 	case strings.Contains(query, "INSERT INTO backup_maintenance"):
 		jobID, userID, mode := asString(args[0].Value), asString(args[1].Value), asString(args[2].Value)

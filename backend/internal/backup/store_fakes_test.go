@@ -37,7 +37,7 @@ func (stubStore) BackupRunActiveContext(context.Context, string, int, string) (b
 func (stubStore) TransitionBackupRunContext(context.Context, string, int, string, string, string) (bool, error) {
 	panic("unexpected call to Store.TransitionBackupRunContext")
 }
-func (stubStore) PauseBackupRunForRateLimitContext(context.Context, string, int, string, string, time.Time, int, int64, int, int64, int64, int) (bool, error) {
+func (stubStore) PauseBackupRunForRateLimitContext(context.Context, string, int, string, string, time.Time, db.BackupRunProgress) (bool, error) {
 	panic("unexpected call to Store.PauseBackupRunForRateLimitContext")
 }
 func (stubStore) ResumeDueRateLimitedBackupRunsContext(context.Context, time.Time) (int, error) {

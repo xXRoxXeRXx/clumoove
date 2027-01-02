@@ -30,23 +30,8 @@ type gmailBackupEntry struct {
 	normDir    string
 	priority   int
 	labels     map[string]string
-}
-
-func gmailBackupFolderPriority(role string) int {
-	switch role {
-	case storage.MailRoleSent, storage.MailRoleDrafts:
-		return 5
-	case storage.MailRoleInbox:
-		return 4
-	case "":
-		return 3
-	case storage.MailRoleAll:
-		return 2
-	case storage.MailRoleJunk, storage.MailRoleTrash:
-		return 2
-	default:
-		return 1
-	}
+	// folderLabels maps every scanned folder of the message to its label.
+	folderLabels map[string]string
 }
 
 func addNormalizedGmailLabel(dst map[string]string, raw string) {
@@ -234,7 +219,9 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 					continue
 				}
 				childNorm := storage.NormalizeMailFolderPath(child.Path)
-				if wholeMailbox && (isExcludedDefaultMailFolder(child) || folderRoles[childNorm] == storage.MailRoleJunk || folderRoles[childNorm] == storage.MailRoleTrash) {
+				// Spam and trash are only backed up if they were selected themselves. Those
+				// are already in the queue.
+				if isExcludedDefaultMailFolder(child) || storage.IsDefaultExcludedMailRole(folderRoles[childNorm]) {
 					continue
 				}
 				if _, seen := visited[child.Path]; seen {
@@ -262,7 +249,7 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 			return nil, nil, runStats{}, err
 		}
 
-		folderPriority := gmailBackupFolderPriority(folderRole)
+		folderPriority := storage.GmailFolderPriority(folderRole)
 		folderLabel := storage.GmailLabelForFolder(normFolder, folderRole)
 
 		for _, msg := range msgs {
@@ -270,11 +257,12 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 				entry, exists := gmailCoalesced[msg.GmailMsgID]
 				if !exists {
 					entry = &gmailBackupEntry{
-						msg:        msg,
-						folderPath: folderPath,
-						normDir:    normDir,
-						priority:   folderPriority,
-						labels:     make(map[string]string),
+						msg:          msg,
+						folderPath:   folderPath,
+						normDir:      normDir,
+						priority:     folderPriority,
+						labels:       make(map[string]string),
+						folderLabels: make(map[string]string),
 					}
 					gmailCoalesced[msg.GmailMsgID] = entry
 					gmailOrder = append(gmailOrder, msg.GmailMsgID)
@@ -284,6 +272,7 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 					entry.normDir = normDir
 					entry.priority = folderPriority
 				}
+				entry.folderLabels[normDir] = folderLabel
 				for _, rawLbl := range msg.Labels {
 					addNormalizedGmailLabel(entry.labels, rawLbl)
 				}
@@ -302,7 +291,7 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 			}
 			seenFiles[relPath] = struct{}{}
 
-			file, err := buildScannedMailFile(folderPath, relPath, msg, nil)
+			file, err := buildScannedMailFile(folderPath, relPath, msg, nil, nil)
 			if err != nil {
 				return nil, nil, runStats{}, err
 			}
@@ -329,7 +318,7 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 			}
 			slices.Sort(labels)
 		}
-		file, err := buildScannedMailFile(entry.folderPath, relPath, entry.msg, labels)
+		file, err := buildScannedMailFile(entry.folderPath, relPath, entry.msg, labels, entry.folderLabels)
 		if err != nil {
 			return nil, nil, runStats{}, err
 		}
@@ -343,7 +332,7 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 	return files, directories, stats, nil
 }
 
-func buildScannedMailFile(folderPath, relPath string, msg storage.MailMessage, labels []string) (scannedFile, error) {
+func buildScannedMailFile(folderPath, relPath string, msg storage.MailMessage, labels []string, folderLabels map[string]string) (scannedFile, error) {
 	flags := append([]string(nil), msg.Flags...)
 	slices.Sort(flags)
 	keywords := append([]string(nil), msg.Keywords...)
@@ -356,20 +345,21 @@ func buildScannedMailFile(folderPath, relPath string, msg storage.MailMessage, l
 	}
 
 	meta := db.MailSnapshotMetadata{
-		Folder:      folderPath,
-		Mailbox:     msg.Mailbox,
-		UIDValidity: msg.UIDValidity,
-		UID:         msg.UID,
-		GmailMsgID:  msg.GmailMsgID,
-		ReceivedAt:  receivedAt,
-		Flags:       flags,
-		Keywords:    keywords,
-		Labels:      labels,
-		MessageID:   msg.MessageID,
-		Subject:     msg.Subject,
-		Sender:      msg.From,
-		SentDate:    msg.Date,
-		SentAt:      parseMailSentTime(msg.Date),
+		Folder:       folderPath,
+		Mailbox:      msg.Mailbox,
+		UIDValidity:  msg.UIDValidity,
+		UID:          msg.UID,
+		GmailMsgID:   msg.GmailMsgID,
+		ReceivedAt:   receivedAt,
+		Flags:        flags,
+		Keywords:     keywords,
+		Labels:       labels,
+		FolderLabels: folderLabels,
+		MessageID:    msg.MessageID,
+		Subject:      msg.Subject,
+		Sender:       msg.From,
+		SentDate:     msg.Date,
+		SentAt:       parseMailSentTime(msg.Date),
 	}
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {

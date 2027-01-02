@@ -89,6 +89,7 @@ time, description, tags, etc.) after a successful upload.
 | `mega` | `mega.go` | MEGA Cloud Drive API over HTTPS | email/password; encrypted reusable session | files only |
 | `box` | `box.go` | Box Content API v2 | OAuth2 (single-use rotating refresh tokens) | files only |
 | `imap` | `imap.go` | IMAP4rev1 (implicit TLS or enforced STARTTLS) | user/pass or app password | mails only |
+| `gmail` | `imap.go`, `imap_gmail.go` | IMAP4rev1 over implicit TLS (fixed host `imap.gmail.com:993`) with the Gmail extensions | OAuth2 SASL XOAUTH2 or Google app password | mails only |
 | `outlook` | `imap.go` | IMAP4rev1 over implicit TLS (fixed host `outlook.office365.com:993`) | OAuth2 SASL XOAUTH2 (reuses `onedrive` app credentials, `IMAP.AccessAsUser.All`) | mails only |
 
 SMB clients require SMB message signing, so an SMB server that cannot negotiate signing is rejected. The

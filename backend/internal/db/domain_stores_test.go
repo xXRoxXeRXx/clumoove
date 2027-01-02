@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -223,9 +224,9 @@ func TestDomainStoreConstructorsRejectNilDatabase(t *testing.T) {
 
 func TestRestoreStoreLoadsRestoreRunTargetConnection(t *testing.T) {
 	database, rec := openRecordingDB(t)
-	rec.queryColumns = []string{"backup_job_id", "resource_type", "target_provider", "target_url", "target_username", "target_root", "conflict_strategy", "bandwidth_mbps", "target_password", "refresh", "expires", "mega_session", "mega_master", "case_sensitive"}
+	rec.queryColumns = []string{"backup_job_id", "resource_type", "target_provider", "target_url", "target_username", "target_root", "conflict_strategy", "bandwidth_mbps", "target_password", "refresh", "expires", "mega_session", "mega_master", "case_sensitive", "selected_paths", "mail_folder_mapping"}
 	expires := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	rec.queryRow = []driver.Value{"backup-1", "files", "nextcloud", "https://cloud.example", "alice", "/restore", "RENAME", int64(25), "enc-pass", "enc-refresh", expires, nil, "enc-master", true}
+	rec.queryRow = []driver.Value{"backup-1", "files", "nextcloud", "https://cloud.example", "alice", "/restore", "RENAME", int64(25), "enc-pass", "enc-refresh", expires, nil, "enc-master", true, []byte(`["docs"]`), []byte(`{"/INBOX":"/Old"}`)}
 	var store RestoreStore = NewRestoreStore(database)
 
 	got, err := store.GetRestoreRunTargetConnectionContext(context.Background(), "run-1")
@@ -242,8 +243,10 @@ func TestRestoreStoreLoadsRestoreRunTargetConnection(t *testing.T) {
 		TargetMegaSessionEncrypted:   sql.NullString{},
 		TargetMegaMasterKeyEncrypted: sql.NullString{String: "enc-master", Valid: true},
 		TargetCaseSensitive:          true,
+		SelectedPaths:                StringArray{"docs"},
+		MailFolderMapping:            StringMap{"/INBOX": "/Old"},
 	}
-	if *got != *want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("connection = %+v, want %+v", *got, *want)
 	}
 }
@@ -465,7 +468,7 @@ func TestRestoreStoreFencesItemWritesByLease(t *testing.T) {
 			followUps: []string{"UPDATE restore_runs SET processed_files = processed_files + 1"},
 		},
 		"set directory target path": {
-			allowTx:   true,
+			allowTx: true,
 			followUps: []string{
 				"DELETE FROM restore_path_reservations r USING restore_items child",
 				"UPDATE restore_path_reservations r SET canonical_path = dir.canonical_path ||",

@@ -42,6 +42,13 @@ export type MailFoldersResponse = {
   error_code?: string;
 };
 
+export type MailFolderSize = { path: string; role?: string; size_bytes: number };
+export type MailFolderSizesResponse = {
+  success?: boolean;
+  folders?: MailFolderSize[];
+  error_code?: string;
+};
+
 const jsonHeaders = { 'Content-Type': 'application/json' };
 const url = ({ migrationId }: MigrationRequest, suffix = '') =>
   `/api/migration/${encodeURIComponent(migrationId)}${suffix}`;
@@ -125,6 +132,15 @@ export function browseMigrationSource(request: FeatureRequest): Promise<ApiJsonR
 
 export function fetchMailFolderMapping(request: FeatureRequest): Promise<ApiJsonResult<MailFoldersResponse>> {
   return apiJson<MailFoldersResponse>('/api/migration/mail-folders', {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(request.payload),
+    signal: request.signal,
+  });
+}
+
+export function fetchMailFolderSizes(request: FeatureRequest): Promise<ApiJsonResult<MailFolderSizesResponse>> {
+  return apiJson<MailFolderSizesResponse>('/api/migration/mail-folders/sizes', {
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify(request.payload),

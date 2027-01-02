@@ -46,6 +46,7 @@
     "errorTypeIndexing": "Indexierung",
     "errorAttempts": "{{count}} Versuch(e)",
     "errorNoMessage": "Keine Fehlerdetails verfügbar",
+    "errorNoSubject": "(Kein Betreff)",
     "loadMoreErrors": "Weitere Fehler laden",
     "loadMoreErrorsFailed": "Weitere Fehler konnten nicht geladen werden. Bitte erneut versuchen."
   },
@@ -878,6 +879,9 @@
     "IMAP_SERVER_UNREACHABLE": "Der Mailserver ist nicht erreichbar. Bitte überprüfe Host und Port.",
     "IMAP_MAILBOX_FULL": "Das Zielpostfach ist voll. Bitte schaffe Speicherplatz und versuche es erneut.",
     "IMAP_MESSAGE_REJECTED": "Der Ziel-Mailserver hat diese Nachricht abgelehnt.",
+    "IMAP_MESSAGE_TOO_LARGE": "Die Nachricht ist größer, als der Ziel-Mailserver erlaubt.",
+    "IMAP_CONTENT_MISMATCH": "Der Inhalt der gespeicherten Nachricht stimmt nicht mit dem Original überein.",
+    "IMAP_RATE_LIMITED": "Der Mailanbieter hat sein Limit erreicht und nimmt vorübergehend keine Anfragen an. Bitte versuche es später erneut.",
     "MAIL_CONFLICT_STRATEGY_INVALID": "E-Mail-Migrationen unterstützen nur das Überspringen vorhandener Nachrichten. Überschreiben und Umbenennen sind nicht erlaubt.",
     "MAIL_FOLDER_MAPPING_INVALID": "Die Mail-Ordnerzuordnung enthält einen ungültigen Ordnerpfad.",
     "SEAFILE_AUTH_FAILED": "Seafile-Authentifizierung fehlgeschlagen. Bitte überprüfe deine Zugangsdaten.",

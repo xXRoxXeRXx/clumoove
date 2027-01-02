@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -64,23 +65,11 @@ func DigestMailContent(r io.Reader) (MailContentDigest, error) {
 		return MailContentDigest{}, fmt.Errorf("read mail headers: %w", err)
 	}
 
-	dec := new(mime.WordDecoder)
-	decodeHeader := func(v string) string {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return ""
-		}
-		if decoded, decErr := dec.DecodeHeader(v); decErr == nil {
-			return decoded
-		}
-		return v
-	}
-
 	digest := MailContentDigest{
-		From:      normalizeMailHeaderValue(decodeHeader(hdr.Get("From"))),
-		To:        normalizeMailHeaderValue(decodeHeader(hdr.Get("To"))),
-		Cc:        normalizeMailHeaderValue(decodeHeader(hdr.Get("Cc"))),
-		Subject:   normalizeMailHeaderValue(decodeHeader(hdr.Get("Subject"))),
+		From:      normalizeMailHeaderValue(decodeMailHeader(hdr.Get("From"))),
+		To:        normalizeMailHeaderValue(decodeMailHeader(hdr.Get("To"))),
+		Cc:        normalizeMailHeaderValue(decodeMailHeader(hdr.Get("Cc"))),
+		Subject:   normalizeMailHeaderValue(decodeMailHeader(hdr.Get("Subject"))),
 		Date:      normalizeMailDate(hdr.Get("Date")),
 		MessageID: normalizeMailMessageID(hdr.Get("Message-Id")),
 	}
@@ -89,6 +78,41 @@ func DigestMailContent(r io.Reader) (MailContentDigest, error) {
 		return MailContentDigest{}, err
 	}
 	return digest, nil
+}
+
+// VerifyStoredMail reads a stored message back and compares its content with the
+// original. It is used when only the stored size differs, which servers cause by
+// harmless rewrites. A real difference returns ErrIMAPContentMismatch.
+func VerifyStoredMail(ctx context.Context, openStored, openOriginal func(context.Context) (io.ReadCloser, error)) (MailContentDiff, error) {
+	stored, err := openStored(ctx)
+	if err != nil {
+		return MailContentDiff{}, fmt.Errorf("failed to read back mail message from target: %w", err)
+	}
+	storedDigest, digestErr := DigestMailContent(stored)
+	_ = stored.Close()
+	if digestErr != nil {
+		for _, temporary := range []error{ErrServerUnreachable, ErrIMAPRateLimit, ErrIMAPAuth, ErrNotFound, context.Canceled, context.DeadlineExceeded} {
+			if errors.Is(digestErr, temporary) {
+				return MailContentDiff{}, fmt.Errorf("failed to read back mail message from target: %w", digestErr)
+			}
+		}
+		return MailContentDiff{Kind: "text", Reason: "stored message content is malformed"}, ErrIMAPContentMismatch
+	}
+
+	original, err := openOriginal(ctx)
+	if err != nil {
+		return MailContentDiff{}, fmt.Errorf("failed to read mail message from source again: %w", err)
+	}
+	originalDigest, digestErr := DigestMailContent(original)
+	_ = original.Close()
+	if digestErr != nil {
+		return MailContentDiff{}, fmt.Errorf("failed to digest mail message from source: %w", digestErr)
+	}
+	diff := CompareMailContent(originalDigest, storedDigest)
+	if !diff.Equal {
+		return diff, ErrIMAPContentMismatch
+	}
+	return diff, nil
 }
 
 // CompareMailContent compares source and target MailContentDigests across main

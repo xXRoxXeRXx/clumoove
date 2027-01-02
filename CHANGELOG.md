@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Duration Estimate for Mailboxes**: Jobs under a daily provider limit, such as Gmail, now show how many days the selected mail folders take. The new endpoint `POST /api/migration/mail-folders/sizes` reports the folder sizes.
 - **Mailbox Export as `.eml` Files**:
   - Mailboxes (`imap`, `gmail`, `outlook`) can now be migrated to any folder-capable file storage target (excluding virtual/media-only targets such as Immich) as readable, unchanged `.eml` files named `YYYY-MM-DD_HHMM_<subject>_<short id>.eml`.
   - Uses stable message short IDs, target provider filename/folder sanitization, `SKIP` conflict handling, target hash or size verification, Gmail label-to-folder and label-less Archive rules, and manual catch-up runs for newly arrived messages.
@@ -25,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `imap` as the 20th whitelisted provider (supporting the `mails` resource type) so users can connect any IMAP server with host, username, and password or app password, save it as a connection profile, test the connection, and browse nested folders including non-ASCII names.
   - Enforced implicit TLS (`imaps://`) or STARTTLS (`imap://...?tls=starttls`) with valid certificates (credentials are never sent before TLS is established) and SSRF egress validation dialing the validated address.
   - Added typed connection-test error codes (`IMAP_AUTH_FAILED`, `IMAP_DISABLED`, `IMAP_CERTIFICATE_INVALID`, `IMAP_SERVER_UNREACHABLE`) in German and English without logging email addresses, subjects, or message contents.
-  - Split connection selection and the saved profile list into separate **Storage** and **Mail** blocks; sync, file manager, migration, backup, and restore reject `imap` until subsequent mail tickets enable them.
+  - Split connection selection and the saved profile list into separate **Storage** and **Mail** blocks. Mailboxes support one-time migration, export, backup, and restore, but not sync jobs or the file manager.
 - **Encrypted Backups**:
   - New backups are encrypted by default with a passphrase that only the user holds. The server can write scheduled backups with a public key but cannot read stored ones, except while a restore runs. A lost passphrase cannot be reset.
   - After every backup, Clumoove stores an encrypted recovery copy of the catalog at the target. With access to the target and the passphrase, any Clumoove instance can import the backup and restore from it. Imports never change the target. Unencrypted backups can still be restored only with their original database.

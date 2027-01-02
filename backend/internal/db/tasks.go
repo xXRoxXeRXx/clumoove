@@ -744,7 +744,7 @@ func startMigrationCatchUp(database *sql.DB, ctx context.Context, migrationID st
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1
 		  AND status = ANY($2::text[])
-		  AND COALESCE(array_length(selected_mails, 1), 0) > 0
+		  AND CASE WHEN jsonb_typeof(selected_mails) = 'array' THEN jsonb_array_length(selected_mails) > 0 ELSE FALSE END
 	`, migrationID, pq.Array(migrationCatchUpFrom))
 	if err != nil {
 		return err

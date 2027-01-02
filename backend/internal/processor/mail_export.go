@@ -3,13 +3,9 @@ package processor
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path"
-	"strconv"
-	"strings"
-	"time"
 
 	"backend/internal/db"
 	"backend/internal/storage"
@@ -23,9 +19,16 @@ type mailExportTransferSource struct {
 	mailbox     string
 	uidValidity uint32
 	uid         uint32
+	// opened is the stream that was opened to learn the real message size. The
+	// first download uses it, any other one starts again.
+	opened io.ReadCloser
 }
 
-func (s mailExportTransferSource) StreamDownload(ctx context.Context, _, _ string) (io.ReadCloser, error) {
+func (s *mailExportTransferSource) StreamDownload(ctx context.Context, _, _ string) (io.ReadCloser, error) {
+	if opened := s.opened; opened != nil {
+		s.opened = nil
+		return opened, nil
+	}
 	return s.source.StreamMailMessage(ctx, s.mailbox, s.uidValidity, s.uid)
 }
 
@@ -53,62 +56,10 @@ func (p *Processor) executeMailExportTransfer(
 		return fmt.Errorf("%w: source provider does not support mail transfers", storage.ErrPermanentTransfer)
 	}
 
-	var transferMeta storage.FileMetadata
-	if len(task.Metadata) > 0 {
-		_ = json.Unmarshal(task.Metadata, &transferMeta)
-	}
-	if transferMeta.CustomProps == nil {
-		transferMeta.CustomProps = map[string]string{}
-	}
-	props := transferMeta.CustomProps
+	mail := parseMailTask(task, mig.MailFolderMapping)
 
-	mailbox := props["imap_mailbox"]
-	sourceFolder := props["imap_folder"]
-	if sourceFolder == "" {
-		if idx := strings.LastIndex(task.FilePath, "/"); idx > 0 {
-			sourceFolder = task.FilePath[:idx]
-		} else {
-			sourceFolder = "/INBOX"
-		}
-	}
-	if mailbox == "" {
-		mailbox = strings.Trim(sourceFolder, "/")
-	}
-	targetFolder := props["imap_target_folder"]
-	if strings.TrimSpace(targetFolder) == "" {
-		targetFolder = storage.ResolveMailTargetFolder(sourceFolder, mig.MailFolderMapping)
-	} else {
-		targetFolder = storage.NormalizeMailFolderPath(targetFolder)
-	}
-
-	uidValidity64, _ := strconv.ParseUint(props["imap_uid_validity"], 10, 32)
-	uid64, _ := strconv.ParseUint(props["imap_uid"], 10, 32)
-
-	dupQuery := storage.MailDuplicateQuery{
-		MessageID: props["mail_message_id"],
-		Date:      props["mail_date"],
-		From:      props["mail_from"],
-		Subject:   props["mail_subject"],
-		Size:      task.FileSize,
-	}
-	fingerprint := props["mail_fingerprint"]
-	if fingerprint == "" {
-		fingerprint = storage.MailFingerprint(targetFolder, dupQuery)
-		props["mail_fingerprint"] = fingerprint
-	}
-
-	var receivedAt time.Time
-	if raw := props["mail_received_at"]; raw != "" {
-		if parsed, parseErr := time.Parse(time.RFC3339Nano, raw); parseErr == nil {
-			receivedAt = parsed
-		}
-	}
-	if receivedAt.IsZero() && !transferMeta.ModifiedTime.IsZero() {
-		receivedAt = transferMeta.ModifiedTime
-	}
-
-	filename := storage.FormatMailExportFilename(receivedAt, dupQuery.Date, dupQuery.Subject, dupQuery, mig.TargetProvider)
-	relPath := path.Join(targetFolder, filename)
+	filename := storage.FormatMailExportFilename(mail.receivedAt, mail.query.Date, mail.query.Subject, mail.query, mig.TargetProvider)
+	relPath := path.Join(mail.targetFolder, filename)
 	plannedPath := task.ResolvedTargetPath
 	if plannedPath == "" {
 		plannedPath = targetpath.Plan(relPath, mig.TargetDir, mig.TargetProvider)
@@ -119,14 +70,10 @@ func (p *Processor) executeMailExportTransfer(
 	defer unlockTarget()
 
 	// Duplicate Check 1: migration's own record of exported messages (catch-up / retries).
-	if checker, ok := p.tasks.(mailDuplicateChecker); ok {
-		alreadyMoved, checkErr := checker.HasCompletedMailDuplicate(ctx, mig.ID, task.ID, fingerprint)
-		if checkErr != nil {
-			return fmt.Errorf("check migration mail duplicate record: %w", markDatabaseError(checkErr))
-		}
-		if alreadyMoved {
-			return p.skipMigrationTask(ctx, task, "Skipped duplicate message (already exported by this migration)")
-		}
+	if done, err := p.alreadyTransferred(ctx, mig.ID, task.ID, mail.fingerprint); err != nil {
+		return err
+	} else if done {
+		return p.skipMigrationTask(ctx, task, "Skipped duplicate message (already exported by this migration)")
 	}
 
 	// Resolve final path on the file-storage target using its sanitization,
@@ -182,14 +129,20 @@ func (p *Processor) executeMailExportTransfer(
 	defer func() { err = held.Explain(err) }()
 	ctx = held.Context()
 
-	exportSrc := mailExportTransferSource{
+	srcStream, err := sourceMail.StreamMailMessage(ctx, mail.mailbox, mail.uidValidity, mail.uid)
+	if err != nil {
+		return fmt.Errorf("failed to stream mail message from source: %w", err)
+	}
+	defer srcStream.Close()
+	exportSrc := &mailExportTransferSource{
 		source:      sourceMail,
-		mailbox:     mailbox,
-		uidValidity: uint32(uidValidity64),
-		uid:         uint32(uid64),
+		mailbox:     mail.mailbox,
+		uidValidity: mail.uidValidity,
+		uid:         mail.uid,
+		opened:      srcStream,
 	}
 	exportMeta := storage.FileMetadata{
-		ModifiedTime: receivedAt,
+		ModifiedTime: mail.receivedAt,
 	}
 
 	req := withStagedOverwrite(transfer.Request{
@@ -201,7 +154,7 @@ func (p *Processor) executeMailExportTransfer(
 		ResourceType:   "files",
 		SourcePath:     task.FilePath,
 		UploadOptions:  storage.UploadOptions{Metadata: exportMeta, Overwrite: false},
-		FileSize:       task.FileSize,
+		FileSize:       storage.MailStreamSize(srcStream, task.FileSize),
 		Throttler:      migrationThrottler,
 		Progress:       progressChan,
 		Metadata:       &migrationMetadataPolicy,

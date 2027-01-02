@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"backend/internal/auth"
@@ -19,6 +20,19 @@ type stubIMAPConnectProvider struct {
 	items      []storage.CloudResource
 	folders    []storage.MailFolder
 	listErr    error
+	sizes      map[string]int64
+	sizeErr    error
+}
+
+func (s *stubIMAPConnectProvider) MailFolderSizes(_ context.Context, folders []string) (map[string]int64, error) {
+	if s.sizeErr != nil {
+		return nil, s.sizeErr
+	}
+	sizes := make(map[string]int64, len(folders))
+	for _, folder := range folders {
+		sizes[folder] = s.sizes[folder]
+	}
+	return sizes, nil
 }
 
 func (s *stubIMAPConnectProvider) ListMailFolders(context.Context) ([]storage.MailFolder, error) {
@@ -502,4 +516,49 @@ func TestHandleMailFoldersReturnsMappingAndExcludesSpamAndTrash(t *testing.T) {
 	badRec := httptest.NewRecorder()
 	server.migrations().handleMailFolders(badRec, badReq)
 	assertAPIError(t, badRec, http.StatusBadRequest, ErrInvalidResourceType)
+}
+
+func TestHandleMailFolderSizes(t *testing.T) {
+	folders := []storage.MailFolder{{Path: "/INBOX", Role: storage.MailRoleInbox}, {Path: "/[Gmail]", NoSelect: true}, {Path: "/Work"}}
+	for _, tt := range []struct {
+		name       string
+		provider   string
+		stub       *stubIMAPConnectProvider
+		wantStatus int
+		want       string
+	}{
+		{"sizes", "imap", &stubIMAPConnectProvider{folders: folders, sizes: map[string]int64{"/INBOX": 2000, "/Work": 30}}, http.StatusOK,
+			`{"folders":[{"path":"/INBOX","role":"inbox","size_bytes":2000},{"path":"/Work","size_bytes":30}],"success":true}`},
+		{"provider limit", "imap", &stubIMAPConnectProvider{folders: folders, sizeErr: storage.ErrIMAPRateLimit}, http.StatusOK,
+			`{"error_code":"IMAP_RATE_LIMITED","success":false}`},
+		{"wrong password", "imap", &stubIMAPConnectProvider{connectErr: storage.ErrIMAPAuth}, http.StatusOK,
+			`{"error_code":"IMAP_AUTH_FAILED","success":false}`},
+		{"file storage", "nextcloud", &stubIMAPConnectProvider{}, http.StatusBadRequest, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := &APIServer{
+				rateLimiter: allowAllFileRateLimiter{},
+				providerFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (profileProvider, error) {
+					return tt.stub, nil
+				},
+			}
+			endpoint := "imaps://src.example.test:993"
+			if tt.provider != "imap" {
+				endpoint = "https://cloud.example.test"
+			}
+			body, _ := json.Marshal(BrowseRequest{SourceProvider: tt.provider, SourceURL: endpoint, SourceUsername: "alice", SourcePassword: "secret"})
+			req := httptest.NewRequest(http.MethodPost, "/api/migration/mail-folders/sizes", bytes.NewReader(body))
+			req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
+			rec := httptest.NewRecorder()
+			server.migrations().handleMailFolderSizes(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if tt.want == "" {
+				assertAPIError(t, rec, http.StatusBadRequest, ErrInvalidResourceType)
+			} else if got := strings.TrimSpace(rec.Body.String()); got != tt.want {
+				t.Fatalf("body = %s, want %s", got, tt.want)
+			}
+		})
+	}
 }

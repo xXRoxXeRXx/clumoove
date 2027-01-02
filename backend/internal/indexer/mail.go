@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,25 +21,8 @@ type gmailCoalescedMsg struct {
 	targetFolder   string
 	targetPriority int
 	labels         map[string]string
-}
-
-func gmailAppendTargetPriority(role string) int {
-	switch role {
-	case storage.MailRoleSent, storage.MailRoleDrafts:
-		return 5
-	case storage.MailRoleInbox:
-		return 4
-	case "":
-		// User label folder
-		return 3
-	case storage.MailRoleAll:
-		return 2
-	case storage.MailRoleJunk, storage.MailRoleTrash:
-		return 2
-	default:
-		// Virtual views like \Flagged (Starred) or \Important
-		return 1
-	}
+	// sourceFolders are all selected folders that show the message.
+	sourceFolders []string
 }
 
 func isFatalMailIndexingError(err error) bool {
@@ -113,11 +97,29 @@ func indexMailFoldersClaim(
 		}
 	}
 
-	folders := deduplicateSelectedPaths(selectedMails)
+	// excluded reports folders that a parent selection does not cover: those the
+	// user saw in the folder mapping and left out, and spam and trash otherwise.
+	excluded := func(folder storage.CloudResource) bool {
+		norm := storage.NormalizeMailFolderPath(folder.Path)
+		if explicitSelected[norm] {
+			return false
+		}
+		if mappedKeys[norm] {
+			return true
+		}
+		role := folderRoles[norm]
+		if role == "" {
+			role = storage.DetectMailFolderRole(norm, folder.Metadata.CustomProps["imap_special_use"])
+		}
+		return storage.IsDefaultExcludedMailRole(role)
+	}
 	visited := make(map[string]bool)
-	queue := make([]string, 0, len(folders))
-	for _, f := range folders {
-		norm := "/" + strings.Trim(strings.TrimSpace(f), "/")
+	// A selection is only an entry point: a selected folder stays in the queue
+	// even below another selected one, because a deselected folder between them
+	// ends the walk from above.
+	queue := make([]string, 0, len(selectedMails))
+	for _, f := range selectedMails {
+		norm := storage.NormalizeMailFolderPath(f)
 		if norm == "/" {
 			// Root "/" means all top-level folders.
 			top, err := client.GetDirectoryListing(ctx, "mails", "/")
@@ -133,7 +135,7 @@ func indexMailFoldersClaim(
 				continue
 			}
 			for _, item := range top {
-				if item.Path != "" && !visited[item.Path] {
+				if item.Path != "" && !visited[item.Path] && !excluded(item) {
 					visited[item.Path] = true
 					if item.Metadata.CustomProps != nil {
 						if item.Metadata.CustomProps["imap_noselect"] == "true" {
@@ -158,16 +160,6 @@ func indexMailFoldersClaim(
 	// unique message is transferred once with all of its selected labels.
 	gmailCoalesced := make(map[uint64]*gmailCoalescedMsg)
 	var gmailOrder []uint64
-	allMailTargetFolder := "/[Gmail]/All Mail"
-	if targetIsGmail {
-		for srcPath, role := range folderRoles {
-			if role == storage.MailRoleAll {
-				allMailTargetFolder = storage.ResolveMailTargetFolderWithRole(srcPath, role, mailFolderMapping, true)
-				break
-			}
-		}
-	}
-
 	for len(queue) > 0 {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -182,9 +174,6 @@ func indexMailFoldersClaim(
 		}
 
 		targetFolder := storage.ResolveMailTargetFolderWithRole(folderPath, folderRole, mailFolderMapping, targetIsGmail)
-		if folderRole == storage.MailRoleAll && targetIsGmail {
-			allMailTargetFolder = targetFolder
-		}
 		trimmedTarget := strings.Trim(targetFolder, "/")
 		if trimmedTarget != "" && (!strings.EqualFold(trimmedTarget, "INBOX") || !storage.IsMailProvider(targetProvider)) && !noSelect[normFolder] {
 			dirKey := fmt.Sprintf("dir:mails:%s", targetFolder)
@@ -220,10 +209,7 @@ func indexMailFoldersClaim(
 					continue
 				}
 				childNorm := storage.NormalizeMailFolderPath(child.Path)
-				// When the user reviewed a folder mapping, any known mapped folder
-				// that was not selected (for example INBOX.Papierkorb or INBOX.Spam)
-				// must stay excluded even when its parent folder is selected.
-				if mappedKeys[childNorm] && !explicitSelected[childNorm] {
+				if excluded(child) {
 					continue
 				}
 				visited[child.Path] = true
@@ -260,8 +246,8 @@ func indexMailFoldersClaim(
 		// only messages without any other label).
 		msgs = storage.FilterGmailSourceMessages(folderRole, msgs)
 
-		folderLabel := storage.GmailLabelForFolder(targetFolder, folderRole)
-		folderPriority := gmailAppendTargetPriority(folderRole)
+		folderLabel := storage.GmailLabelForMappedFolder(folderPath, folderRole, targetFolder)
+		folderPriority := storage.GmailFolderPriority(folderRole)
 
 		batch := make([]*db.Task, 0, len(msgs))
 		var batchBytes int64
@@ -283,6 +269,9 @@ func indexMailFoldersClaim(
 					entry.sourceFolder = folderPath
 					entry.targetFolder = targetFolder
 					entry.targetPriority = folderPriority
+				}
+				if !slices.Contains(entry.sourceFolders, folderPath) {
+					entry.sourceFolders = append(entry.sourceFolders, folderPath)
 				}
 				if folderLabel != "" {
 					lblKey := folderLabel
@@ -313,14 +302,14 @@ func indexMailFoldersClaim(
 				"imap_folder":        folderPath,
 				"imap_target_folder": targetFolder,
 				"imap_uid_validity":  strconv.FormatUint(uint64(msg.UIDValidity), 10),
-				"imap_uid":          strconv.FormatUint(uint64(msg.UID), 10),
-				"mail_message_id":   msg.MessageID,
-				"mail_date":         msg.Date,
-				"mail_from":         msg.From,
-				"mail_subject":      msg.Subject,
-				"mail_flags":        strings.Join(msg.Flags, ","),
-				"mail_keywords":     strings.Join(msg.Keywords, ","),
-				"mail_fingerprint":  fp,
+				"imap_uid":           strconv.FormatUint(uint64(msg.UID), 10),
+				"mail_message_id":    msg.MessageID,
+				"mail_date":          msg.Date,
+				"mail_from":          msg.From,
+				"mail_subject":       msg.Subject,
+				"mail_flags":         strings.Join(msg.Flags, ","),
+				"mail_keywords":      strings.Join(msg.Keywords, ","),
+				"mail_fingerprint":   fp,
 			}
 			if !msg.InternalDate.IsZero() {
 				props["mail_received_at"] = msg.InternalDate.UTC().Format(time.RFC3339Nano)
@@ -372,6 +361,7 @@ func indexMailFoldersClaim(
 			}
 			sort.Strings(labels)
 			labelsJSON, _ := json.Marshal(labels)
+			foldersJSON, _ := json.Marshal(entry.sourceFolders)
 
 			fp := storage.MailFingerprint("__gmail__", storage.MailDuplicateQuery{
 				MessageID: msg.MessageID,
@@ -384,7 +374,7 @@ func indexMailFoldersClaim(
 				"imap_mailbox":               msg.Mailbox,
 				"imap_folder":                entry.sourceFolder,
 				"imap_target_folder":         entry.targetFolder,
-				"imap_gmail_all_mail_folder": allMailTargetFolder,
+				"mail_source_folders_json":   string(foldersJSON),
 				"imap_uid_validity":          strconv.FormatUint(uint64(msg.UIDValidity), 10),
 				"imap_uid":                   strconv.FormatUint(uint64(msg.UID), 10),
 				"mail_message_id":            msg.MessageID,

@@ -39,27 +39,34 @@ type MailFolderLister interface {
 	ListMailFolders(ctx context.Context) ([]MailFolder, error)
 }
 
+// MailFolderSizer is an optional capability of mailbox providers that can tell
+// the total message size of folders, for example to estimate how long a job
+// takes under a daily provider limit.
+type MailFolderSizer interface {
+	MailFolderSizes(ctx context.Context, folderPaths []string) (map[string]int64, error)
+}
+
 // knownMailFolderRoleNames maps lowercased English and German folder base names
 // to canonical mail roles when the server does not advertise RFC 6154 roles.
 var knownMailFolderRoleNames = map[string]string{
 	// Sent
-	"sent":                MailRoleSent,
-	"sent items":          MailRoleSent,
-	"sent messages":       MailRoleSent,
-	"sent mail":           MailRoleSent,
-	"gesendet":            MailRoleSent,
-	"gesendete":           MailRoleSent,
-	"gesendete objekte":   MailRoleSent,
-	"gesendete elemente":  MailRoleSent,
+	"sent":                  MailRoleSent,
+	"sent items":            MailRoleSent,
+	"sent messages":         MailRoleSent,
+	"sent mail":             MailRoleSent,
+	"gesendet":              MailRoleSent,
+	"gesendete":             MailRoleSent,
+	"gesendete objekte":     MailRoleSent,
+	"gesendete elemente":    MailRoleSent,
 	"gesendete nachrichten": MailRoleSent,
-	"postausgang":         MailRoleSent,
+	"postausgang":           MailRoleSent,
 
 	// Drafts
-	"draft":      MailRoleDrafts,
-	"drafts":     MailRoleDrafts,
-	"entwurf":    MailRoleDrafts,
-	"entwürfe":   MailRoleDrafts,
-	"entwuerfe":  MailRoleDrafts,
+	"draft":     MailRoleDrafts,
+	"drafts":    MailRoleDrafts,
+	"entwurf":   MailRoleDrafts,
+	"entwürfe":  MailRoleDrafts,
+	"entwuerfe": MailRoleDrafts,
 
 	// Archive
 	"archive":  MailRoleArchive,

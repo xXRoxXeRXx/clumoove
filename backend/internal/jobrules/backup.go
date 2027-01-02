@@ -25,7 +25,7 @@ type BackupTuning struct {
 type Backup struct {
 	Source, Target Endpoint
 	// ResourceType is the kind of data backed up from Source. An empty value
-	// defaults to "files"; only "files" is selectable for now.
+	// defaults to "files". Mailboxes are backed up as "mails".
 	ResourceType string
 	// SameAccount tells whether both endpoints may lead to the same storage
 	// account. The backup must then not write into a selected path.

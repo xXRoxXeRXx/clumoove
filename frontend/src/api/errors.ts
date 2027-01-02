@@ -8,6 +8,7 @@ export type ErrorListItem = {
   status: string;
   attempts: number;
   error_message: string;
+  metadata?: { custom_props?: Record<string, string> };
   occurred_at: string;
 };
 

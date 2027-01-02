@@ -48,6 +48,9 @@ func (p *Processor) handleTaskFailure(ctx context.Context, payload *queue.Payloa
 
 	task.Attempts++
 	task.ErrorMessage = sql.NullString{String: sanitize.SanitizeError(procErr.Error()), Valid: true}
+	if code := mailErrorCode(procErr); code != "" {
+		task.ErrorMessage.String = code
+	}
 	failure := taskFailure{JobID: payload.MigrationID, TaskID: task.ID, Attempt: task.Attempts, Err: procErr}
 	if migErr == nil {
 		failure.SourceProvider, failure.TargetProvider = mig.SourceProvider, mig.TargetProvider

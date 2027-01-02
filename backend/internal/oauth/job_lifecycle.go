@@ -45,6 +45,25 @@ func (r *Refresher) PlainAccessToken(fresh FreshToken) (string, error) {
 	return crypto.DecryptWithDomain(fresh.Stored.Access, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken)
 }
 
+// SessionToken returns the callback with which a long-lived mail session gets a
+// usable plaintext access token for owner. It reads the stored credential again
+// on every call, so owner.Current is not needed.
+func (r *Refresher) SessionToken(owner TokenOwner) func(ctx context.Context, force bool) (string, error) {
+	return func(ctx context.Context, force bool) (string, error) {
+		current, err := owner.Load(ctx)
+		if err != nil {
+			return "", err
+		}
+		owner := owner
+		owner.Current = current
+		fresh, err := r.EnsureFresh(ctx, owner, FreshOptions{Force: force})
+		if err != nil {
+			return "", fmt.Errorf("refresh OAuth token of %s: %w", owner.Label, err)
+		}
+		return r.PlainAccessToken(fresh)
+	}
+}
+
 // SessionMigrationToken returns a usable plaintext access token for one side of
 // a migration, forcing a refresh when force is true and decrypting the stored
 // token when no refresh was required.

@@ -245,9 +245,6 @@ type providerRegistration struct {
 	ValidateURL                  func(urlStr string) error
 	IsVirtual                    bool
 	Jobs                         JobSupport
-	// AllowNoJobs marks providers whose connection/browsing support has landed
-	// before their background job workflows are enabled in subsequent tickets.
-	AllowNoJobs                  bool
 	NameRules                    NameRules
 	SupportedResourceTypes       map[string]bool
 	SupportedSourceResourceTypes map[string]bool
@@ -326,7 +323,7 @@ func newProviderCatalogue(entries []providerRegistration) (*providerCatalogue, e
 		if err := validateNameRules(entry.NameRules); err != nil {
 			return nil, fmt.Errorf("provider %q registration requires valid name rules: %w", entry.Type, err)
 		}
-		if !entry.Jobs.any() && !entry.AllowNoJobs {
+		if !entry.Jobs.any() {
 			return nil, fmt.Errorf("provider %q registration requires at least one supported job type", entry.Type)
 		}
 		entry.NameRules = cloneNameRules(entry.NameRules)
@@ -1164,33 +1161,6 @@ func DailyLimitsFor(providerType string) DailyTransferLimits {
 		return DailyTransferLimits{}
 	}
 	return entry.DailyLimits
-}
-
-// EstimateDailyTransferDays estimates how many days a transfer of totalBytes
-// from sourceProvider to targetProvider will take under known daily provider
-// limits. It returns (0, false) when neither endpoint has a known daily limit
-// for its direction. When a limit applies and totalBytes > 0, it rounds up to
-// whole days (minimum 1 day).
-func EstimateDailyTransferDays(sourceProvider, targetProvider string, totalBytes int64) (int, bool) {
-	srcLimit := DailyLimitsFor(sourceProvider).DownloadBytesPerDay
-	tgtLimit := DailyLimitsFor(targetProvider).UploadBytesPerDay
-
-	var bottleneck int64
-	switch {
-	case srcLimit > 0 && tgtLimit > 0:
-		bottleneck = min(srcLimit, tgtLimit)
-	case srcLimit > 0:
-		bottleneck = srcLimit
-	case tgtLimit > 0:
-		bottleneck = tgtLimit
-	default:
-		return 0, false
-	}
-	if totalBytes <= 0 {
-		return 0, true
-	}
-	days := (totalBytes + bottleneck - 1) / bottleneck
-	return int(days), true
 }
 
 // ProviderSupportsJob reports whether providerType can be used for kind.

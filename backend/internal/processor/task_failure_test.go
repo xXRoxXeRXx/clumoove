@@ -42,6 +42,7 @@ func TestTaskFailureDecision(t *testing.T) {
 		{name: "second connection loss of the task", earlier: []loss{{"job", "task"}}, attempt: 2, err: errTestConnectionLost, want: failureDecision{Action: actionRetryTask, RetryAfter: 30 * time.Second, ConnectionLost: true}},
 		{name: "third connection loss of the job", earlier: []loss{{"job", "a"}, {"job", "b"}}, attempt: 1, err: errTestConnectionLost, want: failureDecision{Action: actionPauseJob, ConnectionLost: true}},
 		{name: "third connection loss of the task alone", earlier: []loss{{"reset", "task"}, {"reset", "task"}}, attempt: 3, err: errTestConnectionLost, want: failureDecision{Action: actionPauseJob, ConnectionLost: true}},
+		{name: "unreachable mail server", attempt: 1, err: fmt.Errorf("append: %w", storage.ErrServerUnreachable), want: failureDecision{Action: actionRetryTask, RetryAfter: 10 * time.Second, ConnectionLost: true}},
 		{name: "connection losses of another job", earlier: []loss{{"other", "a"}, {"other", "b"}}, attempt: 1, err: errTestConnectionLost, want: failureDecision{Action: actionRetryTask, RetryAfter: 10 * time.Second, ConnectionLost: true}},
 
 		{name: "rejected password", source: "nextcloud", target: "nextcloud", attempt: 1, err: authErr, want: failureDecision{Action: actionFailJob}},
@@ -71,6 +72,25 @@ func TestTaskFailureDecision(t *testing.T) {
 				t.Fatalf("decide() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRepeatedTokenRefreshStopsTheJob(t *testing.T) {
+	// A refresh gives the attempt back, so the attempt number never grows.
+	failure := taskFailure{JobID: "job", TaskID: "task", SourceProvider: "gmail", SourceURL: "oauth://gmail", TargetProvider: "imap", TargetURL: "imaps://mail.example.test", Attempt: 1,
+		Err: fmt.Errorf("source: %w", storage.ErrIMAPAuth)}
+	var failures taskFailures
+	for i := 1; i <= maxTokenRefreshes; i++ {
+		if got := failures.decide(failure); got.Action != actionRefreshToken {
+			t.Fatalf("refresh %d: action = %v, want a token refresh", i, got.Action)
+		}
+	}
+	if got := failures.decide(failure); got.Action != actionFailJob || got.FailJobErrorCode != "IMAP_AUTH_FAILED" {
+		t.Fatalf("after %d refreshes: decide() = %+v, want the job to fail with IMAP_AUTH_FAILED", maxTokenRefreshes, got)
+	}
+	failures.taskSucceeded("job", "task")
+	if got := failures.decide(failure); got.Action != actionRefreshToken {
+		t.Fatalf("after a success: action = %v, want a token refresh", got.Action)
 	}
 }
 

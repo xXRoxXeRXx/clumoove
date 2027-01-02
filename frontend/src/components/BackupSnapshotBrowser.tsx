@@ -70,9 +70,9 @@ type Props = {
 };
 
 export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, onBack }: Props) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const translateApiError = useApiError();
-  const { formatBytes, formatDateTime } = useFormat();
+  const { formatBytes, formatDateTime, formatNumber } = useFormat();
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [directory, setDirectory] = useState('');
@@ -413,12 +413,12 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
                 restoreLimitEstimate.estimatedDays !== null
                   ? t('backup.restoreProviderLimitUploadEstimate', {
                       provider: restoreLimitEstimate.limitingProvider,
-                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
+                      limitMB: formatNumber(restoreLimitEstimate.limitMBPerDay),
                       days: restoreLimitEstimate.estimatedDays,
                     })
                   : t('backup.restoreProviderLimitUploadNotice', {
                       provider: restoreLimitEstimate.limitingProvider,
-                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
+                      limitMB: formatNumber(restoreLimitEstimate.limitMBPerDay),
                     })
               }
             />
@@ -447,7 +447,10 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
     {!listLoading && !error && visibleItems.length === 0 && <p className="text-sm text-[var(--color-text-secondary)]">{searchActive ? t('backup.mailSearchEmpty') : t('backup.emptyFolder')}</p>}
     <ul className="divide-y divide-[var(--color-border)]">
       {visibleItems.map((item) => {
-        const coveredByParent = isCoveredBySelectedParent(item.relative_path, selectedPaths);
+        // Gmail stores a message once but shows it in several folders, so the folder on
+        // screen decides, not the one in the path. A search has no such folder.
+        const shownPath = searchActive || item.is_dir || !directory ? item.relative_path : `${directory}/${item.name}`;
+        const coveredByParent = isCoveredBySelectedParent(shownPath, selectedPaths);
         const checkboxLabel = !item.is_dir && isMailBackup ? mailItemDisplaySubject(item) : item.name;
         const messageDate = !item.is_dir && isMailBackup ? mailItemDisplayDate(item) : item.mtime;
         const folderLabel = searchActive && isMailBackup ? mailItemFolderLabel(item) : '';

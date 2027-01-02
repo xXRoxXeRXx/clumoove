@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -206,6 +207,28 @@ type BackupSnapshotItem struct {
 	ErrorCode    *string         `json:"error_code,omitempty"`
 }
 
+// BackupRunProgress holds the counters of a run that stops before its end.
+type BackupRunProgress struct {
+	TotalFiles, ProcessedFiles, FailedFiles       int
+	TotalBytes, ProcessedBytes, DeduplicatedBytes int64
+}
+
+// selectedSnapshotItemSQL matches the snapshot items i below the selected paths in
+// the JSON array parameter. A Gmail message is stored in one folder but belongs to
+// every folder in its folder_labels.
+func selectedSnapshotItemSQL(parameter string) string {
+	return `EXISTS (
+		SELECT 1 FROM jsonb_array_elements_text(` + parameter + `::jsonb) AS selected(path)
+		WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/')
+			OR EXISTS (
+				SELECT 1 FROM jsonb_object_keys(` + snapshotFolderLabelsSQL + `) AS folder(path)
+				WHERE folder.path = selected.path OR starts_with(folder.path, selected.path || '/')
+			)
+	)`
+}
+
+const snapshotFolderLabelsSQL = `CASE WHEN jsonb_typeof(i.metadata->'folder_labels') = 'object' THEN i.metadata->'folder_labels' ELSE '{}'::jsonb END`
+
 // MailSnapshotMetadata records the per-message mail metadata stored in
 // backup_snapshot_items.metadata (readable in the catalog, per ADR 0001).
 type MailSnapshotMetadata struct {
@@ -218,11 +241,15 @@ type MailSnapshotMetadata struct {
 	Flags       []string   `json:"flags,omitempty"`
 	Keywords    []string   `json:"keywords,omitempty"`
 	Labels      []string   `json:"labels,omitempty"`
-	MessageID   string     `json:"message_id,omitempty"`
-	Subject     string     `json:"subject,omitempty"`
-	Sender      string     `json:"sender,omitempty"`
-	SentDate    string     `json:"sent_date,omitempty"`
-	SentAt      *time.Time `json:"sent_at,omitempty"`
+	// FolderLabels maps each snapshot folder that shows a Gmail message to the
+	// label it stands for. The message itself is stored once, in one of them.
+	// "All Mail" has the empty label.
+	FolderLabels map[string]string `json:"folder_labels,omitempty"`
+	MessageID    string            `json:"message_id,omitempty"`
+	Subject      string            `json:"subject,omitempty"`
+	Sender       string            `json:"sender,omitempty"`
+	SentDate     string            `json:"sent_date,omitempty"`
+	SentAt       *time.Time        `json:"sent_at,omitempty"`
 }
 
 type BackupPack struct {
@@ -1183,12 +1210,12 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 	}
 	likePrefix := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix) + "%"
 	rows, err := database.QueryContext(ctx, `
-		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.metadata, i.state, i.error_code
+		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.metadata, i.state, i.error_code, `+snapshotFolderLabelsSQL+` ? $4
 		FROM backup_snapshot_items i
 		JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 		WHERE s.id = $1 AND s.backup_job_id = $2 AND s.state IN ('READY', 'PARTIAL', 'DAMAGED')
-			AND i.relative_path LIKE $3 ESCAPE '\'
-		ORDER BY i.is_dir DESC, i.relative_path`, snapshotID, jobID, likePrefix)
+			AND (i.relative_path LIKE $3 ESCAPE '\' OR `+snapshotFolderLabelsSQL+` ? $4)
+		ORDER BY i.is_dir DESC, i.relative_path`, snapshotID, jobID, likePrefix, directory)
 	if err != nil {
 		return nil, err
 	}
@@ -1198,10 +1225,15 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 	for rows.Next() {
 		var item BackupSnapshotItem
 		var rawMeta []byte
-		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &rawMeta, &item.State, &item.ErrorCode); err != nil {
+		var labelled bool
+		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &rawMeta, &item.State, &item.ErrorCode, &labelled); err != nil {
 			return nil, err
 		}
 		remainder := strings.TrimPrefix(item.RelativePath, prefix)
+		if labelled {
+			// The message is stored in another folder of the same mailbox.
+			remainder = path.Base(item.RelativePath)
+		}
 		if remainder == "" || strings.Contains(remainder, "/") {
 			continue
 		}
@@ -1249,6 +1281,16 @@ func listBackupSnapshotMailFoldersContext(ctx context.Context, database *sql.DB,
 					SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path)
 					WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/')
 				)
+			UNION
+			-- A message that was selected itself returns to all of its folders.
+			SELECT folder.path AS folder_path
+			FROM backup_snapshot_items i
+			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+			CROSS JOIN LATERAL jsonb_object_keys(`+snapshotFolderLabelsSQL+`) AS folder(path)
+			WHERE s.id = $1 AND s.backup_job_id = $2
+				AND s.state IN ('READY', 'PARTIAL') AND s.integrity_state <> 'DAMAGED'
+				AND NOT i.is_dir
+				AND i.relative_path IN (SELECT jsonb_array_elements_text($3::jsonb))
 		) folders
 		ORDER BY folder_path`, snapshotID, jobID, string(encoded))
 	if err != nil {
@@ -1341,7 +1383,7 @@ func searchBackupSnapshotItemsContext(ctx context.Context, database *sql.DB, job
 	}
 	defer rows.Close()
 
-	items := make([]BackupSnapshotItem, 0, norm.Limit)
+	items := make([]BackupSnapshotItem, 0, DefaultSnapshotSearchLimit)
 	for rows.Next() {
 		var item BackupSnapshotItem
 		var rawMeta []byte
@@ -2387,7 +2429,7 @@ func nullableString(value *string) sql.NullString {
 // pauseBackupRunForRateLimitContext moves an active backup run and its job into
 // WAITING_RATE_LIMIT with resume_after while keeping any PUBLISHING draft
 // snapshot intact so already-stored packs and items are reused on resume.
-func pauseBackupRunForRateLimitContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error) {
+func pauseBackupRunForRateLimitContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, progress BackupRunProgress) (bool, error) {
 	if expectedState != "SCANNING" && expectedState != "RUNNING" {
 		return false, fmt.Errorf("invalid backup rate-limit pause state %q", expectedState)
 	}
@@ -2411,7 +2453,7 @@ func pauseBackupRunForRateLimitContext(ctx context.Context, database *sql.DB, jo
 		    error_code = NULL,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = $8 AND backup_job_id = $9 AND generation = $10 AND state = $11
-	`, utc, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, runID, jobID, generation, expectedState)
+	`, utc, progress.TotalFiles, progress.TotalBytes, progress.ProcessedFiles, progress.ProcessedBytes, progress.DeduplicatedBytes, progress.FailedFiles, runID, jobID, generation, expectedState)
 	if err != nil {
 		return false, fmt.Errorf("pause backup run for rate limit: %w", err)
 	}
@@ -2433,7 +2475,7 @@ func pauseBackupRunForRateLimitContext(ctx context.Context, database *sql.DB, jo
 		    error_code = NULL,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = $8 AND run_generation = $9 AND status = $10
-	`, utc, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, jobID, generation, expectedState)
+	`, utc, progress.TotalFiles, progress.TotalBytes, progress.ProcessedFiles, progress.ProcessedBytes, progress.DeduplicatedBytes, progress.FailedFiles, jobID, generation, expectedState)
 	if err != nil {
 		return false, fmt.Errorf("pause backup job for rate limit: %w", err)
 	}

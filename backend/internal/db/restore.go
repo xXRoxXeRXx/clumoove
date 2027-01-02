@@ -289,7 +289,7 @@ func listRestorePreviewItemsContext(ctx context.Context, database *sql.DB, previ
 		SELECT i.relative_path, i.is_dir, i.size_bytes, i.state, i.mtime, i.metadata
 		FROM backup_snapshot_items i JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 		WHERE s.id = $1 AND s.backup_job_id = $2 AND s.state IN ('READY','PARTIAL') AND s.integrity_state <> 'DAMAGED'
-		AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/'))
+		AND `+selectedSnapshotItemSQL("$3")+`
 		ORDER BY i.is_dir DESC, length(i.relative_path), i.relative_path`, preview.BackupSnapshotID, preview.BackupJobID, string(selected))
 	if err != nil {
 		return nil, err
@@ -681,6 +681,8 @@ type RestoreRunTargetConnection struct {
 	TargetMegaSessionEncrypted   sql.NullString
 	TargetMegaMasterKeyEncrypted sql.NullString
 	TargetCaseSensitive          bool
+	SelectedPaths                StringArray
+	MailFolderMapping            StringMap
 }
 
 // getRestoreRunTargetConnectionContext loads the target connection of one run.
@@ -690,13 +692,15 @@ func getRestoreRunTargetConnectionContext(ctx context.Context, database *sql.DB,
 	err := database.QueryRowContext(ctx, `
 		SELECT j.backup_job_id, COALESCE(b.resource_type, 'files'), j.target_provider, j.target_url, j.target_username, j.target_root, j.conflict_strategy,
 			r.bandwidth_mbps, COALESCE(r.target_password_encrypted, ''), r.target_refresh_token_encrypted,
-			r.target_token_expires_at, r.target_mega_session_id_encrypted, r.target_mega_master_key_encrypted, r.target_case_sensitive
+			r.target_token_expires_at, r.target_mega_session_id_encrypted, r.target_mega_master_key_encrypted, r.target_case_sensitive,
+			j.selected_paths, j.mail_folder_mapping
 		FROM restore_runs r
 		JOIN restore_jobs j ON j.id = r.restore_job_id
 		LEFT JOIN backup_jobs b ON b.id = j.backup_job_id
 		WHERE r.id = $1`, runID).Scan(
 		&c.BackupJobID, &c.ResourceType, &c.TargetProvider, &c.TargetURL, &c.TargetUsername, &c.TargetRoot, &c.ConflictStrategy, &c.BandwidthMbps,
-		&c.TargetPasswordEncrypted, &c.TargetRefreshEncrypted, &c.TargetTokenExpiresAt, &c.TargetMegaSessionEncrypted, &c.TargetMegaMasterKeyEncrypted, &c.TargetCaseSensitive)
+		&c.TargetPasswordEncrypted, &c.TargetRefreshEncrypted, &c.TargetTokenExpiresAt, &c.TargetMegaSessionEncrypted, &c.TargetMegaMasterKeyEncrypted, &c.TargetCaseSensitive,
+		&c.SelectedPaths, &c.MailFolderMapping)
 	if err != nil {
 		return nil, err
 	}
@@ -1082,7 +1086,7 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 		SELECT EXISTS (
 			SELECT 1 FROM backup_snapshot_items i
 			WHERE i.backup_snapshot_id = $1 AND NOT i.is_dir AND i.state = 'AVAILABLE' AND i.size_bytes > 0
-			AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($2::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/'))
+			AND `+selectedSnapshotItemSQL("$2")+`
 			AND (
 				NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks sib WHERE sib.backup_snapshot_item_id = i.id)
 				OR EXISTS (
@@ -1110,7 +1114,7 @@ func planRestoreRunContext(ctx context.Context, database *sql.DB, job *RestoreJo
 			CASE WHEN i.is_dir OR i.state = 'AVAILABLE' THEN NULL ELSE COALESCE(i.error_code, 'RESTORE_SOURCE_UNAVAILABLE') END
 		FROM backup_snapshot_items i
 		WHERE i.backup_snapshot_id = $3
-		AND EXISTS (SELECT 1 FROM jsonb_array_elements_text($4::jsonb) AS selected(path) WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/'))`,
+		AND `+selectedSnapshotItemSQL("$4"),
 		run.ID, job.TargetRoot, job.BackupSnapshotID.String, string(selectedPaths))
 	if err != nil {
 		return false, fmt.Errorf("create restore items: %w", err)

@@ -1394,21 +1394,4 @@ func TestProviderDailyTransferLimits(t *testing.T) {
 	if got := DailyLimitsFor("unknown"); got != (DailyTransferLimits{}) {
 		t.Fatalf("unknown DailyLimitsFor = %+v, want zero", got)
 	}
-
-	// 20 GB out of Gmail (2,500 MB/day) -> 8 days
-	if days, limited := EstimateDailyTransferDays("gmail", "imap", 20*1000*1000*1000); !limited || days != 8 {
-		t.Fatalf("EstimateDailyTransferDays(gmail->imap, 20GB) = (%d, %v), want (8, true)", days, limited)
-	}
-	// 20 GB into Gmail (500 MB/day) -> 40 days
-	if days, limited := EstimateDailyTransferDays("imap", "gmail", 20*1000*1000*1000); !limited || days != 40 {
-		t.Fatalf("EstimateDailyTransferDays(imap->gmail, 20GB) = (%d, %v), want (40, true)", days, limited)
-	}
-	// Gmail to Gmail is bottlenecked by upload limit (500 MB/day) -> 40 days
-	if days, limited := EstimateDailyTransferDays("gmail", "gmail", 20*1000*1000*1000); !limited || days != 40 {
-		t.Fatalf("EstimateDailyTransferDays(gmail->gmail, 20GB) = (%d, %v), want (40, true)", days, limited)
-	}
-	// IMAP to IMAP has no declared daily limit
-	if days, limited := EstimateDailyTransferDays("imap", "imap", 20*1000*1000*1000); limited || days != 0 {
-		t.Fatalf("EstimateDailyTransferDays(imap->imap, 20GB) = (%d, %v), want (0, false)", days, limited)
-	}
 }

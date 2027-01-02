@@ -603,17 +603,17 @@ type catalogImport struct {
 	job             *BackupCatalogJob
 	jobResourceType string
 	keys            map[string]bool
-	limit     int64
-	size      int64
-	pending   int64
-	packIDs   uuid.UUID
-	blockIDs  uuid.UUID
-	packs     []int32 // sizes
-	blocks    []int32 // plaintext sizes
-	item      *importedItem
-	snapshots int
-	snapshot  string
-	latest    *BackupCatalogSnapshot
+	limit           int64
+	size            int64
+	pending         int64
+	packIDs         uuid.UUID
+	blockIDs        uuid.UUID
+	packs           []int32 // sizes
+	blocks          []int32 // plaintext sizes
+	item            *importedItem
+	snapshots       int
+	snapshot        string
+	latest          *BackupCatalogSnapshot
 
 	keyRows, packRows, blockRows, itemRows, itemBlockRows [][]any
 }
@@ -865,6 +865,11 @@ func validateImportedMailMetadata(raw json.RawMessage, requireIdentity bool) err
 	}
 	for _, s := range []string{meta.Folder, meta.Mailbox, meta.MessageID, meta.Subject, meta.Sender, meta.SentDate} {
 		if strings.ContainsRune(s, 0) {
+			return ErrBackupCatalogInvalid
+		}
+	}
+	for folder, label := range meta.FolderLabels {
+		if strings.ContainsRune(folder, 0) || strings.ContainsRune(label, 0) {
 			return ErrBackupCatalogInvalid
 		}
 	}

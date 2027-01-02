@@ -826,6 +826,32 @@ describe('BackupSnapshotBrowser', () => {
       expect(container.querySelector('img[onerror]')).toBeNull();
     });
 
+    it.each([
+      { selected: 'INBOX', covered: true },
+      { selected: 'Sent', covered: false },
+    ])('covers a labelled Gmail message by the folder on screen when $selected is selected', async ({ selected, covered }) => {
+      // Stored below Sent, but shown in INBOX because of its label.
+      const labelled = { ...mailInboxItems[0], relative_path: 'Sent/101-1.eml' };
+      vi.mocked(apiJson).mockImplementation(async (url: string) => {
+        if (url.endsWith('/snapshots')) return jsonResult(mockSnapshots);
+        if (url.includes('/items?path=INBOX')) return jsonResult([labelled]);
+        if (url.includes('/items')) return jsonResult(mailRootItems);
+        return jsonResult([]);
+      });
+
+      await act(async () => {
+        root.render(<BackupSnapshotBrowser jobID="mail-job" encrypted={false} isMailBackup onBack={vi.fn()} />);
+      });
+      await act(async () => { container.querySelector('button span strong')!.closest('button')!.click(); });
+      await act(async () => { container.querySelector<HTMLInputElement>(`input[aria-label="${selected}"]`)!.click(); });
+      const inboxBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('INBOX'))!;
+      await act(async () => { inboxBtn.click(); });
+
+      const message = container.querySelector<HTMLInputElement>('input[aria-label="Quarterly Invoice"]')!;
+      expect(message.checked).toBe(covered);
+      expect(message.disabled).toBe(covered);
+    });
+
     it('searches by combined subject, sender, and period with pagination, and restores folder + single message together', async () => {
       const searchRequests: Array<Record<string, unknown>> = [];
       let previewPayload: Record<string, unknown> | null = null;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Card } from '@astryxdesign/core/Card';
+import { useStoredError } from '../utils/apiError';
 import { useFormat } from '../utils/format';
 import { listErrors, type ErrorListItem } from '../api/errors';
 import { Button } from './Button';
@@ -15,6 +16,13 @@ interface ErrorOverviewProps {
 
 const PAGE_SIZE = 20;
 
+/** The path of a message consists of numbers, so show its folder and subject. */
+function mailIdentity(item: ErrorListItem): { folder: string; subject: string } | null {
+  const props = item.metadata?.custom_props;
+  if (item.resource_type !== 'mails' || !props?.imap_folder) return null;
+  return { folder: props.imap_folder, subject: props.mail_subject ?? '' };
+}
+
 export function ErrorOverview({ endpoint, refreshKey, onDownloadReport }: ErrorOverviewProps) {
   const [items, setItems] = useState<ErrorListItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -24,6 +32,7 @@ export function ErrorOverview({ endpoint, refreshKey, onDownloadReport }: ErrorO
   const requestGenerationRef = useRef(0);
   const { t } = useTranslation();
   const { formatDateTime, formatNumber } = useFormat();
+  const translateStoredError = useStoredError();
 
   useEffect(() => {
     let cancelled = false;
@@ -101,17 +110,27 @@ export function ErrorOverview({ endpoint, refreshKey, onDownloadReport }: ErrorO
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--color-border)]">
-              {items.map((item) => (
+              {items.map((item) => {
+                const mail = mailIdentity(item);
+                return (
                 <tr key={`${item.kind}-${item.id}`} className="transition-colors hover:bg-[var(--color-overlay-hover)]">
-                  <td data-label={t('common.errorPath')} className="max-w-[220px] px-3 py-2.5 text-[var(--color-text-primary)] break-all">{item.path}</td>
+                  <td data-label={t('common.errorPath')} className="max-w-[220px] px-3 py-2.5 text-[var(--color-text-primary)] break-all">
+                    {mail ? (
+                      <>
+                        <span className="block">{mail.subject || t('common.errorNoSubject')}</span>
+                        <span className="block text-[var(--color-text-secondary)]">{mail.folder}</span>
+                      </>
+                    ) : item.path}
+                  </td>
                   <td data-label={t('common.errorType')} className="px-3 py-2.5 whitespace-nowrap text-[var(--color-text-secondary)]">
                     {item.kind === 'indexing' ? t('common.errorTypeIndexing') : t('common.errorTypeTransfer')}
                     {item.attempts > 0 ? ` / ${t('common.errorAttempts', { count: item.attempts })}` : ''}
                   </td>
-                  <td data-label={t('common.errorMessage')} className="max-w-[360px] px-3 py-2.5 text-[var(--color-text-error)] break-words">{item.error_message || t('common.errorNoMessage')}</td>
+                  <td data-label={t('common.errorMessage')} className="max-w-[360px] px-3 py-2.5 text-[var(--color-text-error)] break-words">{item.error_message ? translateStoredError(item.error_message) : t('common.errorNoMessage')}</td>
                   <td data-label={t('common.errorOccurredAt')} className="px-3 py-2.5 whitespace-nowrap text-[var(--color-text-secondary)]">{formatDateTime(item.occurred_at)}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -123,6 +124,80 @@ func (api *migrationAPI) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		"items":   collections,
 		"files":   collections,
 	})
+}
+
+// mailFolderSize is the total size of the messages in one mail folder.
+type mailFolderSize struct {
+	Path      string `json:"path"`
+	Role      string `json:"role,omitempty"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// handleMailFolderSizes returns the size of every folder of the source mailbox,
+// so that the browser can estimate how long a provider limit stretches a job.
+func (api *migrationAPI) handleMailFolderSizes(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "mail-folder-sizes", connectRateLimit, connectRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
+	var req BrowseRequest
+	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	conn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
+		ProfileID:       req.SourceProfileID,
+		DefaultProvider: "nextcloud",
+		NormalizeURL:    true,
+		Provider:        req.SourceProvider,
+		URL:             req.SourceURL,
+		Username:        req.SourceUsername,
+		Password:        req.SourcePassword,
+	})
+	if err != nil {
+		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleMailFolderSizes: failed to load source profile", ErrSourceUrlInvalid, err)
+		return
+	}
+	defer conn.Close()
+	lister, canList := conn.Client.(storage.MailFolderLister)
+	sizer, canMeasure := conn.Client.(storage.MailFolderSizer)
+	if !storage.IsMailProvider(conn.Provider) || !canList || !canMeasure {
+		writeError(w, http.StatusBadRequest, ErrInvalidResourceType)
+		return
+	}
+
+	// Below the write timeout of the server, which would cut the answer off.
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+	defer cancel()
+	fail := func(step string, err error, fallback APIErrorCode) {
+		api.logf(r, "handleMailFolderSizes: %s failed for provider %s: %v", step, conn.Provider, err)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": connectionErrorCode(err, fallback)})
+	}
+	if connected, err := conn.Client.Connect(ctx); !connected {
+		fail("connection", err, ErrSourceConnectionFailed)
+		return
+	}
+	folders, err := lister.ListMailFolders(ctx)
+	if err != nil {
+		fail("folder listing", err, ErrListFailed)
+		return
+	}
+	result := make([]mailFolderSize, 0, len(folders))
+	paths := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		if !folder.NoSelect {
+			result = append(result, mailFolderSize{Path: folder.Path, Role: folder.Role})
+			paths = append(paths, folder.Path)
+		}
+	}
+	sizes, err := sizer.MailFolderSizes(ctx, paths)
+	if err != nil {
+		fail("size query", err, ErrListFailed)
+		return
+	}
+	for i := range result {
+		result[i].SizeBytes = sizes[result[i].Path]
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "folders": result})
 }
 
 func (api *migrationAPI) handleMailFolders(w http.ResponseWriter, r *http.Request) {
@@ -1172,12 +1247,27 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 		_ = writer.Write([]string{})
 	}
 
-	_ = writer.Write([]string{"File Path", "Size (Bytes)", "Retries", "WebDAV Error Message"})
+	if isMail {
+		_ = writer.Write([]string{"Folder", "Subject", "Size (Bytes)", "Retries", "Error Message"})
+	} else {
+		_ = writer.Write([]string{"File Path", "Size (Bytes)", "Retries", "WebDAV Error Message"})
+	}
 
 	for _, task := range tasks {
 		errMsg := ""
 		if task.ErrorMessage.Valid {
 			errMsg = task.ErrorMessage.String
+		}
+		if isMail {
+			folder, subject := failedMailIdentity(task)
+			_ = writer.Write([]string{
+				csvCell(folder),
+				csvCell(subject),
+				fmt.Sprintf("%d", task.FileSize),
+				fmt.Sprintf("%d", task.Attempts),
+				csvCell(errMsg),
+			})
+			continue
 		}
 		displayPath := task.ResolvedTargetPath
 		if displayPath == "" {
@@ -1193,14 +1283,25 @@ func (api *migrationAPI) handleDownloadReport(w http.ResponseWriter, r *http.Req
 
 	if indexErr == nil {
 		for _, ie := range indexErrs {
-			_ = writer.Write([]string{
-				csvCell(ie.Path),
-				"0",
-				"",
-				csvCell(fmt.Sprintf("[indexing/%s] %s", ie.ResourceType, ie.ErrorMessage)),
-			})
+			row := []string{csvCell(ie.Path)}
+			if isMail {
+				row = append(row, "")
+			}
+			_ = writer.Write(append(row, "0", "", csvCell(fmt.Sprintf("[indexing/%s] %s", ie.ResourceType, ie.ErrorMessage))))
 		}
 	}
+}
+
+// failedMailIdentity returns the source folder and the subject of a mail task. The
+// path of the task only contains the numbers that identify the message.
+func failedMailIdentity(task db.Task) (folder, subject string) {
+	var meta storage.FileMetadata
+	_ = json.Unmarshal(task.Metadata, &meta)
+	folder = meta.CustomProps["imap_folder"]
+	if folder == "" {
+		folder = task.FilePath
+	}
+	return folder, meta.CustomProps["mail_subject"]
 }
 
 func parseErrorListPagination(r *http.Request) (int, int) {

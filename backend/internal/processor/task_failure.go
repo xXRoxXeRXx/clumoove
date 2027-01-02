@@ -32,6 +32,11 @@ const maxConnLossTaskAttempts = 3
 // that keeps failing for one task must not retry it forever.
 const maxUncountedOutages = 5
 
+// maxTokenRefreshes caps how many times in a row a task may be repeated with a
+// refreshed token. A refresh does not use up an attempt, so without this cap a
+// server that refuses every fresh token would be asked forever.
+const maxTokenRefreshes = 3
+
 // refreshedTokenMessage is stored on a task that waits for its retry with a
 // refreshed OAuth token.
 const refreshedTokenMessage = "OAuth access token rejected; refreshed token scheduled for retry"
@@ -94,6 +99,8 @@ type taskFailures struct {
 	jobLosses, taskLosses map[string]int
 	// taskOutages counts the database outages that a task met since it last ended.
 	taskOutages map[string]int
+	// taskRefreshes counts the token refreshes of a task since it last ended.
+	taskRefreshes map[string]int
 }
 
 // decide returns what to do after a failure and counts a connection loss. The
@@ -126,7 +133,7 @@ func (t *taskFailures) decide(f taskFailure) failureDecision {
 			return failureDecision{Action: actionRetryTask, RetryAfter: retryBackoff(f.Attempt)}
 		}
 		role := oauthAuthFailureRole(f.SourceProvider, f.SourceURL, f.TargetProvider, f.TargetURL, f.Err.Error())
-		if role == "" || f.Attempt > maxTaskAttempts {
+		if role == "" || f.Attempt > maxTaskAttempts || t.recordRefresh(f.TaskID) > maxTokenRefreshes {
 			code := ""
 			if storage.IsMailProvider(f.SourceProvider) || storage.IsMailProvider(f.TargetProvider) {
 				code = "IMAP_AUTH_FAILED"
@@ -163,6 +170,16 @@ func (t *taskFailures) recordOutage(taskID string) int {
 	return t.taskOutages[taskID]
 }
 
+func (t *taskFailures) recordRefresh(taskID string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.taskRefreshes == nil {
+		t.taskRefreshes = map[string]int{}
+	}
+	t.taskRefreshes[taskID]++
+	return t.taskRefreshes[taskID]
+}
+
 // taskSucceeded ends the loss streak of the task and of its job.
 func (t *taskFailures) taskSucceeded(jobID, taskID string) { t.reset(jobID, taskID) }
 
@@ -175,6 +192,7 @@ func (t *taskFailures) reset(jobID, taskID string) {
 	delete(t.jobLosses, jobID)
 	delete(t.taskLosses, taskID)
 	delete(t.taskOutages, taskID)
+	delete(t.taskRefreshes, taskID)
 }
 
 // taskEnded forgets a task that was skipped or failed for good. That does not
@@ -184,6 +202,7 @@ func (t *taskFailures) taskEnded(taskID string) {
 	defer t.mu.Unlock()
 	delete(t.taskLosses, taskID)
 	delete(t.taskOutages, taskID)
+	delete(t.taskRefreshes, taskID)
 }
 
 // retryBackoff returns the exponential-backoff delay for the given 1-based attempt,
@@ -270,6 +289,10 @@ func isPermanentTransferError(err error) bool {
 func isNetworkError(err error) bool {
 	if err == nil {
 		return false
+	}
+
+	if errors.Is(err, storage.ErrServerUnreachable) {
+		return true
 	}
 
 	// Direct type assertions

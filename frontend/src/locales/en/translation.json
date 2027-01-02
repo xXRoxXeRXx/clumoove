@@ -46,6 +46,7 @@
     "errorTypeIndexing": "Indexing",
     "errorAttempts": "{{count}} attempt(s)",
     "errorNoMessage": "No error details available",
+    "errorNoSubject": "(No subject)",
     "loadMoreErrors": "Load more errors",
     "loadMoreErrorsFailed": "More errors could not be loaded. Please try again."
   },
@@ -878,6 +879,9 @@
     "IMAP_SERVER_UNREACHABLE": "The mail server could not be reached. Please check the host and port.",
     "IMAP_MAILBOX_FULL": "The target mailbox is full. Free up space and try again.",
     "IMAP_MESSAGE_REJECTED": "The target mail server rejected this message.",
+    "IMAP_MESSAGE_TOO_LARGE": "The message is larger than the target mail server allows.",
+    "IMAP_CONTENT_MISMATCH": "The content of the stored message does not match the original.",
+    "IMAP_RATE_LIMITED": "The mail provider has reached its limit and is temporarily refusing requests. Please try again later.",
     "MAIL_CONFLICT_STRATEGY_INVALID": "Mail migrations only support skipping existing messages. Overwrite and rename are not allowed.",
     "MAIL_FOLDER_MAPPING_INVALID": "The mail folder mapping contains an invalid folder path.",
     "SEAFILE_AUTH_FAILED": "Seafile authentication failed. Please check your credentials.",

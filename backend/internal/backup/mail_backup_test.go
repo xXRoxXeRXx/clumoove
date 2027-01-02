@@ -68,11 +68,7 @@ func (s *inMemoryMailBackupStore) PauseBackupRunForRateLimitContext(
 	_ int,
 	_, expectedState string,
 	resumeAfter time.Time,
-	totalFiles int,
-	totalBytes int64,
-	processedFiles int,
-	processedBytes, deduplicatedBytes int64,
-	failedFiles int,
+	progress db.BackupRunProgress,
 ) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -81,12 +77,12 @@ func (s *inMemoryMailBackupStore) PauseBackupRunForRateLimitContext(
 	}
 	s.run.State = "WAITING_RATE_LIMIT"
 	s.run.ResumeAfter = sql.NullTime{Time: resumeAfter.UTC(), Valid: true}
-	s.run.TotalFiles = totalFiles
-	s.run.TotalBytes = totalBytes
-	s.run.ProcessedFiles = processedFiles
-	s.run.ProcessedBytes = processedBytes
-	s.run.DeduplicatedBytes = deduplicatedBytes
-	s.run.FailedFiles = failedFiles
+	s.run.TotalFiles = progress.TotalFiles
+	s.run.TotalBytes = progress.TotalBytes
+	s.run.ProcessedFiles = progress.ProcessedFiles
+	s.run.ProcessedBytes = progress.ProcessedBytes
+	s.run.DeduplicatedBytes = progress.DeduplicatedBytes
+	s.run.FailedFiles = progress.FailedFiles
 	s.job.Status = "WAITING_RATE_LIMIT"
 	s.job.ResumeAfter = sql.NullTime{Time: resumeAfter.UTC(), Valid: true}
 	return true, nil

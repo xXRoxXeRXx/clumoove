@@ -50,6 +50,7 @@ type TaskStore interface {
 	HeartbeatTaskClaim(ctx context.Context, lease db.Lease) (bool, error)
 	HeartbeatSyncTaskClaim(ctx context.Context, lease db.Lease, generation int) (bool, error)
 	DequeueTask(ctx context.Context, workerID string) (*db.DequeuedTask, error)
+	HasCompletedMailDuplicate(ctx context.Context, migrationID, excludeTaskID, fingerprint string) (bool, error)
 }
 
 // SyncStore is the narrow sync-job persistence seam required by Processor.

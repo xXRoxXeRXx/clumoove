@@ -94,6 +94,10 @@ func (stubTaskStore) DequeueTask(context.Context, string) (*db.DequeuedTask, err
 	panic("unexpected call to TaskStore.DequeueTask")
 }
 
+func (stubTaskStore) HasCompletedMailDuplicate(context.Context, string, string, string) (bool, error) {
+	panic("unexpected call to TaskStore.HasCompletedMailDuplicate")
+}
+
 // stubSyncStore is a compile-time-verified concrete base for processor sync
 // store test fakes.
 type stubSyncStore struct{}

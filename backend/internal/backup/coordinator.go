@@ -109,7 +109,7 @@ type Store interface {
 	TouchBackupRunContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	BackupRunActiveContext(ctx context.Context, jobID string, generation int, runID string) (bool, error)
 	TransitionBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, nextState string) (bool, error)
-	PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error)
+	PauseBackupRunForRateLimitContext(ctx context.Context, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, progress db.BackupRunProgress) (bool, error)
 	ResumeDueRateLimitedBackupRunsContext(ctx context.Context, now time.Time) (int, error)
 	FinalizeBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, terminalState string, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int, errorCode *string) (bool, error)
 	FailBackupRunContext(ctx context.Context, jobID string, generation int, runID, expectedState, errorCode string) (bool, error)
@@ -280,19 +280,19 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		fetchAccount = nil
 	}
 	return &Coordinator{
-		store:           cfg.Store,
-		auditLog:        cfg.AuditLog,
-		rotations:       cfg.Rotations,
-		locker:          cfg.Locker,
-		encryptionKey:   cfg.EncryptionKey,
-		packWriterSlots: make(chan struct{}, cfg.MaxPackWriters),
-		packReaderSlots: cfg.PackReaders,
-		workerID:        workerID,
+		store:            cfg.Store,
+		auditLog:         cfg.AuditLog,
+		rotations:        cfg.Rotations,
+		locker:           cfg.Locker,
+		encryptionKey:    cfg.EncryptionKey,
+		packWriterSlots:  make(chan struct{}, cfg.MaxPackWriters),
+		packReaderSlots:  cfg.PackReaders,
+		workerID:         workerID,
 		providerFactory:  cfg.ProviderFactory,
 		oauthLocker:      cfg.OAuthLocker,
 		oauthCredentials: cfg.OAuthCredentials,
 		fetchAccount:     fetchAccount,
-		claimRenewal: claimRenewal,
+		claimRenewal:     claimRenewal,
 		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
 			Credentials:   cfg.OAuthCredentials,
 			Rotations:     cfg.Rotations,
@@ -580,7 +580,9 @@ type pendingFile struct {
 
 type runStats struct {
 	totalFiles, totalDirs, processedFiles, failedFiles, unstableFiles int
-	totalBytes, processedBytes, deduplicatedBytes                     int64
+	// vanishedFiles are messages that were deleted between scan and download.
+	vanishedFiles                                 int
+	totalBytes, processedBytes, deduplicatedBytes int64
 }
 
 func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.BackupRun) {
@@ -793,6 +795,14 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			item, unstable, err = c.backupFile(ctx, job, resourceType, source, file, &stats, builder)
 		}
 		if err != nil {
+			if resourceType == "mails" && errors.Is(err, storage.ErrNotFound) && !errors.Is(err, storage.ErrIMAPUIDValidityChanged) {
+				// The user deleted or moved the message after the scan. The
+				// mailbox no longer contains it, and neither does the snapshot.
+				stats.totalFiles--
+				stats.totalBytes -= file.size
+				stats.vanishedFiles++
+				continue
+			}
 			if errors.Is(err, storage.ErrIMAPRateLimit) {
 				if flushErr := builder.flush(ctx); flushErr != nil {
 					c.finishOrFail(ctx, job, run, "RUNNING", flushErr, stats)
@@ -837,6 +847,9 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	}
 	if !c.runActive(ctx, job, run, snapshotID) {
 		return
+	}
+	if stats.vanishedFiles > 0 {
+		logger.Info("backup_messages_deleted_during_run", slog.Int("messages", stats.vanishedFiles))
 	}
 	if err := builder.flush(ctx); err != nil {
 		c.finishOrFail(ctx, job, run, "RUNNING", err, stats)
@@ -1115,31 +1128,19 @@ func (c *Coordinator) backupSessionTokenRefresher(job *db.BackupJob, role string
 		return nil
 	}
 	jobID, userID := job.ID, job.UserID
-	return func(ctx context.Context, force bool) (string, error) {
-		latest, err := c.store.GetBackupJobForOwnerContext(ctx, jobID, userID)
-		if err != nil {
-			return "", err
-		}
-		refresher := c.refresher()
-		fresh, err := refresher.EnsureFresh(ctx, oauth.TokenOwner{
-			UserID:   userID,
-			Provider: provider,
-			Label:    "backup job " + jobID + " " + role,
-			Current:  backupJobToken(latest, role),
-			Load: func(loadCtx context.Context) (oauth.StoredToken, error) {
-				reloaded, err := c.store.GetBackupJobForOwnerContext(loadCtx, jobID, userID)
-				if err != nil {
-					return oauth.StoredToken{}, err
-				}
-				return backupJobToken(reloaded, role), nil
-			},
-			Sink: func() db.OAuthTokenSink { return c.store.BackupJobTokenSink(jobID, role) },
-		}, oauth.FreshOptions{Force: force})
-		if err != nil {
-			return "", fmt.Errorf("refresh backup OAuth token: %w", err)
-		}
-		return refresher.PlainAccessToken(fresh)
-	}
+	return c.refresher().SessionToken(oauth.TokenOwner{
+		UserID:   userID,
+		Provider: provider,
+		Label:    "backup job " + jobID + " " + role,
+		Load: func(ctx context.Context) (oauth.StoredToken, error) {
+			stored, err := c.store.GetBackupJobForOwnerContext(ctx, jobID, userID)
+			if err != nil {
+				return oauth.StoredToken{}, err
+			}
+			return backupJobToken(stored, role), nil
+		},
+		Sink: func() db.OAuthTokenSink { return c.store.BackupJobTokenSink(jobID, role) },
+	})
 }
 
 func backupJobToken(job *db.BackupJob, role string) oauth.StoredToken {
@@ -1692,7 +1693,11 @@ func (c *Coordinator) pauseForRateLimit(ctx context.Context, job *db.BackupJob, 
 	resumeAfter := time.Now().UTC().Add(storage.IMAPRateLimitDelay(cause))
 	paused, err := c.store.PauseBackupRunForRateLimitContext(
 		context.Background(), job.ID, run.Generation, run.ID, state, resumeAfter,
-		stats.totalFiles, stats.totalBytes, stats.processedFiles, stats.processedBytes, stats.deduplicatedBytes, stats.failedFiles,
+		db.BackupRunProgress{
+			TotalFiles: stats.totalFiles, TotalBytes: stats.totalBytes,
+			ProcessedFiles: stats.processedFiles, ProcessedBytes: stats.processedBytes,
+			DeduplicatedBytes: stats.deduplicatedBytes, FailedFiles: stats.failedFiles,
+		},
 	)
 	if err != nil {
 		logger.Error("backup_rate_limit_pause_failed", observability.Error(err), slog.String("error_kind", observability.ErrorKind(err)))
