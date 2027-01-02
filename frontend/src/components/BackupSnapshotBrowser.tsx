@@ -9,9 +9,11 @@ import { PassphraseField } from './PassphraseField';
 import { isVerifyActive, useBackupVerification } from '../hooks/useBackupVerification';
 import { isRestoreFinished, useSnapshotRestore } from '../hooks/useSnapshotRestore';
 import { useFormat } from '../utils/format';
-import { listBackupSnapshots, listSnapshotItems } from '../api/backups';
+import { listBackupSnapshots, listSnapshotItems, searchSnapshotItems } from '../api/backups';
 import { useApiError } from '../utils/apiError';
 import { isOAuthProvider, MAIL_PROVIDERS, RESTORE_TARGET_PROVIDERS } from '../types';
+
+const MAIL_SEARCH_PAGE_SIZE = 50;
 
 type Snapshot = {
   id: string;
@@ -25,15 +27,36 @@ type Snapshot = {
   integrity_state: string;
 };
 
+type MailSnapshotMetadata = {
+  folder?: string;
+  subject?: string;
+  sender?: string;
+  received_at?: string;
+  sent_at?: string;
+  sent_date?: string;
+};
+
 type SnapshotItem = {
   relative_path: string;
   name: string;
   is_dir: boolean;
   size_bytes: number;
   mtime: string | null;
+  metadata?: MailSnapshotMetadata | null;
   state: string;
   error_code: string | null;
 };
+
+function isCoveredBySelectedParent(itemPath: string, selectedPaths: string[]): boolean {
+  return selectedPaths.some((selected) => selected === '' || itemPath.startsWith(`${selected}/`));
+}
+
+function mailItemFolderLabel(item: SnapshotItem): string {
+  const fromMeta = item.metadata?.folder?.replace(/^\/+/, '');
+  if (fromMeta) return fromMeta;
+  const slash = item.relative_path.lastIndexOf('/');
+  return slash > 0 ? item.relative_path.slice(0, slash) : '';
+}
 
 type Props = {
   jobID: string;
@@ -55,6 +78,14 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const [searchSubject, setSearchSubject] = useState('');
+  const [searchSender, setSearchSender] = useState('');
+  const [searchFrom, setSearchFrom] = useState('');
+  const [searchTo, setSearchTo] = useState('');
+  const [searchActive, setSearchActive] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchItems, setSearchItems] = useState<SnapshotItem[]>([]);
+  const [searchHasMore, setSearchHasMore] = useState(false);
   const verification = useBackupVerification({ jobID, onError: setError });
   const {
     open: restoreOpen, changeOpen: changeRestoreOpen, profiles, form, updateForm, targetReady,
@@ -76,6 +107,10 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
   const conflictStrategySelectId = useId();
   const restoreThreadsInputId = useId();
   const restoreBandwidthInputId = useId();
+  const mailSearchSubjectId = useId();
+  const mailSearchSenderId = useId();
+  const mailSearchFromId = useId();
+  const mailSearchToId = useId();
 
   useEffect(() => {
     let disposed = false;
@@ -116,6 +151,46 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
     if (current.some((selected) => selected === '' || value.startsWith(`${selected}/`))) return current;
     return [...current.filter((selected) => !selected.startsWith(`${value}/`)), value];
   });
+  const resetMailSearch = () => {
+    setSearchSubject('');
+    setSearchSender('');
+    setSearchFrom('');
+    setSearchTo('');
+    setSearchActive(false);
+    setSearchItems([]);
+    setSearchHasMore(false);
+  };
+  const runMailSearch = async (offset: number, append: boolean) => {
+    if (!snapshot) return;
+    setSearchLoading(true);
+    setError('');
+    try {
+      const result = await searchSnapshotItems<SnapshotItem>({
+        backupId: jobID,
+        snapshotId: snapshot.id,
+        payload: {
+          subject: searchSubject.trim() || undefined,
+          sender: searchSender.trim() || undefined,
+          from: searchFrom || undefined,
+          to: searchTo || undefined,
+          limit: MAIL_SEARCH_PAGE_SIZE,
+          offset,
+        },
+      });
+      if (result.ok === false) {
+        setError(translateApiError(result.errorCode));
+        return;
+      }
+      const nextItems = result.data?.items || [];
+      setSearchActive(true);
+      setSearchItems((current) => (append ? [...current, ...nextItems] : nextItems));
+      setSearchHasMore(Boolean(result.data?.has_more));
+    } catch {
+      setError(t('backup.mailSearchFailed'));
+    } finally {
+      setSearchLoading(false);
+    }
+  };
   const submitRestore = async () => {
     if (await startRestore()) setSelectedPaths([]);
   };
@@ -168,15 +243,53 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
   }
 
   const crumbs = directory ? directory.split('/') : [];
+  const visibleItems = searchActive ? searchItems : items;
+  const listLoading = searchActive ? searchLoading : loading;
+  const mailItemDisplaySubject = (item: SnapshotItem) => item.metadata?.subject?.trim() || t('backup.mailNoSubject');
+  const mailItemDisplayDate = (item: SnapshotItem) => item.metadata?.received_at || item.metadata?.sent_at || item.mtime;
+
   return <Card padding={5}><section aria-label={t('backup.snapshotContents')}>
     <div className="mb-4 flex items-center justify-between gap-3">
       <div><h2 className="font-display text-lg font-semibold">{t('backup.snapshotContents')}</h2><p className="text-xs text-[var(--color-text-secondary)]">{formatDateTime(snapshot.created_at)}</p></div>
-      <Button variant="secondary" size="sm" onClick={() => { setSnapshot(null); setItems([]); }}>{t('common.back')}</Button>
+      <Button variant="secondary" size="sm" onClick={() => { setSnapshot(null); setItems([]); resetMailSearch(); }}>{t('common.back')}</Button>
     </div>
     <nav className="mb-3 flex flex-wrap items-center gap-1 text-xs" aria-label={t('backup.snapshotPath')}>
-      <Button variant="secondary" size="sm" onClick={() => { setLoading(true); setError(''); setDirectory(''); }}>/</Button>
-      {crumbs.map((crumb, index) => <Button key={`${crumb}-${index}`} variant="secondary" size="sm" onClick={() => { setLoading(true); setError(''); setDirectory(crumbs.slice(0, index + 1).join('/')); }}>{crumb}</Button>)}
+      <Button variant="secondary" size="sm" onClick={() => { setSearchActive(false); setLoading(true); setError(''); setDirectory(''); }}>/</Button>
+      {crumbs.map((crumb, index) => <Button key={`${crumb}-${index}`} variant="secondary" size="sm" onClick={() => { setSearchActive(false); setLoading(true); setError(''); setDirectory(crumbs.slice(0, index + 1).join('/')); }}>{crumb}</Button>)}
     </nav>
+    {isMailBackup && (
+      <form
+        aria-label={t('backup.mailSearchTitle')}
+        className="mb-3 grid gap-2 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3 sm:grid-cols-2 lg:grid-cols-5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void runMailSearch(0, false);
+        }}
+      >
+        <div>
+          <label htmlFor={mailSearchSubjectId} className="block text-xs font-medium">{t('backup.mailSearchSubject')}</label>
+          <input id={mailSearchSubjectId} type="text" className="ui-input mt-1 w-full px-3 py-1.5 text-sm" value={searchSubject} onChange={(event) => setSearchSubject(event.target.value)} />
+        </div>
+        <div>
+          <label htmlFor={mailSearchSenderId} className="block text-xs font-medium">{t('backup.mailSearchSender')}</label>
+          <input id={mailSearchSenderId} type="text" className="ui-input mt-1 w-full px-3 py-1.5 text-sm" value={searchSender} onChange={(event) => setSearchSender(event.target.value)} />
+        </div>
+        <div>
+          <label htmlFor={mailSearchFromId} className="block text-xs font-medium">{t('backup.mailSearchFrom')}</label>
+          <input id={mailSearchFromId} type="date" className="ui-input mt-1 w-full px-3 py-1.5 text-sm" value={searchFrom} onChange={(event) => setSearchFrom(event.target.value)} />
+        </div>
+        <div>
+          <label htmlFor={mailSearchToId} className="block text-xs font-medium">{t('backup.mailSearchTo')}</label>
+          <input id={mailSearchToId} type="date" className="ui-input mt-1 w-full px-3 py-1.5 text-sm" value={searchTo} onChange={(event) => setSearchTo(event.target.value)} />
+        </div>
+        <div className="flex items-end gap-2">
+          <Button type="submit" variant="primary" size="sm" disabled={searchLoading}>{t('backup.mailSearchButton')}</Button>
+          {(searchActive || searchSubject || searchSender || searchFrom || searchTo) && (
+            <Button type="button" variant="secondary" size="sm" onClick={resetMailSearch}>{t('backup.mailSearchClear')}</Button>
+          )}
+        </div>
+      </form>
+    )}
     <div className="mb-3 flex flex-wrap items-center gap-2">
       <Button variant="secondary" size="sm" onClick={() => togglePath('')} aria-pressed={selectedPaths.includes('')}>{t('backup.restoreAll')}</Button>
       <Button variant="primary" size="sm" disabled={selectedPaths.length === 0} onClick={() => changeRestoreOpen(true)}>{t('backup.restoreSelected', { count: selectedPaths.length })}</Button>
@@ -204,15 +317,44 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
       <span><strong>{t('backup.restoreProgress')}</strong> {restoreRun.status} · {t('migrations.filesCount', { processed: restoreRun.processed_files, total: restoreRun.total_files })} · {formatBytes(restoreRun.processed_bytes)} / {formatBytes(restoreRun.total_bytes)}</span>
       {!isRestoreFinished(restoreRun) && <Button variant="secondary" size="sm" onClick={() => void cancelRun()}>{t('backup.restoreCancel')}</Button>}
     </div>}
-    {loading && <p className="text-sm text-[var(--color-text-secondary)]">{t('common.loading')}</p>}
+    {listLoading && <p className="text-sm text-[var(--color-text-secondary)]">{t('common.loading')}</p>}
     {error && !restoreOpen && <div className="mb-3" role="alert"><Banner status="error" title={error} /></div>}
-    {!loading && !error && items.length === 0 && <p className="text-sm text-[var(--color-text-secondary)]">{t('backup.emptyFolder')}</p>}
+    {!listLoading && !error && visibleItems.length === 0 && <p className="text-sm text-[var(--color-text-secondary)]">{searchActive ? t('backup.mailSearchEmpty') : t('backup.emptyFolder')}</p>}
     <ul className="divide-y divide-[var(--color-border)]">
-      {items.map((item) => <li key={item.relative_path} className="flex items-center">
-        <label className="ui-touch-target shrink-0"><input type="checkbox" checked={selectedPaths.includes(item.relative_path) || selectedPaths.includes('')} disabled={selectedPaths.includes('')} onChange={() => togglePath(item.relative_path)} aria-label={item.name} /></label>
-        {item.is_dir ? <button type="button" onClick={() => { setLoading(true); setError(''); setDirectory(item.relative_path); }} className="flex w-full items-center gap-3 px-2 py-3 text-left hover:bg-[var(--color-overlay-hover)]"><FileIcon name={item.name} isDir className="size-5" /><span className="flex-1 text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-secondary)]">{t('backup.folder')}</span></button>
-          : <div className="flex items-center gap-3 px-2 py-3"><FileIcon name={item.name} className="size-5" /><span className="flex-1 truncate text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-secondary)]">{formatBytes(item.size_bytes)}{item.mtime ? ` · ${formatDateTime(item.mtime)}` : ''}</span></div>}
-      </li>)}
+      {visibleItems.map((item) => {
+        const coveredByParent = isCoveredBySelectedParent(item.relative_path, selectedPaths);
+        const checkboxLabel = !item.is_dir && isMailBackup ? mailItemDisplaySubject(item) : item.name;
+        const messageDate = !item.is_dir && isMailBackup ? mailItemDisplayDate(item) : item.mtime;
+        const folderLabel = searchActive && isMailBackup ? mailItemFolderLabel(item) : '';
+        return (
+          <li key={item.relative_path} className="flex items-center">
+            <label className="ui-touch-target shrink-0"><input type="checkbox" checked={selectedPaths.includes(item.relative_path) || coveredByParent} disabled={coveredByParent} onChange={() => togglePath(item.relative_path)} aria-label={checkboxLabel} /></label>
+            {item.is_dir ? (
+              <button type="button" onClick={() => { setSearchActive(false); setLoading(true); setError(''); setDirectory(item.relative_path); }} className="flex w-full items-center gap-3 px-2 py-3 text-left hover:bg-[var(--color-overlay-hover)]"><FileIcon name={item.name} isDir className="size-5" /><span className="flex-1 text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-secondary)]">{t('backup.folder')}</span></button>
+            ) : isMailBackup ? (
+              <div className="flex min-w-0 flex-1 items-center gap-3 px-2 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium">{mailItemDisplaySubject(item)}</div>
+                  <div className="truncate text-xs text-[var(--color-text-secondary)]">
+                    {item.metadata?.sender || ''}
+                    {folderLabel ? `${item.metadata?.sender ? ' · ' : ''}${folderLabel}` : ''}
+                  </div>
+                </div>
+                <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">
+                  {messageDate ? formatDateTime(messageDate) : formatBytes(item.size_bytes)}
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-3 px-2 py-3"><FileIcon name={item.name} className="size-5" /><span className="flex-1 truncate text-sm">{item.name}</span><span className="text-xs text-[var(--color-text-secondary)]">{formatBytes(item.size_bytes)}{item.mtime ? ` · ${formatDateTime(item.mtime)}` : ''}</span></div>
+            )}
+          </li>
+        );
+      })}
     </ul>
+    {searchActive && searchHasMore && (
+      <div className="mt-3 flex justify-center">
+        <Button variant="secondary" size="sm" disabled={searchLoading} onClick={() => void runMailSearch(searchItems.length, true)}>{t('backup.mailSearchLoadMore')}</Button>
+      </div>
+    )}
   </section></Card>;
 }

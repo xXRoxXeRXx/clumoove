@@ -775,3 +775,75 @@ func TestMailRestoreRejectedMessageContinuesAndMailboxFullStopsRun(t *testing.T)
 		}
 	})
 }
+
+func TestMailRestoreSingleMessageAndFolderTogether(t *testing.T) {
+	t1 := time.Date(2026, 3, 10, 9, 15, 0, 0, time.UTC)
+	t2 := time.Date(2026, 4, 2, 18, 45, 0, 0, time.UTC)
+	singleMsg := []byte("From: bob@example.test\r\nTo: alice@example.test\r\nSubject: Single Invoice\r\nDate: Tue, 10 Mar 2026 09:15:00 +0000\r\nMessage-ID: <single@example.test>\r\n\r\nSingle.\r\n")
+	sentMsg := []byte("From: alice@example.test\r\nTo: carol@example.test\r\nSubject: Sent Note\r\nDate: Thu, 02 Apr 2026 18:45:00 +0000\r\nMessage-ID: <sent@example.test>\r\n\r\nSent.\r\n")
+
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		Users:     map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/', UIDValidity: 1}},
+	})
+
+	// Only "Sent" is selected as a directory; "INBOX/101-1.eml" is selected as a
+	// single message without selecting the "INBOX" folder itself.
+	repo, rStore := buildMailTestSnapshot(t, 1, "/Restored 2027-01-01", "secret", []string{"Sent"}, []mailTestMessageSpec{
+		{
+			folder: "/INBOX", relPath: "INBOX/101-1.eml", body: singleMsg, receivedAt: t1,
+			flags: []string{`\Seen`}, messageID: "<single@example.test>",
+			sender: "bob@example.test", subject: "Single Invoice", sentDate: "Tue, 10 Mar 2026 09:15:00 +0000",
+		},
+		{
+			folder: "/Sent", relPath: "Sent/202-1.eml", body: sentMsg, receivedAt: t2,
+			flags: []string{`\Seen`}, messageID: "<sent@example.test>",
+			sender: "alice@example.test", subject: "Sent Note", sentDate: "Thu, 02 Apr 2026 18:45:00 +0000",
+		},
+	})
+	rStore.preview.SelectedPaths = db.StringArray{"INBOX/101-1.eml", "Sent"}
+	rStore.job.SelectedPaths = db.StringArray{"INBOX/101-1.eml", "Sent"}
+
+	coord := mustNewTestCoordinator(t, Config{
+		Store:         rStore,
+		EncryptionKey: encryptedTestSecret,
+		PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+			return repo, nil
+		},
+		RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+	})
+
+	for i := 0; i < 30; i++ {
+		worked, err := coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("PollOnce #%d: %v", i, err)
+		}
+		if !worked {
+			break
+		}
+	}
+
+	if rStore.previewStats == nil {
+		t.Fatalf("expected preview stats, got err=%q", rStore.previewErr)
+	}
+	if rStore.previewStats.Files != 2 || rStore.previewStats.Directories != 1 {
+		t.Fatalf("preview stats = %d files / %d dirs, want 2 / 1", rStore.previewStats.Files, rStore.previewStats.Directories)
+	}
+	if rStore.runStatus != "COMPLETED" {
+		t.Fatalf("runStatus = %q (err=%q), want COMPLETED", rStore.runStatus, rStore.runErrorCode)
+	}
+
+	inboxMsgs := testMailboxMessages(tgtSrv, "Restored 2027-01-01/INBOX")
+	if len(inboxMsgs) != 1 || !bytes.Equal(inboxMsgs[0].Body, singleMsg) {
+		t.Fatalf("restored single INBOX message mismatch: count=%d", len(inboxMsgs))
+	}
+	sentMsgs := testMailboxMessages(tgtSrv, "Restored 2027-01-01/Sent")
+	if len(sentMsgs) != 1 || !bytes.Equal(sentMsgs[0].Body, sentMsg) {
+		t.Fatalf("restored Sent folder mismatch: count=%d", len(sentMsgs))
+	}
+}
