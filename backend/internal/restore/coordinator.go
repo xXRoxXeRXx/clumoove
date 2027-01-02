@@ -110,6 +110,8 @@ type Store interface {
 	CompleteRestoreDirectoryContext(ctx context.Context, lease db.Lease, runID string) error
 	WarnRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 	RetryRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) (bool, error)
+	PauseRestoreRunForRateLimitContext(ctx context.Context, lease db.Lease, runID string, resumeAfter time.Time) (bool, error)
+	ResumeDueRateLimitedRestoreRunsContext(ctx context.Context, now time.Time) (int, error)
 	FailRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 	FailRestoreRunContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
 	SkipRestoreItemContext(ctx context.Context, lease db.Lease, runID, errorCode string) error
@@ -229,6 +231,9 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 	} else if recovered > 0 {
 		return true, nil
 	}
+	if _, err := c.store.ResumeDueRateLimitedRestoreRunsContext(ctx, time.Now()); err != nil {
+		return false, fmt.Errorf("resume due rate-limited restore runs: %w", err)
+	}
 	if err := c.store.ExpireRestorePreviewsContext(ctx); err != nil {
 		return false, fmt.Errorf("expire restore previews: %w", err)
 	}
@@ -314,6 +319,19 @@ func (c *Coordinator) PollOnce(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		logItemFailure(ctx, item, err)
+		if errors.Is(err, storage.ErrIMAPRateLimit) {
+			delay := storage.DefaultIMAPRateLimitDelay
+			var retryAfter *storage.RetryAfterError
+			if errors.As(err, &retryAfter) && retryAfter.After > 0 {
+				delay = retryAfter.After
+			}
+			resumeAfter := time.Now().UTC().Add(delay)
+			if _, pauseErr := c.store.PauseRestoreRunForRateLimitContext(failureCtx, item.Lease(), item.RestoreRunID, resumeAfter); pauseErr != nil {
+				return true, fmt.Errorf("pause restore run for rate limit: %w", pauseErr)
+			}
+			slog.InfoContext(ctx, "restore_run_waiting_rate_limit", slog.String("restore_run_id", item.RestoreRunID), slog.Time("resume_after", resumeAfter))
+			return true, nil
+		}
 		if errors.Is(err, storage.ErrIMAPMailboxFull) {
 			_ = c.store.FailRestoreRunContext(failureCtx, item.Lease(), item.RestoreRunID, "IMAP_MAILBOX_FULL")
 			return true, nil
@@ -614,7 +632,10 @@ func isPermanentRestoreError(err error) bool {
 // A retry always receives a fresh preview, and terminalization clears this
 // snapshot, so neither a profile nor a historical restore job retains a
 // runnable direct credential.
-func (c *Coordinator) ensureFreshRestoreTargetOAuthToken(ctx context.Context, userID, runID, provider string, current oauth.StoredToken) (string, error) {
+func (c *Coordinator) ensureFreshRestoreTargetOAuthToken(ctx context.Context, userID, runID, provider, targetURL string, current oauth.StoredToken) (string, error) {
+	if !oauth.UsesOAuth(provider, targetURL) {
+		return current.Access, nil
+	}
 	fresh, err := c.refresher().EnsureFresh(ctx, oauth.TokenOwner{
 		UserID:   userID,
 		Provider: provider,
@@ -710,7 +731,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	if targetPasswordEncrypted == "" && runTarget.TargetProvider != "local" {
 		return errors.New("restore target credential snapshot is unavailable")
 	}
-	targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, oauth.StoredToken{
+	targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, runTarget.TargetURL, oauth.StoredToken{
 		Access: targetPasswordEncrypted, Refresh: runTarget.TargetRefreshEncrypted, ExpiresAt: runTarget.TargetTokenExpiresAt,
 	})
 	if err != nil {

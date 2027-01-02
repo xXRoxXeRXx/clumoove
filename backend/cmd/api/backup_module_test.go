@@ -1788,7 +1788,7 @@ func jobRowValues(j *backupModuleJobRecord) []driver.Value {
 		srcRefresh, srcExp, srcMegaSess, srcMegaKey,
 		j.targetURL, j.targetUsername, j.targetPasswordEnc, tgtRefresh, tgtExp,
 		tgtMegaSess, tgtMegaKey, j.sourceProvider, j.targetProvider, "files", pathsRaw,
-		j.targetDir, j.repositoryID, j.repositoryRoot, j.cronExpression, j.timezone, int64(j.retentionCount), int64(j.threads), j.status, int64(j.runGeneration),
+		j.targetDir, j.repositoryID, j.repositoryRoot, j.cronExpression, j.timezone, int64(j.retentionCount), int64(j.threads), j.status, int64(j.runGeneration), nil,
 		lastRun, lastRunStatus, int64(j.totalFiles), j.totalBytes, int64(j.processedFiles), j.processedBytes, j.deduplicatedBytes, int64(j.failedFiles),
 		errCode, j.deletionState, j.createdAt, j.updatedAt, int64(1), nil, int64(0), nil, int64(0), false, nil, nil,
 	}
@@ -1831,7 +1831,7 @@ func restoreRunRowValues(r *backupModuleRestoreRunRecord) []driver.Value {
 	}
 	return []driver.Value{
 		r.id, r.restoreJobID, int64(r.generation), r.status, int64(r.totalFiles), r.totalBytes,
-		int64(r.processedFiles), r.processedBytes, int64(r.failedFiles), errCode,
+		int64(r.processedFiles), r.processedBytes, int64(r.failedFiles), errCode, nil,
 		started, finished, r.createdAt, r.updatedAt,
 	}
 }
@@ -1907,7 +1907,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 				rows = append(rows, jobRowValues(j))
 			}
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 52}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 53}, nil
 
 	case strings.Contains(query, "SELECT cron_expression, timezone FROM backup_jobs WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[]) FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]
@@ -1919,9 +1919,9 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 	case strings.Contains(query, "FROM backup_jobs j WHERE id = $1 AND user_id = $2"):
 		j, ok := s.jobs[asString(args[0].Value)]
 		if !ok || j.userID != asString(args[1].Value) {
-			return &backupProfileConnectionRows{columns: 52}, nil
+			return &backupProfileConnectionRows{columns: 53}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 52}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{jobRowValues(j)}, columns: 53}, nil
 
 	case strings.Contains(query, "SELECT status, run_generation FROM backup_jobs WHERE id = $1 FOR UPDATE"):
 		j, ok := s.jobs[asString(args[0].Value)]
@@ -1954,7 +1954,7 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 		jobID, userID := asString(args[0].Value), asString(args[1].Value)
 		j, ok := s.jobs[jobID]
 		if !ok || j.userID != userID {
-			return &backupProfileConnectionRows{columns: 17}, nil
+			return &backupProfileConnectionRows{columns: 18}, nil
 		}
 		var rows [][]driver.Value
 		for _, r := range s.runs {
@@ -1977,10 +1977,10 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 			rows = append(rows, []driver.Value{
 				r.id, r.backupJobID, int64(r.generation), r.trigger, schedKey, r.state,
 				int64(r.totalFiles), r.totalBytes, int64(r.processedFiles), r.processedBytes, r.deduplicatedBytes, int64(r.failedFiles),
-				errCode, started, finished, r.createdAt, r.updatedAt,
+				errCode, nil, started, finished, r.createdAt, r.updatedAt,
 			})
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 17}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 18}, nil
 
 	case strings.Contains(query, "FROM backup_snapshots") && strings.Contains(query, "ORDER BY created_at DESC"):
 		jobID := asString(args[0].Value)
@@ -2355,19 +2355,19 @@ func (s *backupModuleTestState) execQuery(query string, args []driver.NamedValue
 				rows = append(rows, restoreRunRowValues(rr))
 			}
 		}
-		return &backupProfileConnectionRows{rows: rows, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: rows, columns: 15}, nil
 
 	case strings.Contains(query, "FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1 AND j.user_id = $2"):
 		runID, userID := asString(args[0].Value), asString(args[1].Value)
 		rr, ok := s.restoreRuns[runID]
 		if !ok {
-			return &backupProfileConnectionRows{columns: 14}, nil
+			return &backupProfileConnectionRows{columns: 15}, nil
 		}
 		rj := s.restoreJobs[rr.restoreJobID]
 		if rj == nil || rj.userID != userID {
-			return &backupProfileConnectionRows{columns: 14}, nil
+			return &backupProfileConnectionRows{columns: 15}, nil
 		}
-		return &backupProfileConnectionRows{rows: [][]driver.Value{restoreRunRowValues(rr)}, columns: 14}, nil
+		return &backupProfileConnectionRows{rows: [][]driver.Value{restoreRunRowValues(rr)}, columns: 15}, nil
 
 	case strings.Contains(query, "FROM restore_items i JOIN restore_runs r"):
 		runID, userID := asString(args[0].Value), asString(args[1].Value)
@@ -2461,8 +2461,19 @@ func (s *backupModuleTestState) execUpdate(query string, args []driver.NamedValu
 		jobID := asString(args[0].Value)
 		var n int64
 		for _, r := range s.runs {
-			if r.backupJobID == jobID && (r.state == "QUEUED" || r.state == "SCANNING" || r.state == "RUNNING" || r.state == "VERIFYING") {
+			if r.backupJobID == jobID && (r.state == "QUEUED" || r.state == "SCANNING" || r.state == "RUNNING" || r.state == "VERIFYING" || r.state == "WAITING_RATE_LIMIT") {
 				r.state = "CANCELLED"
+				n++
+			}
+		}
+		return driver.RowsAffected(n), nil
+
+	case strings.Contains(query, "DELETE FROM backup_snapshots WHERE backup_job_id = $1 AND state = 'PUBLISHING'"):
+		jobID := asString(args[0].Value)
+		var n int64
+		for id, sn := range s.snapshots {
+			if sn.backupJobID == jobID && sn.state == "PUBLISHING" {
+				delete(s.snapshots, id)
 				n++
 			}
 		}

@@ -73,7 +73,7 @@ var syncActionSources = actionSources{
 // backupActionSources is the backup job transition table.
 var backupActionSources = actionSources{
 	JobActionStart:  {"IDLE", "FAILED"},
-	JobActionPause:  {"IDLE", "FAILED", "QUEUED", "SCANNING", "RUNNING", "VERIFYING"},
+	JobActionPause:  {"IDLE", "FAILED", "QUEUED", "SCANNING", "RUNNING", "VERIFYING", "WAITING_RATE_LIMIT"},
 	JobActionResume: {"PAUSED"},
 }
 

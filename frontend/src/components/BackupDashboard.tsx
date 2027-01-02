@@ -309,6 +309,8 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                         ? t('backup.scanningPhase')
                         : job.status === 'VERIFYING'
                         ? t('backup.verifyingPhase')
+                        : job.status === 'WAITING_RATE_LIMIT'
+                        ? t('backup.waitingRateLimitPhase')
                         : t('backup.runningPhase')}
                     </h3>
                   </div>
@@ -325,6 +327,21 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                     transferred: t('dashboard.transferred'),
                     remaining: t('dashboard.remaining'),
                   }}
+                />
+              </div>
+            )}
+
+            {/* Provider Rate Limit Waiting Banner */}
+            {job.status === 'WAITING_RATE_LIMIT' && (
+              <div role="status">
+                <Banner
+                  status="info"
+                  title={t('backup.waitingRateLimitTitle')}
+                  description={
+                    job.resume_after
+                      ? t('backup.waitingRateLimitNextAttempt', { time: formatDateTime(job.resume_after) })
+                      : t('backup.waitingRateLimitAutoResume')
+                  }
                 />
               </div>
             )}
@@ -547,6 +564,11 @@ export function BackupDashboard({ backupId, onBack }: BackupDashboardProps) {
                           </td>
                           <td data-label={t('migrations.status')} className="px-3 py-3">
                             <StatusBadge status={run.state} size="sm" />
+                            {run.state === 'WAITING_RATE_LIMIT' && run.resume_after && (
+                              <p className="mt-1 text-[10px] text-[var(--color-text-muted)]">
+                                {t('migrations.nextAttempt', { time: formatDateTime(run.resume_after) })}
+                              </p>
+                            )}
                             {run.error_code && (
                               <p className="mt-1 max-w-48 truncate text-[10px] text-[var(--color-error-text)]" title={translateApiError(run.error_code)}>
                                 {translateApiError(run.error_code)}

@@ -596,4 +596,133 @@ describe('BackupSnapshotBrowser', () => {
       expect(container.textContent).toContain('Restore progress');
     });
   });
+
+  it('shows waiting state with next attempt time for rate-limited restore runs and allows cancelling', async () => {
+    vi.mocked(apiJson).mockImplementation(async (url: string) => {
+      if (url.endsWith('/snapshots')) {
+        return jsonResult(mockSnapshots);
+      }
+      if (url.endsWith('/verify')) {
+        return jsonResult([]);
+      }
+      if (url.endsWith('/restore')) {
+        return jsonResult([
+          {
+            id: 'restore-rl-1',
+            status: 'WAITING_RATE_LIMIT',
+            total_files: 100,
+            processed_files: 40,
+            total_bytes: 1_000_000_000,
+            processed_bytes: 400_000_000,
+            failed_files: 0,
+            resume_after: '2026-08-22T08:00:00Z',
+          },
+        ]);
+      }
+      return jsonResult(null);
+    });
+
+    await act(async () => {
+      root.render(
+        <BackupSnapshotBrowser
+          jobID="job-1"
+          encrypted={false}
+          isMailBackup
+          onBack={vi.fn()}
+        />
+      );
+    });
+
+    expect(container.textContent).toContain('WAITING FOR PROVIDER LIMIT');
+    expect(container.textContent).toContain('Waiting for provider limit — next attempt:');
+    expect(container.textContent).toContain('Cancel restore');
+  });
+
+  it('shows daily upload limit estimate when previewing a mail restore to Gmail', async () => {
+    vi.mocked(apiJson).mockImplementation(async (url: string) => {
+      if (url.endsWith('/snapshots')) {
+        return jsonResult(mockSnapshots);
+      }
+      if (url.endsWith('/verify')) {
+        return jsonResult([]);
+      }
+      if (url.endsWith('/restore')) {
+        return jsonResult([]);
+      }
+      if (url.includes('/items')) {
+        return jsonResult(mockSnapshotItems);
+      }
+      if (url.endsWith('/profiles')) {
+        return jsonResult({
+          profiles: [
+            { id: 'prof-gmail', name: 'My Gmail', provider: 'gmail' },
+          ],
+        });
+      }
+      if (url.endsWith('/restore/previews')) {
+        return jsonResult({ id: 'prev-gmail', status: 'QUEUED', total_files: 0, total_directories: 0, total_bytes: 0 });
+      }
+      if (url.endsWith('/restore/previews/prev-gmail')) {
+        return jsonResult({
+          id: 'prev-gmail',
+          status: 'READY',
+          total_files: 500,
+          total_directories: 5,
+          total_bytes: 2_000_000_000, // 2 GB -> 4 days at 500 MB/day
+          existing_file_conflicts: 0,
+          mergeable_directories: 0,
+          type_conflicts: 0,
+          unavailable_items: 0,
+          expected_skips: 0,
+          expected_renames: 0,
+          metadata_warnings: 0,
+          conflict_examples: [],
+        });
+      }
+      return jsonResult(null);
+    });
+
+    await act(async () => {
+      root.render(
+        <BackupSnapshotBrowser
+          jobID="job-1"
+          encrypted={false}
+          isMailBackup
+          onBack={vi.fn()}
+        />
+      );
+    });
+
+    // Open snapshot
+    const snapshotBtn = container.querySelector('button span strong') as HTMLElement;
+    await act(async () => {
+      snapshotBtn.closest('button')?.click();
+    });
+
+    // Select all & open restore dialog
+    const buttons = () => Array.from(document.querySelectorAll('button'));
+    await act(async () => {
+      buttons().find((b) => b.textContent?.includes('Select entire snapshot'))?.click();
+    });
+    await act(async () => {
+      buttons().find((b) => b.textContent?.includes('Restore selected'))?.click();
+    });
+
+    // Choose Gmail profile
+    const select = document.querySelector('dialog select') as HTMLSelectElement;
+    await act(async () => {
+      select.value = 'prof-gmail';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    expect(document.querySelector('dialog')?.textContent).toContain('Provider daily transfer limit applies');
+    expect(document.querySelector('dialog')?.textContent).toContain('500');
+
+    // Run preview to get exact day estimate
+    await act(async () => {
+      buttons().find((b) => b.textContent?.includes('Create preview'))?.click();
+    });
+
+    expect(document.querySelector('dialog')?.textContent).toContain('~4 day(s)');
+  });
 });

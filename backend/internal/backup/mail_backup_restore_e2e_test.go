@@ -145,6 +145,9 @@ func newE2EMailRestoreStore(
 func (s *e2eMailRestoreStore) ExpireRestorePreviewsContext(context.Context) error          { return nil }
 func (s *e2eMailRestoreStore) RecoverStaleRestorePlanningContext(context.Context) error    { return nil }
 func (s *e2eMailRestoreStore) RecoverStaleRestoreItemsContext(context.Context) (int64, error) { return 0, nil }
+func (s *e2eMailRestoreStore) ResumeDueRateLimitedRestoreRunsContext(context.Context, time.Time) (int, error) {
+	return 0, nil
+}
 func (s *e2eMailRestoreStore) SkipBlockedRestoreItemsContext(context.Context) (int64, error)  { return 0, nil }
 func (s *e2eMailRestoreStore) FinalizeCancellingRestoreRunsContext(context.Context) (int, error) { return 0, nil }
 func (s *e2eMailRestoreStore) BackupRepositoryTokenSink(string) db.OAuthTokenSink          { return nil }

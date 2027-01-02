@@ -60,6 +60,7 @@ type BackupJob struct {
 	Threads                      int            `json:"threads"`
 	Status                       string         `json:"status"`
 	RunGeneration                int            `json:"-"`
+	ResumeAfter                  sql.NullTime   `json:"-"`
 	LastRunAt                    sql.NullTime   `json:"last_run_at,omitempty"`
 	LastRunStatus                sql.NullString `json:"last_run_status,omitempty"`
 	TotalFiles                   int            `json:"total_files"`
@@ -108,6 +109,7 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		LastRunAt            *string     `json:"last_run_at,omitempty"`
 		LastRunStatus        *string     `json:"last_run_status,omitempty"`
 		ErrorCode            *string     `json:"error_code,omitempty"`
+		ResumeAfter          *string     `json:"resume_after,omitempty"`
 		CatalogCopiedAt      *string     `json:"catalog_copied_at,omitempty"`
 		AllowedActions       []JobAction `json:"allowed_actions"`
 		Encrypted            *bool       `json:"encrypted"`
@@ -123,6 +125,7 @@ func (b BackupJob) MarshalJSON() ([]byte, error) {
 		CatalogCopiedAt:      nullTimeISO(b.CatalogCopiedAt),
 		LastRunStatus:        nullStringPtr(b.LastRunStatus),
 		ErrorCode:            nullStringPtr(b.ErrorCode),
+		ResumeAfter:          nullTimeISO(b.ResumeAfter),
 	})
 }
 
@@ -140,6 +143,7 @@ type BackupRun struct {
 	DeduplicatedBytes int64          `json:"deduplicated_bytes"`
 	FailedFiles       int            `json:"failed_files"`
 	ErrorCode         sql.NullString `json:"error_code,omitempty"`
+	ResumeAfter       sql.NullTime   `json:"-"`
 	StartedAt         sql.NullTime   `json:"started_at,omitempty"`
 	FinishedAt        sql.NullTime   `json:"finished_at,omitempty"`
 	CreatedAt         time.Time      `json:"created_at"`
@@ -155,12 +159,14 @@ func (r BackupRun) MarshalJSON() ([]byte, error) {
 		*alias
 		ScheduledLocalKey *string `json:"scheduled_local_key,omitempty"`
 		ErrorCode         *string `json:"error_code,omitempty"`
+		ResumeAfter       *string `json:"resume_after,omitempty"`
 		StartedAt         *string `json:"started_at,omitempty"`
 		FinishedAt        *string `json:"finished_at,omitempty"`
 	}{
 		alias:             (*alias)(&r),
 		ScheduledLocalKey: nullStringPtr(r.ScheduledLocalKey),
 		ErrorCode:         nullStringPtr(r.ErrorCode),
+		ResumeAfter:       nullTimeISO(r.ResumeAfter),
 		StartedAt:         nullTimeISO(r.StartedAt),
 		FinishedAt:        nullTimeISO(r.FinishedAt),
 	})
@@ -687,7 +693,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 	err = tx.QueryRowContext(ctx, `
 		SELECT `+backupJobColumns+`,
 			r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state, r.total_files, r.total_bytes, r.processed_files,
-			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
+			r.processed_bytes, r.deduplicated_bytes, r.failed_files, r.error_code, r.resume_after, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
 		JOIN backup_jobs j ON j.id = r.backup_job_id
 		WHERE r.state = 'QUEUED' AND j.status = 'QUEUED' AND j.run_generation = r.generation AND j.deletion_state = 'ACTIVE'
@@ -695,7 +701,7 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 		FOR UPDATE OF r SKIP LOCKED
 		LIMIT 1`).Scan(append(backupJobFields(job),
 		&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles,
-		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
+		&run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles, &run.ErrorCode, &run.ResumeAfter, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 	)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, nil
@@ -705,10 +711,10 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 	}
 	// format_checked promises that this worker handles the format of the job. The
 	// database refuses to give encrypted jobs to workers that do not set it.
-	if _, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'SCANNING', format_checked = TRUE, started_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'QUEUED'`, run.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'SCANNING', format_checked = TRUE, resume_after = NULL, started_at = COALESCE(started_at, CURRENT_TIMESTAMP) WHERE id = $1 AND state = 'QUEUED'`, run.ID); err != nil {
 		return nil, nil, fmt.Errorf("mark backup run scanning: %w", err)
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'SCANNING' WHERE id = $1 AND run_generation = $2 AND status = 'QUEUED'`, job.ID, run.Generation)
+	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'SCANNING', resume_after = NULL WHERE id = $1 AND run_generation = $2 AND status = 'QUEUED'`, job.ID, run.Generation)
 	if err != nil {
 		return nil, nil, fmt.Errorf("mark backup job scanning: %w", err)
 	}
@@ -728,7 +734,14 @@ func claimNextQueuedBackupRunContext(ctx context.Context, database *sql.DB) (*Ba
 
 func createBackupSnapshotDraftContext(ctx context.Context, database *sql.DB, jobID, runID string, selectedRoots StringArray) (string, error) {
 	var id string
-	err := database.QueryRowContext(ctx, `INSERT INTO backup_snapshots (backup_job_id, backup_run_id, selected_roots) VALUES ($1, $2, $3) RETURNING id`, jobID, runID, selectedRoots).Scan(&id)
+	err := database.QueryRowContext(ctx, `
+		INSERT INTO backup_snapshots (backup_job_id, backup_run_id, selected_roots)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (backup_job_id, backup_run_id) DO UPDATE
+		SET updated_at = CURRENT_TIMESTAMP
+		WHERE backup_snapshots.state = 'PUBLISHING'
+		RETURNING id
+	`, jobID, runID, selectedRoots).Scan(&id)
 	return id, err
 }
 
@@ -894,6 +907,7 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 		INSERT INTO backup_snapshot_items (
 			backup_snapshot_id, relative_path, is_dir, size_bytes, mtime, metadata, file_sha256, state, error_code
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
+		ON CONFLICT (backup_snapshot_id, relative_path) DO NOTHING
 		RETURNING id
 	`)
 	if err != nil {
@@ -929,6 +943,10 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 			item.State,
 			item.ErrorCode,
 		).Scan(&itemID)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Item was already persisted in this draft snapshot before a rate-limit pause.
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -1096,7 +1114,7 @@ func publishBackupSnapshotAndFinalizeContext(ctx context.Context, database *sql.
 	if err != nil || n != 1 {
 		return false, err
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, finished_at = CURRENT_TIMESTAMP WHERE id = $8 AND backup_job_id = $9 AND generation = $10 AND state = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, runID, jobID, generation)
+	result, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, resume_after = NULL, finished_at = CURRENT_TIMESTAMP WHERE id = $8 AND backup_job_id = $9 AND generation = $10 AND state = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, runID, jobID, generation)
 	if err != nil {
 		return false, err
 	}
@@ -1104,7 +1122,7 @@ func publishBackupSnapshotAndFinalizeContext(ctx context.Context, database *sql.
 	if err != nil || n != 1 {
 		return false, err
 	}
-	result, err = tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'IDLE', last_run_at = CURRENT_TIMESTAMP, last_run_status = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, error_code = NULL WHERE id = $8 AND run_generation = $9 AND status = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, jobID, generation)
+	result, err = tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'IDLE', last_run_at = CURRENT_TIMESTAMP, last_run_status = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5, deduplicated_bytes = $6, failed_files = $7, error_code = NULL, resume_after = NULL WHERE id = $8 AND run_generation = $9 AND status = 'VERIFYING'`, runState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, jobID, generation)
 	if err != nil {
 		return false, err
 	}
@@ -1886,7 +1904,7 @@ func listBackupRunsForOwnerContext(ctx context.Context, database *sql.DB, backup
 	rows, err := database.QueryContext(ctx, `
 		SELECT r.id, r.backup_job_id, r.generation, r.trigger, r.scheduled_local_key, r.state,
 			r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.deduplicated_bytes, r.failed_files,
-			r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at
+			r.error_code, r.resume_after, r.started_at, r.finished_at, r.created_at, r.updated_at
 		FROM backup_runs r
 		JOIN backup_jobs j ON j.id = r.backup_job_id
 		WHERE r.backup_job_id = $1 AND j.user_id = $2
@@ -1903,7 +1921,7 @@ func listBackupRunsForOwnerContext(ctx context.Context, database *sql.DB, backup
 		if err := rows.Scan(
 			&run.ID, &run.BackupJobID, &run.Generation, &run.Trigger, &run.ScheduledLocalKey, &run.State,
 			&run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.DeduplicatedBytes, &run.FailedFiles,
-			&run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
+			&run.ErrorCode, &run.ResumeAfter, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1985,7 +2003,7 @@ const backupJobColumns = `j.id, j.user_id, j.lock_id, j.source_profile_id, j.tar
 			j.source_refresh_token_encrypted, j.source_token_expires_at, j.source_mega_session_id_encrypted, j.source_mega_master_key_encrypted,
 			j.target_url, j.target_username, j.target_password_encrypted, j.target_refresh_token_encrypted, j.target_token_expires_at,
 			j.target_mega_session_id_encrypted, j.target_mega_master_key_encrypted, j.source_provider, j.target_provider, j.resource_type, j.selected_paths,
-			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation,
+			j.target_dir, j.repository_id, j.repository_root, j.cron_expression, j.timezone, j.retention_count, j.threads, j.status, j.run_generation, j.resume_after,
 			j.last_run_at, j.last_run_status, j.total_files, j.total_bytes, j.processed_files, j.processed_bytes, j.deduplicated_bytes, j.failed_files,
 			j.error_code, j.deletion_state, j.created_at, j.updated_at, j.format_version, j.encryption_public_key,
 			j.catalog_copy_sequence, j.catalog_copied_at, j.catalog_copy_omitted, j.imported,
@@ -1998,7 +2016,7 @@ func backupJobFields(job *BackupJob) []any {
 		&job.SourceRefreshTokenEncrypted, &job.SourceTokenExpiresAt, &job.SourceMegaSessionIDEncrypted, &job.SourceMegaMasterKeyEncrypted,
 		&job.TargetURL, &job.TargetUsername, &job.TargetPasswordEncrypted, &job.TargetRefreshTokenEncrypted, &job.TargetTokenExpiresAt,
 		&job.TargetMegaSessionIDEncrypted, &job.TargetMegaMasterKeyEncrypted, &job.SourceProvider, &job.TargetProvider, &job.ResourceType, &job.SelectedPaths,
-		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration,
+		&job.TargetDir, &job.RepositoryID, &job.RepositoryRoot, &job.CronExpression, &job.Timezone, &job.RetentionCount, &job.Threads, &job.Status, &job.RunGeneration, &job.ResumeAfter,
 		&job.LastRunAt, &job.LastRunStatus, &job.TotalFiles, &job.TotalBytes, &job.ProcessedFiles, &job.ProcessedBytes, &job.DeduplicatedBytes, &job.FailedFiles,
 		&job.ErrorCode, &job.DeletionState, &job.CreatedAt, &job.UpdatedAt, &job.FormatVersion, &job.EncryptionPublicKey,
 		&job.CatalogCopySequence, &job.CatalogCopiedAt, &job.CatalogOmittedSnapshots, &job.Imported,
@@ -2036,7 +2054,7 @@ func claimBackupJobPassContext(ctx context.Context, database *sql.DB, jobID, tri
 	if err != nil {
 		return BackupPassClaim{}, err
 	}
-	if status == "QUEUED" || status == "SCANNING" || status == "RUNNING" || status == "VERIFYING" {
+	if status == "QUEUED" || status == "SCANNING" || status == "RUNNING" || status == "VERIFYING" || status == "WAITING_RATE_LIMIT" {
 		return BackupPassClaim{Outcome: BackupClaimOverlap}, nil
 	}
 	if !slices.Contains(backupActionSources[JobActionStart], status) {
@@ -2156,7 +2174,7 @@ func completeBackupRunContext(ctx context.Context, database *sql.DB, jobID strin
 	result, err := tx.ExecContext(ctx, `
 		UPDATE backup_runs
 		SET state = $1, total_files = $2, total_bytes = $3, processed_files = $4, processed_bytes = $5,
-			deduplicated_bytes = $6, failed_files = $7, error_code = $8, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+			deduplicated_bytes = $6, failed_files = $7, error_code = $8, resume_after = NULL, finished_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $9 AND backup_job_id = $10 AND generation = $11 AND state = $12
 	`, terminalState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, nullableString(errorCode), runID, jobID, generation, expectedState)
 	if err != nil {
@@ -2172,7 +2190,7 @@ func completeBackupRunContext(ctx context.Context, database *sql.DB, jobID strin
 	result, err = tx.ExecContext(ctx, `
 		UPDATE backup_jobs
 		SET status = $1, last_run_at = CURRENT_TIMESTAMP, last_run_status = $2, total_files = $3, total_bytes = $4,
-			processed_files = $5, processed_bytes = $6, deduplicated_bytes = $7, failed_files = $8, error_code = $9, updated_at = CURRENT_TIMESTAMP
+			processed_files = $5, processed_bytes = $6, deduplicated_bytes = $7, failed_files = $8, error_code = $9, resume_after = NULL, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $10 AND run_generation = $11 AND status = $12
 	`, jobState, terminalState, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, nullableString(errorCode), jobID, generation, expectedState)
 	if err != nil {
@@ -2199,4 +2217,124 @@ func nullableString(value *string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: *value, Valid: true}
+}
+
+// pauseBackupRunForRateLimitContext moves an active backup run and its job into
+// WAITING_RATE_LIMIT with resume_after while keeping any PUBLISHING draft
+// snapshot intact so already-stored packs and items are reused on resume.
+func pauseBackupRunForRateLimitContext(ctx context.Context, database *sql.DB, jobID string, generation int, runID, expectedState string, resumeAfter time.Time, totalFiles int, totalBytes int64, processedFiles int, processedBytes, deduplicatedBytes int64, failedFiles int) (bool, error) {
+	if expectedState != "SCANNING" && expectedState != "RUNNING" {
+		return false, fmt.Errorf("invalid backup rate-limit pause state %q", expectedState)
+	}
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin backup rate-limit pause: %w", err)
+	}
+	defer tx.Rollback()
+
+	utc := resumeAfter.UTC()
+	result, err := tx.ExecContext(ctx, `
+		UPDATE backup_runs
+		SET state = 'WAITING_RATE_LIMIT',
+		    resume_after = $1,
+		    total_files = $2,
+		    total_bytes = $3,
+		    processed_files = $4,
+		    processed_bytes = $5,
+		    deduplicated_bytes = $6,
+		    failed_files = $7,
+		    error_code = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $8 AND backup_job_id = $9 AND generation = $10 AND state = $11
+	`, utc, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, runID, jobID, generation, expectedState)
+	if err != nil {
+		return false, fmt.Errorf("pause backup run for rate limit: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil || updated == 0 {
+		return false, err
+	}
+
+	result, err = tx.ExecContext(ctx, `
+		UPDATE backup_jobs
+		SET status = 'WAITING_RATE_LIMIT',
+		    resume_after = $1,
+		    total_files = $2,
+		    total_bytes = $3,
+		    processed_files = $4,
+		    processed_bytes = $5,
+		    deduplicated_bytes = $6,
+		    failed_files = $7,
+		    error_code = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $8 AND run_generation = $9 AND status = $10
+	`, utc, totalFiles, totalBytes, processedFiles, processedBytes, deduplicatedBytes, failedFiles, jobID, generation, expectedState)
+	if err != nil {
+		return false, fmt.Errorf("pause backup job for rate limit: %w", err)
+	}
+	updated, err = result.RowsAffected()
+	if err != nil || updated == 0 {
+		return false, fmt.Errorf("backup job state no longer matches run")
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit backup rate-limit pause: %w", err)
+	}
+	return true, nil
+}
+
+// resumeDueRateLimitedBackupRunsContext moves waiting backup runs whose
+// resume_after window has elapsed back to QUEUED so a worker claims them again.
+func resumeDueRateLimitedBackupRunsContext(ctx context.Context, database *sql.DB, now time.Time) (int, error) {
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin backup rate-limit resume: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+		UPDATE backup_runs r
+		SET state = 'QUEUED', resume_after = NULL, updated_at = CURRENT_TIMESTAMP
+		FROM backup_jobs j
+		WHERE j.id = r.backup_job_id
+		  AND j.run_generation = r.generation
+		  AND j.status = 'WAITING_RATE_LIMIT'
+		  AND j.deletion_state = 'ACTIVE'
+		  AND r.state = 'WAITING_RATE_LIMIT'
+		  AND r.resume_after IS NOT NULL
+		  AND r.resume_after <= $1
+		RETURNING r.backup_job_id, r.generation
+	`, now.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("resume due rate-limited backup runs: %w", err)
+	}
+	defer rows.Close()
+
+	type resumedJob struct {
+		jobID      string
+		generation int
+	}
+	var resumed []resumedJob
+	for rows.Next() {
+		var item resumedJob
+		if err := rows.Scan(&item.jobID, &item.generation); err != nil {
+			return 0, fmt.Errorf("scan resumed backup run: %w", err)
+		}
+		resumed = append(resumed, item)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate resumed backup runs: %w", err)
+	}
+	for _, item := range resumed {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE backup_jobs
+			SET status = 'QUEUED', resume_after = NULL, updated_at = CURRENT_TIMESTAMP
+			WHERE id = $1 AND run_generation = $2 AND status = 'WAITING_RATE_LIMIT'
+		`, item.jobID, item.generation); err != nil {
+			return 0, fmt.Errorf("requeue resumed backup job: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit backup rate-limit resume: %w", err)
+	}
+	return len(resumed), nil
 }

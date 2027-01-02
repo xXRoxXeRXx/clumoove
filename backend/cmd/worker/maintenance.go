@@ -15,6 +15,8 @@ type workerMaintenance struct {
 	migrations              db.MigrationStore
 	syncs                   db.SyncStore
 	tasks                   db.TaskStore
+	backups                 db.BackupStore
+	restores                db.RestoreStore
 	notifications           db.NotificationStore
 	queue                   *queue.Queue
 	indexer                 *indexer.Indexer
@@ -31,17 +33,23 @@ func newWorkerMaintenance(database *sql.DB, q *queue.Queue, idx *indexer.Indexer
 	var migrations db.MigrationStore
 	var syncs db.SyncStore
 	var tasks db.TaskStore
+	var backups db.BackupStore
+	var restores db.RestoreStore
 	var notifications db.NotificationStore
 	if database != nil {
 		migrations = db.NewMigrationStore(database)
 		syncs = db.NewSyncStore(database)
 		tasks = db.NewTaskStore(database)
+		backups = db.NewBackupStore(database)
+		restores = db.NewRestoreStore(database)
 		notifications = db.NewNotificationStore(database)
 	}
 	return &workerMaintenance{
 		migrations:    migrations,
 		syncs:         syncs,
 		tasks:         tasks,
+		backups:       backups,
+		restores:      restores,
 		notifications: notifications,
 		queue:         q,
 		indexer:       idx,
@@ -187,9 +195,9 @@ func (m *workerMaintenance) requeueFailedTasks(ctx context.Context) {
 }
 
 func (m *workerMaintenance) runRateLimitRecoveryScheduler(ctx context.Context) {
-	// Check immediately on startup so migrations whose resume_after passed
+	// Check immediately on startup so jobs whose resume_after passed
 	// during a worker restart resume without waiting for the first tick.
-	m.resumeRateLimitedMigrations(ctx)
+	m.resumeRateLimitedJobs(ctx)
 
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -199,35 +207,51 @@ func (m *workerMaintenance) runRateLimitRecoveryScheduler(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.resumeRateLimitedMigrations(ctx)
+			m.resumeRateLimitedJobs(ctx)
 		}
 	}
 }
 
-func (m *workerMaintenance) resumeRateLimitedMigrations(ctx context.Context) {
-	if m.migrations == nil {
-		return
-	}
-	resumed, err := m.migrations.ResumeDueRateLimitedMigrations(ctx, time.Now())
-	if err != nil {
-		workerLogf("maintenance", "[RateLimitRecovery] resume due migrations: %v\n", err)
-	}
-	notify := false
-	for _, r := range resumed {
-		workerLogf("maintenance", "[RateLimitRecovery] Provider limit window elapsed for migration %s; resuming\n", r.ID)
-		if r.NeedsDiscovery && m.indexer != nil {
-			m.recoveredIndexers.Add(1)
-			id := r.ID
-			go func() {
-				defer m.recoveredIndexers.Done()
-				m.indexer.Start(ctx, id)
-			}()
-		} else {
-			notify = true
+func (m *workerMaintenance) resumeRateLimitedJobs(ctx context.Context) {
+	now := time.Now()
+	if m.migrations != nil {
+		resumed, err := m.migrations.ResumeDueRateLimitedMigrations(ctx, now)
+		if err != nil {
+			workerLogf("maintenance", "[RateLimitRecovery] resume due migrations: %v\n", err)
+		}
+		notify := false
+		for _, r := range resumed {
+			workerLogf("maintenance", "[RateLimitRecovery] Provider limit window elapsed for migration %s; resuming\n", r.ID)
+			if r.NeedsDiscovery && m.indexer != nil {
+				m.recoveredIndexers.Add(1)
+				id := r.ID
+				go func() {
+					defer m.recoveredIndexers.Done()
+					m.indexer.Start(ctx, id)
+				}()
+			} else {
+				notify = true
+			}
+		}
+		if notify {
+			m.notifyTaskAvailable(ctx)
 		}
 	}
-	if notify {
-		m.notifyTaskAvailable(ctx)
+	if m.backups != nil {
+		resumed, err := m.backups.ResumeDueRateLimitedBackupRunsContext(ctx, now)
+		if err != nil {
+			workerLogf("maintenance", "[RateLimitRecovery] resume due backup runs: %v\n", err)
+		} else if resumed > 0 {
+			workerLogf("maintenance", "[RateLimitRecovery] Re-queued %d rate-limited backup run(s)\n", resumed)
+		}
+	}
+	if m.restores != nil {
+		resumed, err := m.restores.ResumeDueRateLimitedRestoreRunsContext(ctx, now)
+		if err != nil {
+			workerLogf("maintenance", "[RateLimitRecovery] resume due restore runs: %v\n", err)
+		} else if resumed > 0 {
+			workerLogf("maintenance", "[RateLimitRecovery] Resumed %d rate-limited restore run(s)\n", resumed)
+		}
 	}
 }
 

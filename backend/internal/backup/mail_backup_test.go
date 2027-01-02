@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net"
 	"slices"
 	"strings"
@@ -12,8 +13,10 @@ import (
 	"time"
 
 	"backend/internal/backuprepo"
+	"backend/internal/crypto"
 	"backend/internal/db"
 	"backend/internal/imaptest"
+	"backend/internal/oauth"
 	"backend/internal/restore"
 	"backend/internal/storage"
 )
@@ -27,6 +30,92 @@ func newInMemoryMailBackupStore(job *db.BackupJob, run *db.BackupRun) *inMemoryM
 	return &inMemoryMailBackupStore{
 		inMemoryBoxBackupStore: newInMemoryBoxBackupStore(job, run),
 	}
+}
+
+func (s *inMemoryMailBackupStore) CreateBackupSnapshotDraftContext(_ context.Context, _, runID string, _ db.StringArray) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, snap := range s.snapshots {
+		if snap.State == "PUBLISHING" && id == "snap-"+runID {
+			return id, nil
+		}
+	}
+	id := "snap-" + runID
+	s.snapshots[id] = &db.BackupSnapshot{ID: id, State: "PUBLISHING", CreatedAt: time.Now().UTC()}
+	return id, nil
+}
+
+func (s *inMemoryMailBackupStore) BatchCreateBackupSnapshotItemsAndBlocksContext(_ context.Context, snapshotID string, items []db.BatchSnapshotItem) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing := make(map[string]struct{}, len(s.items[snapshotID]))
+	for _, it := range s.items[snapshotID] {
+		existing[it.RelativePath] = struct{}{}
+	}
+	for _, it := range items {
+		if _, dup := existing[it.RelativePath]; dup {
+			continue
+		}
+		existing[it.RelativePath] = struct{}{}
+		s.items[snapshotID] = append(s.items[snapshotID], it)
+	}
+	return nil
+}
+
+func (s *inMemoryMailBackupStore) PauseBackupRunForRateLimitContext(
+	_ context.Context,
+	_ string,
+	_ int,
+	_, expectedState string,
+	resumeAfter time.Time,
+	totalFiles int,
+	totalBytes int64,
+	processedFiles int,
+	processedBytes, deduplicatedBytes int64,
+	failedFiles int,
+) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run.State != expectedState {
+		return false, nil
+	}
+	s.run.State = "WAITING_RATE_LIMIT"
+	s.run.ResumeAfter = sql.NullTime{Time: resumeAfter.UTC(), Valid: true}
+	s.run.TotalFiles = totalFiles
+	s.run.TotalBytes = totalBytes
+	s.run.ProcessedFiles = processedFiles
+	s.run.ProcessedBytes = processedBytes
+	s.run.DeduplicatedBytes = deduplicatedBytes
+	s.run.FailedFiles = failedFiles
+	s.job.Status = "WAITING_RATE_LIMIT"
+	s.job.ResumeAfter = sql.NullTime{Time: resumeAfter.UTC(), Valid: true}
+	return true, nil
+}
+
+func (s *inMemoryMailBackupStore) ResumeDueRateLimitedBackupRunsContext(_ context.Context, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run.State != "WAITING_RATE_LIMIT" || !s.run.ResumeAfter.Valid || s.run.ResumeAfter.Time.After(now.UTC()) {
+		return 0, nil
+	}
+	s.run.State = "QUEUED"
+	s.run.ResumeAfter = sql.NullTime{}
+	s.job.Status = "QUEUED"
+	s.job.ResumeAfter = sql.NullTime{}
+	s.runClaimed = false
+	return 1, nil
+}
+
+func (s *inMemoryMailBackupStore) ClaimNextQueuedBackupRunContext(ctx context.Context) (*db.BackupJob, *db.BackupRun, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runClaimed || s.run.State == "WAITING_RATE_LIMIT" || s.run.State == "COMPLETED" || s.run.State == "FAILED" || s.run.State == "CANCELLED" {
+		return nil, nil, nil
+	}
+	s.runClaimed = true
+	s.run.State = "SCANNING"
+	s.job.Status = "SCANNING"
+	return s.job, s.run, nil
 }
 
 func (s *inMemoryMailBackupStore) startNextRun(run *db.BackupRun) {
@@ -56,6 +145,8 @@ func (s *inMemoryMailBackupStore) PublishBackupSnapshotAndFinalizeContext(
 		s.run.TotalFiles = totalFiles
 		s.run.TotalBytes = totalBytes
 		s.run.DeduplicatedBytes = deduplicatedBytes
+		s.job.Status = "IDLE"
+		s.job.ResumeAfter = sql.NullTime{}
 		s.latestSnapshotID = snapshotID
 		s.mu.Unlock()
 	}
@@ -839,4 +930,219 @@ func TestMailBackupRetentionCompactionAndRepositoryCheck(t *testing.T) {
 	if !slices.Contains(maintStore.deletedPack, oldPackID) {
 		t.Fatalf("deletedPack = %v, want %q deleted", maintStore.deletedPack, oldPackID)
 	}
+}
+
+type countingRateLimitMailSource struct {
+	*storage.IMAPProvider
+	srv           *imaptest.Server
+	limitAfter    int
+	streamedByUID map[uint32]int
+	totalStreamed int
+}
+
+type trackingReadCloser struct {
+	io.ReadCloser
+	onBytes func()
+	counted bool
+}
+
+func (r *trackingReadCloser) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 && !r.counted {
+		r.counted = true
+		r.onBytes()
+	}
+	return n, err
+}
+
+func (s *countingRateLimitMailSource) StreamMailMessage(ctx context.Context, mailbox string, uidValidity, uid uint32) (io.ReadCloser, error) {
+	if s.limitAfter > 0 && s.totalStreamed >= s.limitAfter {
+		s.srv.SetRateLimit(true, "Daily download limit exceeded")
+	}
+	rc, err := s.IMAPProvider.StreamMailMessage(ctx, mailbox, uidValidity, uid)
+	if err != nil {
+		return nil, err
+	}
+	return &trackingReadCloser{
+		ReadCloser: rc,
+		onBytes: func() {
+			s.totalStreamed++
+			s.streamedByUID[uid]++
+		},
+	}, nil
+}
+
+func TestMailBackupPausesAtProviderLimitAndResumesWithoutRedownloading(t *testing.T) {
+	msg1 := []byte("Message-ID: <rl-1@example.test>\r\nDate: Tue, 10 Mar 2026 08:10:00 +0000\r\nFrom: Alice <alice@example.test>\r\nSubject: First\r\n\r\nPayload one.\r\n")
+	msg2 := []byte("Message-ID: <rl-2@example.test>\r\nDate: Tue, 10 Mar 2026 09:10:00 +0000\r\nFrom: Bob <bob@example.test>\r\nSubject: Second\r\n\r\nPayload two.\r\n")
+
+	srv := imaptest.New(t, imaptest.Options{
+		TLSMode: imaptest.ModeImplicitTLS,
+		Users:   map[string]string{"user@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{
+				Name:        "INBOX",
+				UIDValidity: 10,
+				Messages: []imaptest.Message{
+					{UID: 1, Flags: []string{`\Seen`}, InternalDate: time.Date(2026, 3, 10, 8, 15, 0, 0, time.UTC), Body: msg1},
+					{UID: 2, Flags: []string{`\Flagged`}, InternalDate: time.Date(2026, 3, 10, 9, 15, 0, 0, time.UTC), Body: msg2},
+				},
+			},
+		},
+	})
+
+	job := formatTestJob(1)
+	job.SourceProvider = "gmail"
+	job.TargetProvider = "nextcloud"
+	job.ResourceType = "mails"
+	job.SelectedPaths = db.StringArray{"/INBOX"}
+
+	target := &minimalBackupTarget{files: map[string][]byte{}}
+	run := &db.BackupRun{ID: "run-rl", Generation: 1, Trigger: "manual", State: "QUEUED"}
+	store := newInMemoryMailBackupStore(job, run)
+
+	streamedByUID := map[uint32]int{}
+	attempt := 0
+	coord := mustNewTestCoordinator(t, Config{
+		Store: store,
+		ProviderFactory: func(context.Context, *db.BackupJob) (SourceProvider, TargetProvider, error) {
+			attempt++
+			limitAfter := 0
+			if attempt == 1 {
+				limitAfter = 1
+			}
+			return &countingRateLimitMailSource{
+				IMAPProvider:  newTestIMAPSource(t, srv, "user@example.test", "secret"),
+				srv:           srv,
+				limitAfter:    limitAfter,
+				streamedByUID: streamedByUID,
+			}, target, nil
+		},
+	})
+
+	beforePause := time.Now().UTC()
+	if worked, err := coord.PollOnce(context.Background()); err != nil || !worked {
+		t.Fatalf("first PollOnce() = (%v, %v), want (true, nil)", worked, err)
+	}
+	if run.State != "WAITING_RATE_LIMIT" || job.Status != "WAITING_RATE_LIMIT" {
+		t.Fatalf("after limit: run.State=%q job.Status=%q, want WAITING_RATE_LIMIT", run.State, job.Status)
+	}
+	if !run.ResumeAfter.Valid || !run.ResumeAfter.Time.After(beforePause) {
+		t.Fatalf("run.ResumeAfter = %+v, want valid future time", run.ResumeAfter)
+	}
+	if len(coord.packWriterSlots) != 0 {
+		t.Fatalf("packWriterSlots held = %d, want 0 (worker capacity must be released)", len(coord.packWriterSlots))
+	}
+	if visible := store.listVisibleSnapshots(); len(visible) != 0 {
+		t.Fatalf("visible snapshots while waiting = %d, want 0 (snapshot must not be published early)", len(visible))
+	}
+	if streamedByUID[1] != 1 || streamedByUID[2] != 0 {
+		t.Fatalf("after pause streamedByUID = %v, want {1:1}", streamedByUID)
+	}
+
+	// While resume_after is still in the future, polling does not re-claim the run.
+	if worked, err := coord.PollOnce(context.Background()); err != nil || worked {
+		t.Fatalf("PollOnce() before resume_after = (%v, %v), want (false, nil)", worked, err)
+	}
+
+	// Simulate provider limit window resetting and resume_after elapsing.
+	srv.SetRateLimit(false, "")
+	past := time.Now().UTC().Add(-time.Minute)
+	run.ResumeAfter = sql.NullTime{Time: past, Valid: true}
+	job.ResumeAfter = sql.NullTime{Time: past, Valid: true}
+
+	if worked, err := coord.PollOnce(context.Background()); err != nil || !worked {
+		t.Fatalf("resume PollOnce() = (%v, %v), want (true, nil)", worked, err)
+	}
+	if run.State != "COMPLETED" || job.Status != "IDLE" {
+		t.Fatalf("after resume: run.State=%q job.Status=%q, want (COMPLETED, IDLE)", run.State, job.Status)
+	}
+	if visible := store.listVisibleSnapshots(); len(visible) != 1 || visible[0].State != "READY" {
+		t.Fatalf("visible snapshots after resume = %+v, want 1 READY snapshot", visible)
+	}
+	if streamedByUID[1] != 1 || streamedByUID[2] != 1 {
+		t.Fatalf("after resume streamedByUID = %v, want {1:1, 2:1} (message 1 must not be re-downloaded)", streamedByUID)
+	}
+}
+
+func TestMailBackupRefreshesExpiredOAuthTokenOnResume(t *testing.T) {
+	enc := func(val, domain string) string {
+		e, err := crypto.EncryptWithDomain(val, credentialsTestKey, domain)
+		if err != nil {
+			t.Fatalf("EncryptWithDomain: %v", err)
+		}
+		return e
+	}
+	job := &db.BackupJob{
+		ID:                          "job-oauth-rl",
+		UserID:                      "user-1",
+		SourceProvider:              "gmail",
+		SourceURL:                   "oauth://gmail",
+		SourceUsername:              "user@gmail.com",
+		SourcePasswordEncrypted:     enc("expired-access", crypto.DomainOAuthAccessToken),
+		SourceRefreshTokenEncrypted: sql.NullString{String: enc("valid-refresh", crypto.DomainOAuthRefreshToken), Valid: true},
+		SourceTokenExpiresAt:        sql.NullTime{Time: time.Now().Add(-10 * time.Minute), Valid: true},
+		TargetProvider:              "nextcloud",
+		ResourceType:                "mails",
+	}
+	var refreshedCount int
+	var persistedAccess string
+	store := &oauthResumeBackupStore{
+		job: job,
+		onPersist: func(tokens db.EncryptedOAuthTokens) {
+			persistedAccess = tokens.Access
+		},
+	}
+	coord := &Coordinator{
+		store:         store,
+		encryptionKey: credentialsTestKey,
+		oauthRefresher: oauth.NewRefresher(oauth.RefresherConfig{
+			EncryptionKey: credentialsTestKey,
+			Refresh: func(_ context.Context, provider, refreshToken string) (*oauth.TokenResponse, error) {
+				if provider != "gmail" || refreshToken != "valid-refresh" {
+					t.Errorf("Refresh(%q, %q) unexpected", provider, refreshToken)
+				}
+				refreshedCount++
+				return &oauth.TokenResponse{
+					AccessToken:  "fresh-access-after-pause",
+					RefreshToken: "fresh-refresh",
+					ExpiresIn:    3600,
+				}, nil
+			},
+		}),
+	}
+	if err := coord.ensureFreshOAuthToken(context.Background(), job, "source"); err != nil {
+		t.Fatalf("ensureFreshOAuthToken() error = %v", err)
+	}
+	if refreshedCount != 1 {
+		t.Fatalf("refreshedCount = %d, want 1", refreshedCount)
+	}
+	if persistedAccess == "" || persistedAccess != job.SourcePasswordEncrypted {
+		t.Fatalf("persistedAccess not applied to resumed job")
+	}
+	plain, err := crypto.DecryptWithDomain(job.SourcePasswordEncrypted, credentialsTestKey, crypto.DomainOAuthAccessToken)
+	if err != nil || plain != "fresh-access-after-pause" {
+		t.Fatalf("decrypted access token = (%q, %v), want fresh-access-after-pause", plain, err)
+	}
+}
+
+type oauthResumeBackupStore struct {
+	stubStore
+	job       *db.BackupJob
+	onPersist func(db.EncryptedOAuthTokens)
+}
+
+func (s *oauthResumeBackupStore) GetBackupJobForOwnerContext(context.Context, string, string) (*db.BackupJob, error) {
+	cp := *s.job
+	return &cp, nil
+}
+func (s *oauthResumeBackupStore) BackupJobTokenSink(string, string) db.OAuthTokenSink { return s }
+func (s *oauthResumeBackupStore) Persist(_ context.Context, tokens db.EncryptedOAuthTokens, _ string) error {
+	s.job.SourcePasswordEncrypted = tokens.Access
+	s.job.SourceRefreshTokenEncrypted = tokens.NullRefresh()
+	s.job.SourceTokenExpiresAt = tokens.NullExpiresAt()
+	if s.onPersist != nil {
+		s.onPersist(tokens)
+	}
+	return nil
 }

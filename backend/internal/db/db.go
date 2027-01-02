@@ -1216,7 +1216,7 @@ $$ language 'plpgsql'`)
 				source_provider TEXT NOT NULL, target_provider TEXT NOT NULL, resource_type TEXT NOT NULL DEFAULT 'files', selected_paths JSONB NOT NULL DEFAULT '[]'::jsonb, target_dir TEXT NOT NULL,
 				repository_id UUID NOT NULL DEFAULT gen_random_uuid(), repository_root TEXT NOT NULL, format_version INT NOT NULL DEFAULT 1 CHECK (format_version >= 1), cron_expression TEXT NOT NULL, timezone TEXT NOT NULL,
 				retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1), threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
-				status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')), run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
+				status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')), run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0), resume_after TIMESTAMP WITH TIME ZONE,
 				last_run_at TIMESTAMP WITH TIME ZONE, last_run_status TEXT, total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT,
 				deletion_state TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (deletion_state IN ('ACTIVE','REQUESTED','DELETING','DELETED')), created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 			)`)
@@ -1237,9 +1237,13 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs catalog copies): %v\n", err)
 			}
-			err = replaceConstraint(db, "backup_jobs", "backup_jobs_status_check", "'IMPORT_FAILED'", `CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED'))`)
+			err = replaceConstraint(db, "backup_jobs", "backup_jobs_status_check", "'WAITING_RATE_LIMIT'", `CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED'))`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_jobs.status): %v\n", err)
+			}
+			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_jobs.resume_after): %v\n", err)
 			}
 			err = execIfMissing(db, `ALTER TABLE backup_jobs ADD COLUMN IF NOT EXISTS source_account_id TEXT, ADD COLUMN IF NOT EXISTS target_account_id TEXT`)
 			if err != nil {
@@ -1269,16 +1273,22 @@ $$ language 'plpgsql'`)
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_runs (
 				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), backup_job_id UUID NOT NULL REFERENCES backup_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0),
 				trigger TEXT NOT NULL CHECK (trigger IN ('manual','schedule','catch_up')), scheduled_local_key TEXT,
-				state TEXT NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','COMPLETED','PARTIAL','FAILED','CANCELLED')),
-				total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT,
+				state TEXT NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','COMPLETED','PARTIAL','FAILED','CANCELLED')),
+				total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, resume_after TIMESTAMP WITH TIME ZONE,
 				started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (backup_job_id, generation), UNIQUE (backup_job_id, id)
 			)`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_runs): %v\n", err)
 			}
+			err = replaceConstraint(db, "backup_runs", "backup_runs_state_check", "'WAITING_RATE_LIMIT'", `CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','COMPLETED','PARTIAL','FAILED','CANCELLED'))`)
+			if err != nil {
+				log.Printf("Failed schema migration (backup_runs.state): %v\n", err)
+			}
 			err = execIfMissing(db,
+				`ALTER TABLE backup_runs ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`,
 				`CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_runs_scheduled_local_key ON backup_runs(backup_job_id, scheduled_local_key) WHERE scheduled_local_key IS NOT NULL`,
 				`CREATE INDEX IF NOT EXISTS idx_backup_runs_queued ON backup_runs(created_at) WHERE state = 'QUEUED'`,
+				`CREATE INDEX IF NOT EXISTS idx_backup_runs_waiting_rate_limit ON backup_runs(resume_after) WHERE state = 'WAITING_RATE_LIMIT'`,
 				`CREATE INDEX IF NOT EXISTS idx_backup_runs_job_created ON backup_runs(backup_job_id, created_at DESC)`,
 			)
 			if err != nil {
@@ -1504,14 +1514,23 @@ $$ language 'plpgsql'`)
 				log.Printf("Failed schema migration (restore_jobs columns and indexes): %v\n", err)
 			}
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS restore_runs (
-				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_job_id, generation)
+				id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE, generation INT NOT NULL CHECK (generation > 0), status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')), total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0), total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0), processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0), processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0), failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0), error_code TEXT, resume_after TIMESTAMP WITH TIME ZONE, started_at TIMESTAMP WITH TIME ZONE, finished_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE (restore_job_id, generation)
 			)`)
 			if err != nil {
 				log.Printf("Failed schema migration (restore_runs): %v\n", err)
 			}
+			err = replaceConstraint(db, "restore_runs", "restore_runs_status_check", "'WAITING_RATE_LIMIT'", `CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED'))`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_runs.status): %v\n", err)
+			}
+			err = replaceIndex(db, "idx_restore_runs_active", "'WAITING_RATE_LIMIT'", `CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING')`)
+			if err != nil {
+				log.Printf("Failed schema migration (restore_runs active index): %v\n", err)
+			}
 			err = execIfMissing(db,
-				`CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')`,
+				`ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS resume_after TIMESTAMP WITH TIME ZONE`,
 				`CREATE INDEX IF NOT EXISTS idx_restore_runs_claim ON restore_runs(created_at) WHERE status = 'QUEUED'`,
+				`CREATE INDEX IF NOT EXISTS idx_restore_runs_waiting_rate_limit ON restore_runs(resume_after) WHERE status = 'WAITING_RATE_LIMIT'`,
 			)
 			if err != nil {
 				log.Printf("Failed schema migration (restore_runs columns and indexes): %v\n", err)

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // RestoreStore is the restore domain's persistence seam for previews, runs and
@@ -41,6 +42,8 @@ type RestoreStore interface {
 	CompleteRestoreDirectoryContext(ctx context.Context, lease Lease, runID string) error
 	WarnRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error
 	RetryRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) (bool, error)
+	PauseRestoreRunForRateLimitContext(ctx context.Context, lease Lease, runID string, resumeAfter time.Time) (bool, error)
+	ResumeDueRateLimitedRestoreRunsContext(ctx context.Context, now time.Time) (int, error)
 	FailRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error
 	FailRestoreRunContext(ctx context.Context, lease Lease, runID, errorCode string) error
 	SkipRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error
@@ -170,6 +173,14 @@ func (s postgresRestoreStore) WarnRestoreItemContext(ctx context.Context, lease 
 
 func (s postgresRestoreStore) RetryRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) (bool, error) {
 	return retryRestoreItemContext(ctx, s.db, lease, runID, errorCode)
+}
+
+func (s postgresRestoreStore) PauseRestoreRunForRateLimitContext(ctx context.Context, lease Lease, runID string, resumeAfter time.Time) (bool, error) {
+	return pauseRestoreRunForRateLimitContext(ctx, s.db, lease, runID, resumeAfter)
+}
+
+func (s postgresRestoreStore) ResumeDueRateLimitedRestoreRunsContext(ctx context.Context, now time.Time) (int, error) {
+	return resumeDueRateLimitedRestoreRunsContext(ctx, s.db, now)
 }
 
 func (s postgresRestoreStore) FailRestoreItemContext(ctx context.Context, lease Lease, runID, errorCode string) error {

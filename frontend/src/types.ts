@@ -225,6 +225,7 @@ export interface BackupJob {
   last_run_at: string | null;
   last_run_status: string | null;
   error_code: string | null;
+  resume_after?: string | null;
   /** When the target last received a copy of the catalog, from which another instance can restore. */
   catalog_copied_at?: string | null;
   /** Oldest backup points that the copy leaves out because it would become too large. */
@@ -248,6 +249,7 @@ export interface BackupRun {
   deduplicated_bytes: number;
   failed_files: number;
   error_code?: string | null;
+  resume_after?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
   created_at: string;

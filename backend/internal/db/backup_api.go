@@ -105,7 +105,7 @@ func pauseBackupJobContext(ctx context.Context, database *sql.DB, jobID, userID 
 	}
 	defer tx.Rollback()
 
-	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'PAUSED' WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[])`, jobID, userID, pq.Array(BackupActionSources(JobActionPause)))
+	result, err := tx.ExecContext(ctx, `UPDATE backup_jobs SET status = 'PAUSED', resume_after = NULL WHERE id = $1 AND user_id = $2 AND status = ANY($3::text[])`, jobID, userID, pq.Array(BackupActionSources(JobActionPause)))
 	if err != nil {
 		return false, err
 	}
@@ -116,7 +116,10 @@ func pauseBackupJobContext(ctx context.Context, database *sql.DB, jobID, userID 
 	if updated != 1 {
 		return false, nil
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'CANCELLED', finished_at = CURRENT_TIMESTAMP WHERE backup_job_id = $1 AND state IN ('QUEUED','SCANNING','RUNNING','VERIFYING')`, jobID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE backup_runs SET state = 'CANCELLED', resume_after = NULL, finished_at = CURRENT_TIMESTAMP WHERE backup_job_id = $1 AND state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT')`, jobID); err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM backup_snapshots WHERE backup_job_id = $1 AND state = 'PUBLISHING'`, jobID); err != nil {
 		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE schedules SET is_active = FALSE WHERE task_type = 'backup' AND task_id = $1`, jobID); err != nil {

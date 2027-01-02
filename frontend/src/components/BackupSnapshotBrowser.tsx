@@ -6,6 +6,8 @@ import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { Button } from './Button';
 import { FileIcon } from './FileIcon';
 import { PassphraseField } from './PassphraseField';
+import { StatusBadge } from './StatusBadge';
+import { getTransferLimitEstimate } from '../utils/providerLimits';
 import { isVerifyActive, useBackupVerification } from '../hooks/useBackupVerification';
 import { isRestoreFinished, useSnapshotRestore } from '../hooks/useSnapshotRestore';
 import { useFormat } from '../utils/format';
@@ -156,7 +158,7 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
           </div>
           {verification.verifies.slice(0, 3).map((verify) => <div key={verify.id} className="flex flex-wrap items-center justify-between gap-2 text-xs" role="status"><span>{verify.verify_mode} · {verify.state} · {verify.checked_packs}/{verify.total_packs} · {formatBytes(verify.processed_bytes)} · {t('backup.verifyDamage', { missing: verify.missing_packs, damaged: verify.damaged_packs })}</span>{isVerifyActive(verify) && <Button variant="secondary" size="sm" disabled={verification.busy} onClick={() => void verification.cancel(verify.id)}>{t('backup.verifyCancel')}</Button>}</div>)}
         </div>
-       {restoreRuns.length > 0 && <section className="mb-4 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3" aria-label={t('backup.restoreHistory')}><h3 className="mb-2 text-sm font-semibold">{t('backup.restoreHistory')}</h3><div className="space-y-1 text-xs">{restoreRuns.slice(0, 10).map((run) => <div key={run.id} className="flex flex-wrap items-center justify-between gap-2"><span>{run.status} · {t('migrations.filesCount', { processed: run.processed_files, total: run.total_files })} · {formatBytes(run.processed_bytes)} / {formatBytes(run.total_bytes)}</span><span className="flex gap-2"><button type="button" className="ui-link" onClick={() => void loadItems(run.id)}>{t('backup.restoreItems')}</button>{!isRestoreFinished(run) && run.status !== 'CANCELLING' && <button type="button" className="ui-link" onClick={() => void cancelHistoryRun(run.id)}>{t('backup.restoreCancel')}</button>}{isRestoreFinished(run) && <button type="button" className="ui-link" onClick={() => void downloadReport(run.id)}>{t('backup.restoreReport')}</button>}</span></div>)}</div>{itemsRunID && <div className="mt-3 max-h-48 overflow-y-auto border-t border-[var(--color-border)] pt-2 text-xs">{restoreItems.map((item) => <div key={item.id} className="py-1"><strong>{item.status}</strong> · {item.snapshot_relative_path} → {item.target_path}{item.verification_kind ? ` · ${item.verification_kind}` : ''}{item.error_code ? ` · ${translateApiError(item.error_code)}` : ''}</div>)}</div>}</section>}
+       {restoreRuns.length > 0 && <section className="mb-4 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3" aria-label={t('backup.restoreHistory')}><h3 className="mb-2 text-sm font-semibold">{t('backup.restoreHistory')}</h3><div className="space-y-1 text-xs">{restoreRuns.slice(0, 10).map((run) => <div key={run.id} className="flex flex-wrap items-center justify-between gap-2"><span className="flex flex-wrap items-center gap-1.5"><StatusBadge status={run.status} size="sm" /><span>{t('migrations.filesCount', { processed: run.processed_files, total: run.total_files })} · {formatBytes(run.processed_bytes)} / {formatBytes(run.total_bytes)}</span>{run.status === 'WAITING_RATE_LIMIT' && <span className="text-[var(--color-text-secondary)]">{run.resume_after ? t('backup.restoreWaitingRateLimitNextAttempt', { time: formatDateTime(run.resume_after) }) : t('backup.restoreWaitingRateLimitAutoResume')}</span>}</span><span className="flex gap-2"><button type="button" className="ui-link" onClick={() => void loadItems(run.id)}>{t('backup.restoreItems')}</button>{!isRestoreFinished(run) && run.status !== 'CANCELLING' && <button type="button" className="ui-link" onClick={() => void cancelHistoryRun(run.id)}>{t('backup.restoreCancel')}</button>}{isRestoreFinished(run) && <button type="button" className="ui-link" onClick={() => void downloadReport(run.id)}>{t('backup.restoreReport')}</button>}</span></div>)}</div>{itemsRunID && <div className="mt-3 max-h-48 overflow-y-auto border-t border-[var(--color-border)] pt-2 text-xs">{restoreItems.map((item) => <div key={item.id} className="py-1"><strong>{item.status}</strong> · {item.snapshot_relative_path} → {item.target_path}{item.verification_kind ? ` · ${item.verification_kind}` : ''}{item.error_code ? ` · ${translateApiError(item.error_code)}` : ''}</div>)}</div>}</section>}
        {!loading && !error && snapshots.length === 0 && <p className="text-sm text-[var(--color-text-secondary)]">{t('backup.noSnapshots')}</p>}
       <div className="space-y-2">
         {snapshots.map((candidate) => <button key={candidate.id} type="button" onClick={() => { setLoading(true); setError(''); setSnapshot(candidate); setDirectory(''); }} className="flex w-full items-center justify-between gap-4 rounded-[var(--radius-element)] border border-[var(--color-border)] bg-[var(--color-background-surface)] px-4 py-3 text-left hover:bg-[var(--color-overlay-hover)] transition-colors">
@@ -167,6 +169,12 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
     </section></Card>;
   }
 
+  const selectedTargetProvider = form.targetMode === 'profile'
+    ? (profiles.find((p) => p.id === form.targetProfileID)?.provider ?? '')
+    : form.directProvider;
+  const restoreLimitEstimate = isMailBackup
+    ? getTransferLimitEstimate('', selectedTargetProvider, preview?.total_bytes ?? 0)
+    : null;
   const crumbs = directory ? directory.split('/') : [];
   return <Card padding={5}><section aria-label={t('backup.snapshotContents')}>
     <div className="mb-4 flex items-center justify-between gap-3">
@@ -196,12 +204,41 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
             <div><label htmlFor={conflictStrategySelectId} className="block text-xs font-medium">{t('backup.restoreConflict')}</label><select id={conflictStrategySelectId} className="ui-input px-3 py-2 mt-1 w-full" value={form.strategy} onChange={(event) => updateForm({ strategy: event.target.value })}><option value="RENAME">{t('backup.restoreRename')}</option><option value="SKIP">{t('backup.restoreSkip')}</option><option value="OVERWRITE">{t('backup.restoreOverwrite')}</option></select></div>
           )}
           <div className="grid gap-3 sm:grid-cols-2"><div><label htmlFor={restoreThreadsInputId} className="block text-xs font-medium">{t('backup.restoreThreads')}</label><input id={restoreThreadsInputId} className="ui-input px-3 py-2 mt-1 w-full" type="number" min="1" max="16" value={form.threads} onChange={(event) => updateForm({ threads: Math.max(1, Math.min(16, Number(event.target.value) || 1)) })} /></div><div><label htmlFor={restoreBandwidthInputId} className="block text-xs font-medium">{t('backup.restoreBandwidth')}</label><input id={restoreBandwidthInputId} className="ui-input px-3 py-2 mt-1 w-full" type="number" min="0" max="1000" value={form.bandwidthMbps} onChange={(event) => updateForm({ bandwidthMbps: Math.max(0, Math.min(1000, Number(event.target.value) || 0)) })} /></div></div>
+          {restoreLimitEstimate && (
+            <Banner
+              status="info"
+              title={t('backup.restoreProviderLimitTitle')}
+              description={
+                restoreLimitEstimate.estimatedDays !== null
+                  ? t('backup.restoreProviderLimitUploadEstimate', {
+                      provider: restoreLimitEstimate.limitingProvider,
+                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(),
+                      days: restoreLimitEstimate.estimatedDays,
+                    })
+                  : t('backup.restoreProviderLimitUploadNotice', {
+                      provider: restoreLimitEstimate.limitingProvider,
+                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(),
+                    })
+              }
+            />
+          )}
           {!preview ? <Button variant="primary" size="sm" disabled={previewLoading || !targetReady} onClick={() => void createPreview(snapshot.id, selectedPaths)}>{t('backup.restorePreview')}</Button> : <form className="space-y-2 text-xs" onSubmit={(event) => { event.preventDefault(); void submitRestore(); }}>{encrypted && preview.status === 'READY' && <PassphraseField label={t('backup.passphrase')} hint={t('backup.restorePassphraseHint')} {...passphraseField} />}<div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><Button type="submit" variant="primary" size="sm" disabled={!canStartRestore}>{t('backup.restoreStart')}</Button><Button variant="secondary" size="sm" disabled={restoreStarting} onClick={() => void cancelPreview()}>{t('backup.restoreCancelPreview')}</Button></div>{preview.status === 'READY' && <div className="rounded-[var(--radius-element)] border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{isMailBackup ? t('backup.restoreMailPreviewCounts', { folders: preview.total_directories, messages: preview.total_files, unavailable: preview.unavailable_items }) : t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</form>}
         </div>
       </Dialog>
     )}
     {restoreRun && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3 text-xs" role="status">
-      <span><strong>{t('backup.restoreProgress')}</strong> {restoreRun.status} · {t('migrations.filesCount', { processed: restoreRun.processed_files, total: restoreRun.total_files })} · {formatBytes(restoreRun.processed_bytes)} / {formatBytes(restoreRun.total_bytes)}</span>
+      <span className="flex flex-wrap items-center gap-2">
+        <strong>{t('backup.restoreProgress')}</strong>
+        <StatusBadge status={restoreRun.status} size="sm" />
+        <span>{t('migrations.filesCount', { processed: restoreRun.processed_files, total: restoreRun.total_files })} · {formatBytes(restoreRun.processed_bytes)} / {formatBytes(restoreRun.total_bytes)}</span>
+        {restoreRun.status === 'WAITING_RATE_LIMIT' && (
+          <span className="text-[var(--color-text-secondary)]">
+            {restoreRun.resume_after
+              ? t('backup.restoreWaitingRateLimitNextAttempt', { time: formatDateTime(restoreRun.resume_after) })
+              : t('backup.restoreWaitingRateLimitAutoResume')}
+          </span>
+        )}
+      </span>
       {!isRestoreFinished(restoreRun) && <Button variant="secondary" size="sm" onClick={() => void cancelRun()}>{t('backup.restoreCancel')}</Button>}
     </div>}
     {loading && <p className="text-sm text-[var(--color-text-secondary)]">{t('common.loading')}</p>}

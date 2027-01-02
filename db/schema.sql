@@ -485,8 +485,9 @@ CREATE TABLE IF NOT EXISTS backup_jobs (
     timezone TEXT NOT NULL,
     retention_count INT NOT NULL DEFAULT 30 CHECK (retention_count >= 1),
     threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
-    status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')),
+    status TEXT NOT NULL DEFAULT 'IDLE' CHECK (status IN ('IDLE','QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','PAUSED','FAILED','DELETING','IMPORTING','IMPORTED','IMPORT_FAILED')),
     run_generation INT NOT NULL DEFAULT 0 CHECK (run_generation >= 0),
+    resume_after TIMESTAMP WITH TIME ZONE,
     last_run_at TIMESTAMP WITH TIME ZONE,
     last_run_status TEXT,
     total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0),
@@ -514,7 +515,7 @@ CREATE TABLE IF NOT EXISTS backup_runs (
     generation INT NOT NULL CHECK (generation > 0),
     trigger TEXT NOT NULL CHECK (trigger IN ('manual','schedule','catch_up')),
     scheduled_local_key TEXT,
-    state TEXT NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','COMPLETED','PARTIAL','FAILED','CANCELLED')),
+    state TEXT NOT NULL DEFAULT 'QUEUED' CHECK (state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','COMPLETED','PARTIAL','FAILED','CANCELLED')),
     total_files INT NOT NULL DEFAULT 0 CHECK (total_files >= 0),
     total_bytes BIGINT NOT NULL DEFAULT 0 CHECK (total_bytes >= 0),
     processed_files INT NOT NULL DEFAULT 0 CHECK (processed_files >= 0),
@@ -522,6 +523,7 @@ CREATE TABLE IF NOT EXISTS backup_runs (
     deduplicated_bytes BIGINT NOT NULL DEFAULT 0 CHECK (deduplicated_bytes >= 0),
     failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0),
     error_code TEXT,
+    resume_after TIMESTAMP WITH TIME ZONE,
     -- Set when a worker that checks the job's repository format claims the run.
     format_checked BOOLEAN NOT NULL DEFAULT FALSE,
     started_at TIMESTAMP WITH TIME ZONE,
@@ -535,6 +537,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_backup_runs_scheduled_local_key
     ON backup_runs(backup_job_id, scheduled_local_key)
     WHERE scheduled_local_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_backup_runs_queued ON backup_runs(created_at) WHERE state = 'QUEUED';
+CREATE INDEX IF NOT EXISTS idx_backup_runs_waiting_rate_limit ON backup_runs(resume_after) WHERE state = 'WAITING_RATE_LIMIT';
 CREATE INDEX IF NOT EXISTS idx_backup_runs_job_created ON backup_runs(backup_job_id, created_at DESC);
 
 -- Workers from before encrypted backups ignore the format and would upload
@@ -794,7 +797,7 @@ CREATE TABLE IF NOT EXISTS restore_runs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     restore_job_id UUID NOT NULL REFERENCES restore_jobs(id) ON DELETE CASCADE,
     generation INT NOT NULL CHECK (generation > 0),
-    status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')),
+    status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING','COMPLETED','PARTIAL','FAILED','CANCELLED')),
     threads INT NOT NULL DEFAULT 8 CHECK (threads BETWEEN 1 AND 16),
     bandwidth_mbps INT NOT NULL DEFAULT 0 CHECK (bandwidth_mbps BETWEEN 0 AND 1000),
     target_password_encrypted TEXT,
@@ -815,14 +818,16 @@ CREATE TABLE IF NOT EXISTS restore_runs (
     processed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (processed_bytes >= 0),
     failed_files INT NOT NULL DEFAULT 0 CHECK (failed_files >= 0),
     error_code TEXT,
+    resume_after TIMESTAMP WITH TIME ZONE,
     started_at TIMESTAMP WITH TIME ZONE,
     finished_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (restore_job_id, generation)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_restore_runs_active ON restore_runs(restore_job_id) WHERE status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING');
 CREATE INDEX IF NOT EXISTS idx_restore_runs_claim ON restore_runs(created_at) WHERE status = 'QUEUED';
+CREATE INDEX IF NOT EXISTS idx_restore_runs_waiting_rate_limit ON restore_runs(resume_after) WHERE status = 'WAITING_RATE_LIMIT';
 
 CREATE TABLE IF NOT EXISTS restore_items (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

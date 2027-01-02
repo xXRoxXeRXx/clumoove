@@ -175,10 +175,24 @@ type RestoreRun struct {
 	ProcessedBytes      int64          `json:"processed_bytes"`
 	FailedFiles         int            `json:"failed_files"`
 	ErrorCode           sql.NullString `json:"error_code,omitempty"`
+	ResumeAfter         sql.NullTime   `json:"-"`
 	StartedAt           sql.NullTime   `json:"started_at,omitempty"`
 	FinishedAt          sql.NullTime   `json:"finished_at,omitempty"`
 	CreatedAt           time.Time      `json:"created_at"`
 	UpdatedAt           time.Time      `json:"updated_at"`
+}
+
+// MarshalJSON serializes the restore run with resume_after formatted as an
+// RFC3339 timestamp string when set.
+func (r RestoreRun) MarshalJSON() ([]byte, error) {
+	type alias RestoreRun
+	return json.Marshal(&struct {
+		*alias
+		ResumeAfter *string `json:"resume_after,omitempty"`
+	}{
+		alias:       (*alias)(&r),
+		ResumeAfter: nullTimeISO(r.ResumeAfter),
+	})
 }
 
 type RestoreItem struct {
@@ -356,7 +370,7 @@ func completeRestoreItemContext(ctx context.Context, database *sql.DB, lease Lea
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE restore_runs SET processed_files = processed_files + 1, processed_bytes = processed_bytes + $2 WHERE id = $1 AND status IN ('RUNNING','CANCELLING')`, runID, sizeBytes)
+	_, err = tx.ExecContext(ctx, `UPDATE restore_runs SET processed_files = processed_files + 1, processed_bytes = processed_bytes + $2 WHERE id = $1 AND status IN ('RUNNING','CANCELLING','WAITING_RATE_LIMIT')`, runID, sizeBytes)
 	if err != nil {
 		return false, err
 	}
@@ -826,7 +840,7 @@ func finalizeCancellingRestoreRunsContext(ctx context.Context, database *sql.DB)
 }
 
 func listRestoreRunsForOwnerContext(ctx context.Context, database *sql.DB, userID string) ([]RestoreRun, error) {
-	rows, err := database.QueryContext(ctx, `SELECT r.id, r.restore_job_id, r.generation, r.status, r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE j.user_id = $1 ORDER BY r.created_at DESC`, userID)
+	rows, err := database.QueryContext(ctx, `SELECT r.id, r.restore_job_id, r.generation, r.status, r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.failed_files, r.error_code, r.resume_after, r.started_at, r.finished_at, r.created_at, r.updated_at FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE j.user_id = $1 ORDER BY r.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -844,7 +858,7 @@ func listRestoreRunsForOwnerContext(ctx context.Context, database *sql.DB, userI
 
 func getRestoreRunForOwnerContext(ctx context.Context, database *sql.DB, runID, userID string) (*RestoreRun, error) {
 	run := &RestoreRun{}
-	err := database.QueryRowContext(ctx, `SELECT r.id, r.restore_job_id, r.generation, r.status, r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.failed_files, r.error_code, r.started_at, r.finished_at, r.created_at, r.updated_at FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1 AND j.user_id = $2`, runID, userID).Scan(restoreRunDestinations(run)...)
+	err := database.QueryRowContext(ctx, `SELECT r.id, r.restore_job_id, r.generation, r.status, r.total_files, r.total_bytes, r.processed_files, r.processed_bytes, r.failed_files, r.error_code, r.resume_after, r.started_at, r.finished_at, r.created_at, r.updated_at FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1 AND j.user_id = $2`, runID, userID).Scan(restoreRunDestinations(run)...)
 	if err != nil {
 		return nil, err
 	}
@@ -878,7 +892,7 @@ func cancelRestoreRunForOwnerContext(ctx context.Context, database *sql.DB, runI
 		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE restore_runs r SET status = 'CANCELLING' FROM restore_jobs j WHERE r.restore_job_id = j.id AND r.id = $1 AND j.user_id = $2 AND r.status IN ('QUEUED','PLANNING','RUNNING')`, runID, userID)
+	result, err := tx.ExecContext(ctx, `UPDATE restore_runs r SET status = 'CANCELLING', resume_after = NULL FROM restore_jobs j WHERE r.restore_job_id = j.id AND r.id = $1 AND j.user_id = $2 AND r.status IN ('QUEUED','PLANNING','RUNNING','WAITING_RATE_LIMIT')`, runID, userID)
 	if err != nil {
 		return false, err
 	}
@@ -908,7 +922,7 @@ func deleteRestoreJobForOwnerContext(ctx context.Context, database *sql.DB, jobI
 	result, err := database.ExecContext(ctx, `
 		DELETE FROM restore_jobs j
 		WHERE j.id = $1 AND j.user_id = $2
-		AND NOT EXISTS (SELECT 1 FROM restore_runs r WHERE r.restore_job_id = j.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING'))`, jobID, userID)
+		AND NOT EXISTS (SELECT 1 FROM restore_runs r WHERE r.restore_job_id = j.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING'))`, jobID, userID)
 	if err != nil {
 		return false, err
 	}
@@ -923,7 +937,7 @@ func scanRestoreRun(row restoreRunScanner, run *RestoreRun) error {
 }
 
 func restoreRunDestinations(run *RestoreRun) []any {
-	return []any{&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt}
+	return []any{&run.ID, &run.RestoreJobID, &run.Generation, &run.Status, &run.TotalFiles, &run.TotalBytes, &run.ProcessedFiles, &run.ProcessedBytes, &run.FailedFiles, &run.ErrorCode, &run.ResumeAfter, &run.StartedAt, &run.FinishedAt, &run.CreatedAt, &run.UpdatedAt}
 }
 
 func claimNextQueuedRestoreRunForWorkerContext(ctx context.Context, database *sql.DB, workerID string) (*RestoreJob, *RestoreRun, error) {
@@ -1490,7 +1504,7 @@ func getExpiringOAuthRestoreRuns(database *sql.DB) ([]ExpiringOAuthRestoreRun, e
 		SELECT r.id, j.user_id, j.target_provider, r.target_refresh_token_encrypted
 		FROM restore_runs r
 		JOIN restore_jobs j ON j.id = r.restore_job_id
-		WHERE r.status IN ('RUNNING', 'PLANNING', 'VERIFYING')
+		WHERE r.status IN ('RUNNING', 'PLANNING', 'VERIFYING', 'WAITING_RATE_LIMIT')
 		  AND r.target_refresh_token_encrypted IS NOT NULL
 		  AND r.target_token_expires_at IS NOT NULL
 		  AND r.target_token_expires_at <= CURRENT_TIMESTAMP + INTERVAL '15 minutes'
@@ -1509,4 +1523,72 @@ func getExpiringOAuthRestoreRuns(database *sql.DB) ([]ExpiringOAuthRestoreRun, e
 		result = append(result, e)
 	}
 	return result, rows.Err()
+}
+
+// pauseRestoreRunForRateLimitContext moves a running restore into
+// WAITING_RATE_LIMIT with resume_after and returns the claimed item to PENDING
+// without incrementing its retry attempts.
+func pauseRestoreRunForRateLimitContext(ctx context.Context, database *sql.DB, lease Lease, runID string, resumeAfter time.Time) (bool, error) {
+	if err := lease.validate(); err != nil {
+		return false, err
+	}
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin restore rate-limit pause: %w", err)
+	}
+	defer tx.Rollback()
+
+	utc := resumeAfter.UTC()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE restore_runs
+		SET status = 'WAITING_RATE_LIMIT',
+		    resume_after = GREATEST(COALESCE(resume_after, $2), $2),
+		    error_code = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND status IN ('RUNNING', 'WAITING_RATE_LIMIT')
+	`, runID, utc)
+	if err != nil {
+		return false, fmt.Errorf("pause restore run for rate limit: %w", err)
+	}
+	updated, err := res.RowsAffected()
+	if err != nil || updated == 0 {
+		return false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE restore_items
+		SET status = 'PENDING',
+		    next_retry_at = NULL,
+		    error_code = NULL,
+		    worker_hash = NULL,
+		    claim_deadline = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND restore_run_id = $2 AND status = 'RUNNING' AND claim_epoch = $3
+	`, lease.ID, runID, lease.Epoch); err != nil {
+		return false, fmt.Errorf("requeue rate-limited restore item: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit restore rate-limit pause: %w", err)
+	}
+	return true, nil
+}
+
+// resumeDueRateLimitedRestoreRunsContext moves waiting restore runs whose
+// resume_after window has elapsed back to RUNNING so workers claim pending items.
+func resumeDueRateLimitedRestoreRunsContext(ctx context.Context, database *sql.DB, now time.Time) (int, error) {
+	result, err := database.ExecContext(ctx, `
+		UPDATE restore_runs
+		SET status = 'RUNNING',
+		    resume_after = NULL,
+		    updated_at = CURRENT_TIMESTAMP
+		WHERE status = 'WAITING_RATE_LIMIT'
+		  AND resume_after IS NOT NULL
+		  AND resume_after <= $1
+	`, now.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("resume due rate-limited restore runs: %w", err)
+	}
+	n, err := result.RowsAffected()
+	return int(n), err
 }
