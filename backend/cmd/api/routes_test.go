@@ -165,6 +165,7 @@ var expectedRouteContracts = []routeContract{
 	{pattern: "DELETE /api/backup/{id}", access: routeAuthenticated},
 	{pattern: "GET /api/backup/{id}/snapshots", access: routeAuthenticated},
 	{pattern: "GET /api/backup/{id}/snapshots/{snapshotID}/items", access: routeAuthenticated},
+	{pattern: "POST /api/backup/{id}/snapshots/{snapshotID}/restore/mail-folders", access: routeAuthenticated},
 	{pattern: "POST /api/backup/{id}/snapshots/{snapshotID}/restore/previews", access: routeAuthenticated},
 	{pattern: "GET /api/restore/previews/{previewID}", access: routeAuthenticated},
 	{pattern: "POST /api/restore/previews/{previewID}/cancel", access: routeAuthenticated},

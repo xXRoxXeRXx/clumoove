@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,8 +18,79 @@ import (
 	"backend/internal/throttle"
 )
 
+// resolveMailRestoreTargetPath computes the target mailbox path for a snapshot
+// directory or message, applying mail folder mapping when configured.
+func resolveMailRestoreTargetPath(targetRoot string, mapping map[string]string, relativePath string, isDir bool) (string, error) {
+	cleanRoot := path.Clean(strings.TrimSpace(targetRoot))
+	if cleanRoot == "" || cleanRoot == "." {
+		cleanRoot = "/"
+	}
+	if len(mapping) == 0 {
+		return previewTargetPath(cleanRoot, relativePath)
+	}
+	if isDir {
+		srcFolder := storage.NormalizeMailFolderPath(relativePath)
+		mappedFolder := storage.ResolveMailTargetFolder(srcFolder, mapping)
+		if cleanRoot == "/" {
+			return mappedFolder, nil
+		}
+		return previewTargetPath(cleanRoot, strings.TrimPrefix(mappedFolder, "/"))
+	}
+	relDir := path.Dir(relativePath)
+	base := path.Base(relativePath)
+	srcFolder := "/INBOX"
+	if relDir != "." && relDir != "" && relDir != "/" {
+		srcFolder = storage.NormalizeMailFolderPath(relDir)
+	}
+	mappedFolder := storage.ResolveMailTargetFolder(srcFolder, mapping)
+	if cleanRoot == "/" {
+		return path.Join(mappedFolder, base), nil
+	}
+	return previewTargetPath(cleanRoot, path.Join(strings.TrimPrefix(mappedFolder, "/"), base))
+}
+
+// planMailRestoreTargets computes deterministic target paths for every
+// available item in a mail restore run, applying TargetRoot and
+// MailFolderMapping without file-path reservations (multiple snapshot folders
+// may legitimately merge into the same target folder).
+func planMailRestoreTargets(targetRoot string, mapping map[string]string, items []db.RestorePreviewItem) ([]db.RestoreTargetPath, error) {
+	targets := make([]db.RestoreTargetPath, 0, len(items))
+	for _, item := range items {
+		if unavailable(item) {
+			continue
+		}
+		tp, err := resolveMailRestoreTargetPath(targetRoot, mapping, item.RelativePath, item.IsDir)
+		if err != nil {
+			return nil, err
+		}
+		targets = append(targets, db.RestoreTargetPath{
+			RelativePath: item.RelativePath,
+			TargetPath:   tp,
+		})
+	}
+	return targets, nil
+}
+
+func mailTargetFolderExists(existingFolders map[string]struct{}, targetFolder string) bool {
+	norm := storage.NormalizeMailFolderPath(targetFolder)
+	if _, ok := existingFolders[norm]; ok {
+		return true
+	}
+	if strings.EqualFold(norm, "/INBOX") {
+		for f := range existingFolders {
+			if strings.EqualFold(f, "/INBOX") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // previewMailTarget enumerates a mail restore preview without calling
-// file-only provider methods such as FileExists or InspectResource.
+// file-only provider methods such as FileExists or InspectResource. When
+// target folders already exist (such as restoring into original folders),
+// existing messages are detected with the same read-only duplicate rules as
+// mail migration so the preview reports added vs already-present counts.
 func previewMailTarget(
 	ctx context.Context,
 	target PreviewTargetClient,
@@ -30,18 +102,59 @@ func previewMailTarget(
 		return db.RestorePreviewStats{}, err
 	}
 
+	mailSrc, hasMailSrc := target.(storage.MailSource)
+	mailTgt, hasMailTgt := target.(storage.MailTarget)
+	folderCandidates := make(map[string][]storage.MailDuplicateQuery)
+
+	findDuplicate := func(targetFolder string, q storage.MailDuplicateQuery) (bool, error) {
+		normFolder := storage.NormalizeMailFolderPath(targetFolder)
+		if !mailTargetFolderExists(existingFolders, normFolder) {
+			return false, nil
+		}
+		if hasMailSrc {
+			candidates, loaded := folderCandidates[normFolder]
+			if !loaded {
+				msgs, err := mailSrc.ListMailMessages(ctx, normFolder)
+				if err != nil {
+					return false, err
+				}
+				candidates = make([]storage.MailDuplicateQuery, 0, len(msgs))
+				for _, m := range msgs {
+					candidates = append(candidates, storage.MailDuplicateQuery{
+						MessageID: m.MessageID,
+						Date:      m.Date,
+						From:      m.From,
+						Subject:   m.Subject,
+						Size:      m.Size,
+					})
+				}
+				folderCandidates[normFolder] = candidates
+			}
+			for _, candidate := range candidates {
+				if storage.MailDuplicateMatches(q, candidate) {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		if hasMailTgt {
+			return mailTgt.FindMailDuplicate(ctx, normFolder, q)
+		}
+		return false, nil
+	}
+
 	stats := db.RestorePreviewStats{
 		TargetCaseSensitive: true,
-		ConflictExamples:    json.RawMessage("[]"),
 	}
+	examples := make([]conflictExample, 0)
 	for _, item := range items {
+		targetPath, err := resolveMailRestoreTargetPath(preview.TargetRoot, preview.MailFolderMapping, item.RelativePath, item.IsDir)
+		if err != nil {
+			return db.RestorePreviewStats{}, err
+		}
 		if item.IsDir {
 			stats.Directories++
-			targetPath, err := previewTargetPath(preview.TargetRoot, item.RelativePath)
-			if err != nil {
-				return db.RestorePreviewStats{}, err
-			}
-			if _, exists := existingFolders[targetPath]; exists {
+			if mailTargetFolderExists(existingFolders, targetPath) {
 				stats.MergeableDirectories++
 			}
 			continue
@@ -50,8 +163,45 @@ func previewMailTarget(
 		stats.Bytes += item.SizeBytes
 		if unavailable(item) {
 			stats.UnavailableItems++
+			continue
+		}
+
+		var meta db.MailSnapshotMetadata
+		if len(item.Metadata) > 0 && string(item.Metadata) != "null" {
+			if err := json.Unmarshal(item.Metadata, &meta); err != nil {
+				return db.RestorePreviewStats{}, fmt.Errorf("decode mail snapshot metadata: %w", err)
+			}
+		}
+		targetFolder := path.Dir(targetPath)
+		if targetFolder == "." || targetFolder == "" {
+			targetFolder = "/INBOX"
+		}
+		dup, err := findDuplicate(targetFolder, storage.MailDuplicateQuery{
+			MessageID: meta.MessageID,
+			Date:      meta.SentDate,
+			From:      meta.Sender,
+			Subject:   meta.Subject,
+			Size:      item.SizeBytes,
+		})
+		if err != nil {
+			return db.RestorePreviewStats{}, err
+		}
+		if dup {
+			stats.ExistingFiles++
+			stats.ExpectedSkips++
+			examples = append(examples, conflictExample{
+				Path:    strings.TrimPrefix(targetPath, "/"),
+				Outcome: "SKIP",
+			})
 		}
 	}
+	sort.SliceStable(examples, func(i, j int) bool { return examples[i].Path < examples[j].Path })
+	examples = examples[:min(len(examples), 100)]
+	encoded, err := json.Marshal(examples)
+	if err != nil {
+		return db.RestorePreviewStats{}, err
+	}
+	stats.ConflictExamples = encoded
 	return stats, nil
 }
 

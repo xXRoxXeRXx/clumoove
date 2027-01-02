@@ -58,6 +58,8 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
   const verification = useBackupVerification({ jobID, onError: setError });
   const {
     open: restoreOpen, changeOpen: changeRestoreOpen, profiles, form, updateForm, targetReady,
+    mailSourceFolders, mailTargetFolders, mailMapping, mailFoldersLoading, mailFoldersError,
+    loadMailFolders, updateMailMapping,
     preview, previewLoading, createPreview, cancelPreview,
     passphraseField, canStart: canStartRestore, starting: restoreStarting, startError: restoreStartError, start: startRestore,
     run: restoreRun, cancelRun, history: restoreRuns, cancelHistoryRun, downloadReport, items: restoreItems, itemsRunID, loadItems,
@@ -187,16 +189,102 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
         <div className="space-y-3 overflow-y-auto p-5">
           {(error || restoreStartError) && <div role="alert"><Banner status="error" title={error || restoreStartError} /></div>}
           <fieldset className="space-y-2 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3"><legend className="px-1 text-xs font-medium">{t('backup.restoreTarget')}</legend><label className="mr-3 text-xs"><input type="radio" checked={form.targetMode === 'profile'} onChange={() => updateForm({ targetMode: 'profile' })} /> {t('backup.restoreSavedTarget')}</label><label className="text-xs"><input type="radio" checked={form.targetMode === 'direct'} onChange={() => updateForm({ targetMode: 'direct' })} /> {t('backup.restoreDirectTarget')}</label>{form.targetMode === 'profile' ? <div className="mt-2"><label htmlFor={targetProfileSelectId} className="block text-xs font-medium">{t('backup.restoreChooseTarget')}</label><select id={targetProfileSelectId} className="ui-input px-3 py-2 mt-1 w-full" value={form.targetProfileID} onChange={(event) => updateForm({ targetProfileID: event.target.value })}><option value="">{t('backup.restoreChooseTarget')}</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name} ({profile.provider})</option>)}</select></div> : <div className="mt-2 grid gap-2"><div><label htmlFor={directProviderSelectId} className="text-xs">{t('backup.restoreProvider')}</label><select id={directProviderSelectId} className="ui-input px-3 py-2 mt-1 w-full" value={form.directProvider} onChange={(event) => updateForm({ directProvider: event.target.value })}>{directProviderOptions.map((provider) => <option key={provider} value={provider}>{provider}</option>)}</select></div>{form.directProvider !== 'local' && <><div><label htmlFor={directUrlInputId} className="text-xs">{t('backup.restoreEndpoint')}</label><input id={directUrlInputId} className="ui-input px-3 py-2 mt-1 w-full" value={form.directURL} onChange={(event) => updateForm({ directURL: event.target.value })} autoComplete="url" /></div><div><label htmlFor={directUsernameInputId} className="text-xs">{t('backup.restoreUsername')}</label><input id={directUsernameInputId} className="ui-input px-3 py-2 mt-1 w-full" value={form.directUsername} onChange={(event) => updateForm({ directUsername: event.target.value })} autoComplete="username" /></div><div><label htmlFor={directPasswordInputId} className="text-xs">{t('backup.restorePassword')}</label><input id={directPasswordInputId} className="ui-input px-3 py-2 mt-1 w-full" type="password" value={form.directPassword} onChange={(event) => updateForm({ directPassword: event.target.value })} autoComplete="current-password" /></div>{isOAuthProvider(form.directProvider) && <div><label htmlFor={directRefreshTokenInputId} className="text-xs">{t('backup.restoreRefreshToken')}</label><input id={directRefreshTokenInputId} className="ui-input px-3 py-2 mt-1 w-full" type="password" value={form.directRefreshToken} onChange={(event) => updateForm({ directRefreshToken: event.target.value })} autoComplete="off" /></div>}</>}</div>}</fieldset>
-          <div>
-            <label htmlFor={targetFolderInputId} className="block text-xs font-medium">{t('backup.restoreFolder')}</label>
-            <input id={targetFolderInputId} className="ui-input px-3 py-2 mt-1 w-full" value={form.targetRoot} onChange={(event) => updateForm({ targetRoot: event.target.value })} />
-            {isMailBackup && <p className="mt-1 text-xs text-[var(--color-text-secondary)]">{t('backup.restoreMailTargetHint')}</p>}
-          </div>
+          {isMailBackup ? (
+            <fieldset className="space-y-2 rounded-[var(--radius-element)] border border-[var(--color-border)] p-3">
+              <legend className="px-1 text-xs font-medium">{t('backup.restoreMailDestination')}</legend>
+              <div className="flex flex-wrap gap-3 text-xs">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="radio"
+                    name="mail-restore-mode"
+                    checked={form.mailRestoreMode === 'dated'}
+                    onChange={() => updateForm({ mailRestoreMode: 'dated' })}
+                  />
+                  <span>{t('backup.restoreMailModeDated')}</span>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="radio"
+                    name="mail-restore-mode"
+                    checked={form.mailRestoreMode === 'original'}
+                    onChange={() => {
+                      updateForm({ mailRestoreMode: 'original' });
+                      if (targetReady && snapshot) {
+                        void loadMailFolders(snapshot.id, selectedPaths);
+                      }
+                    }}
+                  />
+                  <span>{t('backup.restoreMailModeOriginal')}</span>
+                </label>
+              </div>
+              {form.mailRestoreMode === 'dated' ? (
+                <div className="pt-1">
+                  <label htmlFor={targetFolderInputId} className="block text-xs font-medium">{t('backup.restoreFolder')}</label>
+                  <input id={targetFolderInputId} className="ui-input px-3 py-2 mt-1 w-full" value={form.targetRoot} onChange={(event) => updateForm({ targetRoot: event.target.value })} />
+                  <p className="mt-1 text-xs text-[var(--color-text-secondary)]">{t('backup.restoreMailTargetHint')}</p>
+                </div>
+              ) : (
+                <div className="space-y-2 pt-1 text-xs">
+                  <p className="text-[var(--color-text-secondary)]">{t('backup.restoreMailOriginalHint')}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{t('backup.restoreMailMappingTitle')}</span>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={!targetReady || mailFoldersLoading}
+                      onClick={() => void loadMailFolders(snapshot.id, selectedPaths)}
+                    >
+                      {t('backup.restoreMailMappingReload')}
+                    </Button>
+                  </div>
+                  {mailFoldersLoading && <p className="text-[var(--color-text-secondary)]">{t('backup.restoreMailMappingLoading')}</p>}
+                  {mailFoldersError && <div role="alert"><Banner status="error" title={mailFoldersError} /></div>}
+                  {!mailFoldersLoading && mailSourceFolders.length > 0 && (
+                    <div className="divide-y divide-[var(--color-border)] rounded-[var(--radius-element)] border border-[var(--color-border)]">
+                      {mailSourceFolders.map((folder) => {
+                        const currentTarget = mailMapping[folder.path] ?? folder.path;
+                        const targetPaths = mailTargetFolders
+                          .filter((tf) => !tf.no_select && tf.path)
+                          .map((tf) => tf.path);
+                        return (
+                          <div key={folder.path} className="grid grid-cols-1 gap-1.5 p-2 sm:grid-cols-2 sm:items-center">
+                            <span className="truncate font-medium" title={folder.path}>{folder.path}</span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                list={`restore-mail-targets-${folder.path}`}
+                                value={currentTarget}
+                                aria-label={t('fileBrowser.mailMapping.targetFolderFor', { folder: folder.path })}
+                                onChange={(event) => updateMailMapping(folder.path, event.target.value)}
+                                className="ui-input w-full px-2 py-1 text-xs"
+                              />
+                              <datalist id={`restore-mail-targets-${folder.path}`}>
+                                {targetPaths.map((tp) => <option key={tp} value={tp} />)}
+                              </datalist>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {!mailFoldersLoading && !mailFoldersError && mailSourceFolders.length === 0 && targetReady && (
+                    <p className="text-[var(--color-text-secondary)]">{t('backup.restoreMailMappingEmpty')}</p>
+                  )}
+                </div>
+              )}
+            </fieldset>
+          ) : (
+            <div>
+              <label htmlFor={targetFolderInputId} className="block text-xs font-medium">{t('backup.restoreFolder')}</label>
+              <input id={targetFolderInputId} className="ui-input px-3 py-2 mt-1 w-full" value={form.targetRoot} onChange={(event) => updateForm({ targetRoot: event.target.value })} />
+            </div>
+          )}
           {!isMailBackup && (
             <div><label htmlFor={conflictStrategySelectId} className="block text-xs font-medium">{t('backup.restoreConflict')}</label><select id={conflictStrategySelectId} className="ui-input px-3 py-2 mt-1 w-full" value={form.strategy} onChange={(event) => updateForm({ strategy: event.target.value })}><option value="RENAME">{t('backup.restoreRename')}</option><option value="SKIP">{t('backup.restoreSkip')}</option><option value="OVERWRITE">{t('backup.restoreOverwrite')}</option></select></div>
           )}
           <div className="grid gap-3 sm:grid-cols-2"><div><label htmlFor={restoreThreadsInputId} className="block text-xs font-medium">{t('backup.restoreThreads')}</label><input id={restoreThreadsInputId} className="ui-input px-3 py-2 mt-1 w-full" type="number" min="1" max="16" value={form.threads} onChange={(event) => updateForm({ threads: Math.max(1, Math.min(16, Number(event.target.value) || 1)) })} /></div><div><label htmlFor={restoreBandwidthInputId} className="block text-xs font-medium">{t('backup.restoreBandwidth')}</label><input id={restoreBandwidthInputId} className="ui-input px-3 py-2 mt-1 w-full" type="number" min="0" max="1000" value={form.bandwidthMbps} onChange={(event) => updateForm({ bandwidthMbps: Math.max(0, Math.min(1000, Number(event.target.value) || 0)) })} /></div></div>
-          {!preview ? <Button variant="primary" size="sm" disabled={previewLoading || !targetReady} onClick={() => void createPreview(snapshot.id, selectedPaths)}>{t('backup.restorePreview')}</Button> : <form className="space-y-2 text-xs" onSubmit={(event) => { event.preventDefault(); void submitRestore(); }}>{encrypted && preview.status === 'READY' && <PassphraseField label={t('backup.passphrase')} hint={t('backup.restorePassphraseHint')} {...passphraseField} />}<div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><Button type="submit" variant="primary" size="sm" disabled={!canStartRestore}>{t('backup.restoreStart')}</Button><Button variant="secondary" size="sm" disabled={restoreStarting} onClick={() => void cancelPreview()}>{t('backup.restoreCancelPreview')}</Button></div>{preview.status === 'READY' && <div className="rounded-[var(--radius-element)] border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{isMailBackup ? t('backup.restoreMailPreviewCounts', { folders: preview.total_directories, messages: preview.total_files, unavailable: preview.unavailable_items }) : t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</form>}
+          {!preview ? <Button variant="primary" size="sm" disabled={previewLoading || !targetReady} onClick={() => void createPreview(snapshot.id, selectedPaths)}>{t('backup.restorePreview')}</Button> : <form className="space-y-2 text-xs" onSubmit={(event) => { event.preventDefault(); void submitRestore(); }}>{encrypted && preview.status === 'READY' && <PassphraseField label={t('backup.passphrase')} hint={t('backup.restorePassphraseHint')} {...passphraseField} />}<div className="flex flex-wrap items-center gap-3"><span>{preview.status === 'READY' ? t('backup.restorePreviewReady') : t('backup.restorePreviewRunning')}</span><span>{t('migrations.filesCount', { processed: preview.total_files, total: preview.total_files })} · {formatBytes(preview.total_bytes)}</span><Button type="submit" variant="primary" size="sm" disabled={!canStartRestore}>{t('backup.restoreStart')}</Button><Button variant="secondary" size="sm" disabled={restoreStarting} onClick={() => void cancelPreview()}>{t('backup.restoreCancelPreview')}</Button></div>{preview.status === 'READY' && <div className="rounded-[var(--radius-element)] border border-[var(--color-border)] p-2"><p>{t('backup.restorePreviewAdvisory')}</p><p>{isMailBackup ? t('backup.restoreMailPreviewCounts', { folders: preview.total_directories, added: Math.max(0, preview.total_files - preview.expected_skips - preview.unavailable_items), existing: preview.expected_skips, unavailable: preview.unavailable_items }) : t('backup.restorePreviewCounts', { dirs: preview.total_directories, files: preview.total_files, existing: preview.existing_file_conflicts, merge: preview.mergeable_directories, type: preview.type_conflicts, skipped: preview.expected_skips, renamed: preview.expected_renames, unavailable: preview.unavailable_items, metadata: preview.metadata_warnings })}</p>{preview.conflict_examples?.length > 0 && <ul className="mt-1 list-disc pl-4">{preview.conflict_examples.map((example, index) => <li key={`${example.path}-${index}`}>{example.path} · {example.outcome}</li>)}</ul>}</div>}</form>}
         </div>
       </Dialog>
     )}

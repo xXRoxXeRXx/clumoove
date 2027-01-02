@@ -356,7 +356,14 @@ func (c *Coordinator) planRun(ctx context.Context, job *db.RestoreJob, run *db.R
 	// The answer comes from the preview. The run can only become more careful.
 	if restoreResourceType(job.ResourceType) == db.MailBackupResourceType {
 		run.TargetCaseSensitive = true
-	} else if run.TargetCaseSensitive {
+		targets, err := planMailRestoreTargets(job.TargetRoot, job.MailFolderMapping, items)
+		if err != nil {
+			return fmt.Errorf("plan mail restore target paths: %w", err)
+		}
+		_, err = c.store.PlanRestoreRunContext(ctx, job, run, targets)
+		return err
+	}
+	if run.TargetCaseSensitive {
 		run.TargetCaseSensitive = c.confirmKeepsCase(ctx, job, run)
 		if err := ctx.Err(); err != nil {
 			return err // The check was interrupted, so its answer means nothing.

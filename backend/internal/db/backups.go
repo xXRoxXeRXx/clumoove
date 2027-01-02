@@ -1191,6 +1191,60 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 	return children, rows.Err()
 }
 
+// listBackupSnapshotMailFoldersContext returns the distinct mail folder paths
+// in a restorable snapshot covered by selectedPaths (including parent folders
+// of directly selected messages).
+func listBackupSnapshotMailFoldersContext(ctx context.Context, database *sql.DB, jobID, snapshotID string, selectedPaths []string) ([]string, error) {
+	if len(selectedPaths) == 0 {
+		selectedPaths = []string{""}
+	}
+	encoded, err := json.Marshal(selectedPaths)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := database.QueryContext(ctx, `
+		SELECT DISTINCT folder_path FROM (
+			SELECT i.relative_path AS folder_path
+			FROM backup_snapshot_items i
+			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+			WHERE s.id = $1 AND s.backup_job_id = $2
+				AND s.state IN ('READY', 'PARTIAL') AND s.integrity_state <> 'DAMAGED'
+				AND i.is_dir
+				AND EXISTS (
+					SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path)
+					WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/')
+				)
+			UNION
+			SELECT regexp_replace(i.relative_path, '/[^/]+$', '') AS folder_path
+			FROM backup_snapshot_items i
+			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+			WHERE s.id = $1 AND s.backup_job_id = $2
+				AND s.state IN ('READY', 'PARTIAL') AND s.integrity_state <> 'DAMAGED'
+				AND NOT i.is_dir
+				AND position('/' in i.relative_path) > 0
+				AND EXISTS (
+					SELECT 1 FROM jsonb_array_elements_text($3::jsonb) AS selected(path)
+					WHERE selected.path = '' OR i.relative_path = selected.path OR starts_with(i.relative_path, selected.path || '/')
+				)
+		) folders
+		ORDER BY folder_path`, snapshotID, jobID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	folders := make([]string, 0)
+	for rows.Next() {
+		var folder string
+		if err := rows.Scan(&folder); err != nil {
+			return nil, err
+		}
+		if folder != "" {
+			folders = append(folders, folder)
+		}
+	}
+	return folders, rows.Err()
+}
+
 // listBackupSnapshotPacksContext returns every immutable object referenced by a
 // draft snapshot. It is used only by the worker verification fence.
 func listBackupSnapshotPacksContext(ctx context.Context, database *sql.DB, jobID, snapshotID string) ([]BackupPack, error) {
