@@ -10,12 +10,15 @@ import (
 // Canonical special mail folder roles recognised via RFC 6154 SPECIAL-USE
 // attributes or known English/German folder names.
 const (
-	MailRoleInbox   = "inbox"
-	MailRoleSent    = "sent"
-	MailRoleDrafts  = "drafts"
-	MailRoleArchive = "archive"
-	MailRoleJunk    = "junk"
-	MailRoleTrash   = "trash"
+	MailRoleInbox     = "inbox"
+	MailRoleSent      = "sent"
+	MailRoleDrafts    = "drafts"
+	MailRoleArchive   = "archive"
+	MailRoleJunk      = "junk"
+	MailRoleTrash     = "trash"
+	MailRoleAll       = "all"
+	MailRoleFlagged   = "flagged"
+	MailRoleImportant = "important"
 )
 
 // MailFolder describes one IMAP folder discovered on a mailbox.
@@ -89,6 +92,14 @@ var knownMailFolderRoleNames = map[string]string{
 	"geloeschte elemente": MailRoleTrash,
 	"gelöschte objekte":   MailRoleTrash,
 	"geloeschte objekte":  MailRoleTrash,
+
+	// Gmail virtual / system folders
+	"all mail":         MailRoleAll,
+	"alle nachrichten": MailRoleAll,
+	"starred":          MailRoleFlagged,
+	"markiert":         MailRoleFlagged,
+	"important":        MailRoleImportant,
+	"wichtig":          MailRoleImportant,
 }
 
 // DetectMailFolderRole returns the canonical special folder role for a folder.
@@ -106,6 +117,12 @@ func DetectMailFolderRole(folderPath, specialUse string) string {
 		return MailRoleJunk
 	case MailRoleTrash, `\trash`:
 		return MailRoleTrash
+	case MailRoleAll, `\all`:
+		return MailRoleAll
+	case MailRoleFlagged, `\flagged`:
+		return MailRoleFlagged
+	case MailRoleImportant, `\important`:
+		return MailRoleImportant
 	}
 
 	trimmed := strings.Trim(strings.TrimSpace(folderPath), "/")
@@ -232,6 +249,14 @@ func BuildDefaultMailFolderMapping(sourceFolders, targetFolders []MailFolder) (m
 		if role != "" {
 			if tf, ok := targetByRole[role]; ok {
 				targetPath = tf.Path
+			} else if role == MailRoleAll {
+				// Gmail "All Mail" contributes only label-less messages, which
+				// go to the target's archive folder (creating /Archive if none exists).
+				if arch, hasArch := targetByRole[MailRoleArchive]; hasArch {
+					targetPath = arch.Path
+				} else {
+					targetPath = "/Archive"
+				}
 			} else if role == MailRoleInbox {
 				targetPath = "/INBOX"
 			}

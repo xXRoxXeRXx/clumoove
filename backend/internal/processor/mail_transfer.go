@@ -89,8 +89,28 @@ func (p *Processor) executeMailMigrationTransfer(
 		props["mail_fingerprint"] = fingerprint
 	}
 
+	gmailSingleTransfer := props["mail_gmail_single_transfer"] == "true"
+	var desiredGmailLabels []string
+	if rawLabels := props["mail_gmail_labels_json"]; rawLabels != "" {
+		_ = json.Unmarshal([]byte(rawLabels), &desiredGmailLabels)
+	}
+	var labelTarget storage.MailLabelTarget
+	var useGmailLabels bool
+	if gmailSingleTransfer {
+		if lt, ok := targetClient.(storage.MailLabelTarget); ok {
+			if supported, capErr := lt.SupportsGmailLabels(ctx); capErr == nil && supported {
+				labelTarget = lt
+				useGmailLabels = true
+			}
+		}
+	}
+
 	// Synchronize parallel workers touching the same message fingerprint in the same target folder.
-	unlockTarget := p.lockTargetFile(targetLockKey(targetFolder+":"+fingerprint, mig.TargetProvider))
+	lockScope := targetFolder
+	if useGmailLabels {
+		lockScope = "__gmail__"
+	}
+	unlockTarget := p.lockTargetFile(targetLockKey(lockScope+":"+fingerprint, mig.TargetProvider))
 	defer unlockTarget()
 
 	// Duplicate Check 1: migration's own record of transferred messages.
@@ -104,13 +124,46 @@ func (p *Processor) executeMailMigrationTransfer(
 		}
 	}
 
-	// Duplicate Check 2: target folder lookup (Message-ID+Date+From+Subject, or Date+From+Subject+Size).
-	existsOnTarget, dupErr := targetMail.FindMailDuplicate(ctx, targetFolder, dupQuery)
-	if dupErr != nil {
-		return fmt.Errorf("failed to check target folder for duplicate message: %w", dupErr)
-	}
-	if existsOnTarget {
-		return p.skipMigrationTask(ctx, task, "Skipped duplicate message (already exists in target folder)")
+	// Duplicate Check 2: target lookup (Message-ID+Date+From+Subject, or Date+From+Subject+Size).
+	// For Gmail-to-Gmail single-transfer tasks, also inspect existing labels so
+	// repeated transfers backfill any missing labels without duplicating the message.
+	if useGmailLabels {
+		allMailFolder := props["imap_gmail_all_mail_folder"]
+		if strings.TrimSpace(allMailFolder) == "" {
+			allMailFolder = "/[Gmail]/All Mail"
+		}
+		match, dupErr := labelTarget.FindMailDuplicateWithLabels(ctx, allMailFolder, dupQuery)
+		if dupErr != nil {
+			return fmt.Errorf("failed to check Gmail target for duplicate message: %w", dupErr)
+		}
+		if !match.Found && storage.NormalizeMailFolderPath(targetFolder) != storage.NormalizeMailFolderPath(allMailFolder) {
+			match, dupErr = labelTarget.FindMailDuplicateWithLabels(ctx, targetFolder, dupQuery)
+			if dupErr != nil {
+				return fmt.Errorf("failed to check target folder for duplicate message: %w", dupErr)
+			}
+		}
+		if match.Found {
+			missing := storage.MissingGmailLabels(desiredGmailLabels, match.Labels)
+			if len(missing) > 0 {
+				_, rejected, applyErr := labelTarget.ApplyMailLabels(ctx, match.Mailbox, match.UIDValidity, match.UID, missing)
+				if applyErr != nil {
+					return fmt.Errorf("failed to apply missing Gmail labels on existing message: %w", applyErr)
+				}
+				if len(rejected) > 0 {
+					props["mail_rejected_gmail_labels"] = strings.Join(rejected, ", ")
+					processorLogf("[Worker %s] Mail task %s: target Gmail disallowed %d system label(s) during label sync\n", p.workerID, task.ID, len(rejected))
+				}
+			}
+			return p.skipMigrationTask(ctx, task, "Skipped duplicate message (already exists on Gmail target)")
+		}
+	} else {
+		existsOnTarget, dupErr := targetMail.FindMailDuplicate(ctx, targetFolder, dupQuery)
+		if dupErr != nil {
+			return fmt.Errorf("failed to check target folder for duplicate message: %w", dupErr)
+		}
+		if existsOnTarget {
+			return p.skipMigrationTask(ctx, task, "Skipped duplicate message (already exists in target folder)")
+		}
 	}
 
 	held, progressChan, stopProgress := p.startMigrationProgressReporter(ctx, mig.ID, task.Lease())
@@ -168,6 +221,17 @@ func (p *Processor) executeMailMigrationTransfer(
 			return fmt.Errorf("%w: folder=%s subject=%q reason=%s", storage.ErrIMAPMessageRejected, targetFolder, subject, reason)
 		}
 		return err
+	}
+
+	if useGmailLabels && len(desiredGmailLabels) > 0 {
+		_, rejected, applyErr := labelTarget.ApplyMailLabels(ctx, res.Mailbox, res.UIDValidity, res.UID, desiredGmailLabels)
+		if applyErr != nil {
+			return fmt.Errorf("failed to apply Gmail labels after append: %w", applyErr)
+		}
+		if len(rejected) > 0 {
+			props["mail_rejected_gmail_labels"] = strings.Join(rejected, ", ")
+			processorLogf("[Worker %s] Mail task %s: target Gmail disallowed %d system label(s)\n", p.workerID, task.ID, len(rejected))
+		}
 	}
 
 	props["imap_target_resource_id"] = res.TargetResourceID
