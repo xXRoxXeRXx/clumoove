@@ -63,6 +63,14 @@ func (s backupSide) sameAccount(account oauth.Account, repositoryFound, confirme
 		return nil
 	}
 	name := strings.TrimSpace(s.username)
+	if !oauth.ReportsAccount(s.provider) {
+		// The name is the mailbox address that the connection signed in with, which
+		// identifies the account.
+		if !strings.Contains(name, "@") || !strings.EqualFold(name, strings.TrimSpace(account.Name)) {
+			return errBackupAccountMismatch
+		}
+		return nil
+	}
 	if backup.UnknownOAuthName(name, s.provider) || name != strings.TrimSpace(account.Name) {
 		return errBackupAccountMismatch
 	}

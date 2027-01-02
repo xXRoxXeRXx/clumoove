@@ -13,6 +13,7 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/charmap"
@@ -205,7 +206,8 @@ func MailFingerprint(targetFolder string, q MailDuplicateQuery) string {
 }
 
 // ParseMailHeaders extracts Message-ID, Date, From, and Subject from an RFC
-// 5322 header block.
+// 5322 header block. The values hold no control characters, because PostgreSQL
+// cannot store all of them in JSON.
 func ParseMailHeaders(raw []byte) (messageID, date, from, subject string) {
 	if len(raw) == 0 {
 		return "", "", "", ""
@@ -224,15 +226,15 @@ func ParseMailHeaders(raw []byte) (messageID, date, from, subject string) {
 	if hdr == nil {
 		return "", "", "", ""
 	}
-	messageID = strings.TrimSpace(hdr.Get("Message-Id"))
-	date = strings.TrimSpace(hdr.Get("Date"))
+	messageID = cleanMailHeaderValue(hdr.Get("Message-Id"))
+	date = cleanMailHeaderValue(hdr.Get("Date"))
 	from = decodeMailHeader(hdr.Get("From"))
 	subject = decodeMailHeader(hdr.Get("Subject"))
 	return messageID, date, from, subject
 }
 
 // decodeMailHeader decodes RFC 2047 words in any charset known to web browsers
-// and always returns valid UTF-8.
+// and always returns valid UTF-8 without control characters.
 func decodeMailHeader(v string) string {
 	v = strings.TrimSpace(v)
 	if !utf8.ValidString(v) {
@@ -249,9 +251,24 @@ func decodeMailHeader(v string) string {
 		return enc.NewDecoder().Reader(input), nil
 	}}
 	if decoded, err := dec.DecodeHeader(v); err == nil {
-		return strings.TrimSpace(strings.ToValidUTF8(decoded, "\uFFFD"))
+		return cleanMailHeaderValue(decoded)
 	}
-	return v
+	return cleanMailHeaderValue(v)
+}
+
+// cleanMailHeaderValue turns white space into spaces and replaces other control
+// characters and invalid UTF-8. Replacing instead of removing keeps visible that
+// the value differs from the header on the server.
+func cleanMailHeaderValue(v string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return ' '
+		case unicode.IsControl(r):
+			return utf8.RuneError
+		}
+		return r
+	}, strings.ToValidUTF8(v, "\uFFFD")))
 }
 
 func normalizeMailMessageID(v string) string {

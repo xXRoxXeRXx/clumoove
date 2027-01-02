@@ -412,9 +412,9 @@ func updateMigrationTaskAndProgress(db *sql.DB, ctx context.Context, t *Task, fi
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
 		UPDATE tasks SET status = $1, attempts = $2, error_message = $3, next_retry_at = $4, worker_hash = $5,
-			source_hash = $6, target_hash = $7, checksum_verified = $8, updated_at = CURRENT_TIMESTAMP
+			source_hash = $6, target_hash = $7, checksum_verified = $8, file_size = $12, updated_at = CURRENT_TIMESTAMP
 		WHERE id = $9 AND migration_id = $10 AND status = 'RUNNING' AND claim_epoch = $11
-	`, t.Status, t.Attempts, t.ErrorMessage, t.NextRetryAt, t.WorkerHash, t.SourceHash, t.TargetHash, t.ChecksumVerified, t.ID, t.MigrationID, t.ClaimEpoch)
+	`, t.Status, t.Attempts, t.ErrorMessage, t.NextRetryAt, t.WorkerHash, t.SourceHash, t.TargetHash, t.ChecksumVerified, t.ID, t.MigrationID, t.ClaimEpoch, t.FileSize)
 	if err != nil {
 		return err
 	}
@@ -566,7 +566,7 @@ func failMigrationForAuthentication(db *sql.DB, ctx context.Context, t *Task, er
 		return false, err
 	}
 	res, err = tx.ExecContext(ctx, `UPDATE migrations m SET
-		status='FAILED', error_message=$1, notification_generation=CASE WHEN m.status NOT IN ('COMPLETED','COMPLETED_WITH_ERRORS','FAILED') THEN m.notification_generation+1 ELSE m.notification_generation END,
+		status='FAILED', error_message=$1, resume_after=NULL, notification_generation=CASE WHEN m.status NOT IN ('COMPLETED','COMPLETED_WITH_ERRORS','FAILED') THEN m.notification_generation+1 ELSE m.notification_generation END,
 		processed_files=s.processed, processed_bytes=s.bytes, live_bytes=s.bytes, skipped_files=s.skipped, failed_files=s.failed, updated_at=CURRENT_TIMESTAMP
 		FROM (SELECT COUNT(*) FILTER (WHERE status IN ('COMPLETED','SKIPPED','FAILED','CANCELLED'))::int AS processed,
 		COALESCE(SUM(file_size) FILTER (WHERE status='COMPLETED'),0)::bigint AS bytes,
@@ -574,7 +574,8 @@ func failMigrationForAuthentication(db *sql.DB, ctx context.Context, t *Task, er
 		COUNT(*) FILTER (WHERE status IN ('FAILED','CANCELLED'))::int AS failed FROM tasks WHERE migration_id=$2) s
 		-- Do not overwrite a user cancellation that committed after the worker
 		-- claimed its task. Returning no row rolls back all task changes above.
-		WHERE m.id=$2 AND m.status IN ('RUNNING','INDEXING')`, errMsg, t.MigrationID)
+		-- Another thread may have just paused the migration for a provider limit.
+		WHERE m.id=$2 AND m.status IN ('RUNNING','INDEXING','WAITING_RATE_LIMIT')`, errMsg, t.MigrationID)
 	if err != nil {
 		return false, err
 	}

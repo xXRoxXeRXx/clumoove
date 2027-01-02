@@ -65,7 +65,15 @@ func DigestMailContent(r io.Reader) (MailContentDigest, error) {
 		return MailContentDigest{}, fmt.Errorf("read mail headers: %w", err)
 	}
 
-	digest := MailContentDigest{
+	digest := mainHeaderDigest(hdr)
+	if err := digestMIMEEntity(hdr, br, 0, &digest); err != nil {
+		return MailContentDigest{}, err
+	}
+	return digest, nil
+}
+
+func mainHeaderDigest(hdr textproto.MIMEHeader) MailContentDigest {
+	return MailContentDigest{
 		From:      normalizeMailHeaderValue(decodeMailHeader(hdr.Get("From"))),
 		To:        normalizeMailHeaderValue(decodeMailHeader(hdr.Get("To"))),
 		Cc:        normalizeMailHeaderValue(decodeMailHeader(hdr.Get("Cc"))),
@@ -73,46 +81,93 @@ func DigestMailContent(r io.Reader) (MailContentDigest, error) {
 		Date:      normalizeMailDate(hdr.Get("Date")),
 		MessageID: normalizeMailMessageID(hdr.Get("Message-Id")),
 	}
+}
 
-	if err := digestMIMEEntity(hdr, br, 0, &digest); err != nil {
+// digestRawMailContent is DigestMailContent for messages with malformed MIME. It
+// takes the whole body as one part, so it only fails if r does or if the header
+// is too large.
+func digestRawMailContent(r io.Reader) (MailContentDigest, error) {
+	br := bufio.NewReaderSize(r, streamCopyBufSize)
+	block, err := readMailHeaderBlock(br)
+	if err != nil {
 		return MailContentDigest{}, err
 	}
+	hdr, _ := parseMIMEHeader(block) // A malformed line ends the header early.
+	digest := mainHeaderDigest(hdr)
+
+	h := sha256.New()
+	norm := &crlfNormalizingWriter{dst: h}
+	size, err := io.CopyBuffer(norm, br, make([]byte, streamCopyBufSize))
+	if err == nil {
+		err = norm.Flush()
+	}
+	if err != nil {
+		return MailContentDigest{}, err
+	}
+	digest.TextParts = []MailPartDigest{{MediaType: "message/rfc822", Size: size, Hash: hex.EncodeToString(h.Sum(nil))}}
 	return digest, nil
 }
 
 // VerifyStoredMail reads a stored message back and compares its content with the
 // original. It is used when only the stored size differs, which servers cause by
-// harmless rewrites. A real difference returns ErrIMAPContentMismatch.
+// harmless rewrites. A real difference returns ErrIMAPContentMismatch. Messages
+// that cannot be parsed are compared by their main headers and raw body, because
+// many old messages are malformed and still have to arrive unchanged.
 func VerifyStoredMail(ctx context.Context, openStored, openOriginal func(context.Context) (io.ReadCloser, error)) (MailContentDiff, error) {
-	stored, err := openStored(ctx)
-	if err != nil {
-		return MailContentDiff{}, fmt.Errorf("failed to read back mail message from target: %w", err)
+	storedDigest, storedErr := digestOpenedMail(ctx, openStored, DigestMailContent)
+	if isMailReadError(storedErr) {
+		return MailContentDiff{}, fmt.Errorf("failed to read back mail message from target: %w", storedErr)
 	}
-	storedDigest, digestErr := DigestMailContent(stored)
-	_ = stored.Close()
-	if digestErr != nil {
-		for _, temporary := range []error{ErrServerUnreachable, ErrIMAPRateLimit, ErrIMAPAuth, ErrNotFound, context.Canceled, context.DeadlineExceeded} {
-			if errors.Is(digestErr, temporary) {
-				return MailContentDiff{}, fmt.Errorf("failed to read back mail message from target: %w", digestErr)
-			}
+	originalDigest, originalErr := digestOpenedMail(ctx, openOriginal, DigestMailContent)
+	if isMailReadError(originalErr) {
+		return MailContentDiff{}, fmt.Errorf("failed to read mail message from source again: %w", originalErr)
+	}
+	if storedErr != nil || originalErr != nil {
+		storedDigest, storedErr = digestOpenedMail(ctx, openStored, digestRawMailContent)
+		if errors.Is(storedErr, errMailHeaderTooLarge) {
+			return MailContentDiff{Kind: "header", Reason: "stored message header is too large to compare"}, ErrIMAPContentMismatch
 		}
-		return MailContentDiff{Kind: "text", Reason: "stored message content is malformed"}, ErrIMAPContentMismatch
-	}
-
-	original, err := openOriginal(ctx)
-	if err != nil {
-		return MailContentDiff{}, fmt.Errorf("failed to read mail message from source again: %w", err)
-	}
-	originalDigest, digestErr := DigestMailContent(original)
-	_ = original.Close()
-	if digestErr != nil {
-		return MailContentDiff{}, fmt.Errorf("failed to digest mail message from source: %w", digestErr)
+		if storedErr != nil {
+			return MailContentDiff{}, fmt.Errorf("failed to read back mail message from target: %w", storedErr)
+		}
+		originalDigest, originalErr = digestOpenedMail(ctx, openOriginal, digestRawMailContent)
+		if originalErr != nil {
+			return MailContentDiff{}, fmt.Errorf("failed to read mail message from source again: %w", originalErr)
+		}
 	}
 	diff := CompareMailContent(originalDigest, storedDigest)
 	if !diff.Equal {
 		return diff, ErrIMAPContentMismatch
 	}
 	return diff, nil
+}
+
+// mailOpenError marks a message that could not be opened at all.
+type mailOpenError struct{ error }
+
+func (e mailOpenError) Unwrap() error { return e.error }
+
+func digestOpenedMail(ctx context.Context, open func(context.Context) (io.ReadCloser, error), digest func(io.Reader) (MailContentDigest, error)) (MailContentDigest, error) {
+	stream, err := open(ctx)
+	if err != nil {
+		return MailContentDigest{}, mailOpenError{err}
+	}
+	defer stream.Close()
+	return digest(stream)
+}
+
+// isMailReadError tells failures of the connection from malformed content.
+func isMailReadError(err error) bool {
+	var notOpened mailOpenError
+	if errors.As(err, &notOpened) {
+		return true
+	}
+	for _, failure := range []error{ErrServerUnreachable, ErrIMAPRateLimit, ErrIMAPAuth, ErrNotFound, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, failure) {
+			return true
+		}
+	}
+	return false
 }
 
 // CompareMailContent compares source and target MailContentDigests across main
@@ -178,14 +233,29 @@ func CompareMailContent(source, target MailContentDigest) MailContentDiff {
 	return MailContentDiff{Equal: true}
 }
 
+var errMailHeaderTooLarge = errors.New("mail header exceeds maximum size")
+
 func readBoundedMIMEHeader(br *bufio.Reader) (textproto.MIMEHeader, error) {
+	block, err := readMailHeaderBlock(br)
+	if err != nil {
+		return nil, err
+	}
+	hdr, err := parseMIMEHeader(block)
+	if err != nil {
+		return nil, err
+	}
+	return hdr, nil
+}
+
+// readMailHeaderBlock reads up to and including the blank line after the header.
+func readMailHeaderBlock(br *bufio.Reader) (string, error) {
 	var hdrBuf strings.Builder
 	var readBytes int64
 	for {
 		line, err := br.ReadString('\n')
 		readBytes += int64(len(line))
 		if readBytes > maxMailHeaderBytes {
-			return nil, errors.New("mail header exceeds maximum size")
+			return "", errMailHeaderTooLarge
 		}
 		hdrBuf.WriteString(line)
 		trimmed := strings.TrimRight(line, "\r\n")
@@ -197,18 +267,23 @@ func readBoundedMIMEHeader(br *bufio.Reader) (textproto.MIMEHeader, error) {
 				hdrBuf.WriteString("\r\n")
 				break
 			}
-			return nil, err
+			return "", err
 		}
 	}
-	reader := textproto.NewReader(bufio.NewReader(strings.NewReader(hdrBuf.String())))
-	hdr, err := reader.ReadMIMEHeader()
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
-	}
+	return hdrBuf.String(), nil
+}
+
+// parseMIMEHeader returns the fields before a malformed line together with the
+// error.
+func parseMIMEHeader(block string) (textproto.MIMEHeader, error) {
+	hdr, err := textproto.NewReader(bufio.NewReader(strings.NewReader(block))).ReadMIMEHeader()
 	if hdr == nil {
 		hdr = textproto.MIMEHeader{}
 	}
-	return hdr, nil
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return hdr, err
 }
 
 func digestMIMEEntity(hdr textproto.MIMEHeader, body io.Reader, depth int, out *MailContentDigest) error {

@@ -745,13 +745,14 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 	detector := c.changeDetectorFor(resourceType)
 	mailSrc, _ := source.(storage.MailSource)
 	pending := make([]pendingFile, 0, len(files))
+	downloaded := 0
 	for _, file := range files {
 		if !c.runActive(ctx, job, run, snapshotID) {
 			return
 		}
 
 		// Messages already stored into packs and recorded in this run's
-		// PUBLISHING draft snapshot before a rate-limit pause are skipped
+		// PUBLISHING draft snapshot before a pause are skipped
 		// without re-downloading.
 		if len(draftCatalog) > 0 {
 			if prev, ok := detector.Reusable(ctx, source, resourceType, file, draftCatalog); ok {
@@ -803,6 +804,11 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 				stats.vanishedFiles++
 				continue
 			}
+			if errors.Is(err, storage.ErrServerUnreachable) && downloaded > 0 && ctx.Err() == nil {
+				// Keep what this run has stored and go on later. A run that stored
+				// nothing new fails instead, so that it cannot wait forever.
+				err = fmt.Errorf("%w: %w: %w", storage.ErrIMAPRateLimit, &storage.RetryAfterError{After: mailServerRetryDelay}, err)
+			}
 			if errors.Is(err, storage.ErrIMAPRateLimit) {
 				if flushErr := builder.flush(ctx); flushErr != nil {
 					c.finishOrFail(ctx, job, run, "RUNNING", flushErr, stats)
@@ -843,6 +849,7 @@ func (c *Coordinator) execute(held *claim.Claim, job *db.BackupJob, run *db.Back
 			stats.unstableFiles++
 			continue
 		}
+		downloaded++
 		pending = append(pending, item)
 	}
 	if !c.runActive(ctx, job, run, snapshotID) {
@@ -1051,7 +1058,7 @@ func (c *Coordinator) recordAccounts(ctx context.Context, job *db.BackupJob) {
 		{"source", job.SourceProvider, job.SourcePasswordEncrypted, job.SourceAccountID.Valid},
 		{"target", job.TargetProvider, job.TargetPasswordEncrypted, job.TargetAccountID.Valid},
 	} {
-		if side.recorded || !oauth.IsProvider(side.provider) {
+		if side.recorded || !oauth.ReportsAccount(side.provider) {
 			continue
 		}
 		if err := c.recordAccount(ctx, job.ID, side.role, side.provider, side.accessEncrypted); err != nil {
@@ -1684,6 +1691,8 @@ func safeRemotePath(value string) error {
 	return nil
 }
 
+// pauseForRateLimit lets the run wait and continue with its draft snapshot. It is
+// also used when the mail server cannot be reached for a while.
 func (c *Coordinator) pauseForRateLimit(ctx context.Context, job *db.BackupJob, run *db.BackupRun, state string, cause error, stats runStats) {
 	logger := backupRunLogger(ctx, job, run)
 	if claim.Lost(ctx) {

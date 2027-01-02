@@ -111,7 +111,9 @@ var knownMailFolderRoleNames = map[string]string{
 
 // DetectMailFolderRole returns the canonical special folder role for a folder.
 // Server-declared RFC 6154 roles (specialUse) always take precedence over
-// name-based detection.
+// name-based detection. Names only count where servers keep special folders: at
+// the top level, directly below the inbox, or below Gmail's system folder. A
+// deeper folder such as /Clients/Acme/Sent is an ordinary one.
 func DetectMailFolderRole(folderPath, specialUse string) string {
 	switch strings.ToLower(strings.TrimSpace(specialUse)) {
 	case MailRoleSent, `\sent`:
@@ -140,11 +142,14 @@ func DetectMailFolderRole(folderPath, specialUse string) string {
 		return MailRoleInbox
 	}
 
-	// Check the leaf folder name (handles both top-level "/Gesendete Objekte"
-	// and nested "/INBOX/Gesendete Elemente" or "/[Gmail]/Sent Mail").
 	leaf := trimmed
-	if idx := strings.LastIndex(trimmed, "/"); idx >= 0 {
-		leaf = trimmed[idx+1:]
+	if parent, child, nested := strings.Cut(trimmed, "/"); nested {
+		switch strings.ToLower(parent) {
+		case "inbox", "[gmail]", "[google mail]":
+			leaf = child
+		default:
+			return ""
+		}
 	}
 	if role, ok := knownMailFolderRoleNames[strings.ToLower(strings.TrimSpace(leaf))]; ok {
 		return role

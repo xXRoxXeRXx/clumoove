@@ -437,6 +437,13 @@ func firstMailboxAddress(candidates ...string) string {
 	return ""
 }
 
+// ReportsAccount reports whether an access token of provider can look up its
+// account. Outlook mail tokens cannot; their accounts are known by the mailbox
+// address of the connection.
+func ReportsAccount(provider string) bool {
+	return IsProvider(provider) && provider != "outlook"
+}
+
 // GetUserInfo fetches the display name or account identifier for an access token.
 func (s *CredentialSource) GetUserInfo(ctx context.Context, provider, token string) (string, error) {
 	account, err := s.GetAccount(ctx, provider, token)

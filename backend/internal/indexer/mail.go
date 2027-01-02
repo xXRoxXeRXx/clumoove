@@ -65,6 +65,11 @@ func indexMailFoldersClaim(
 			if isFatalMailIndexingError(err) {
 				return err
 			}
+			*indexErrors = append(*indexErrors, db.IndexingErrorInput{
+				Path:         "/",
+				ResourceType: "mails",
+				ErrorMessage: "Unable to list mail folders.",
+			})
 		} else {
 			for _, f := range allFolders {
 				norm := storage.NormalizeMailFolderPath(f.Path)
@@ -203,6 +208,11 @@ func indexMailFoldersClaim(
 			if isFatalMailIndexingError(listErr) {
 				return listErr
 			}
+			*indexErrors = append(*indexErrors, db.IndexingErrorInput{
+				Path:         folderPath,
+				ResourceType: "mails",
+				ErrorMessage: "Unable to list subfolders of mail folder.",
+			})
 		} else {
 			for _, child := range children {
 				if child.Path == "" || visited[child.Path] {

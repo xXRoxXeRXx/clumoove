@@ -935,8 +935,10 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 		INSERT INTO backup_snapshot_items (
 			backup_snapshot_id, relative_path, is_dir, size_bytes, mtime, metadata, file_sha256, state, error_code
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''))
-		ON CONFLICT (backup_snapshot_id, relative_path) DO NOTHING
-		RETURNING id
+		ON CONFLICT (backup_snapshot_id, relative_path) DO UPDATE SET
+			is_dir = EXCLUDED.is_dir, size_bytes = EXCLUDED.size_bytes, mtime = EXCLUDED.mtime, metadata = EXCLUDED.metadata,
+			file_sha256 = EXCLUDED.file_sha256, state = EXCLUDED.state, error_code = EXCLUDED.error_code, updated_at = CURRENT_TIMESTAMP
+		RETURNING id, xmax <> 0
 	`)
 	if err != nil {
 		return err
@@ -955,6 +957,7 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 
 	for _, item := range items {
 		var itemID string
+		var replaced bool
 		var mtimeVal sql.NullTime
 		if !item.Mtime.IsZero() {
 			mtimeVal = sql.NullTime{Time: item.Mtime, Valid: true}
@@ -970,13 +973,16 @@ func batchCreateBackupSnapshotItemsAndBlocksContext(ctx context.Context, databas
 			item.FileSHA256,
 			item.State,
 			item.ErrorCode,
-		).Scan(&itemID)
-		if errors.Is(err, sql.ErrNoRows) {
-			// Item was already persisted in this draft snapshot before a rate-limit pause.
-			continue
-		}
+		).Scan(&itemID, &replaced)
 		if err != nil {
 			return err
+		}
+		if replaced {
+			// The draft holds the item from before a pause. It comes again only if
+			// its content had to be stored again, so its old blocks are obsolete.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM backup_snapshot_item_blocks WHERE backup_snapshot_item_id = $1`, itemID); err != nil {
+				return err
+			}
 		}
 		for ordinal, blockID := range item.BlockIDs {
 			if _, err := stmtBlock.ExecContext(ctx, itemID, ordinal, blockID); err != nil {
@@ -1811,12 +1817,12 @@ func deleteUnusedBackupDataKeysContext(ctx context.Context, database *sql.DB, jo
 		DELETE FROM backup_data_keys k
 		WHERE k.backup_job_id = $1
 			AND NOT EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_job_id = k.backup_job_id AND b.data_key_id = k.id)
-			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING'))
+			AND NOT EXISTS (SELECT 1 FROM backup_runs r WHERE r.id = k.backup_run_id AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT'))
 			AND NOT EXISTS (
 				SELECT 1 FROM restore_item_blocks rb
 				JOIN restore_items i ON i.id = rb.restore_item_id
 				JOIN restore_runs r ON r.id = i.restore_run_id
-				WHERE rb.data_key_id = k.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')
+				WHERE rb.data_key_id = k.id AND r.status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT','CANCELLING')
 			)`, jobID)
 	return err
 }
@@ -1861,8 +1867,16 @@ const backupPackNotUsedByImport = `
 				)
 			)`
 
-// backupPackUnneeded holds for a pack p that no active restore, active check or
-// visible snapshot needs.
+// backupSnapshotKeepsBlocks holds for a snapshot s whose blocks must stay: it is
+// visible, or it is the draft of an unfinished run. A run that waits for a
+// provider limit releases the repository lock and continues its draft later.
+const backupSnapshotKeepsBlocks = `(s.state IN ('READY', 'PARTIAL') OR (s.state = 'PUBLISHING' AND EXISTS (
+				SELECT 1 FROM backup_runs r WHERE r.id = s.backup_run_id
+				AND r.state IN ('QUEUED','SCANNING','RUNNING','VERIFYING','WAITING_RATE_LIMIT')
+			)))`
+
+// backupPackUnneeded holds for a pack p that no active restore, active check,
+// visible snapshot or unfinished run needs.
 const backupPackUnneeded = backupPackNotUsedByImport + `
 			AND NOT EXISTS (SELECT 1 FROM restore_pack_pins pin WHERE pin.backup_pack_id = p.id)
 			AND NOT EXISTS (
@@ -1876,7 +1890,7 @@ const backupPackUnneeded = backupPackNotUsedByImport + `
 				JOIN backup_snapshot_item_blocks ib ON ib.backup_block_id = b.id
 				JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
 				JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
-				WHERE b.backup_pack_id = p.id AND s.state IN ('READY', 'PARTIAL')
+				WHERE b.backup_pack_id = p.id AND ` + backupSnapshotKeepsBlocks + `
 			)`
 
 // enqueueOverdueBackupPackReclamationContext queues RETENTION for jobs with a
@@ -1938,7 +1952,7 @@ func listBackupLiveBlocksContext(ctx context.Context, database *sql.DB, jobID, p
 			SELECT 1 FROM backup_snapshot_item_blocks ib
 			JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id
 			JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
-			WHERE ib.backup_block_id = b.id AND s.state IN ('READY', 'PARTIAL')
+			WHERE ib.backup_block_id = b.id AND `+backupSnapshotKeepsBlocks+`
 		)
 		ORDER BY b.id`, jobID, packID)
 	if err != nil {
@@ -1961,8 +1975,8 @@ func findBackupCompactionCandidateContext(ctx context.Context, database *sql.DB,
 	err := database.QueryRowContext(ctx, `
 		SELECT p.id, p.remote_rel_path, p.sha256, p.size_bytes, p.state, p.last_checked_at
 		FROM backup_packs p WHERE p.backup_job_id = $1 AND p.state = 'READY'
-			AND EXISTS (SELECT 1 FROM backup_blocks b JOIN backup_snapshot_item_blocks ib ON ib.backup_block_id = b.id JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE b.backup_pack_id = p.id AND s.state IN ('READY', 'PARTIAL'))
-			AND EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_pack_id = p.id AND NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks ib JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE ib.backup_block_id = b.id AND s.state IN ('READY', 'PARTIAL')))
+			AND EXISTS (SELECT 1 FROM backup_blocks b JOIN backup_snapshot_item_blocks ib ON ib.backup_block_id = b.id JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE b.backup_pack_id = p.id AND `+backupSnapshotKeepsBlocks+`)
+			AND EXISTS (SELECT 1 FROM backup_blocks b WHERE b.backup_pack_id = p.id AND NOT EXISTS (SELECT 1 FROM backup_snapshot_item_blocks ib JOIN backup_snapshot_items i ON i.id = ib.backup_snapshot_item_id JOIN backup_snapshots s ON s.id = i.backup_snapshot_id WHERE ib.backup_block_id = b.id AND `+backupSnapshotKeepsBlocks+`))
 		ORDER BY p.created_at LIMIT 1`, jobID).Scan(&pack.ID, &pack.RemotePath, &pack.SHA256, &pack.SizeBytes, &pack.State, &pack.LastCheckedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

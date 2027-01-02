@@ -145,6 +145,7 @@ func (p *Processor) executeMailExportTransfer(
 		ModifiedTime: mail.receivedAt,
 	}
 
+	size := storage.MailStreamSize(srcStream, task.FileSize)
 	req := withStagedOverwrite(transfer.Request{
 		Context:        ctx,
 		Source:         exportSrc,
@@ -154,7 +155,7 @@ func (p *Processor) executeMailExportTransfer(
 		ResourceType:   "files",
 		SourcePath:     task.FilePath,
 		UploadOptions:  storage.UploadOptions{Metadata: exportMeta, Overwrite: false},
-		FileSize:       storage.MailStreamSize(srcStream, task.FileSize),
+		FileSize:       size,
 		Throttler:      migrationThrottler,
 		Progress:       progressChan,
 		Metadata:       &migrationMetadataPolicy,
@@ -165,6 +166,9 @@ func (p *Processor) executeMailExportTransfer(
 		return err
 	}
 	logNonFatalMetadataError(task.ID, mig.TargetProvider, result.MetadataErr)
+	// Servers may list an estimated size. The later verification compares the
+	// exported file with the size of the task.
+	task.FileSize = size
 
 	workerHash := result.WorkerHash()
 	task.WorkerHash = sql.NullString{String: workerHash, Valid: true}

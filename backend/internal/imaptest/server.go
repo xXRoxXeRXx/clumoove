@@ -87,6 +87,10 @@ type Options struct {
 	// NamespacePrefix is the personal namespace prefix. When set, folders can only
 	// be created below it.
 	NamespacePrefix string
+	// NoUIDPlus hides the UIDPLUS capability and the UID of appended messages.
+	NoUIDPlus bool
+	// HangOn is a command, such as "LIST", that the server never answers.
+	HangOn string
 	// RefuseSearch rejects every UID SEARCH.
 	RefuseSearch bool
 }
@@ -537,7 +541,10 @@ func (s *Server) validateOAuth(user, token string) bool {
 }
 
 func (s *Server) capabilities(isTLS bool) string {
-	caps := []string{"IMAP4rev1", "UIDPLUS", "LITERAL+"}
+	caps := []string{"IMAP4rev1", "LITERAL+"}
+	if !s.opts.NoUIDPlus {
+		caps = append(caps, "UIDPLUS")
+	}
 	if s.opts.TLSMode == ModeStartTLS && !isTLS {
 		caps = append(caps, "STARTTLS", "LOGINDISABLED")
 	} else {
@@ -642,6 +649,11 @@ func (s *Server) serveConn(conn net.Conn) {
 			mutating = true
 		}
 		s.recordCommand(upperCmd, isTLS, mutating)
+
+		if s.opts.HangOn != "" && strings.HasPrefix(strings.ToUpper(cmd+" "+rest), s.opts.HangOn) {
+			_, _ = io.Copy(io.Discard, br) // Until the client closes the connection.
+			return
+		}
 
 		if authenticated && sessionToken != "" && s.isTokenExpired(sessionToken) && upperCmd != "LOGOUT" {
 			_ = writeLine("* BYE [ALERT] Access token expired")
@@ -1076,6 +1088,10 @@ func (s *Server) serveConn(conn net.Conn) {
 			s.mu.Unlock()
 			if s.opts.FailAfterAppend != nil {
 				s.opts.FailAfterAppend(mbName, uid)
+			}
+			if s.opts.NoUIDPlus {
+				_ = writeLine(tag + " OK APPEND completed")
+				continue
 			}
 			_ = writeLine(fmt.Sprintf("%s OK [APPENDUID %d %d] APPEND completed", tag, uidVal, uid))
 

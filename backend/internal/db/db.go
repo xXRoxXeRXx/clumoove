@@ -1025,6 +1025,10 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (idx_tasks_sync_verifying): %v\n", err)
 			}
+			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_tasks_migration_mail_fingerprint ON tasks(migration_id, (metadata->'custom_props'->>'mail_fingerprint')) WHERE resource_type = 'mails'`)
+			if err != nil {
+				log.Printf("Failed schema migration (idx_tasks_migration_mail_fingerprint): %v\n", err)
+			}
 
 			_, err = db.Exec(`
 				CREATE TABLE IF NOT EXISTS migration_path_reservations (
@@ -1426,13 +1430,14 @@ $$ language 'plpgsql'`)
 			if err != nil {
 				log.Printf("Failed schema migration (backup_snapshot_items mail mtime index): %v\n", err)
 			}
-			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_mail_subject ON backup_snapshot_items(backup_snapshot_id, lower(metadata->>'subject')) WHERE NOT is_dir AND metadata IS NOT NULL`)
+			// Subjects and senders have no length limit, which a btree index would impose.
+			_, err = db.Exec(`DROP INDEX IF EXISTS idx_backup_snapshot_items_mail_subject`)
 			if err != nil {
-				log.Printf("Failed schema migration (backup_snapshot_items mail subject index): %v\n", err)
+				log.Printf("Failed schema migration (drop backup_snapshot_items mail subject index): %v\n", err)
 			}
-			err = execIfMissing(db, `CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_mail_sender ON backup_snapshot_items(backup_snapshot_id, lower(metadata->>'sender')) WHERE NOT is_dir AND metadata IS NOT NULL`)
+			_, err = db.Exec(`DROP INDEX IF EXISTS idx_backup_snapshot_items_mail_sender`)
 			if err != nil {
-				log.Printf("Failed schema migration (backup_snapshot_items mail sender index): %v\n", err)
+				log.Printf("Failed schema migration (drop backup_snapshot_items mail sender index): %v\n", err)
 			}
 
 			_, err = db.Exec(`CREATE TABLE IF NOT EXISTS backup_snapshot_item_blocks (

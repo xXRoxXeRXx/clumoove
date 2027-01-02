@@ -716,14 +716,14 @@ type mockIDRowsReader struct {
 	read bool
 }
 
-func (r *mockIDRowsReader) Columns() []string { return []string{"id"} }
+func (r *mockIDRowsReader) Columns() []string { return []string{"id", "replaced"} }
 func (r *mockIDRowsReader) Close() error      { return nil }
 func (r *mockIDRowsReader) Next(dest []driver.Value) error {
 	if r.read {
 		return io.EOF
 	}
 	r.read = true
-	dest[0] = r.id
+	dest[0], dest[1] = r.id, false
 	return nil
 }
 
@@ -860,7 +860,7 @@ type minimalBackupSource struct {
 	contents  map[string][]byte
 }
 
-func (s *minimalBackupSource) Close() error                       { return nil }
+func (s *minimalBackupSource) Close() error                          { return nil }
 func (s *minimalBackupSource) Connect(context.Context) (bool, error) { return true, nil }
 func (s *minimalBackupSource) InspectResource(_ context.Context, _, resourcePath string) (storage.CloudResource, error) {
 	res, ok := s.resources[resourcePath]
@@ -883,8 +883,9 @@ type minimalBackupTarget struct {
 	dirs  map[string][]storage.CloudResource
 }
 
-func (t *minimalBackupTarget) Close() error                       { return nil }
+func (t *minimalBackupTarget) Close() error                          { return nil }
 func (t *minimalBackupTarget) Connect(context.Context) (bool, error) { return true, nil }
+
 // GetDirectoryListing returns what a test set, or else what the stored files imply.
 func (t *minimalBackupTarget) GetDirectoryListing(_ context.Context, _, dir string) ([]storage.CloudResource, error) {
 	if t.dirs != nil {

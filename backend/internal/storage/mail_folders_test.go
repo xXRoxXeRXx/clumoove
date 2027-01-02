@@ -52,6 +52,9 @@ func TestDetectMailFolderRole(t *testing.T) {
 		// Regular custom folders
 		{name: "custom folder", path: "/Projects", want: ""},
 		{name: "nested custom folder", path: "/Projects/2025", want: ""},
+		{name: "sent below a custom folder", path: "/Clients/Acme/Sent", want: ""},
+		{name: "bin below a custom folder", path: "/Projects/Bin", want: ""},
+		{name: "trash below inbox", path: "/INBOX/Trash", want: MailRoleTrash},
 	}
 
 	for _, tc := range tests {

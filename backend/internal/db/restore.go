@@ -1220,7 +1220,8 @@ func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, run *R
 // error code (for example when the target mailbox is full or credentials are no
 // longer valid). The failing item is marked FAILED, remaining PENDING items are
 // marked CANCELLED, pack pins and temporary credentials are cleared, and the
-// run transitions to FAILED.
+// run transitions to FAILED, even if another thread has just paused it for a
+// provider limit.
 func failRestoreRunContext(ctx context.Context, database *sql.DB, lease Lease, runID, errorCode string) error {
 	if err := lease.validate(); err != nil {
 		return err
@@ -1241,7 +1242,7 @@ func failRestoreRunContext(ctx context.Context, database *sql.DB, lease Lease, r
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE status IN ('COMPLETED','WARNING')), COUNT(*) FILTER (WHERE status IN ('FAILED','SKIPPED','WARNING','CANCELLED')), COALESCE(SUM(size_bytes) FILTER (WHERE status IN ('COMPLETED','WARNING')), 0) FROM restore_items WHERE restore_run_id = $1`, runID).Scan(&completed, &imperfect, &bytes); err != nil {
 		return err
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status = 'FAILED', error_code = $2, processed_files = $3, processed_bytes = $4, failed_files = $5, finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+` WHERE id = $1 AND status = 'RUNNING'`, runID, errorCode, completed, bytes, imperfect)
+	result, err := tx.ExecContext(ctx, `UPDATE restore_runs SET status = 'FAILED', error_code = $2, processed_files = $3, processed_bytes = $4, failed_files = $5, resume_after = NULL, finished_at = CURRENT_TIMESTAMP, `+clearRestoreRunSecrets+` WHERE id = $1 AND status IN ('RUNNING', 'WAITING_RATE_LIMIT')`, runID, errorCode, completed, bytes, imperfect)
 	if err != nil {
 		return err
 	}

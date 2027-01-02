@@ -137,6 +137,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_retry ON tasks(status, next_retry_at) WHERE
 CREATE INDEX IF NOT EXISTS idx_tasks_pending ON tasks(status, created_at) WHERE status = 'PENDING';
 CREATE INDEX IF NOT EXISTS idx_tasks_prerequisite_pending ON tasks(prerequisite_task_id) WHERE status = 'PENDING' AND prerequisite_task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_tasks_migration_verifying ON tasks(migration_id, updated_at) WHERE status = 'COMPLETED' AND checksum_verified = FALSE;
+CREATE INDEX IF NOT EXISTS idx_tasks_migration_mail_fingerprint ON tasks(migration_id, (metadata->'custom_props'->>'mail_fingerprint')) WHERE resource_type = 'mails';
 CREATE INDEX IF NOT EXISTS idx_migrations_indexing_lease ON migrations(indexing_lease_until) WHERE status = 'INDEXING';
 
 -- Target paths claimed by the tasks of a migration. A row lives as long as its
@@ -651,8 +652,9 @@ CREATE TABLE IF NOT EXISTS backup_snapshot_items (
 );
 CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_snapshot ON backup_snapshot_items(backup_snapshot_id, relative_path);
 CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_snapshot_mail_mtime ON backup_snapshot_items(backup_snapshot_id, mtime DESC, relative_path) WHERE NOT is_dir;
-CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_mail_subject ON backup_snapshot_items(backup_snapshot_id, lower(metadata->>'subject')) WHERE NOT is_dir AND metadata IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_mail_sender ON backup_snapshot_items(backup_snapshot_id, lower(metadata->>'sender')) WHERE NOT is_dir AND metadata IS NOT NULL;
+-- Subjects and senders have no length limit, which a btree index would impose.
+DROP INDEX IF EXISTS idx_backup_snapshot_items_mail_subject;
+DROP INDEX IF EXISTS idx_backup_snapshot_items_mail_sender;
 
 CREATE TABLE IF NOT EXISTS backup_snapshot_item_blocks (
     backup_snapshot_item_id UUID NOT NULL REFERENCES backup_snapshot_items(id) ON DELETE CASCADE,

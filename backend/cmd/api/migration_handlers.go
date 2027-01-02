@@ -847,11 +847,15 @@ func (api *migrationAPI) handleConnect(w http.ResponseWriter, r *http.Request) {
 	defer targetConn.Close()
 	targetClient := targetConn.Client
 
-	if storage.IsMailProvider(sourceConn.Provider) != storage.IsMailProvider(targetConn.Provider) {
+	// A mailbox can also be exported or backed up to file storage, but files
+	// cannot go into a mailbox.
+	mailSource := storage.IsMailProvider(sourceConn.Provider)
+	if (!mailSource && storage.IsMailProvider(targetConn.Provider)) ||
+		(mailSource && !storage.ProviderSupportsMailMigrationTarget(targetConn.Provider)) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"success": false, "error_code": ErrInvalidResourceType})
 		return
 	}
-	if storage.IsMailProvider(sourceConn.Provider) && (req.ResourceType == "" || req.ResourceType == "files") {
+	if mailSource && (req.ResourceType == "" || req.ResourceType == "files") {
 		req.ResourceType = "mails"
 	}
 

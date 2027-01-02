@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,6 +108,9 @@ type IMAPProvider struct {
 	// dialContext defaults to egressDialer(Host) in production and may be
 	// overridden in package tests to reach an in-process imaptest.Server.
 	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// sessions holds the connections behind client and gmailExt.
+	sessions imapSessions
 
 	mu        sync.Mutex
 	client    *imapclient.Client
@@ -313,7 +318,11 @@ func (p *IMAPProvider) dial(ctx context.Context) (net.Conn, error) {
 	if dialFn == nil {
 		dialFn = egressDialer(p.Host)
 	}
-	return dialFn(ctx, "tcp", net.JoinHostPort(p.Host, p.Port))
+	conn, err := dialFn(ctx, "tcp", net.JoinHostPort(p.Host, p.Port))
+	if err != nil {
+		return nil, err
+	}
+	return p.sessions.add(conn), nil
 }
 
 func (p *IMAPProvider) effectiveTLSConfig() *tls.Config {
@@ -353,6 +362,9 @@ func (p *IMAPProvider) closeLocked() {
 func (p *IMAPProvider) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), imapLogoutTimeout)
+	defer cancel()
+	defer p.beginLocked(ctx)()
 	if p.client != nil {
 		_ = p.client.Logout().Wait()
 	}
@@ -366,6 +378,10 @@ func (p *IMAPProvider) Close() error {
 func (p *IMAPProvider) Connect(ctx context.Context) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	defer p.beginLocked(ctx)()
 	return p.connectLocked(ctx)
 }
 
@@ -556,18 +572,17 @@ func isIMAPSessionEnded(err error) bool {
 	return strings.Contains(lower, "client closed") || strings.Contains(lower, "connection closed")
 }
 
-// withClientLocked executes fn against an active IMAP session. For OAuth2
-// sessions that outlive an access token, a dropped connection or expired-token
-// failure triggers one forced token refresh and reconnect before retrying fn.
+// withClientLocked executes fn against an active IMAP session. A dropped session
+// is opened again once before retrying fn. For OAuth2 sessions that outlive an
+// access token, a dropped connection or expired-token failure also forces a token
+// refresh first.
 func (p *IMAPProvider) withClientLocked(ctx context.Context, fn func(*imapclient.Client) error) error {
-	if p.client == nil {
-		if ok, err := p.connectLocked(ctx); !ok || err != nil {
-			return err
-		}
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		return err
 	}
 	err := fn(p.client)
-	if err == nil {
-		return nil
+	if err == nil || ctx.Err() != nil {
+		return err
 	}
 	if p.authMode == imapAuthXOAUTH2 && p.tokenRefresher != nil && (isIMAPSessionEnded(err) || errors.Is(classifyIMAPLoginError(err), ErrIMAPAuth)) {
 		p.closeLocked()
@@ -584,13 +599,20 @@ func (p *IMAPProvider) withClientLocked(ctx context.Context, fn func(*imapclient
 		}
 		return fn(p.client)
 	}
+	if isIMAPSessionEnded(err) {
+		p.closeLocked()
+		if connErr := p.ensureConnectedLocked(ctx); connErr != nil {
+			return connErr
+		}
+		return fn(p.client)
+	}
 	return err
 }
 
 // GetDirectoryListing lists IMAP mailboxes under dirPath when resourceType is
 // "mails". Hierarchy delimiters are normalized into slash-separated paths while
 // preserving the raw server mailbox name in Metadata.CustomProps["imap_mailbox"].
-func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, dirPath string) ([]CloudResource, error) {
+func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, dirPath string) (_ []CloudResource, err error) {
 	if resourceType != "mails" {
 		return nil, ErrUnsupportedResourceType
 	}
@@ -600,9 +622,11 @@ func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, di
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	var mailboxes []*imap.ListData
-	err := p.withClientLocked(ctx, func(c *imapclient.Client) error {
+	err = p.withClientLocked(ctx, func(c *imapclient.Client) error {
 		var listErr error
 		mailboxes, listErr = c.List("", "*", nil).Collect()
 		return listErr
@@ -616,12 +640,14 @@ func (p *IMAPProvider) GetDirectoryListing(ctx context.Context, resourceType, di
 
 // ListMailFolders returns every mailbox on the IMAP server with normalized
 // slash paths, RFC 6154 SPECIAL-USE attributes, and resolved canonical roles.
-func (p *IMAPProvider) ListMailFolders(ctx context.Context) ([]MailFolder, error) {
+func (p *IMAPProvider) ListMailFolders(ctx context.Context) (_ []MailFolder, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	var mailboxes []*imap.ListData
-	err := p.withClientLocked(ctx, func(c *imapclient.Client) error {
+	err = p.withClientLocked(ctx, func(c *imapclient.Client) error {
 		var listErr error
 		mailboxes, listErr = c.List("", "*", nil).Collect()
 		return listErr
@@ -881,7 +907,7 @@ func (p *IMAPProvider) DeleteFile(_ context.Context, resourceType, _ string) err
 	return ErrCapabilityUnsupported
 }
 
-func (p *IMAPProvider) CreateDirectory(ctx context.Context, resourceType, dirPath string) error {
+func (p *IMAPProvider) CreateDirectory(ctx context.Context, resourceType, dirPath string) (err error) {
 	if resourceType != "mails" {
 		return ErrUnsupportedResourceType
 	}
@@ -895,17 +921,24 @@ func (p *IMAPProvider) CreateDirectory(ctx context.Context, resourceType, dirPat
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	if err := p.ensureConnectedLocked(ctx); err != nil {
 		return err
 	}
-	_, err := p.ensureMailboxLocked(trimmed)
+	_, err = p.ensureMailboxLocked(trimmed)
 	return err
 }
 
 func (p *IMAPProvider) ensureConnectedLocked(ctx context.Context) error {
 	if p.client != nil {
-		return nil
+		select {
+		case <-p.client.Closed():
+			p.closeLocked()
+		default:
+			return nil
+		}
 	}
 	ok, err := p.connectLocked(ctx)
 	if err != nil {
@@ -1032,13 +1065,15 @@ func (p *IMAPProvider) rememberMailboxLocked(name string) {
 // ListMailMessages opens folderPath read-only (EXAMINE) and fetches metadata
 // and key headers for every message using BODY.PEEK so source state is never
 // modified.
-func (p *IMAPProvider) ListMailMessages(ctx context.Context, folderPath string) ([]MailMessage, error) {
+func (p *IMAPProvider) ListMailMessages(ctx context.Context, folderPath string) (_ []MailMessage, err error) {
 	if err := validateStoragePath(folderPath); err != nil {
 		return nil, err
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	hadSession := p.client != nil
 	msgs, err := p.listMailMessagesLocked(ctx, folderPath)
@@ -1141,9 +1176,11 @@ func (p *IMAPProvider) listMailMessagesLocked(ctx context.Context, folderPath st
 // MailFolderSizes returns the total message size of each folder. It asks the
 // server for the sum where STATUS=SIZE is available and otherwise adds up the
 // message sizes without reading any message.
-func (p *IMAPProvider) MailFolderSizes(ctx context.Context, folderPaths []string) (map[string]int64, error) {
+func (p *IMAPProvider) MailFolderSizes(ctx context.Context, folderPaths []string) (_ map[string]int64, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	sizes := make(map[string]int64, len(folderPaths))
 	for _, folderPath := range folderPaths {
@@ -1157,10 +1194,7 @@ func (p *IMAPProvider) MailFolderSizes(ctx context.Context, folderPaths []string
 			return nil, err
 		}
 		mailbox := p.resolveMailboxNameLocked(folderPath)
-		client := p.client
-		stopCancel := context.AfterFunc(ctx, func() { _ = client.Close() })
 		size, err := p.mailFolderSizeLocked(mailbox)
-		stopCancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -1211,9 +1245,11 @@ func (p *IMAPProvider) hasGmailExtLocked() bool {
 
 // SupportsGmailLabels reports whether the connected IMAP server advertises
 // Gmail's X-GM-EXT-1 extension.
-func (p *IMAPProvider) SupportsGmailLabels(ctx context.Context) (bool, error) {
+func (p *IMAPProvider) SupportsGmailLabels(ctx context.Context) (_ bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 	if err := p.ensureConnectedLocked(ctx); err != nil {
 		return false, err
 	}
@@ -1221,9 +1257,11 @@ func (p *IMAPProvider) SupportsGmailLabels(ctx context.Context) (bool, error) {
 }
 
 // AllMailFolder returns the folder that holds every message of a Gmail account.
-func (p *IMAPProvider) AllMailFolder(ctx context.Context) (string, error) {
+func (p *IMAPProvider) AllMailFolder(ctx context.Context) (_ string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 	if err := p.ensureConnectedLocked(ctx); err != nil {
 		return "", err
 	}
@@ -1236,9 +1274,11 @@ func (p *IMAPProvider) AllMailFolder(ctx context.Context) (string, error) {
 
 // FindMailDuplicateWithLabels inspects targetFolder read-only (EXAMINE) and
 // returns the matching message's IMAP identity and Gmail labels if present.
-func (p *IMAPProvider) FindMailDuplicateWithLabels(ctx context.Context, targetFolder string, q MailDuplicateQuery) (MailDuplicateMatch, error) {
+func (p *IMAPProvider) FindMailDuplicateWithLabels(ctx context.Context, targetFolder string, q MailDuplicateQuery) (_ MailDuplicateMatch, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	match, err := p.findMailDuplicateLocked(ctx, targetFolder, q)
 	if err != nil || !match.Found || !p.hasGmailExtLocked() {
@@ -1254,9 +1294,11 @@ func (p *IMAPProvider) FindMailDuplicateWithLabels(ctx context.Context, targetFo
 
 // FindMailDuplicate inspects targetFolder read-only (EXAMINE) and checks
 // whether a message matching q already exists.
-func (p *IMAPProvider) FindMailDuplicate(ctx context.Context, targetFolder string, q MailDuplicateQuery) (bool, error) {
+func (p *IMAPProvider) FindMailDuplicate(ctx context.Context, targetFolder string, q MailDuplicateQuery) (_ bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	match, err := p.findMailDuplicateLocked(ctx, targetFolder, q)
 	return match.Found, err
@@ -1294,15 +1336,7 @@ func (p *IMAPProvider) findMailDuplicateLocked(ctx context.Context, targetFolder
 	if len(candidates) == 0 {
 		return MailDuplicateMatch{}, nil
 	}
-	buffers, err := p.client.Fetch(candidates, &imap.FetchOptions{
-		UID:        true,
-		RFC822Size: true,
-		BodySection: []*imap.FetchItemBodySection{{
-			Specifier:    imap.PartSpecifierHeader,
-			HeaderFields: []string{"Message-ID", "Date", "From", "Subject"},
-			Peek:         true,
-		}},
-	}).Collect()
+	buffers, err := p.client.Fetch(candidates, mailIdentityFetchOptions()).Collect()
 	if err != nil {
 		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
 			return MailDuplicateMatch{}, classified
@@ -1311,15 +1345,7 @@ func (p *IMAPProvider) findMailDuplicateLocked(ctx context.Context, targetFolder
 	}
 
 	for _, buf := range buffers {
-		var hdrBytes []byte
-		for _, sec := range buf.BodySection {
-			if len(sec.Bytes) > 0 {
-				hdrBytes = sec.Bytes
-				break
-			}
-		}
-		msgID, dateStr, fromStr, subjStr := ParseMailHeaders(hdrBytes)
-		if MailDuplicateMatches(q, MailDuplicateQuery{MessageID: msgID, Date: dateStr, From: fromStr, Subject: subjStr, Size: buf.RFC822Size}) {
+		if MailDuplicateMatches(q, mailIdentityOf(buf)) {
 			return MailDuplicateMatch{Found: true, Mailbox: mbName, UIDValidity: selData.UIDValidity, UID: uint32(buf.UID)}, nil
 		}
 	}
@@ -1366,9 +1392,11 @@ func (p *IMAPProvider) searchDuplicateCandidatesLocked(q MailDuplicateQuery) (im
 
 // ApplyMailLabels applies Gmail labels to an existing message via
 // UID STORE +X-GM-LABELS. User labels are ensured as mailboxes if needed.
-func (p *IMAPProvider) ApplyMailLabels(ctx context.Context, mailbox string, uidValidity, uid uint32, labels []string) ([]string, []string, error) {
+func (p *IMAPProvider) ApplyMailLabels(ctx context.Context, mailbox string, uidValidity, uid uint32, labels []string) (applied []string, rejected []string, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	if err := p.ensureConnectedLocked(ctx); err != nil {
 		return nil, nil, err
@@ -1385,21 +1413,26 @@ func (p *IMAPProvider) ApplyMailLabels(ctx context.Context, mailbox string, uidV
 // message, so the stream knows its real length (see MailStreamSize).
 func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, uidValidity, uid uint32) (io.ReadCloser, error) {
 	p.mu.Lock()
-	if err := p.ensureConnectedLocked(ctx); err != nil {
+	end := p.beginLocked(ctx)
+	release := func() {
+		end()
 		p.mu.Unlock()
-		return nil, err
+	}
+	if err := p.ensureConnectedLocked(ctx); err != nil {
+		release()
+		return nil, imapOperationError(ctx, err)
 	}
 
 	selData, err := p.client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil {
-		defer p.mu.Unlock()
+		defer release()
 		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
-			return nil, classified
+			return nil, imapOperationError(ctx, classified)
 		}
 		return nil, fmt.Errorf("imap examine mailbox failed: %w", err)
 	}
 	if uidValidity != 0 && selData.UIDValidity != uidValidity {
-		p.mu.Unlock()
+		release()
 		return nil, ErrIMAPUIDValidityChanged
 	}
 
@@ -1410,7 +1443,6 @@ func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, ui
 		BodySection: []*imap.FetchItemBodySection{{Peek: true}},
 	})
 
-	conn := p.conn
 	pr, pw := io.Pipe()
 	type announcement struct {
 		size int64
@@ -1418,7 +1450,6 @@ func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, ui
 	}
 	announced := make(chan announcement, 1)
 	go func() {
-		defer p.mu.Unlock()
 		var fetchErr error
 		found := false
 		for msg := fetchCmd.Next(); msg != nil; msg = fetchCmd.Next() {
@@ -1441,7 +1472,11 @@ func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, ui
 			if classified := p.classifyIMAPErrorLocked(fetchErr); classified != nil {
 				fetchErr = classified
 			}
+			fetchErr = imapOperationError(ctx, fetchErr)
 		}
+		// The reader may cancel ctx as soon as it sees the end of the message. That
+		// must not close a session that is no longer in use.
+		release()
 		if !found {
 			if fetchErr == nil {
 				fetchErr = ErrNotFound
@@ -1455,8 +1490,7 @@ func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, ui
 	select {
 	case first = <-announced:
 	case <-ctx.Done():
-		// Ends the fetch, which releases the session.
-		_ = conn.Close()
+		// The operation ends with ctx, which releases the session.
 		_ = pr.Close()
 		return nil, ctx.Err()
 	}
@@ -1469,13 +1503,15 @@ func (p *IMAPProvider) StreamMailMessage(ctx context.Context, mailbox string, ui
 // AppendMailMessage streams a message into targetFolder with its received date,
 // standard flags, and supported custom keywords, then verifies existence and
 // stored size on the target.
-func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder string, body io.Reader, size int64, opts MailAppendOptions) (MailAppendResult, error) {
+func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder string, body io.Reader, size int64, opts MailAppendOptions) (_ MailAppendResult, err error) {
 	if err := validateStoragePath(targetFolder); err != nil {
 		return MailAppendResult{}, err
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer p.beginLocked(ctx)()
+	defer func() { err = imapOperationError(ctx, err) }()
 
 	if err := p.ensureConnectedLocked(ctx); err != nil {
 		return MailAppendResult{}, err
@@ -1488,7 +1524,9 @@ func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder strin
 
 	// Check PERMANENTFLAGS via EXAMINE to determine whether custom keywords are supported.
 	supportsKeywords := true
+	var before imap.SelectData
 	if selData, selErr := p.client.Select(mbName, &imap.SelectOptions{ReadOnly: true}).Wait(); selErr == nil {
+		before = *selData
 		if len(selData.PermanentFlags) > 0 {
 			supportsKeywords = false
 			for _, pf := range selData.PermanentFlags {
@@ -1523,7 +1561,8 @@ func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder strin
 		Time:  opts.InternalDate,
 	}
 	appendCmd := p.client.Append(mbName, size, appendOpts)
-	written, err := io.Copy(appendCmd, body)
+	var header mailHeaderCapture
+	written, err := io.Copy(appendCmd, io.TeeReader(body, &header))
 	if err == nil && written != size {
 		err = fmt.Errorf("message has %d bytes, but %d were announced: %w", written, size, io.ErrUnexpectedEOF)
 	}
@@ -1574,11 +1613,16 @@ func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder strin
 				storedSize = bufs[0].RFC822Size
 			}
 		} else if selData.NumMessages > 0 {
-			var seqSet imap.SeqSet
-			seqSet.AddNum(selData.NumMessages)
-			if bufs, fetchErr := p.client.Fetch(seqSet, &imap.FetchOptions{UID: true, RFC822Size: true}).Collect(); fetchErr == nil && len(bufs) > 0 {
-				uid = uint32(bufs[0].UID)
-				storedSize = bufs[0].RFC822Size
+			firstNew := before.UIDNext
+			if before.UIDValidity != selData.UIDValidity {
+				firstNew = 0
+			}
+			stored, findErr := p.findAppendedMessageLocked(header.query(size), firstNew, selData.NumMessages)
+			if findErr != nil {
+				return MailAppendResult{}, findErr
+			}
+			if stored != nil {
+				uid, storedSize = uint32(stored.UID), stored.RFC822Size
 			}
 		}
 	}
@@ -1594,6 +1638,112 @@ func (p *IMAPProvider) AppendMailMessage(ctx context.Context, targetFolder strin
 		StoredSize:       storedSize,
 		DroppedKeywords:  droppedKeywords,
 	}, nil
+}
+
+// findAppendedMessageLocked finds the message that was just stored in the selected
+// folder of a server that does not report its UID. Other messages can arrive at
+// the same time, so the newest one is not necessarily the right one. firstNew is
+// the lowest UID that the message can have, or 0 if the server did not tell.
+func (p *IMAPProvider) findAppendedMessageLocked(q MailDuplicateQuery, firstNew imap.UID, numMessages uint32) (*imapclient.FetchMessageBuffer, error) {
+	var candidates imap.NumSet
+	if firstNew != 0 {
+		var added imap.UIDSet
+		added.AddRange(firstNew, 0)
+		candidates = added
+	} else {
+		found, err := p.searchDuplicateCandidatesLocked(q)
+		if err != nil {
+			return nil, err
+		}
+		if len(found) == 0 {
+			// A changed size can hide a message without a Message-ID.
+			candidates = imap.SeqSetNum(numMessages)
+		} else {
+			candidates = found
+		}
+	}
+	messages, err := p.client.Fetch(candidates, mailIdentityFetchOptions()).Collect()
+	if err != nil {
+		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
+			return nil, classified
+		}
+		return nil, fmt.Errorf("imap post-append verification failed: %w", err)
+	}
+	// "n:*" also returns the last message if all UIDs are lower.
+	messages = slices.DeleteFunc(messages, func(msg *imapclient.FetchMessageBuffer) bool { return msg.UID < firstNew })
+
+	var match *imapclient.FetchMessageBuffer
+	for _, msg := range messages {
+		candidate := mailIdentityOf(msg)
+		// The server may have changed the size, so it only decides between copies.
+		candidate.Size = q.Size
+		if !MailDuplicateMatches(q, candidate) {
+			continue
+		}
+		sameSize := msg.RFC822Size == q.Size
+		if match == nil || (sameSize && match.RFC822Size != q.Size) || (sameSize == (match.RFC822Size == q.Size) && msg.UID > match.UID) {
+			match = msg
+		}
+	}
+	if match == nil && len(messages) == 1 {
+		return messages[0], nil // The server rewrote the header.
+	}
+	return match, nil
+}
+
+// mailIdentityFetchOptions requests what MailDuplicateMatches compares.
+func mailIdentityFetchOptions() *imap.FetchOptions {
+	return &imap.FetchOptions{
+		UID:        true,
+		RFC822Size: true,
+		BodySection: []*imap.FetchItemBodySection{{
+			Specifier:    imap.PartSpecifierHeader,
+			HeaderFields: []string{"Message-ID", "Date", "From", "Subject"},
+			Peek:         true,
+		}},
+	}
+}
+
+func mailIdentityOf(msg *imapclient.FetchMessageBuffer) MailDuplicateQuery {
+	var header []byte
+	for _, section := range msg.BodySection {
+		if len(section.Bytes) > 0 {
+			header = section.Bytes
+			break
+		}
+	}
+	id, date, from, subject := ParseMailHeaders(header)
+	return MailDuplicateQuery{MessageID: id, Date: date, From: from, Subject: subject, Size: msg.RFC822Size}
+}
+
+// mailHeaderCapture keeps the header block of a message that is written through
+// it, up to maxMailHeaderBytes.
+type mailHeaderCapture struct {
+	buf  []byte
+	done bool
+}
+
+func (c *mailHeaderCapture) Write(b []byte) (int, error) {
+	if c.done {
+		return len(b), nil
+	}
+	from := max(0, len(c.buf)-3)
+	c.buf = append(c.buf, b...)
+	for _, blank := range []string{"\r\n\r\n", "\n\n"} {
+		if end := bytes.Index(c.buf[from:], []byte(blank)); end >= 0 {
+			c.buf = c.buf[:from+end+len(blank)]
+			c.done = true
+		}
+	}
+	if len(c.buf) >= maxMailHeaderBytes {
+		c.done = true
+	}
+	return len(b), nil
+}
+
+func (c *mailHeaderCapture) query(size int64) MailDuplicateQuery {
+	id, date, from, subject := ParseMailHeaders(c.buf)
+	return MailDuplicateQuery{MessageID: id, Date: date, From: from, Subject: subject, Size: size}
 }
 
 // classifyIMAPErrorLocked maps common IMAP command errors (temporary provider

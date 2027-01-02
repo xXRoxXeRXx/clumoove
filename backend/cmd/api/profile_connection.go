@@ -228,6 +228,9 @@ func (c *ownedProfileConnection) EncryptedCredentials() (persistedProfileCreds, 
 
 // OAuthAccount asks the provider whose account this connection uses.
 func (c *ownedProfileConnection) OAuthAccount(ctx context.Context) (oauth.Account, error) {
+	if !oauth.ReportsAccount(c.creds.Provider) {
+		return oauth.Account{Name: c.profile.Username}, nil
+	}
 	return c.access.oauthAccount(ctx, c.creds.Provider, c.creds.Password)
 }
 

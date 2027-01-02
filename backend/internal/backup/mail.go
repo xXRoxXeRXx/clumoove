@@ -75,19 +75,7 @@ func isWholeMailboxSelection(selected []string) bool {
 // isExcludedDefaultMailFolder reports whether a folder represents spam/junk or
 // trash and should be excluded when backing up the whole mailbox by default.
 func isExcludedDefaultMailFolder(res storage.CloudResource) bool {
-	if res.Metadata.CustomProps != nil {
-		switch strings.ToLower(strings.TrimSpace(res.Metadata.CustomProps["imap_special_use"])) {
-		case "junk", "trash":
-			return true
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(res.Name)) {
-	case "spam", "junk", "junk e-mail", "junk email", "bulk", "bulk mail",
-		"trash", "deleted", "deleted items", "deleted messages", "bin",
-		"papierkorb", "gelöschte elemente", "gelöschte objekte":
-		return true
-	}
-	return false
+	return storage.IsDefaultExcludedMailRole(storage.DetectMailFolderRole(res.Path, res.Metadata.CustomProps["imap_special_use"]))
 }
 
 func parseMailSentTime(raw string) *time.Time {
@@ -124,19 +112,21 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 	noSelect := make(map[string]bool)
 	folderRoles := make(map[string]string)
 	if lister, ok := source.(storage.MailFolderLister); ok {
-		if allFolders, listErr := lister.ListMailFolders(ctx); listErr == nil {
-			for _, f := range allFolders {
-				norm := storage.NormalizeMailFolderPath(f.Path)
-				role := f.Role
-				if role == "" {
-					role = storage.DetectMailFolderRole(norm, f.SpecialUse)
-				}
-				if role != "" {
-					folderRoles[norm] = role
-				}
-				if f.NoSelect {
-					noSelect[norm] = true
-				}
+		allFolders, err := lister.ListMailFolders(ctx)
+		if err != nil {
+			return nil, nil, runStats{}, err
+		}
+		for _, f := range allFolders {
+			norm := storage.NormalizeMailFolderPath(f.Path)
+			role := f.Role
+			if role == "" {
+				role = storage.DetectMailFolderRole(norm, f.SpecialUse)
+			}
+			if role != "" {
+				folderRoles[norm] = role
+			}
+			if f.NoSelect {
+				noSelect[norm] = true
 			}
 		}
 	}
@@ -212,32 +202,34 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 			directories = append(directories, scannedDirectory{relativePath: normDir})
 		}
 
-		children, listErr := source.GetDirectoryListing(ctx, "mails", folderPath)
-		if listErr == nil {
-			for _, child := range children {
-				if child.Path == "" {
-					continue
-				}
-				childNorm := storage.NormalizeMailFolderPath(child.Path)
-				// Spam and trash are only backed up if they were selected themselves. Those
-				// are already in the queue.
-				if isExcludedDefaultMailFolder(child) || storage.IsDefaultExcludedMailRole(folderRoles[childNorm]) {
-					continue
-				}
-				if _, seen := visited[child.Path]; seen {
-					continue
-				}
-				visited[child.Path] = struct{}{}
-				if child.Metadata.CustomProps != nil {
-					if child.Metadata.CustomProps["imap_noselect"] == "true" {
-						noSelect[childNorm] = true
-					}
-					if role := child.Metadata.CustomProps["imap_role"]; role != "" {
-						folderRoles[childNorm] = role
-					}
-				}
-				queue = append(queue, child.Path)
+		children, err := source.GetDirectoryListing(ctx, "mails", folderPath)
+		if err != nil {
+			// A snapshot without the subfolders would look complete.
+			return nil, nil, runStats{}, err
+		}
+		for _, child := range children {
+			if child.Path == "" {
+				continue
 			}
+			childNorm := storage.NormalizeMailFolderPath(child.Path)
+			// Spam and trash are only backed up if they were selected themselves. Those
+			// are already in the queue.
+			if isExcludedDefaultMailFolder(child) || storage.IsDefaultExcludedMailRole(folderRoles[childNorm]) {
+				continue
+			}
+			if _, seen := visited[child.Path]; seen {
+				continue
+			}
+			visited[child.Path] = struct{}{}
+			if child.Metadata.CustomProps != nil {
+				if child.Metadata.CustomProps["imap_noselect"] == "true" {
+					noSelect[childNorm] = true
+				}
+				if role := child.Metadata.CustomProps["imap_role"]; role != "" {
+					folderRoles[childNorm] = role
+				}
+			}
+			queue = append(queue, child.Path)
 		}
 
 		if noSelect[normFolder] {
@@ -382,7 +374,31 @@ func buildScannedMailFile(folderPath, relPath string, msg storage.MailMessage, l
 	}, nil
 }
 
+// mailServerRetryDelay is how long a run waits for a mail server that stays
+// unreachable.
+const mailServerRetryDelay = 15 * time.Minute
+
+// mailReconnectDelays are the waits before a message is read again after the
+// session to the mail server was lost. The source signs in again by itself.
+var mailReconnectDelays = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second}
+
+// backupMailMessage stores one message. Servers end long sessions now and then,
+// which must not cost the whole run.
 func (c *Coordinator) backupMailMessage(ctx context.Context, job *db.BackupJob, mailSrc storage.MailSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, error) {
+	for attempt := 0; ; attempt++ {
+		before := *stats
+		item, err := c.readMailMessage(ctx, job, mailSrc, file, stats, builder)
+		if !errors.Is(err, storage.ErrServerUnreachable) || ctx.Err() != nil {
+			return item, err
+		}
+		*stats = before
+		if attempt == len(mailReconnectDelays) || !waitForBackupPoll(ctx, mailReconnectDelays[attempt]) {
+			return item, err
+		}
+	}
+}
+
+func (c *Coordinator) readMailMessage(ctx context.Context, job *db.BackupJob, mailSrc storage.MailSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, error) {
 	if file.mail == nil {
 		return pendingFile{}, errors.New("missing mail identity for message backup")
 	}
