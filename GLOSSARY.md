@@ -71,3 +71,7 @@ _Avoid_: File, mail item
 **Catch-up run**:
 A manual follow-up pass on a completed mail migration that scans the source mailbox again and transfers only missing messages, without deleting anything or changing the state of messages already at the target. Available until the migration is removed 30 days after completion.
 _Avoid_: Delta sync, incremental sync, resync
+
+**Export**:
+A one-time migration of a mailbox to a file storage target that saves each message as an unchanged, readable `.eml` file in matching folders, without preserving mailbox state such as read or flagged. Distinct from a catalog copy, which is the encrypted backup recovery file stored alongside a backup repository.
+_Avoid_: Mail backup, catalog copy

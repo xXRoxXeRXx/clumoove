@@ -21,7 +21,9 @@ export function createInitialSelectedPaths(
       if (isImmich) {
         acc[file.path] = file.path === '/Library';
       } else {
-        acc[file.path] = !isOneDrivePersonalVault(file);
+        const imapRole = file.metadata?.custom_props?.imap_role;
+        const isExcludedMailFolder = imapRole === 'junk' || imapRole === 'trash';
+        acc[file.path] = !isOneDrivePersonalVault(file) && !isExcludedMailFolder;
       }
       return acc;
     },

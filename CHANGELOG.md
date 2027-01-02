@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Mailbox Export as `.eml` Files**:
+  - Mailboxes (`imap`, `gmail`, `outlook`) can now be migrated to any folder-capable file storage target (excluding virtual/media-only targets such as Immich) as readable, unchanged `.eml` files named `YYYY-MM-DD_HHMM_<subject>_<short id>.eml`.
+  - Uses stable message short IDs, target provider filename/folder sanitization, `SKIP` conflict handling, target hash or size verification, Gmail label-to-folder and label-less Archive rules, and manual catch-up runs for newly arrived messages.
+  - Displays a pre-start notice informing users that message state (such as read or flagged) is not exported in `.eml` files, and adds the glossary term **Export** distinguished from **Catalog Copy**.
 - **Gmail Mailbox Connections (`gmail`)**:
   - Added `gmail` as the 22nd whitelisted provider (supporting the `mails` resource type), sharing the IMAP implementation with fixed host `imap.gmail.com:993` over implicit TLS.
   - Supports both **Sign in with Google** (SASL XOAUTH2 reusing the operator's configured `google` OAuth client credentials and requesting `https://mail.google.com/` exclusively for mail connections, leaving existing Google Drive/Calendar/Contacts scopes unchanged) and **Google App Password** (working without any configured Google OAuth client).

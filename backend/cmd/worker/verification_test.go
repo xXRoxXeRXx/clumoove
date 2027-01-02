@@ -953,3 +953,93 @@ func TestVerifierToleratesSharePointOfficeRewrites(t *testing.T) {
 		})
 	}
 }
+
+type strictFilesOnlyVerificationTarget struct {
+	minimalVerificationTarget
+	lastResourceType string
+}
+
+func (s *strictFilesOnlyVerificationTarget) GetFileHash(_ context.Context, resourceType, _ string) (string, error) {
+	s.lastResourceType = resourceType
+	if resourceType != "files" {
+		return "", fmt.Errorf("unexpected resource type %q", resourceType)
+	}
+	return s.hash, nil
+}
+
+func (s *strictFilesOnlyVerificationTarget) FileExists(_ context.Context, resourceType, _ string) (bool, int64, error) {
+	s.lastResourceType = resourceType
+	if resourceType != "files" {
+		return false, 0, fmt.Errorf("unexpected resource type %q", resourceType)
+	}
+	return true, s.size, nil
+}
+
+func TestVerificationPassMailExportUsesFilesResourceType(t *testing.T) {
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	okTask := &db.Task{
+		ID:                 "mail-export-ok",
+		ResourceType:       "mails",
+		FilePath:           "/INBOX/10:1",
+		ResolvedTargetPath: "/MailExport/INBOX/2026-04-15_1430_TopSecretSubject_12345678.eml",
+		FileSize:           128,
+		WorkerHash:         sql.NullString{String: "MD5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Valid: true},
+	}
+	badTask := &db.Task{
+		ID:                 "mail-export-bad",
+		ResourceType:       "mails",
+		FilePath:           "/INBOX/10:2",
+		ResolvedTargetPath: "/MailExport/INBOX/2026-04-15_1431_AnotherSecret_87654321.eml",
+		FileSize:           128,
+		WorkerHash:         sql.NullString{String: "MD5:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Valid: true},
+	}
+
+	target := &strictFilesOnlyVerificationTarget{
+		minimalVerificationTarget: minimalVerificationTarget{
+			mode: storage.VerificationCryptographicHash,
+			hash: "MD5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			size: 128,
+		},
+	}
+
+	verified := make(map[string]string)
+	mismatched := make(map[string]string)
+	(&checksumVerifier{}).runPass(context.Background(), verificationPassConfig{
+		EntityType:     "Migration",
+		EntityID:       "mig-mail-export-verify",
+		SourceProvider: "imap",
+		TargetProvider: "google",
+		Threads:        1,
+		TargetClient:   target,
+		GetTasks:       func(context.Context) ([]*db.Task, error) { return []*db.Task{okTask, badTask}, nil },
+		ReconcileProgress: func() error { return nil },
+		MarkVerified: func(_ context.Context, task *db.Task, h string) (bool, error) {
+			verified[task.ID] = h
+			return true, nil
+		},
+		MarkMismatch: func(_ context.Context, task *db.Task) (bool, error) {
+			mismatched[task.ID] = task.ErrorMessage.String
+			return true, nil
+		},
+	})
+
+	if target.lastResourceType != "files" {
+		t.Fatalf("lastResourceType = %q, want files", target.lastResourceType)
+	}
+	if verified["mail-export-ok"] != "MD5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("mail-export-ok verified hash = %q, want matching MD5", verified["mail-export-ok"])
+	}
+	if _, ok := verified["mail-export-bad"]; ok {
+		t.Fatal("mail-export-bad must not be verified on MD5 mismatch")
+	}
+	if !strings.Contains(mismatched["mail-export-bad"], "checksum mismatch") {
+		t.Fatalf("mail-export-bad mismatch = %q, want checksum mismatch", mismatched["mail-export-bad"])
+	}
+	if strings.Contains(logBuf.String(), "TopSecretSubject") || strings.Contains(logBuf.String(), "AnotherSecret") {
+		t.Fatalf("server logs leaked mail subject:\n%s", logBuf.String())
+	}
+}

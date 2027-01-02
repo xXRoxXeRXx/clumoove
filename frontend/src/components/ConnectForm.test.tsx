@@ -1363,5 +1363,56 @@ describe('ConnectForm workflows', () => {
 
       openSpy.mockRestore();
     });
+
+    it('offers mailboxes and non-Immich file storage targets for a mail source, and hides mailboxes for a file source', async () => {
+      savedProfiles = [
+        { id: 'p-imap', name: 'Work Mail', provider: 'imap' },
+        { id: 'p-nc', name: 'My Nextcloud', provider: 'nextcloud' },
+        { id: 'p-immich', name: 'My Immich', provider: 'immich' },
+      ];
+      await renderForm();
+
+      await act(async () => {
+        selectProviderRadio(container, 'IMAP');
+      });
+      await act(async () => {
+        setInputValue(container.querySelector<HTMLInputElement>('#source-imap-host')!, 'mail.example.test');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'alice@example.test');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'secret');
+      });
+      await clickVerifyAndAdvance();
+
+      const targetRadios = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"]'))
+        .map((el) => el.textContent?.trim() ?? '');
+      expect(targetRadios.some((t) => t.includes('IMAP'))).toBe(true);
+      expect(targetRadios.some((t) => t.includes('Nextcloud'))).toBe(true);
+      expect(targetRadios.some((t) => t.includes('S3'))).toBe(true);
+      expect(targetRadios.some((t) => t.includes('Immich'))).toBe(false);
+
+      const targetProfileOptions = Array.from(container.querySelectorAll<HTMLOptionElement>('select option'))
+        .map((o) => o.textContent ?? '');
+      expect(targetProfileOptions.some((t) => t.includes('Work Mail'))).toBe(true);
+      expect(targetProfileOptions.some((t) => t.includes('My Nextcloud'))).toBe(true);
+      expect(targetProfileOptions.some((t) => t.includes('My Immich'))).toBe(false);
+
+      // Going back to a file source must still exclude mail targets.
+      await act(async () => {
+        findButton(container, 'Back')!.click();
+      });
+      await act(async () => {
+        selectProviderRadio(container, 'Nextcloud');
+      });
+      await act(async () => {
+        setInputValue(container.querySelector<HTMLInputElement>('#source-url')!, 'https://src.example.test');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-username')!, 'src-user');
+        setInputValue(container.querySelector<HTMLInputElement>('#source-password')!, 'src-pass');
+      });
+      await clickVerifyAndAdvance();
+
+      const fileTargetRadios = Array.from(container.querySelectorAll<HTMLElement>('[role="radio"]'))
+        .map((el) => el.textContent?.trim() ?? '');
+      expect(fileTargetRadios.some((t) => t.includes('Nextcloud'))).toBe(true);
+      expect(fileTargetRadios.some((t) => t.includes('IMAP'))).toBe(false);
+    });
   });
 });

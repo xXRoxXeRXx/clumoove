@@ -925,4 +925,69 @@ describe("FileBrowser provider daily limit estimate", () => {
     expect(container.textContent).not.toContain("500 MB");
     expect(container.textContent).not.toContain("2,500 MB");
   });
+
+  it("shows read-state notice, SKIP-only conflict mode, target folder picker, and deselects spam/trash for mail export", async () => {
+    const exportCreds: MigrationConfig = {
+      ...credentials,
+      source_provider: "imap",
+      source_url: "imaps://mail.example.test:993",
+      target_provider: "nextcloud",
+      target_url: "https://nc.example.test",
+    };
+    const mailFolders: CloudFile[] = [
+      { path: "/INBOX", name: "INBOX", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "inbox" } } },
+      { path: "/Work", name: "Work", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z" },
+      { path: "/Spam", name: "Spam", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "junk" } } },
+      { path: "/Trash", name: "Trash", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "trash" } } },
+    ];
+    vi.mocked(apiFetch).mockResolvedValue(jsonResponse({ success: true, migration_id: "mig-exp-1" }));
+    const onStartSuccess = vi.fn();
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={mailFolders}
+          credentials={exportCreds}
+          onBack={vi.fn()}
+          onStartSuccess={onStartSuccess}
+        />,
+      );
+      await flush();
+    });
+
+    // User is told before the start that message state such as "read" is not exported.
+    expect(container.textContent).toMatch(/read/i);
+    expect(container.textContent).toMatch(/\.eml/i);
+    expect(container.textContent).toMatch(/backup/i);
+
+    // Target directory picker is available for file storage export targets.
+    expect(container.textContent).toContain("Select folder");
+
+    // OVERWRITE and RENAME conflict strategies are not offered for mail exports.
+    expect(container.textContent).not.toContain("Overwrite");
+    expect(container.textContent).not.toContain("Rename");
+
+    // Starting the export submits selected non-spam/trash mail folders with SKIP.
+    const startButton = Array.from(container.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Start transfer")) as HTMLButtonElement;
+    await act(async () => {
+      startButton.click();
+      await flush();
+    });
+
+    const startCall = vi.mocked(apiFetch).mock.calls.find(([url]) => String(url).endsWith("/api/migration/start"));
+    expect(startCall).toBeDefined();
+    expect(JSON.parse(String(startCall?.[1]?.body))).toMatchObject({
+      source_provider: "imap",
+      target_provider: "nextcloud",
+      conflict_strategy: "SKIP",
+      paths: [],
+      mails: ["/INBOX", "/Work"],
+      target_dir: "/",
+    });
+    expect(onStartSuccess).toHaveBeenCalledWith("mig-exp-1", false);
+  });
 });

@@ -1112,6 +1112,34 @@ func IsMailProvider(providerType string) bool {
 	return ProviderSupportsSourceResourceType(providerType, "mails")
 }
 
+// ProviderSupportsMailExportTarget reports whether providerType is a file
+// storage provider that can receive exported .eml files in folders.
+// Virtual providers (such as Immich) and providers that reject .eml files
+// return false.
+func ProviderSupportsMailExportTarget(providerType string) bool {
+	if IsMailProvider(providerType) {
+		return false
+	}
+	if !ProviderSupportsJob(providerType, JobKindMigration) {
+		return false
+	}
+	if !ProviderSupportsTargetResourceType(providerType, "files") {
+		return false
+	}
+	if IsVirtualProvider(providerType) {
+		return false
+	}
+	return TargetAcceptsFile(providerType, "message.eml")
+}
+
+// ProviderSupportsMailMigrationTarget reports whether providerType can be the
+// target of a mail migration (either another mailbox or a mail-export file
+// storage target).
+func ProviderSupportsMailMigrationTarget(providerType string) bool {
+	return ProviderSupportsTargetResourceType(providerType, "mails") ||
+		ProviderSupportsMailExportTarget(providerType)
+}
+
 // IsVirtualProvider reports whether providerType uses virtual item references rather than filesystem paths.
 func IsVirtualProvider(providerType string) bool {
 	return defaultProviderCatalogue.isVirtualProvider(providerType)

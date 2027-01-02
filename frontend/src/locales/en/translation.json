@@ -349,6 +349,9 @@
     "mainDir": "Main directory (/)",
     "immichDuplicateDetection": "Immich detects duplicates natively. Existing media will be skipped.",
     "mailDuplicateDetection": "Existing messages at the target are skipped automatically. Nothing is overwritten or deleted.",
+    "mailExportDuplicateDetection": "Existing .eml files at the target are skipped automatically. Nothing is overwritten or deleted.",
+    "mailExportStateNoticeTitle": "Message state is not part of an export",
+    "mailExportStateNoticeDescription": "Each message is saved as a readable .eml file. State such as read, flagged, answered, or labels is not exported. Create a mail backup instead if you need to preserve message state.",
     "mailFolders": "Mail folders",
     "mailMapping": {
       "title": "Folder mapping",

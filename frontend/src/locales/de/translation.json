@@ -349,6 +349,9 @@
     "mainDir": "Hauptverzeichnis (/)",
     "immichDuplicateDetection": "Immich erkennt Duplikate selbstständig. Bereits vorhandene Medien werden übersprungen.",
     "mailDuplicateDetection": "Bereits vorhandene Nachrichten am Ziel werden automatisch übersprungen. Nichts wird überschrieben oder gelöscht.",
+    "mailExportDuplicateDetection": "Bereits vorhandene .eml-Dateien am Ziel werden automatisch übersprungen. Nichts wird überschrieben oder gelöscht.",
+    "mailExportStateNoticeTitle": "Nachrichtenstatus ist nicht Teil eines Exports",
+    "mailExportStateNoticeDescription": "Jede Nachricht wird als lesbare .eml-Datei gespeichert. Status wie Gelesen, Markiert, Beantwortet oder Labels werden nicht exportiert. Erstelle stattdessen ein Mail-Backup, wenn der Nachrichtenstatus erhalten bleiben soll.",
     "mailFolders": "Mail-Ordner",
     "mailMapping": {
       "title": "Ordnerzuordnung",
