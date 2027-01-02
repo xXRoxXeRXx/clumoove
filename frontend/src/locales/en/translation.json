@@ -383,6 +383,7 @@
     "mailExportDuplicateDetection": "Existing .eml files at the target are skipped automatically. Nothing is overwritten or deleted.",
     "mailExportStateNoticeTitle": "Message state is not part of an export",
     "mailExportStateNoticeDescription": "Each message is saved as a readable .eml file. State such as read, flagged, answered, or labels is not exported. Create a mail backup instead if you need to preserve message state.",
+    "mailExportStateNoticeNoBackupDescription": "Each message is saved as a readable .eml file. State such as read, flagged, answered, or labels is not exported. A mail backup preserves message state, but it is only available when both source and target are saved connections. Save both connections first, then select Backup.",
     "mailFolders": "Mail folders",
     "mailMapping": {
       "title": "Folder mapping",

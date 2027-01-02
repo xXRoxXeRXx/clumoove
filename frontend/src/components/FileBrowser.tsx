@@ -769,7 +769,11 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             <Banner
               status="info"
               title={t("fileBrowser.mailExportStateNoticeTitle")}
-              description={t("fileBrowser.mailExportStateNoticeDescription")}
+              description={t(
+                backupAvailable
+                  ? "fileBrowser.mailExportStateNoticeDescription"
+                  : "fileBrowser.mailExportStateNoticeNoBackupDescription",
+              )}
             />
           )}
           {effectiveJobType === "migration" && providerLimitEstimate && (

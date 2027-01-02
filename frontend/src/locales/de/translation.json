@@ -383,6 +383,7 @@
     "mailExportDuplicateDetection": "Bereits vorhandene .eml-Dateien am Ziel werden automatisch übersprungen. Nichts wird überschrieben oder gelöscht.",
     "mailExportStateNoticeTitle": "Nachrichtenstatus ist nicht Teil eines Exports",
     "mailExportStateNoticeDescription": "Jede Nachricht wird als lesbare .eml-Datei gespeichert. Status wie Gelesen, Markiert, Beantwortet oder Labels werden nicht exportiert. Erstelle stattdessen ein Mail-Backup, wenn der Nachrichtenstatus erhalten bleiben soll.",
+    "mailExportStateNoticeNoBackupDescription": "Jede Nachricht wird als lesbare .eml-Datei gespeichert. Status wie Gelesen, Markiert, Beantwortet oder Labels werden nicht exportiert. Ein Mail-Backup erhält den Nachrichtenstatus, ist aber nur verfügbar, wenn Quelle und Ziel gespeicherte Verbindungen sind. Speichere zuerst beide Verbindungen und wähle dann Backup.",
     "mailFolders": "Mail-Ordner",
     "mailMapping": {
       "title": "Ordnerzuordnung",
