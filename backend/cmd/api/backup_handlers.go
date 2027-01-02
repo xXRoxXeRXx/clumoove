@@ -174,6 +174,93 @@ func (api *backupAPI) handleListBackupSnapshotItems(w http.ResponseWriter, r *ht
 	writeJSON(w, http.StatusOK, items)
 }
 
+type searchBackupSnapshotRequest struct {
+	Subject string `json:"subject"`
+	Sender  string `json:"sender"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Limit   int    `json:"limit"`
+	Offset  int    `json:"offset"`
+}
+
+func parseSnapshotSearchTime(raw string, endOfRange bool) (*time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, true
+	}
+	if day, err := time.Parse("2006-01-02", trimmed); err == nil {
+		utc := day.UTC()
+		if endOfRange {
+			utc = utc.AddDate(0, 0, 1)
+		}
+		return &utc, true
+	}
+	if ts, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		utc := ts.UTC()
+		if endOfRange {
+			utc = utc.Add(time.Nanosecond)
+		}
+		return &utc, true
+	}
+	return nil, false
+}
+
+func (api *backupAPI) handleSearchBackupSnapshotItems(w http.ResponseWriter, r *http.Request) {
+	userID, authenticated := api.requireUserID(w, r)
+	if !authenticated {
+		return
+	}
+	id, snapshotID := r.PathValue("id"), r.PathValue("snapshotID")
+	if id == "" || snapshotID == "" {
+		writeValidationError(w, ErrBackupIDMissing)
+		return
+	}
+	if !api.requireBackupOwnership(w, r, id, userID) {
+		return
+	}
+	var req searchBackupSnapshotRequest
+	if !decodeOptionalJSONBody(w, r, &req, normalJSONBodyLimit) {
+		return
+	}
+	if req.Limit < 0 || req.Offset < 0 {
+		writeValidationError(w, ErrInvalidBody)
+		return
+	}
+	fromTime, ok := parseSnapshotSearchTime(req.From, false)
+	if !ok {
+		writeValidationError(w, ErrInvalidBody)
+		return
+	}
+	toTime, ok := parseSnapshotSearchTime(req.To, true)
+	if !ok {
+		writeValidationError(w, ErrInvalidBody)
+		return
+	}
+	if fromTime != nil && toTime != nil && !fromTime.Before(*toTime) {
+		writeValidationError(w, ErrInvalidBody)
+		return
+	}
+
+	page, err := api.backups.SearchBackupSnapshotItemsContext(r.Context(), id, snapshotID, db.BackupSnapshotSearchFilter{
+		Subject: req.Subject,
+		Sender:  req.Sender,
+		From:    fromTime,
+		To:      toTime,
+		Limit:   req.Limit,
+		Offset:  req.Offset,
+	})
+	if err != nil {
+		// Deliberately never log search terms (subject, sender, dates).
+		api.logf(r, "search backup snapshot items failed: %v", err)
+		writeError(w, http.StatusInternalServerError, ErrInternalError)
+		return
+	}
+	if page.Items == nil {
+		page.Items = []db.BackupSnapshotItem{}
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
 func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.Request) {
 	if !api.allowRateLimit(r, "restore-preview", jobMutationRateLimit, jobMutationRateWindow) {
 		writeError(w, http.StatusTooManyRequests, ErrRateLimited)

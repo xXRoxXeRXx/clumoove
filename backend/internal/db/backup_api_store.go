@@ -58,6 +58,7 @@ type BackupAPIStore interface {
 	ListBackupRunsForOwnerContext(ctx context.Context, jobID, userID string) ([]BackupRun, error)
 	ListVisibleBackupSnapshotsContext(ctx context.Context, jobID string) ([]BackupSnapshot, error)
 	ListBackupSnapshotChildrenContext(ctx context.Context, jobID, snapshotID, directory string) ([]BackupSnapshotItem, error)
+	SearchBackupSnapshotItemsContext(ctx context.Context, jobID, snapshotID string, filter BackupSnapshotSearchFilter) (BackupSnapshotSearchPage, error)
 	// ListBackupSnapshotMailFoldersContext returns the distinct mail folder
 	// relative paths in a restorable snapshot covered by selectedPaths.
 	ListBackupSnapshotMailFoldersContext(ctx context.Context, jobID, snapshotID string, selectedPaths []string) ([]string, error)
@@ -148,6 +149,10 @@ func (s postgresBackupAPIStore) ListVisibleBackupSnapshotsContext(ctx context.Co
 
 func (s postgresBackupAPIStore) ListBackupSnapshotChildrenContext(ctx context.Context, jobID, snapshotID, directory string) ([]BackupSnapshotItem, error) {
 	return listBackupSnapshotChildrenContext(ctx, s.db, jobID, snapshotID, directory)
+}
+
+func (s postgresBackupAPIStore) SearchBackupSnapshotItemsContext(ctx context.Context, jobID, snapshotID string, filter BackupSnapshotSearchFilter) (BackupSnapshotSearchPage, error) {
+	return searchBackupSnapshotItemsContext(ctx, s.db, jobID, snapshotID, filter)
 }
 
 func (s postgresBackupAPIStore) ListBackupSnapshotMailFoldersContext(ctx context.Context, jobID, snapshotID string, selectedPaths []string) ([]string, error) {

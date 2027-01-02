@@ -123,6 +123,35 @@ export function listSnapshotItems<T>(request: BackupRequest & { snapshotId: stri
   return apiJson<T[]>(url(request, `/snapshots/${encodeURIComponent(request.snapshotId)}/items${query}`));
 }
 
+export type SnapshotSearchPayload = {
+  subject?: string;
+  sender?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export type SnapshotSearchPage<T> = {
+  items: T[];
+  limit: number;
+  offset: number;
+  has_more: boolean;
+};
+
+export function searchSnapshotItems<T>(
+  request: BackupRequest & { snapshotId: string; payload: SnapshotSearchPayload },
+): Promise<ApiJsonResult<SnapshotSearchPage<T>>> {
+  return apiJson<SnapshotSearchPage<T>>(
+    url(request, `/snapshots/${encodeURIComponent(request.snapshotId)}/search`),
+    {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify(request.payload),
+    },
+  );
+}
+
 export function listBackupVerifies<T>(request: BackupRequest): Promise<ApiJsonResult<T[]>> {
   return apiJson<T[]>(url(request, '/verify'));
 }
