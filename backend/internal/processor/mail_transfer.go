@@ -158,7 +158,8 @@ func (p *Processor) executeMailMigrationTransfer(
 		}
 	}
 
-	props["imap_target_resource_id"] = res.TargetResourceID
+	// The raw ID is NUL-separated; PostgreSQL jsonb rejects \u0000 (22P05).
+	props["imap_target_resource_id"] = strings.ReplaceAll(res.TargetResourceID, "\x00", "|")
 	if len(res.DroppedKeywords) > 0 {
 		props["mail_dropped_keywords"] = strings.Join(res.DroppedKeywords, ", ")
 		processorLogf("[Worker %s] Mail task %s: target does not support custom keywords (%d dropped)\n", p.workerID, task.ID, len(res.DroppedKeywords))
