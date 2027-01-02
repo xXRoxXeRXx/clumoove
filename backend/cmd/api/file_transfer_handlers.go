@@ -151,7 +151,8 @@ func (api *fileAPI) handleFileTransferCreate(w http.ResponseWriter, r *http.Requ
 	}
 	source, sourcePersisted := sourceSnap.Profile, sourceSnap.Creds
 	target, targetPersisted := targetSnap.Profile, targetSnap.Creds
-	if !storage.ManagerCapabilitiesFor(source.Provider).Browse || !storage.ManagerCapabilitiesFor(target.Provider).Browse {
+	if !storage.ManagerCapabilitiesFor(source.Provider).Browse || !storage.ManagerCapabilitiesFor(target.Provider).Browse ||
+		storage.IsMailProvider(source.Provider) || storage.IsMailProvider(target.Provider) {
 		writeError(w, http.StatusNotImplemented, ErrFilesUnsupportedOperation)
 		return
 	}

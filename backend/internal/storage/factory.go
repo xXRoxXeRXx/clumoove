@@ -1016,6 +1016,7 @@ var providerCatalogueEntries = []providerRegistration{
 		Jobs:                     JobSupport{Migration: true, Backup: true, Restore: true},
 		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"mails": true},
+		ManagerCapabilities:       ManagerCapabilities{Browse: true, NativePagination: true, Download: true},
 		SupportsAtomicRename:     false,
 		OnlySkipConflictStrategy: true,
 		VerificationMode:         VerificationSizeOnly,
@@ -1029,6 +1030,7 @@ var providerCatalogueEntries = []providerRegistration{
 		Jobs:                     JobSupport{Migration: true, Backup: true, Restore: true},
 		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"mails": true},
+		ManagerCapabilities:       ManagerCapabilities{Browse: true, NativePagination: true, Download: true},
 		SupportsAtomicRename:     false,
 		OnlySkipConflictStrategy: true,
 		DailyLimits: DailyTransferLimits{
@@ -1045,6 +1047,7 @@ var providerCatalogueEntries = []providerRegistration{
 		Jobs:                     JobSupport{Migration: true, Backup: true, Restore: true},
 		NameRules:                posixNameRules,
 		SupportedResourceTypes:   map[string]bool{"mails": true},
+		ManagerCapabilities:       ManagerCapabilities{Browse: true, NativePagination: true, Download: true},
 		SupportsAtomicRename:     false,
 		OnlySkipConflictStrategy: true,
 		VerificationMode:         VerificationSizeOnly,

@@ -272,6 +272,13 @@ func TestManagerCapabilityRegistryMatchesProviders(t *testing.T) {
 			continue
 		}
 		if !entry.SupportedResourceTypes["files"] {
+			if entry.SupportedResourceTypes["mails"] {
+				// Mailboxes are browsable read-only through the IMAP manager lister.
+				if want := (ManagerCapabilities{Browse: true, NativePagination: true, Download: true}); entry.ManagerCapabilities != want {
+					t.Errorf("%s mail manager capabilities = %#v, want %#v", providerType, entry.ManagerCapabilities, want)
+				}
+				continue
+			}
 			if entry.ManagerCapabilities != (ManagerCapabilities{}) {
 				t.Errorf("%s does not support files but has manager capabilities %#v", providerType, entry.ManagerCapabilities)
 			}

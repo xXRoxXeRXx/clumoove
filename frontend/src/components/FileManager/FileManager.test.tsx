@@ -230,6 +230,53 @@ describe('FileManager component', () => {
     expect(container.textContent).toContain('report.txt');
   });
 
+  it('lists mail folders and messages of a mail connection without the unsupported notice', async () => {
+    vi.mocked(listConnectionProfiles).mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        profiles: [
+          { id: 'mail-1', name: 'Work Mailbox', provider: 'imap', has_password: true, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
+        ],
+      },
+    });
+    vi.mocked(getFileCapabilities).mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { capabilities: { ...mockCapabilities, native_pagination: true, upload: false, conflict_skip: false, conflict_overwrite: false, conflict_rename: false } },
+    });
+    vi.mocked(listFileEntries).mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: {
+        entries: [
+          { ref: 'ref-inbox', name: 'INBOX', display_path: '/INBOX', kind: 'directory', size: 0, allowed_actions: [] },
+          { ref: 'ref-msg-1', name: 'Quarterly report.eml', display_path: '/INBOX/7.eml', kind: 'file', size: 5120, mime_type: 'message/rfc822', modified_at: '2026-08-01T12:00:00Z', allowed_actions: ['download'] },
+        ],
+        next_cursor: null,
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <FileManager
+          profileId="mail-1"
+          onProfileChange={onProfileChange}
+          onBack={onBack}
+          onOpenManager={onOpenManager}
+        />
+      );
+      await Promise.resolve();
+    });
+
+    await flushAsync();
+
+    expect(container.textContent).toContain('Work Mailbox');
+    expect(container.textContent).toContain('INBOX');
+    expect(container.textContent).toContain('Quarterly report.eml');
+    expect(container.textContent).not.toContain(i18n.t('files.listUnavailable'));
+  });
+
   it('switches the existing destination picker to another profile and queues a background copy', async () => {
     vi.mocked(getFileCapabilities).mockResolvedValue({ ok: true, status: 200, data: { capabilities: { ...mockCapabilities, copy: true } } });
     vi.mocked(listFileEntries).mockResolvedValue({ ok: true, status: 200, data: { entries: [{ ...rootEntries[1], allowed_actions: ['copy'] }], next_cursor: null } });

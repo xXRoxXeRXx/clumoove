@@ -214,7 +214,7 @@ func TestIMAPBrowseMailsAndRejectsFiles(t *testing.T) {
 	})
 }
 
-func TestFileManagerRejectsIMAPProfile(t *testing.T) {
+func TestFileManagerExposesReadOnlyBrowsingForIMAPProfile(t *testing.T) {
 	const key = "01234567890123456789012345678901"
 	password, err := crypto.EncryptWithDomain("app-secret", key, crypto.ConnectionCredentialDomain(false))
 	if err != nil {
@@ -229,13 +229,41 @@ func TestFileManagerRejectsIMAPProfile(t *testing.T) {
 		rateLimiter:   allowAllFileRateLimiter{},
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/files/imap-1/list", bytes.NewBufferString(`{"resource_type":"files"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/files/imap-1/capabilities", nil)
 	req.SetPathValue("profileID", "imap-1")
 	req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
 	rec := httptest.NewRecorder()
 
-	server.files().handleFileEntriesList(rec, req)
-	assertAPIError(t, rec, http.StatusNotImplemented, ErrFilesUnsupportedOperation)
+	server.files().handleFileCapabilities(rec, req)
+	assertReadOnlyMailCapabilities(t, rec)
+}
+
+func assertReadOnlyMailCapabilities(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	var resp struct {
+		Success      bool `json:"success"`
+		CanList      bool `json:"can_list"`
+		Capabilities struct {
+			Browse     bool `json:"browse"`
+			Download   bool `json:"download"`
+			Upload     bool `json:"upload"`
+			Mkdir      bool `json:"mkdir"`
+			Rename     bool `json:"rename"`
+			Move       bool `json:"move"`
+			Copy       bool `json:"copy"`
+			DeleteFile bool `json:"delete_file"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode capabilities: %v", err)
+	}
+	caps := resp.Capabilities
+	if rec.Code != http.StatusOK || !resp.Success || !resp.CanList || !caps.Browse || !caps.Download {
+		t.Fatalf("capabilities = (%d, %+v), want browsable mail profile", rec.Code, resp)
+	}
+	if caps.Upload || caps.Mkdir || caps.Rename || caps.Move || caps.Copy || caps.DeleteFile {
+		t.Fatalf("mail file manager must stay read-only: %+v", caps)
+	}
 }
 
 func TestIMAPMigrationStartValidation(t *testing.T) {
@@ -415,7 +443,7 @@ func TestOutlookConnectionTestBrowseAndFileManagerRejection(t *testing.T) {
 			t.Fatalf("browse response = (%d, %t, %+v)", rec.Code, resp.Success, resp.Items)
 		}
 
-		// File Manager rejects outlook profile.
+		// File Manager browses outlook profile read-only.
 		database, _ := newBackupProfileConnectionTestDB(t, map[string][]driver.Value{
 			"outlook-1": profileTestRow("outlook-1", "user-1", "outlook", "oauth://outlook", "alice@contoso.test", accessEnc),
 		})
@@ -424,12 +452,12 @@ func TestOutlookConnectionTestBrowseAndFileManagerRejection(t *testing.T) {
 			encryptionKey: key,
 			rateLimiter:   allowAllFileRateLimiter{},
 		}
-		fmReq := httptest.NewRequest(http.MethodPost, "/api/files/outlook-1/list", bytes.NewBufferString(`{"resource_type":"files"}`))
+		fmReq := httptest.NewRequest(http.MethodPost, "/api/files/outlook-1/capabilities", nil)
 		fmReq.SetPathValue("profileID", "outlook-1")
 		fmReq = fmReq.WithContext(context.WithValue(fmReq.Context(), auth.ClaimsKey, &auth.Claims{UserID: "user-1"}))
 		fmRec := httptest.NewRecorder()
-		fmServer.files().handleFileEntriesList(fmRec, fmReq)
-		assertAPIError(t, fmRec, http.StatusNotImplemented, ErrFilesUnsupportedOperation)
+		fmServer.files().handleFileCapabilities(fmRec, fmReq)
+		assertReadOnlyMailCapabilities(t, fmRec)
 	})
 }
 
