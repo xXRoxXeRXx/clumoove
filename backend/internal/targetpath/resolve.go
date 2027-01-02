@@ -149,7 +149,8 @@ func SanitizeSegment(name, targetProvider string) string {
 }
 
 // Plan computes the static target path by sanitizing every segment of
-// sourcePath for targetProvider and joining it under targetDir.
+// sourcePath for targetProvider and joining it under targetDir. ".." segments
+// cannot lead out of targetDir.
 func Plan(sourcePath, targetDir, targetProvider string) string {
 	relativePath := sourcePath
 	if !storage.IsVirtualProvider(targetProvider) {
@@ -162,10 +163,14 @@ func Plan(sourcePath, targetDir, targetProvider string) string {
 		relativePath = strings.Join(parts, "/")
 	}
 
+	anchored := path.Clean("/" + relativePath)
 	if targetDir != "" && targetDir != "/" {
-		return path.Clean(path.Join(targetDir, relativePath))
+		return path.Join(targetDir, anchored)
 	}
-	return path.Clean(relativePath)
+	if strings.HasPrefix(relativePath, "/") {
+		return anchored
+	}
+	return path.Clean(strings.TrimPrefix(anchored, "/"))
 }
 
 // Fold returns the form in which two paths on provider are compared. Paths that

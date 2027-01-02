@@ -36,6 +36,10 @@ type FileManagerTransfer struct {
 type MigrationStore interface {
 	// Creation.
 	CreateMigration(m *Migration) (string, error)
+	// CreateMigrationWithinLimit returns ErrTooManyActiveMigrations if the user has
+	// reached MaxActiveMigrationsPerUser. The actions that activate a finished
+	// migration again (retry, reindex, catch-up) return it too.
+	CreateMigrationWithinLimit(ctx context.Context, m *Migration) (string, error)
 	CreateMigrationAndSchedule(m *Migration, s *Schedule) (string, error)
 
 	// Reads. GetOwnedMigrationContext returns sql.ErrNoRows for a missing or
@@ -154,6 +158,10 @@ func NewMigrationStore(database *sql.DB) MigrationStore {
 
 func (s postgresMigrationStore) CreateMigration(m *Migration) (string, error) {
 	return createMigration(s.db, m)
+}
+
+func (s postgresMigrationStore) CreateMigrationWithinLimit(ctx context.Context, m *Migration) (string, error) {
+	return createMigrationWithinLimit(ctx, s.db, m)
 }
 
 func (s postgresMigrationStore) CreateMigrationAndSchedule(m *Migration, sched *Schedule) (string, error) {

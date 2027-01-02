@@ -84,6 +84,10 @@ func (api *migrationAPI) handleMigrationReauth(w http.ResponseWriter, r *http.Re
 		// nothing to requeue.
 		count, err = 0, nil
 	}
+	if errors.Is(err, db.ErrTooManyActiveMigrations) {
+		writeError(w, http.StatusConflict, ErrTooManyActiveMigrations)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
 		return

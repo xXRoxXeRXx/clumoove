@@ -179,6 +179,15 @@ func indexMailFoldersClaim(
 		}
 
 		targetFolder := storage.ResolveMailTargetFolderWithRole(folderPath, folderRole, mailFolderMapping, targetIsGmail)
+		// The names come from the source server and must not lead out of the target.
+		if storage.ValidateMailFolderPath(folderPath) != nil || storage.ValidateMailFolderPath(targetFolder) != nil {
+			*indexErrors = append(*indexErrors, db.IndexingErrorInput{
+				Path:         folderPath,
+				ResourceType: "mails",
+				ErrorMessage: "Mail folder has an invalid name.",
+			})
+			continue
+		}
 		trimmedTarget := strings.Trim(targetFolder, "/")
 		if trimmedTarget != "" && (!strings.EqualFold(trimmedTarget, "INBOX") || !storage.IsMailProvider(targetProvider)) && !noSelect[normFolder] {
 			dirKey := fmt.Sprintf("dir:mails:%s", targetFolder)

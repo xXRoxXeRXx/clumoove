@@ -730,15 +730,15 @@ func nullableStringValue(value string) any {
 func recoverStaleRestoreItemsContext(ctx context.Context, database *sql.DB) (int64, error) {
 	result, err := database.ExecContext(ctx, `
 		UPDATE restore_items i
-		SET status = CASE WHEN r.status = 'CANCELLING' THEN 'CANCELLED' ELSE 'PENDING' END,
+		SET status = CASE WHEN r.status = 'RUNNING' THEN 'PENDING' ELSE 'CANCELLED' END,
 			next_retry_at = NULL,
-			error_code = CASE WHEN r.status = 'CANCELLING' THEN 'RESTORE_CANCELLED' ELSE 'RESTORE_WORKER_RECOVERED' END,
+			error_code = CASE r.status WHEN 'RUNNING' THEN 'RESTORE_WORKER_RECOVERED' WHEN 'FAILED' THEN COALESCE(r.error_code, 'RESTORE_CANCELLED') ELSE 'RESTORE_CANCELLED' END,
 			worker_hash = NULL,
 			claim_deadline = NULL,
 			updated_at = CURRENT_TIMESTAMP
 		FROM restore_runs r
 		WHERE r.id = i.restore_run_id AND i.status = 'RUNNING'
-		AND r.status IN ('RUNNING', 'CANCELLING')
+		AND r.status IN ('RUNNING', 'CANCELLING', 'FAILED')
 		AND (i.claim_deadline < CURRENT_TIMESTAMP OR (i.claim_deadline IS NULL AND i.updated_at < CURRENT_TIMESTAMP - INTERVAL '10 minutes'))`)
 	if err != nil {
 		return 0, err
@@ -818,7 +818,8 @@ func finalizeCompletedRestoreRunsContext(ctx context.Context, database *sql.DB) 
 }
 
 // finalizeCancellingRestoreRunsContext releases pins only after the final live
-// item drains. Pending work was marked CANCELLED by the cancellation request.
+// item drains. Pending work was marked CANCELLED by the cancellation request. The
+// same applies to runs that failRestoreRunContext ended while items were live.
 func finalizeCancellingRestoreRunsContext(ctx context.Context, database *sql.DB) (int, error) {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
@@ -840,6 +841,9 @@ func finalizeCancellingRestoreRunsContext(ctx context.Context, database *sql.DB)
 		ids = append(ids, value)
 	}
 	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins p USING restore_runs r WHERE r.id = p.restore_run_id AND r.status = 'FAILED' AND NOT EXISTS (SELECT 1 FROM restore_items i WHERE i.restore_run_id = r.id AND i.status = 'RUNNING')`); err != nil {
 		return 0, err
 	}
 	for _, value := range ids {
@@ -1219,9 +1223,10 @@ func failRestoreRunPlanningContext(ctx context.Context, database *sql.DB, run *R
 // failRestoreRunContext aborts an active restore run immediately with a typed
 // error code (for example when the target mailbox is full or credentials are no
 // longer valid). The failing item is marked FAILED, remaining PENDING items are
-// marked CANCELLED, pack pins and temporary credentials are cleared, and the
-// run transitions to FAILED, even if another thread has just paused it for a
-// provider limit.
+// marked CANCELLED, temporary credentials are cleared, and the run transitions to
+// FAILED, even if another thread has just paused it for a provider limit. Pack
+// pins stay until no item reads from the packs any more. A worker that has lost
+// the item changes nothing.
 func failRestoreRunContext(ctx context.Context, database *sql.DB, lease Lease, runID, errorCode string) error {
 	if err := lease.validate(); err != nil {
 		return err
@@ -1231,7 +1236,11 @@ func failRestoreRunContext(ctx context.Context, database *sql.DB, lease Lease, r
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE restore_items SET status = 'FAILED', error_code = $4, outcome_code = $4, worker_hash = NULL, claim_deadline = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND restore_run_id = $2 AND claim_epoch = $3 AND status = 'RUNNING'`, lease.ID, runID, lease.Epoch, errorCode); err != nil {
+	failed, err := tx.ExecContext(ctx, `UPDATE restore_items SET status = 'FAILED', error_code = $4, outcome_code = $4, worker_hash = NULL, claim_deadline = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND restore_run_id = $2 AND claim_epoch = $3 AND status = 'RUNNING'`, lease.ID, runID, lease.Epoch, errorCode)
+	if err != nil {
+		return err
+	}
+	if held, err := failed.RowsAffected(); err != nil || held != 1 {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE restore_items SET status = 'CANCELLED', error_code = $2, updated_at = CURRENT_TIMESTAMP WHERE restore_run_id = $1 AND status = 'PENDING'`, runID, errorCode); err != nil {
@@ -1252,7 +1261,7 @@ func failRestoreRunContext(ctx context.Context, database *sql.DB, lease Lease, r
 	}
 	var userID string
 	if n == 1 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1`, runID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM restore_pack_pins WHERE restore_run_id = $1 AND NOT EXISTS (SELECT 1 FROM restore_items WHERE restore_run_id = $1 AND status = 'RUNNING')`, runID); err != nil {
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT j.user_id FROM restore_runs r JOIN restore_jobs j ON j.id = r.restore_job_id WHERE r.id = $1`, runID).Scan(&userID); err != nil {
@@ -1551,7 +1560,8 @@ func getExpiringOAuthRestoreRuns(database *sql.DB) ([]ExpiringOAuthRestoreRun, e
 
 // pauseRestoreRunForRateLimitContext moves a running restore into
 // WAITING_RATE_LIMIT with resume_after and returns the claimed item to PENDING
-// without incrementing its retry attempts.
+// without incrementing its retry attempts. A worker that has lost the item changes
+// nothing.
 func pauseRestoreRunForRateLimitContext(ctx context.Context, database *sql.DB, lease Lease, runID string, resumeAfter time.Time) (bool, error) {
 	if err := lease.validate(); err != nil {
 		return false, err
@@ -1579,7 +1589,7 @@ func pauseRestoreRunForRateLimitContext(ctx context.Context, database *sql.DB, l
 		return false, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `
+	requeued, err := tx.ExecContext(ctx, `
 		UPDATE restore_items
 		SET status = 'PENDING',
 		    next_retry_at = NULL,
@@ -1588,8 +1598,12 @@ func pauseRestoreRunForRateLimitContext(ctx context.Context, database *sql.DB, l
 		    claim_deadline = NULL,
 		    updated_at = CURRENT_TIMESTAMP
 		WHERE id = $1 AND restore_run_id = $2 AND status = 'RUNNING' AND claim_epoch = $3
-	`, lease.ID, runID, lease.Epoch); err != nil {
+	`, lease.ID, runID, lease.Epoch)
+	if err != nil {
 		return false, fmt.Errorf("requeue rate-limited restore item: %w", err)
+	}
+	if held, err := requeued.RowsAffected(); err != nil || held != 1 {
+		return false, err
 	}
 
 	if err := tx.Commit(); err != nil {

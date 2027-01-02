@@ -264,7 +264,7 @@ All restore routes are JWT-protected and owner-scoped. An unknown or foreign pre
 
 | Method | Path | Protection | Description |
 | :----- | :--- | :--------- | :---------- |
-| `POST` | `/backup/{id}/snapshots/{snapshotID}/restore/previews` | JWT (own) | Queues a mandatory async preview. Body accepts selected paths, target profile/credentials, root, conflict strategy, `threads` (`1..16`), `bandwidth_mbps` (`0..1000`). |
+| `POST` | `/backup/{id}/snapshots/{snapshotID}/restore/previews` | JWT (own) | Queues a mandatory async preview. Body accepts up to 1000 selected paths, target profile/credentials, root, conflict strategy, `threads` (`1..16`), `bandwidth_mbps` (`0..1000`). |
 | `GET` | `/restore/previews/{previewID}` | JWT (own) | Reads preview status and conflict counts. Ready previews expire after 30 minutes. |
 | `POST` | `/restore/previews/{previewID}/cancel` | JWT (own) | Cancels an unconsumed preview. |
 | `POST` | `/restore/previews/{previewID}/consume` | JWT (own) | Consumes one ready preview and creates a queued restore run. For an encrypted backup the body must be `{ "passphrase" }`; unencrypted ones need no body. `BACKUP_PASSPHRASE_REQUIRED` and `BACKUP_PASSPHRASE_WRONG` (`400`), `RATE_LIMITED` (`429`), and `BACKUP_PASSPHRASE_BUSY` (`503`) leave the preview ready for another attempt. `BACKUP_KEY_INVALID` (`409`) means that the stored keys are unusable. |
@@ -425,7 +425,9 @@ Validation rules applied server-side:
   username/password request fields, not the URL.
 - An Immich target requires `conflict_strategy: "SKIP"`; Immich relies on native duplicate detection and does not support overwrite or rename. Immich can be used only for one-time migrations, not sync jobs or backup/restore operations.
 - MEGA uses its personal Cloud Drive over HTTPS. Accounts requiring MEGA MFA are unsupported. Same-name sibling nodes are rejected as ambiguous rather than selected by path.
-- Per-user cap of `maxActiveMigrations` (10) simultaneous active migrations.
+- Per-user cap of `maxActiveMigrations` (10) simultaneous active migrations. It also applies to `retry-failed`, `reindex`,
+  `catch-up`, and re-authorization, which return `409 TOO_MANY_ACTIVE_MIGRATIONS`.
+- `mails` entries must not contain `.` or `..` segments (`400 FOLDER_PATH_INVALID`).
 - `threads` must be 1–16 (omitted or `0`: 8) and `bandwidth_limit_mbps` 0–1000. Other values return `400 THREADS_OUT_OF_RANGE` or
   `400 BANDWIDTH_OUT_OF_RANGE`; they are not adjusted.
 - `scheduled_time`, when present, must parse as RFC3339 and be in the future.

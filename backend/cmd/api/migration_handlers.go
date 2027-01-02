@@ -498,6 +498,10 @@ func (api *migrationAPI) handleRetryFailed(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, ErrMigrationInvalidState)
 		return
 	}
+	if errors.Is(err, db.ErrTooManyActiveMigrations) {
+		writeError(w, http.StatusConflict, ErrTooManyActiveMigrations)
+		return
+	}
 	if err != nil {
 		api.logf(r, "Error resetting failed tasks for retry: %v", err)
 		writeError(w, http.StatusInternalServerError, ErrInternalError)
@@ -518,6 +522,10 @@ func (api *migrationAPI) handleReindex(w http.ResponseWriter, r *http.Request) {
 	if err := api.store.ResetMigrationForReindex(r.Context(), id); err != nil {
 		if errors.Is(err, db.ErrMigrationNotFailed) {
 			writeError(w, http.StatusConflict, ErrMigrationInvalidState)
+			return
+		}
+		if errors.Is(err, db.ErrTooManyActiveMigrations) {
+			writeError(w, http.StatusConflict, ErrTooManyActiveMigrations)
 			return
 		}
 		api.logf(r, "Reindex error for migration %s: %v", id, err)
@@ -550,6 +558,10 @@ func (api *migrationAPI) handleCatchUp(w http.ResponseWriter, r *http.Request) {
 	if err := api.store.StartMigrationCatchUp(r.Context(), id); err != nil {
 		if errors.Is(err, db.ErrMigrationNotCatchUpEligible) {
 			writeError(w, http.StatusConflict, ErrMigrationInvalidState)
+			return
+		}
+		if errors.Is(err, db.ErrTooManyActiveMigrations) {
+			writeError(w, http.StatusConflict, ErrTooManyActiveMigrations)
 			return
 		}
 		api.logf(r, "Catch-up error for migration %s: %v", id, err)
@@ -1048,7 +1060,11 @@ func (api *migrationAPI) handleStart(w http.ResponseWriter, r *http.Request) {
 		}
 		migrationID, err = api.store.CreateMigrationAndSchedule(m, schedule)
 	} else {
-		migrationID, err = api.store.CreateMigration(m)
+		migrationID, err = api.store.CreateMigrationWithinLimit(r.Context(), m)
+	}
+	if errors.Is(err, db.ErrTooManyActiveMigrations) {
+		writeError(w, http.StatusConflict, ErrTooManyActiveMigrations)
+		return
 	}
 	if err != nil {
 		api.logf(r, "Start migration error: failed to create migration or schedule: %v\n", err)

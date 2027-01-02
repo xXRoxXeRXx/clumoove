@@ -53,7 +53,22 @@ func (s *imapGmailExtSession) nextTag() string {
 	return fmt.Sprintf("G%d", s.tag)
 }
 
+// Limits for what a server can make this session keep in memory. They are far
+// above what Gmail sends for the largest mailboxes.
+const (
+	maxGmailLineBytes     = 1 << 20
+	maxGmailResponseBytes = 256 << 20
+	maxGmailAuthLines     = 100
+)
+
+var errIMAPCommandInvalid = errors.New("imap command contains a line break")
+
 func (s *imapGmailExtSession) runCmd(cmd string) (status string, untagged []string, err error) {
+	// A line break would start another command.
+	if strings.ContainsAny(cmd, "\r\n\x00") {
+		return "", nil, errIMAPCommandInvalid
+	}
+	var received int
 	tag := s.nextTag()
 	if _, err = s.bw.WriteString(tag + " " + cmd + "\r\n"); err != nil {
 		return "", nil, err
@@ -80,6 +95,9 @@ func (s *imapGmailExtSession) runCmd(cmd string) (status string, untagged []stri
 			return status, untagged, nil
 		}
 		if strings.HasPrefix(line, "* ") {
+			if received += len(line); received > maxGmailResponseBytes {
+				return "", nil, errLineTooLong
+			}
 			untagged = append(untagged, line)
 		}
 	}
@@ -90,7 +108,7 @@ func (s *imapGmailExtSession) runCmd(cmd string) (status string, untagged []stri
 func (s *imapGmailExtSession) readLine() (string, error) {
 	var line strings.Builder
 	for {
-		part, err := s.br.ReadString('\n')
+		part, err := readBoundedLine(s.br, maxGmailLineBytes-line.Len())
 		if err != nil {
 			return "", err
 		}
@@ -178,14 +196,14 @@ func (p *IMAPProvider) dialGmailExtSessionLocked(ctx context.Context, refreshed 
 		conn = tlsConn
 		br = bufio.NewReader(conn)
 		bw = bufio.NewWriter(conn)
-		if _, err := br.ReadString('\n'); err != nil {
+		if _, err := readBoundedLine(br, maxGmailLineBytes); err != nil {
 			_ = conn.Close()
 			return nil, ErrServerUnreachable
 		}
 	case imapStartTLS:
 		br = bufio.NewReader(rawConn)
 		bw = bufio.NewWriter(rawConn)
-		if _, err := br.ReadString('\n'); err != nil {
+		if _, err := readBoundedLine(br, maxGmailLineBytes); err != nil {
 			_ = rawConn.Close()
 			return nil, ErrServerUnreachable
 		}
@@ -222,9 +240,9 @@ func (p *IMAPProvider) dialGmailExtSessionLocked(ctx context.Context, refreshed 
 			sess.close()
 			return nil, ErrServerUnreachable
 		}
-		for {
-			line, readErr := sess.br.ReadString('\n')
-			if readErr != nil {
+		for lines := 0; ; lines++ {
+			line, readErr := readBoundedLine(sess.br, maxGmailLineBytes)
+			if readErr != nil || lines >= maxGmailAuthLines {
 				sess.close()
 				return nil, ErrServerUnreachable
 			}
@@ -248,6 +266,9 @@ func (p *IMAPProvider) dialGmailExtSessionLocked(ctx context.Context, refreshed 
 		status, _, loginErr := sess.runCmd(fmt.Sprintf("LOGIN %s %s", quoteIMAPAtomOrString(p.Username), quoteIMAPAtomOrString(p.Password)))
 		if loginErr != nil {
 			sess.close()
+			if errors.Is(loginErr, errIMAPCommandInvalid) {
+				return nil, ErrIMAPAuth
+			}
 			return nil, ErrServerUnreachable
 		}
 		authOK = status == "OK"
@@ -552,13 +573,21 @@ func extractFetchGmailLabels(body string) ([]string, bool) {
 	return labels, true
 }
 
+// gmailSystemLabelNames are the labels that Gmail expects without quotes.
+var gmailSystemLabelNames = map[string]bool{
+	`\inbox`: true, `\sent`: true, `\draft`: true, `\drafts`: true, `\starred`: true, `\flagged`: true,
+	`\important`: true, `\junk`: true, `\spam`: true, `\trash`: true, `\muted`: true,
+}
+
+// formatIMAPGmailLabels writes labels for a STORE command. Labels come from other
+// servers and from backups, so only known system labels are written as they are.
 func formatIMAPGmailLabels(labels []string) string {
 	parts := make([]string, 0, len(labels))
 	for _, lbl := range labels {
 		if lbl == "" {
 			continue
 		}
-		if strings.HasPrefix(lbl, `\`) {
+		if gmailSystemLabelNames[strings.ToLower(lbl)] {
 			parts = append(parts, lbl)
 		} else {
 			parts = append(parts, quoteIMAPAtomOrString(encodeIMAPModifiedUTF7(lbl)))

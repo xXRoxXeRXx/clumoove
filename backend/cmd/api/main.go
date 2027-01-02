@@ -86,10 +86,13 @@ const (
 	streamRateWindow      = 1 * time.Minute
 	maxStreamsPerUser     = 10
 
+	snapshotSearchRateLimit  = 60
+	snapshotSearchRateWindow = 1 * time.Minute
+
 	changePasswordRateLimit  = 5
 	changePasswordRateWindow = 5 * time.Minute
 
-	maxActiveMigrations = 10
+	maxActiveMigrations = db.MaxActiveMigrationsPerUser
 	minPasswordLength   = 12
 )
 

@@ -216,7 +216,17 @@ func parseSnapshotSearchTime(raw string, endOfRange bool) (*time.Time, bool) {
 	return nil, false
 }
 
+// Limits for a snapshot search, which has to scan the whole snapshot.
+const (
+	maxSnapshotSearchTermBytes = 1024
+	maxSnapshotSearchOffset    = 10000
+)
+
 func (api *backupAPI) handleSearchBackupSnapshotItems(w http.ResponseWriter, r *http.Request) {
+	if !api.allowRateLimit(r, "backup-snapshot-search", snapshotSearchRateLimit, snapshotSearchRateWindow) {
+		writeError(w, http.StatusTooManyRequests, ErrRateLimited)
+		return
+	}
 	userID, authenticated := api.requireUserID(w, r)
 	if !authenticated {
 		return
@@ -233,7 +243,8 @@ func (api *backupAPI) handleSearchBackupSnapshotItems(w http.ResponseWriter, r *
 	if !decodeOptionalJSONBody(w, r, &req, normalJSONBodyLimit) {
 		return
 	}
-	if req.Limit < 0 || req.Offset < 0 {
+	if req.Limit < 0 || req.Offset < 0 || req.Offset > maxSnapshotSearchOffset ||
+		len(req.Subject) > maxSnapshotSearchTermBytes || len(req.Sender) > maxSnapshotSearchTermBytes {
 		writeValidationError(w, ErrInvalidBody)
 		return
 	}
@@ -1394,8 +1405,12 @@ func (api *backupAPI) handleBackupStateChange(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
+// maxRestoreSelectedPaths limits a selection that users put together by hand. A
+// whole folder counts as one path.
+const maxRestoreSelectedPaths = 1000
+
 func normalizeRestoreSnapshotPaths(paths []string) ([]string, bool) {
-	if len(paths) == 0 {
+	if len(paths) == 0 || len(paths) > maxRestoreSelectedPaths {
 		return nil, false
 	}
 	seen := make(map[string]struct{}, len(paths))
@@ -1416,7 +1431,7 @@ func normalizeRestoreSnapshotPaths(paths []string) ([]string, bool) {
 	normalized := make([]string, 0, len(seen))
 	for value := range seen {
 		for other := range seen {
-			if value != other && strings.HasPrefix(other, value+"/") {
+			if len(other) > len(value) && other[len(value)] == '/' && strings.HasPrefix(other, value) {
 				return nil, false
 			}
 		}

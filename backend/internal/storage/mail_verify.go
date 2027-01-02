@@ -19,6 +19,7 @@ import (
 const (
 	maxMailHeaderBytes = 1 << 20 // 1 MiB cap for RFC 5322 header blocks
 	maxMIMEDepth       = 16
+	maxMIMEParts       = 10000
 	streamCopyBufSize  = 32 * 1024
 )
 
@@ -66,7 +67,8 @@ func DigestMailContent(r io.Reader) (MailContentDigest, error) {
 	}
 
 	digest := mainHeaderDigest(hdr)
-	if err := digestMIMEEntity(hdr, br, 0, &digest); err != nil {
+	d := mimeDigester{out: &digest, buf: make([]byte, streamCopyBufSize)}
+	if err := d.entity(hdr, br, 0); err != nil {
 		return MailContentDigest{}, err
 	}
 	return digest, nil
@@ -247,14 +249,30 @@ func readBoundedMIMEHeader(br *bufio.Reader) (textproto.MIMEHeader, error) {
 	return hdr, nil
 }
 
+var errLineTooLong = errors.New("line exceeds maximum size")
+
+// readBoundedLine is br.ReadString('\n') for lines of up to limit bytes. A longer
+// line returns errLineTooLong without being read completely.
+func readBoundedLine(br *bufio.Reader, limit int) (string, error) {
+	var line []byte
+	for {
+		part, err := br.ReadSlice('\n')
+		if len(line)+len(part) > limit {
+			return "", errLineTooLong
+		}
+		line = append(line, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return string(line), err
+		}
+	}
+}
+
 // readMailHeaderBlock reads up to and including the blank line after the header.
 func readMailHeaderBlock(br *bufio.Reader) (string, error) {
 	var hdrBuf strings.Builder
-	var readBytes int64
 	for {
-		line, err := br.ReadString('\n')
-		readBytes += int64(len(line))
-		if readBytes > maxMailHeaderBytes {
+		line, err := readBoundedLine(br, maxMailHeaderBytes-hdrBuf.Len())
+		if errors.Is(err, errLineTooLong) {
 			return "", errMailHeaderTooLarge
 		}
 		hdrBuf.WriteString(line)
@@ -286,7 +304,17 @@ func parseMIMEHeader(block string) (textproto.MIMEHeader, error) {
 	return hdr, err
 }
 
-func digestMIMEEntity(hdr textproto.MIMEHeader, body io.Reader, depth int, out *MailContentDigest) error {
+// mimeDigester collects the parts of one message.
+type mimeDigester struct {
+	out   *MailContentDigest
+	parts int
+	buf   []byte
+}
+
+func (d *mimeDigester) entity(hdr textproto.MIMEHeader, body io.Reader, depth int) error {
+	if d.parts++; d.parts > maxMIMEParts {
+		return errors.New("mime part count exceeded")
+	}
 	if depth > maxMIMEDepth {
 		return errors.New("mime nesting depth exceeded")
 	}
@@ -314,7 +342,7 @@ func digestMIMEEntity(hdr textproto.MIMEHeader, body io.Reader, depth int, out *
 			if err != nil {
 				return fmt.Errorf("read multipart part: %w", err)
 			}
-			if err := digestMIMEEntity(part.Header, part, depth+1, out); err != nil {
+			if err := d.entity(part.Header, part, depth+1); err != nil {
 				_ = part.Close()
 				return err
 			}
@@ -345,14 +373,13 @@ func digestMIMEEntity(hdr textproto.MIMEHeader, body io.Reader, depth int, out *
 	isAttachment := dispType == "attachment" || filename != "" || !strings.HasPrefix(mediaType, "text/")
 
 	h := sha256.New()
-	buf := make([]byte, streamCopyBufSize)
 	var written int64
 	var copyErr error
 	if isAttachment {
-		written, copyErr = io.CopyBuffer(h, decodedBody, buf)
+		written, copyErr = io.CopyBuffer(h, decodedBody, d.buf)
 	} else {
 		norm := &crlfNormalizingWriter{dst: h}
-		written, copyErr = io.CopyBuffer(norm, decodedBody, buf)
+		written, copyErr = io.CopyBuffer(norm, decodedBody, d.buf)
 		if copyErr == nil {
 			copyErr = norm.Flush()
 		}
@@ -368,9 +395,9 @@ func digestMIMEEntity(hdr textproto.MIMEHeader, body io.Reader, depth int, out *
 		Hash:      hex.EncodeToString(h.Sum(nil)),
 	}
 	if isAttachment {
-		out.Attachments = append(out.Attachments, partDigest)
+		d.out.Attachments = append(d.out.Attachments, partDigest)
 	} else {
-		out.TextParts = append(out.TextParts, partDigest)
+		d.out.TextParts = append(d.out.TextParts, partDigest)
 	}
 	return nil
 }

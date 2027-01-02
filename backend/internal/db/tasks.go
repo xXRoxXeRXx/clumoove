@@ -623,6 +623,10 @@ func resetFailedTasksForRetry(db *sql.DB, ctx context.Context, migrationID strin
 	}
 	defer tx.Rollback()
 
+	owner, err := lockActiveMigrationsOfOwner(ctx, tx, migrationID)
+	if err != nil {
+		return 0, err
+	}
 	var locked int
 	err = tx.QueryRowContext(ctx, `
 		SELECT 1 FROM migrations WHERE id = $1 AND status = ANY($2::text[]) FOR UPDATE
@@ -683,6 +687,9 @@ func resetFailedTasksForRetry(db *sql.DB, ctx context.Context, migrationID strin
 	if rowsAffected == 0 {
 		return 0, nil
 	}
+	if err := checkActiveMigrationLimit(ctx, tx, owner); err != nil {
+		return 0, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -702,6 +709,10 @@ func resetMigrationForReindex(db *sql.DB, ctx context.Context, migrationID strin
 	}
 	defer tx.Rollback()
 
+	owner, err := lockActiveMigrationsOfOwner(ctx, tx, migrationID)
+	if err != nil {
+		return err
+	}
 	res, err := tx.Exec(`
 		UPDATE migrations
 		SET total_files = 0, total_bytes = 0, processed_files = 0, processed_bytes = 0,
@@ -718,6 +729,9 @@ func resetMigrationForReindex(db *sql.DB, ctx context.Context, migrationID strin
 	} else if affected == 0 {
 		return ErrMigrationNotFailed
 	}
+	if err := checkActiveMigrationLimit(ctx, tx, owner); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE migration_id = $1`, migrationID); err != nil {
 		return err
 	}
@@ -732,7 +746,16 @@ func resetMigrationForReindex(db *sql.DB, ctx context.Context, migrationID strin
 // while keeping all previously recorded tasks intact, so the indexer scans the
 // source for newly arrived messages without re-transferring existing ones.
 func startMigrationCatchUp(database *sql.DB, ctx context.Context, migrationID string) error {
-	res, err := database.ExecContext(ctx, `
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	owner, err := lockActiveMigrationsOfOwner(ctx, tx, migrationID)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
 		UPDATE migrations
 		SET status = 'INDEXING',
 		    discovery_complete = FALSE,
@@ -757,7 +780,10 @@ func startMigrationCatchUp(database *sql.DB, ctx context.Context, migrationID st
 	if affected == 0 {
 		return ErrMigrationNotCatchUpEligible
 	}
-	return nil
+	if err := checkActiveMigrationLimit(ctx, tx, owner); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func getFailedTasksForReport(db *sql.DB, migrationID string) ([]Task, error) {

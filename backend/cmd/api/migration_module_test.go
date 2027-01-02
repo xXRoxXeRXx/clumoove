@@ -1103,6 +1103,16 @@ func (c migrationModuleTestConn) QueryContext(_ context.Context, query string, a
 			columns: 10,
 		}, nil
 	}
+	if strings.Contains(query, "SELECT user_id FROM migrations WHERE id = $1") {
+		// The owner whose active migrations are locked before a reactivation.
+		c.state.mu.Lock()
+		rec := c.state.migrations[args[0].Value.(string)]
+		c.state.mu.Unlock()
+		if rec == nil {
+			return &backupProfileConnectionRows{columns: 1}, nil
+		}
+		return &backupProfileConnectionRows{rows: [][]driver.Value{{rec.userID}}, columns: 1}, nil
+	}
 	if strings.Contains(query, "FROM migrations WHERE id = $1 AND status = ANY($2::text[]) FOR UPDATE") {
 		c.state.mu.Lock()
 		rec := c.state.migrations[args[0].Value.(string)]

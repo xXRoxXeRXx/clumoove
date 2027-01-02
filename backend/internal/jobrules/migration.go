@@ -62,6 +62,11 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 	if len(m.Mails) > 0 && !(storage.ProviderSupportsSourceResourceType(m.Source.Provider, "mails") && storage.ProviderSupportsMailMigrationTarget(m.Target.Provider)) {
 		return fail(ErrInvalidResourceType)
 	}
+	for _, folder := range m.Mails {
+		if storage.NormalizeMailFolderPath(folder) != "/" && storage.ValidateMailFolderPath(folder) != nil {
+			return fail(ErrFolderPathInvalid)
+		}
+	}
 	if len(m.MailFolderMapping) > 0 {
 		normalized, err := storage.NormalizeMailFolderMapping(m.MailFolderMapping)
 		if err != nil {

@@ -1117,7 +1117,7 @@ func (p *IMAPProvider) listMailMessagesLocked(ctx context.Context, folderPath st
 		BodySection:  []*imap.FetchItemBodySection{headerSection},
 	}
 
-	buffers, err := p.client.Fetch(seqSet, fetchOpts).Collect()
+	buffers, err := collectMailHeaders(p.client.Fetch(seqSet, fetchOpts))
 	if err != nil {
 		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
 			return nil, classified
@@ -1336,7 +1336,7 @@ func (p *IMAPProvider) findMailDuplicateLocked(ctx context.Context, targetFolder
 	if len(candidates) == 0 {
 		return MailDuplicateMatch{}, nil
 	}
-	buffers, err := p.client.Fetch(candidates, mailIdentityFetchOptions()).Collect()
+	buffers, err := collectMailHeaders(p.client.Fetch(candidates, mailIdentityFetchOptions()))
 	if err != nil {
 		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
 			return MailDuplicateMatch{}, classified
@@ -1662,7 +1662,7 @@ func (p *IMAPProvider) findAppendedMessageLocked(q MailDuplicateQuery, firstNew 
 			candidates = found
 		}
 	}
-	messages, err := p.client.Fetch(candidates, mailIdentityFetchOptions()).Collect()
+	messages, err := collectMailHeaders(p.client.Fetch(candidates, mailIdentityFetchOptions()))
 	if err != nil {
 		if classified := p.classifyIMAPErrorLocked(err); classified != nil {
 			return nil, classified
@@ -1689,6 +1689,42 @@ func (p *IMAPProvider) findAppendedMessageLocked(q MailDuplicateQuery, firstNew 
 		return messages[0], nil // The server rewrote the header.
 	}
 	return match, nil
+}
+
+// maxMailIdentityBytes limits the few header fields that are kept per message.
+const maxMailIdentityBytes = 256 << 10
+
+// collectMailHeaders is FetchCommand.Collect for header fields. Collect keeps as
+// many bytes as the server sends, so here the rest of a huge header is dropped.
+func collectMailHeaders(cmd *imapclient.FetchCommand) ([]*imapclient.FetchMessageBuffer, error) {
+	defer cmd.Close()
+	var messages []*imapclient.FetchMessageBuffer
+	for msg := cmd.Next(); msg != nil; msg = cmd.Next() {
+		buf := &imapclient.FetchMessageBuffer{SeqNum: msg.SeqNum}
+		for item := msg.Next(); item != nil; item = msg.Next() {
+			switch item := item.(type) {
+			case imapclient.FetchItemDataUID:
+				buf.UID = item.UID
+			case imapclient.FetchItemDataFlags:
+				buf.Flags = item.Flags
+			case imapclient.FetchItemDataInternalDate:
+				buf.InternalDate = item.Time
+			case imapclient.FetchItemDataRFC822Size:
+				buf.RFC822Size = item.Size
+			case imapclient.FetchItemDataBodySection:
+				if item.Literal == nil {
+					continue
+				}
+				header, err := io.ReadAll(io.LimitReader(item.Literal, maxMailIdentityBytes))
+				if err != nil {
+					return messages, err
+				}
+				buf.BodySection = append(buf.BodySection, imapclient.FetchBodySectionBuffer{Section: item.Section, Bytes: header})
+			}
+		}
+		messages = append(messages, buf)
+	}
+	return messages, cmd.Close()
 }
 
 // mailIdentityFetchOptions requests what MailDuplicateMatches compares.

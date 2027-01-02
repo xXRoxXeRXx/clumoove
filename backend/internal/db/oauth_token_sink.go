@@ -177,7 +177,7 @@ func NewRestoreRunTokenSink(database *sql.DB, restoreRunID string) OAuthTokenSin
 		UPDATE restore_runs
 		SET target_password_encrypted = $1, target_refresh_token_encrypted = $2, target_token_expires_at = $3
 		WHERE id = $4 AND target_refresh_token_encrypted = $5
-			AND status IN ('QUEUED','PLANNING','RUNNING','VERIFYING','CANCELLING')`}
+			AND status IN ('QUEUED','PLANNING','RUNNING','WAITING_RATE_LIMIT','VERIFYING','CANCELLING')`}
 }
 
 // newConnectionProfileTokenSink persists the OAuth tokens of a saved connection profile.

@@ -17,7 +17,12 @@ var (
 	ErrMigrationNotRetryable       = errors.New("migration is not in a finished state")
 	ErrMigrationNotCatchUpEligible = errors.New("migration is not eligible for a catch-up run")
 	ErrMigrationIndexingClaimLost  = errors.New("migration indexing claim lost")
+	ErrTooManyActiveMigrations     = errors.New("user has too many active migrations")
 )
+
+// MaxActiveMigrationsPerUser is how many migrations of one user can be active at
+// the same time.
+const MaxActiveMigrationsPerUser = 10
 
 // migrationRetentionWindow matches deleteOldMigrations' 30-day retention window.
 const migrationRetentionWindow = 30 * 24 * time.Hour
@@ -227,6 +232,67 @@ func createMigration(db *sql.DB, m *Migration) (string, error) {
 		return "", err
 	}
 	return m.ID, nil
+}
+
+// createMigrationWithinLimit creates an active migration unless the user already
+// has MaxActiveMigrationsPerUser of them.
+func createMigrationWithinLimit(ctx context.Context, database *sql.DB, m *Migration) (string, error) {
+	tx, err := database.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	if err := lockActiveMigrationsOfUser(ctx, tx, m.UserID); err != nil {
+		return "", err
+	}
+	if err := insertMigration(ctx, tx, m); err != nil {
+		return "", err
+	}
+	if err := checkActiveMigrationLimit(ctx, tx, m.UserID); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return m.ID, nil
+}
+
+// lockActiveMigrationsOfUser makes other starts of the same user wait for tx, so
+// that checkActiveMigrationLimit counts correctly. It comes before any lock on a
+// migration, as in the suspension of a user.
+func lockActiveMigrationsOfUser(ctx context.Context, tx *sql.Tx, userID sql.NullString) error {
+	if !userID.Valid {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID.String)
+	return err
+}
+
+// lockActiveMigrationsOfOwner is lockActiveMigrationsOfUser for the owner of a
+// migration, which it returns. A missing migration has none.
+func lockActiveMigrationsOfOwner(ctx context.Context, tx *sql.Tx, migrationID string) (sql.NullString, error) {
+	var userID sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT user_id FROM migrations WHERE id = $1`, migrationID).Scan(&userID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return userID, err
+	}
+	return userID, lockActiveMigrationsOfUser(ctx, tx, userID)
+}
+
+// checkActiveMigrationLimit runs after tx has activated a migration, and returns
+// ErrTooManyActiveMigrations if that was one too many.
+func checkActiveMigrationLimit(ctx context.Context, tx *sql.Tx, userID sql.NullString) error {
+	if !userID.Valid {
+		return nil
+	}
+	var active int
+	if err := tx.QueryRowContext(ctx, countActiveMigrationsQuery, userID.String).Scan(&active); err != nil {
+		return err
+	}
+	if active > MaxActiveMigrationsPerUser {
+		return ErrTooManyActiveMigrations
+	}
+	return nil
 }
 
 func insertMigration(ctx context.Context, database queryExecerContext, m *Migration) error {
@@ -1157,14 +1223,15 @@ func reconcileMigrationProgress(dbsql *sql.DB, migrationID string, generation *i
 	return true, tx.Commit()
 }
 
+const countActiveMigrationsQuery = `
+	SELECT COUNT(*) FROM migrations
+	WHERE user_id = $1
+	  AND status IN ('INDEXING', 'RUNNING', 'PAUSED', 'PAUSED_CONNECTION_LOSS', 'WAITING_RATE_LIMIT')
+`
+
 func countActiveMigrationsForUser(db *sql.DB, userID string) (int, error) {
-	query := `
-		SELECT COUNT(*) FROM migrations
-		WHERE user_id = $1
-		  AND status IN ('INDEXING', 'RUNNING', 'PAUSED', 'PAUSED_CONNECTION_LOSS', 'WAITING_RATE_LIMIT')
-	`
 	var count int
-	err := db.QueryRow(query, userID).Scan(&count)
+	err := db.QueryRow(countActiveMigrationsQuery, userID).Scan(&count)
 	return count, err
 }
 

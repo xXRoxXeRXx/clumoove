@@ -130,6 +130,7 @@ func TestSearchBackupSnapshotItemsHandler(t *testing.T) {
 			searchErr:          errors.New("db query failed"),
 		}
 		api := newBackupAPI(backupDependencies{
+			rateLimiter:   allowAllFileRateLimiter{},
 			backups:       store,
 			encryptionKey: testAPISecret,
 			requestEnv: requestEnv{
