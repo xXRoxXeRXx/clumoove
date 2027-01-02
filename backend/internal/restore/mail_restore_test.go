@@ -37,16 +37,18 @@ func (r *mailTestRepoSource) StreamDownload(_ context.Context, _, p string) (io.
 }
 
 type mailTestMessageSpec struct {
-	folder       string
-	relPath      string
-	body         []byte
-	receivedAt   time.Time
-	flags        []string
-	keywords     []string
-	messageID    string
-	sender       string
-	subject      string
-	sentDate     string
+	folder     string
+	relPath    string
+	body       []byte
+	receivedAt time.Time
+	flags      []string
+	keywords   []string
+	labels     []string
+	gmailMsgID uint64
+	messageID  string
+	sender     string
+	subject    string
+	sentDate   string
 }
 
 type inMemoryMailRestoreStore struct {
@@ -407,9 +409,11 @@ func buildMailTestSnapshot(
 		recv := m.receivedAt.UTC()
 		metaBytes, err := json.Marshal(db.MailSnapshotMetadata{
 			Folder:     m.folder,
+			GmailMsgID: m.gmailMsgID,
 			ReceivedAt: &recv,
 			Flags:      m.flags,
 			Keywords:   m.keywords,
+			Labels:     m.labels,
 			MessageID:  m.messageID,
 			Subject:    m.subject,
 			Sender:     m.sender,

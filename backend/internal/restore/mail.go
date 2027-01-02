@@ -102,6 +102,7 @@ func (c *Coordinator) transferMailItem(
 	held itemClaim,
 	heldCtx context.Context,
 	item *db.RestoreItem,
+	runTarget *db.RestoreRunTargetConnection,
 	repositoryProvider RepositorySource,
 	targetProvider RestoreTarget,
 	format backuprepo.Format,
@@ -112,8 +113,10 @@ func (c *Coordinator) transferMailItem(
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		if err := targetProvider.CreateDirectory(heldCtx, db.MailBackupResourceType, item.TargetPath); err != nil {
-			return err
+		if !isGmailVirtualDirectory(item.SnapshotRelativePath) {
+			if err := targetProvider.CreateDirectory(heldCtx, db.MailBackupResourceType, item.TargetPath); err != nil {
+				return err
+			}
 		}
 		return c.store.CompleteRestoreDirectoryContext(heldCtx, item.Lease(), item.RestoreRunID)
 	}
@@ -128,6 +131,20 @@ func (c *Coordinator) transferMailItem(
 		if err := json.Unmarshal(item.SourceMetadata, &meta); err != nil {
 			return fmt.Errorf("decode mail snapshot metadata: %w", err)
 		}
+	}
+
+	var targetRoot string
+	if runTarget != nil {
+		targetRoot = runTarget.TargetRoot
+	}
+
+	if isGmailSnapshotItem(meta) {
+		if lt, ok := targetProvider.(storage.MailLabelTarget); ok {
+			if supported, capErr := lt.SupportsGmailLabels(ctx); capErr == nil && supported {
+				return c.transferGmailItemToGmail(ctx, shutdown, held, heldCtx, item, meta, targetRoot, repositoryProvider, mailTarget, lt, targetProvider, format, dataKeys, throttler)
+			}
+		}
+		return c.transferGmailItemToOtherMailbox(ctx, shutdown, held, heldCtx, item, meta, targetRoot, repositoryProvider, mailTarget, targetProvider, format, dataKeys, throttler)
 	}
 
 	targetFolder := path.Dir(item.TargetPath)
@@ -168,18 +185,7 @@ func (c *Coordinator) transferMailItem(
 		return err
 	}
 
-	var internalDate time.Time
-	if meta.ReceivedAt != nil && !meta.ReceivedAt.IsZero() {
-		internalDate = meta.ReceivedAt.UTC()
-	} else if item.SourceMTime.Valid {
-		internalDate = item.SourceMTime.Time.UTC()
-	}
-
-	appendOpts := storage.MailAppendOptions{
-		InternalDate: internalDate,
-		Flags:        meta.Flags,
-		Keywords:     meta.Keywords,
-	}
+	appendOpts := mailAppendOptionsForItem(item, meta)
 	appendRes, appendErr := mailTarget.AppendMailMessage(ctx, targetFolder, reader, item.SizeBytes, appendOpts)
 	_ = reader.Close()
 	if source.err != nil {
@@ -200,6 +206,453 @@ func (c *Coordinator) transferMailItem(
 		return claim.ErrLost
 	}
 	if len(appendRes.DroppedKeywords) > 0 {
+		return c.store.WarnRestoreItemContext(finishing, item.Lease(), item.RestoreRunID, "RESTORE_METADATA_UNSUPPORTED")
+	}
+	return nil
+}
+
+func mailAppendOptionsForItem(item *db.RestoreItem, meta db.MailSnapshotMetadata) storage.MailAppendOptions {
+	var internalDate time.Time
+	if meta.ReceivedAt != nil && !meta.ReceivedAt.IsZero() {
+		internalDate = meta.ReceivedAt.UTC()
+	} else if item.SourceMTime.Valid {
+		internalDate = item.SourceMTime.Time.UTC()
+	}
+	return storage.MailAppendOptions{
+		InternalDate: internalDate,
+		Flags:        meta.Flags,
+		Keywords:     meta.Keywords,
+	}
+}
+
+func isGmailSnapshotItem(meta db.MailSnapshotMetadata) bool {
+	return meta.GmailMsgID != 0 || len(meta.Labels) > 0
+}
+
+func isGmailVirtualDirectory(snapshotRelPath string) bool {
+	trimmed := strings.Trim(strings.TrimSpace(snapshotRelPath), "/")
+	if trimmed == "" {
+		return false
+	}
+	first := trimmed
+	if idx := strings.IndexByte(trimmed, '/'); idx >= 0 {
+		first = trimmed[:idx]
+	}
+	if strings.EqualFold(first, "[Gmail]") || strings.EqualFold(first, "[Google Mail]") {
+		return true
+	}
+	return storage.DetectMailFolderRole("/"+trimmed, "") == storage.MailRoleAll
+}
+
+func datedRestorePrefix(targetRoot string) string {
+	return strings.Trim(strings.TrimSpace(targetRoot), "/")
+}
+
+func gmailLabelSubfolderName(label string) string {
+	lbl := strings.TrimSpace(label)
+	switch strings.ToLower(lbl) {
+	case `\inbox`:
+		return "INBOX"
+	case `\sent`:
+		return "Sent"
+	case `\draft`, `\drafts`:
+		return "Drafts"
+	case `\starred`, `\flagged`:
+		return "Starred"
+	case `\important`:
+		return "Important"
+	case `\junk`:
+		return "Spam"
+	case `\trash`:
+		return "Trash"
+	default:
+		return strings.Trim(lbl, "/")
+	}
+}
+
+func cleanGmailLabels(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, r := range raw {
+		lbl := strings.TrimSpace(r)
+		if lbl == "" || strings.EqualFold(lbl, `\All`) {
+			continue
+		}
+		key := lbl
+		if strings.HasPrefix(lbl, `\`) {
+			key = strings.ToLower(lbl)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, lbl)
+	}
+	return out
+}
+
+func discoverTargetFoldersByRole(ctx context.Context, target RestoreTarget) map[string]string {
+	byRole := make(map[string]string)
+	lister, ok := target.(storage.MailFolderLister)
+	if !ok {
+		return byRole
+	}
+	folders, err := lister.ListMailFolders(ctx)
+	if err != nil {
+		return byRole
+	}
+	for _, f := range folders {
+		if f.NoSelect {
+			continue
+		}
+		norm := storage.NormalizeMailFolderPath(f.Path)
+		role := f.Role
+		if role == "" {
+			role = storage.DetectMailFolderRole(norm, f.SpecialUse)
+		}
+		if role != "" {
+			if _, exists := byRole[role]; !exists {
+				byRole[role] = norm
+			}
+		}
+	}
+	return byRole
+}
+
+func (c *Coordinator) transferGmailItemToGmail(
+	ctx context.Context,
+	shutdown context.Context,
+	held itemClaim,
+	heldCtx context.Context,
+	item *db.RestoreItem,
+	meta db.MailSnapshotMetadata,
+	targetRoot string,
+	repositoryProvider RepositorySource,
+	mailTarget storage.MailTarget,
+	labelTarget storage.MailLabelTarget,
+	targetProvider RestoreTarget,
+	format backuprepo.Format,
+	dataKeys map[string]*backuprepo.DataKey,
+	throttler *throttle.MigrationThrottler,
+) error {
+	dupQuery := storage.MailDuplicateQuery{
+		MessageID: meta.MessageID,
+		Date:      meta.SentDate,
+		From:      meta.Sender,
+		Subject:   meta.Subject,
+		Size:      item.SizeBytes,
+	}
+
+	datedRoot := datedRestorePrefix(targetRoot)
+	var (
+		appendFolder   string
+		appendRole     string
+		desiredLabels  []string
+		dupCheckFolder string
+	)
+
+	if datedRoot != "" {
+		rawLabels := cleanGmailLabels(meta.Labels)
+		if len(rawLabels) == 0 {
+			desiredLabels = []string{datedRoot + "/Archive"}
+		} else {
+			seen := make(map[string]bool, len(rawLabels))
+			for _, lbl := range rawLabels {
+				sub := gmailLabelSubfolderName(lbl)
+				if sub == "" {
+					continue
+				}
+				prefixed := datedRoot + "/" + sub
+				if !seen[prefixed] {
+					seen[prefixed] = true
+					desiredLabels = append(desiredLabels, prefixed)
+				}
+			}
+			if len(desiredLabels) == 0 {
+				desiredLabels = []string{datedRoot + "/Archive"}
+			}
+		}
+		appendFolder = "/" + desiredLabels[0]
+		dupCheckFolder = appendFolder
+	} else {
+		roles := discoverTargetFoldersByRole(ctx, targetProvider)
+		allMailFolder := roles[storage.MailRoleAll]
+		if allMailFolder == "" {
+			allMailFolder = "/[Gmail]/All Mail"
+		}
+		desiredLabels = cleanGmailLabels(meta.Labels)
+		appendFolder, appendRole = pickGmailAppendFolder(desiredLabels, roles, allMailFolder)
+		dupCheckFolder = allMailFolder
+	}
+
+	match, err := labelTarget.FindMailDuplicateWithLabels(ctx, dupCheckFolder, dupQuery)
+	if err != nil {
+		return err
+	}
+	if !match.Found && storage.NormalizeMailFolderPath(appendFolder) != storage.NormalizeMailFolderPath(dupCheckFolder) {
+		match, err = labelTarget.FindMailDuplicateWithLabels(ctx, appendFolder, dupQuery)
+		if err != nil {
+			return err
+		}
+	}
+	if match.Found {
+		missing := storage.MissingGmailLabels(desiredLabels, match.Labels)
+		if len(missing) > 0 {
+			if _, _, applyErr := labelTarget.ApplyMailLabels(ctx, match.Mailbox, match.UIDValidity, match.UID, missing); applyErr != nil {
+				return applyErr
+			}
+		}
+		return c.store.SkipRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, "RESTORE_TARGET_EXISTS")
+	}
+
+	recipes, expected, err := c.loadRestoreItemRecipes(ctx, item, format, dataKeys)
+	if err != nil {
+		return err
+	}
+
+	finishing, stopFinishing := context.WithCancel(heldCtx)
+	defer stopFinishing()
+	defer context.AfterFunc(shutdown, stopFinishing)()
+
+	source := c.newBackupSource(repositoryProvider, format, recipes, item.SizeBytes, expected, throttler)
+	reader, err := source.StreamDownload(ctx, db.MailBackupResourceType, item.SnapshotRelativePath)
+	if err != nil {
+		if source.err != nil {
+			return source.err
+		}
+		return err
+	}
+
+	appendOpts := mailAppendOptionsForItem(item, meta)
+	appendRes, appendErr := mailTarget.AppendMailMessage(ctx, appendFolder, reader, item.SizeBytes, appendOpts)
+	_ = reader.Close()
+	if source.err != nil {
+		return source.err
+	}
+	if appendErr != nil {
+		return appendErr
+	}
+
+	var existingOnAppend []string
+	if lbl := storage.GmailLabelForFolder(appendFolder, appendRole); lbl != "" {
+		existingOnAppend = []string{lbl}
+	}
+	remaining := storage.MissingGmailLabels(desiredLabels, existingOnAppend)
+	if len(remaining) > 0 {
+		if _, _, applyErr := labelTarget.ApplyMailLabels(ctx, appendRes.Mailbox, appendRes.UIDValidity, appendRes.UID, remaining); applyErr != nil {
+			return applyErr
+		}
+	}
+
+	if err := held.Settle(); err != nil {
+		return err
+	}
+	completed, err := c.store.CompleteRestoreItemContext(finishing, item.Lease(), item.RestoreRunID, item.SizeBytes, "SIZE_VERIFIED")
+	if err != nil {
+		return err
+	}
+	if !completed {
+		return claim.ErrLost
+	}
+	if len(appendRes.DroppedKeywords) > 0 {
+		return c.store.WarnRestoreItemContext(finishing, item.Lease(), item.RestoreRunID, "RESTORE_METADATA_UNSUPPORTED")
+	}
+	return nil
+}
+
+func pickGmailAppendFolder(labels []string, targetRoles map[string]string, allMailFolder string) (folder string, role string) {
+	roleFor := func(r, fallback string) string {
+		if f := targetRoles[r]; f != "" {
+			return f
+		}
+		return fallback
+	}
+	for _, l := range labels {
+		if strings.EqualFold(l, `\Sent`) {
+			return roleFor(storage.MailRoleSent, "/[Gmail]/Sent Mail"), storage.MailRoleSent
+		}
+	}
+	for _, l := range labels {
+		if strings.EqualFold(l, `\Draft`) || strings.EqualFold(l, `\Drafts`) {
+			return roleFor(storage.MailRoleDrafts, "/[Gmail]/Drafts"), storage.MailRoleDrafts
+		}
+	}
+	for _, l := range labels {
+		if strings.EqualFold(l, `\Inbox`) {
+			return "/INBOX", storage.MailRoleInbox
+		}
+	}
+	for _, l := range labels {
+		if !strings.HasPrefix(l, `\`) {
+			return storage.NormalizeMailFolderPath(l), ""
+		}
+	}
+	for _, l := range labels {
+		switch strings.ToLower(l) {
+		case `\junk`:
+			return roleFor(storage.MailRoleJunk, "/[Gmail]/Spam"), storage.MailRoleJunk
+		case `\trash`:
+			return roleFor(storage.MailRoleTrash, "/[Gmail]/Trash"), storage.MailRoleTrash
+		case `\starred`, `\flagged`:
+			return roleFor(storage.MailRoleFlagged, "/[Gmail]/Starred"), storage.MailRoleFlagged
+		case `\important`:
+			return roleFor(storage.MailRoleImportant, "/[Gmail]/Important"), storage.MailRoleImportant
+		}
+	}
+	return allMailFolder, storage.MailRoleAll
+}
+
+func resolveGmailTargetFoldersForNonGmail(ctx context.Context, targetProvider RestoreTarget, meta db.MailSnapshotMetadata, targetRoot string) []string {
+	datedRoot := datedRestorePrefix(targetRoot)
+	labels := cleanGmailLabels(meta.Labels)
+
+	var folders []string
+	seen := make(map[string]bool)
+	addFolder := func(f string) {
+		norm := storage.NormalizeMailFolderPath(f)
+		if norm == "" || norm == "/" || seen[norm] {
+			return
+		}
+		seen[norm] = true
+		folders = append(folders, norm)
+	}
+
+	if datedRoot != "" {
+		if len(labels) == 0 {
+			addFolder("/" + datedRoot + "/Archive")
+			return folders
+		}
+		for _, lbl := range labels {
+			if sub := gmailLabelSubfolderName(lbl); sub != "" {
+				addFolder("/" + datedRoot + "/" + sub)
+			}
+		}
+		if len(folders) == 0 {
+			addFolder("/" + datedRoot + "/Archive")
+		}
+		return folders
+	}
+
+	roles := discoverTargetFoldersByRole(ctx, targetProvider)
+	roleOr := func(role, fallback string) string {
+		if f := roles[role]; f != "" {
+			return f
+		}
+		return fallback
+	}
+	archiveFolder := roleOr(storage.MailRoleArchive, "/Archive")
+	if len(labels) == 0 {
+		addFolder(archiveFolder)
+		return folders
+	}
+	for _, lbl := range labels {
+		switch strings.ToLower(lbl) {
+		case `\inbox`:
+			addFolder("/INBOX")
+		case `\sent`:
+			addFolder(roleOr(storage.MailRoleSent, "/Sent"))
+		case `\draft`, `\drafts`:
+			addFolder(roleOr(storage.MailRoleDrafts, "/Drafts"))
+		case `\starred`, `\flagged`:
+			addFolder(roleOr(storage.MailRoleFlagged, "/Starred"))
+		case `\important`:
+			addFolder(roleOr(storage.MailRoleImportant, "/Important"))
+		case `\junk`:
+			addFolder(roleOr(storage.MailRoleJunk, "/Junk"))
+		case `\trash`:
+			addFolder(roleOr(storage.MailRoleTrash, "/Trash"))
+		default:
+			addFolder(lbl)
+		}
+	}
+	if len(folders) == 0 {
+		addFolder(archiveFolder)
+	}
+	return folders
+}
+
+func (c *Coordinator) transferGmailItemToOtherMailbox(
+	ctx context.Context,
+	shutdown context.Context,
+	held itemClaim,
+	heldCtx context.Context,
+	item *db.RestoreItem,
+	meta db.MailSnapshotMetadata,
+	targetRoot string,
+	repositoryProvider RepositorySource,
+	mailTarget storage.MailTarget,
+	targetProvider RestoreTarget,
+	format backuprepo.Format,
+	dataKeys map[string]*backuprepo.DataKey,
+	throttler *throttle.MigrationThrottler,
+) error {
+	targetFolders := resolveGmailTargetFoldersForNonGmail(ctx, targetProvider, meta, targetRoot)
+	dupQuery := storage.MailDuplicateQuery{
+		MessageID: meta.MessageID,
+		Date:      meta.SentDate,
+		From:      meta.Sender,
+		Subject:   meta.Subject,
+		Size:      item.SizeBytes,
+	}
+
+	pendingFolders := make([]string, 0, len(targetFolders))
+	for _, folder := range targetFolders {
+		duplicate, err := mailTarget.FindMailDuplicate(ctx, folder, dupQuery)
+		if err != nil {
+			return err
+		}
+		if !duplicate {
+			pendingFolders = append(pendingFolders, folder)
+		}
+	}
+	if len(pendingFolders) == 0 {
+		return c.store.SkipRestoreItemContext(ctx, item.Lease(), item.RestoreRunID, "RESTORE_TARGET_EXISTS")
+	}
+
+	recipes, expected, err := c.loadRestoreItemRecipes(ctx, item, format, dataKeys)
+	if err != nil {
+		return err
+	}
+
+	finishing, stopFinishing := context.WithCancel(heldCtx)
+	defer stopFinishing()
+	defer context.AfterFunc(shutdown, stopFinishing)()
+
+	appendOpts := mailAppendOptionsForItem(item, meta)
+	droppedAnyKeywords := false
+	for _, folder := range pendingFolders {
+		source := c.newBackupSource(repositoryProvider, format, recipes, item.SizeBytes, expected, throttler)
+		reader, err := source.StreamDownload(ctx, db.MailBackupResourceType, item.SnapshotRelativePath)
+		if err != nil {
+			if source.err != nil {
+				return source.err
+			}
+			return err
+		}
+		appendRes, appendErr := mailTarget.AppendMailMessage(ctx, folder, reader, item.SizeBytes, appendOpts)
+		_ = reader.Close()
+		if source.err != nil {
+			return source.err
+		}
+		if appendErr != nil {
+			return appendErr
+		}
+		if len(appendRes.DroppedKeywords) > 0 {
+			droppedAnyKeywords = true
+		}
+	}
+
+	if err := held.Settle(); err != nil {
+		return err
+	}
+	completed, err := c.store.CompleteRestoreItemContext(finishing, item.Lease(), item.RestoreRunID, item.SizeBytes, "SIZE_VERIFIED")
+	if err != nil {
+		return err
+	}
+	if !completed {
+		return claim.ErrLost
+	}
+	if droppedAnyKeywords {
 		return c.store.WarnRestoreItemContext(finishing, item.Lease(), item.RestoreRunID, "RESTORE_METADATA_UNSUPPORTED")
 	}
 	return nil

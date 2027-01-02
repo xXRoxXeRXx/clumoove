@@ -710,11 +710,13 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	if targetPasswordEncrypted == "" && runTarget.TargetProvider != "local" {
 		return errors.New("restore target credential snapshot is unavailable")
 	}
-	targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, oauth.StoredToken{
-		Access: targetPasswordEncrypted, Refresh: runTarget.TargetRefreshEncrypted, ExpiresAt: runTarget.TargetTokenExpiresAt,
-	})
-	if err != nil {
-		return err
+	if oauth.UsesOAuth(runTarget.TargetProvider, runTarget.TargetURL) {
+		targetPasswordEncrypted, err = c.ensureFreshRestoreTargetOAuthToken(ctx, repository.UserID, item.RestoreRunID, runTarget.TargetProvider, oauth.StoredToken{
+			Access: targetPasswordEncrypted, Refresh: runTarget.TargetRefreshEncrypted, ExpiresAt: runTarget.TargetTokenExpiresAt,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	ctx = storage.WithLocalUserScope(ctx, repository.UserID)
 	heldCtx := storage.WithLocalUserScope(held.Held(), repository.UserID)
@@ -785,7 +787,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	resourceType := restoreResourceType(runTarget.ResourceType)
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
 	if resourceType == db.MailBackupResourceType {
-		return c.transferMailItem(ctx, shutdown, held, heldCtx, item, repositoryProvider, targetProvider, format, dataKeys, throttler)
+		return c.transferMailItem(ctx, shutdown, held, heldCtx, item, runTarget, repositoryProvider, targetProvider, format, dataKeys, throttler)
 	}
 	if !item.IsDir && item.ClaimEpoch > 1 && targetProvider.SupportsAtomicRename() {
 		// Before the conflict check, which may choose another target path.
