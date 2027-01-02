@@ -374,7 +374,14 @@ func (c *Coordinator) planRun(ctx context.Context, job *db.RestoreJob, run *db.R
 	// The answer comes from the preview. The run can only become more careful.
 	if restoreResourceType(job.ResourceType) == db.MailBackupResourceType {
 		run.TargetCaseSensitive = true
-	} else if run.TargetCaseSensitive {
+		targets, err := planMailRestoreTargets(job.TargetRoot, job.MailFolderMapping, items)
+		if err != nil {
+			return fmt.Errorf("plan mail restore target paths: %w", err)
+		}
+		_, err = c.store.PlanRestoreRunContext(ctx, job, run, targets)
+		return err
+	}
+	if run.TargetCaseSensitive {
 		run.TargetCaseSensitive = c.confirmKeepsCase(ctx, job, run)
 		if err := ctx.Err(); err != nil {
 			return err // The check was interrupted, so its answer means nothing.
@@ -806,7 +813,7 @@ func (c *Coordinator) transferItem(shutdown context.Context, held itemClaim, ite
 	resourceType := restoreResourceType(runTarget.ResourceType)
 	throttler := throttle.NewMigrationThrottler(runTarget.BandwidthMbps)
 	if resourceType == db.MailBackupResourceType {
-		return c.transferMailItem(ctx, shutdown, held, heldCtx, item, repositoryProvider, targetProvider, format, dataKeys, throttler)
+		return c.transferMailItem(ctx, shutdown, held, heldCtx, item, runTarget, repositoryProvider, targetProvider, format, dataKeys, throttler)
 	}
 	if !item.IsDir && item.ClaimEpoch > 1 && targetProvider.SupportsAtomicRename() {
 		// Before the conflict check, which may choose another target path.

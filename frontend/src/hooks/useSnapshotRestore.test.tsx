@@ -216,6 +216,68 @@ describe('useSnapshotRestore', () => {
       await i18n.changeLanguage('de');
       await mount(false, true);
       expect(latest.form.targetRoot).toBe('/Wiederhergestellt 2027-01-02');
+      expect(latest.form.mailRestoreMode).toBe('dated');
+    });
+
+    it('supports original folders mode with editable special folder mapping', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      answers['/api/backup/job-1/snapshots/snap-1/restore/mail-folders'] = {
+        success: true,
+        source_folders: [
+          { path: '/INBOX', name: 'INBOX', role: 'inbox' },
+          { path: '/Sent', name: 'Sent', role: 'sent' },
+          { path: '/Projects', name: 'Projects' },
+        ],
+        target_folders: [
+          { path: '/INBOX', name: 'INBOX', role: 'inbox' },
+          { path: '/Gesendete Objekte', name: 'Gesendete Objekte', role: 'sent' },
+        ],
+        default_mapping: {
+          '/INBOX': '/INBOX',
+          '/Sent': '/Gesendete Objekte',
+          '/Projects': '/Projects',
+        },
+      };
+
+      await i18n.changeLanguage('en');
+      await mount(false, true);
+      await act(async () => { latest.changeOpen(true); });
+      await act(async () => { latest.updateForm({ targetProfileID: 'p-imap', mailRestoreMode: 'original' }); });
+
+      await act(async () => { await latest.loadMailFolders('snap-1', ['']); });
+      expect(latest.mailMapping).toEqual({
+        '/INBOX': '/INBOX',
+        '/Sent': '/Gesendete Objekte',
+        '/Projects': '/Projects',
+      });
+
+      await act(async () => { latest.updateMailMapping('/Projects', '/Archive/Projects'); });
+      await act(async () => { await latest.createPreview('snap-1', ['']); });
+
+      const previewCalls = calls('/api/backup/job-1/snapshots/snap-1/restore/previews');
+      expect(previewCalls).toHaveLength(1);
+      const sentPayload = JSON.parse(String(previewCalls[0][1]!.body));
+      expect(sentPayload.target_root).toBe('/');
+      expect(sentPayload.mail_folder_mapping).toEqual({
+        '/INBOX': '/INBOX',
+        '/Sent': '/Gesendete Objekte',
+        '/Projects': '/Archive/Projects',
+      });
+    });
+
+    it('uses dated folder and omits mail_folder_mapping in dated mode', async () => {
+      vi.setSystemTime(new Date('2027-01-02T10:00:00Z'));
+      await i18n.changeLanguage('en');
+      await mount(false, true);
+      await act(async () => { latest.changeOpen(true); });
+      await act(async () => { latest.updateForm({ targetProfileID: 'p-imap' }); });
+      await act(async () => { await latest.createPreview('snap-1', ['']); });
+
+      const previewCalls = calls('/api/backup/job-1/snapshots/snap-1/restore/previews');
+      expect(previewCalls).toHaveLength(1);
+      const sentPayload = JSON.parse(String(previewCalls[0][1]!.body));
+      expect(sentPayload.target_root).toBe('/Restored 2027-01-02');
+      expect(sentPayload.mail_folder_mapping).toBeUndefined();
     });
   });
 });

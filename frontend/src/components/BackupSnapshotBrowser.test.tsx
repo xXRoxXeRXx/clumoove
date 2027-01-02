@@ -725,4 +725,245 @@ describe('BackupSnapshotBrowser', () => {
 
     expect(document.querySelector('dialog')?.textContent).toContain('~4 day(s)');
   });
+
+  describe('mail snapshot browsing and search', () => {
+    const mailRootItems = [
+      {
+        relative_path: 'INBOX',
+        name: 'INBOX',
+        is_dir: true,
+        size_bytes: 0,
+        mtime: null,
+        state: 'AVAILABLE',
+        error_code: null,
+      },
+      {
+        relative_path: 'Sent',
+        name: 'Sent',
+        is_dir: true,
+        size_bytes: 0,
+        mtime: null,
+        state: 'AVAILABLE',
+        error_code: null,
+      },
+    ];
+
+    const mailInboxItems = [
+      {
+        relative_path: 'INBOX/101-1.eml',
+        name: '101-1.eml',
+        is_dir: false,
+        size_bytes: 2048,
+        mtime: '2026-08-20T09:00:00Z',
+        metadata: {
+          folder: '/INBOX',
+          subject: 'Quarterly Invoice',
+          sender: 'billing@acme.example',
+          received_at: '2026-08-20T09:00:00Z',
+        },
+        state: 'AVAILABLE',
+        error_code: null,
+      },
+      {
+        relative_path: 'INBOX/101-2.eml',
+        name: '101-2.eml',
+        is_dir: false,
+        size_bytes: 512,
+        mtime: '2026-08-19T12:00:00Z',
+        metadata: {
+          folder: '/INBOX',
+          subject: '<script>alert(1)</script> Urgent',
+          sender: '<img src=x onerror=alert(1)> <bad@example.test>',
+          received_at: '2026-08-19T12:00:00Z',
+        },
+        state: 'AVAILABLE',
+        error_code: null,
+      },
+    ];
+
+    const setField = async (labelText: string, value: string) => {
+      const label = Array.from(container.querySelectorAll('label')).find((el) => el.textContent?.trim() === labelText);
+      expect(label, `missing label ${labelText}`).toBeDefined();
+      const input = document.getElementById(label!.getAttribute('for')!) as HTMLInputElement;
+      expect(input, `missing input for ${labelText}`).not.toBeNull();
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      await act(async () => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    it('shows subject, sender, and date instead of technical filenames and renders markup as plain text', async () => {
+      vi.mocked(apiJson).mockImplementation(async (url: string) => {
+        if (url.endsWith('/snapshots')) return jsonResult(mockSnapshots);
+        if (url.endsWith('/verify')) return jsonResult([]);
+        if (url.endsWith('/restore')) return jsonResult([]);
+        if (url.includes('/items?path=INBOX')) return jsonResult(mailInboxItems);
+        if (url.includes('/items')) return jsonResult(mailRootItems);
+        return jsonResult(null);
+      });
+
+      await act(async () => {
+        root.render(<BackupSnapshotBrowser jobID="mail-job" encrypted={false} isMailBackup onBack={vi.fn()} />);
+      });
+
+      const snapshotBtn = container.querySelector('button span strong')!.closest('button') as HTMLButtonElement;
+      await act(async () => { snapshotBtn.click(); });
+
+      const inboxBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('INBOX'))!;
+      await act(async () => { inboxBtn.click(); });
+
+      expect(container.textContent).toContain('Quarterly Invoice');
+      expect(container.textContent).toContain('billing@acme.example');
+      expect(container.textContent).not.toContain('101-1.eml');
+      expect(container.textContent).not.toContain('101-2.eml');
+
+      // Plain-text rendering: markup appears as literal text, never injected as DOM nodes.
+      expect(container.textContent).toContain('<script>alert(1)</script> Urgent');
+      expect(container.textContent).toContain('<img src=x onerror=alert(1)>');
+      expect(container.querySelector('script')).toBeNull();
+      expect(container.querySelector('img[onerror]')).toBeNull();
+    });
+
+    it('searches by combined subject, sender, and period with pagination, and restores folder + single message together', async () => {
+      const searchRequests: Array<Record<string, unknown>> = [];
+      let previewPayload: Record<string, unknown> | null = null;
+
+      vi.mocked(apiJson).mockImplementation(async (url: string, options?: RequestInit) => {
+        if (url.endsWith('/snapshots')) return jsonResult(mockSnapshots);
+        if (url.endsWith('/verify')) return jsonResult([]);
+        if (url.endsWith('/restore')) return jsonResult([]);
+        if (url.includes('/items')) return jsonResult(mailRootItems);
+        if (url.endsWith('/search') && options?.method === 'POST') {
+          const parsed = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+          searchRequests.push(parsed);
+          if ((parsed.offset as number) === 0) {
+            return jsonResult({
+              items: [mailInboxItems[0]],
+              limit: 50,
+              offset: 0,
+              has_more: true,
+            });
+          }
+          return jsonResult({
+            items: [
+              {
+                relative_path: 'Archive/303-9.eml',
+                name: '303-9.eml',
+                is_dir: false,
+                size_bytes: 1024,
+                mtime: '2026-08-18T08:00:00Z',
+                metadata: {
+                  folder: '/Archive',
+                  subject: 'Older Invoice',
+                  sender: 'billing@acme.example',
+                  received_at: '2026-08-18T08:00:00Z',
+                },
+                state: 'AVAILABLE',
+                error_code: null,
+              },
+            ],
+            limit: 50,
+            offset: 1,
+            has_more: false,
+          });
+        }
+        if (url.endsWith('/profiles')) {
+          return jsonResult({
+            profiles: [{ id: 'mail-prof-1', name: 'Target Mailbox', provider: 'imap' }],
+          });
+        }
+        if (url.includes('/restore/previews') && options?.method === 'POST') {
+          previewPayload = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+          return jsonResult({ id: 'prev-mail-1' });
+        }
+        if (url.endsWith('/restore/previews/prev-mail-1')) {
+          return jsonResult({
+            id: 'prev-mail-1',
+            status: 'READY',
+            total_files: 2,
+            total_directories: 1,
+            total_bytes: 3072,
+            existing_file_conflicts: 0,
+            mergeable_directories: 0,
+            type_conflicts: 0,
+            unavailable_items: 0,
+            expected_skips: 0,
+            expected_renames: 0,
+            metadata_warnings: 0,
+            conflict_examples: [],
+          });
+        }
+        return jsonResult(null);
+      });
+
+      await act(async () => {
+        root.render(<BackupSnapshotBrowser jobID="mail-job" encrypted={false} isMailBackup onBack={vi.fn()} />);
+      });
+
+      const snapshotBtn = container.querySelector('button span strong')!.closest('button') as HTMLButtonElement;
+      await act(async () => { snapshotBtn.click(); });
+
+      // Select the "Sent" folder in browse view.
+      const sentCheckbox = container.querySelector('input[type="checkbox"][aria-label="Sent"]') as HTMLInputElement;
+      expect(sentCheckbox).not.toBeNull();
+      await act(async () => { sentCheckbox.click(); });
+
+      // Search with combined subject, sender, and period.
+      await setField('Subject', 'Invoice');
+      await setField('Sender', 'billing@acme.example');
+      await setField('From', '2026-08-01');
+      await setField('To', '2026-08-31');
+
+      const searchForm = container.querySelector('form[aria-label="Search messages"]') as HTMLFormElement;
+      expect(searchForm).not.toBeNull();
+      await act(async () => {
+        searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+
+      expect(searchRequests).toHaveLength(1);
+      expect(searchRequests[0]).toEqual({
+        subject: 'Invoice',
+        sender: 'billing@acme.example',
+        from: '2026-08-01',
+        to: '2026-08-31',
+        limit: 50,
+        offset: 0,
+      });
+      expect(container.textContent).toContain('Quarterly Invoice');
+      expect(container.textContent).not.toContain('101-1.eml');
+
+      // Load next page.
+      const loadMoreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.trim() === 'Load more')!;
+      expect(loadMoreBtn).toBeDefined();
+      await act(async () => { loadMoreBtn.click(); });
+
+      expect(searchRequests).toHaveLength(2);
+      expect(searchRequests[1].offset).toBe(1);
+      expect(container.textContent).toContain('Older Invoice');
+
+      // Select a single message from search results alongside the already-selected "Sent" folder.
+      const msgCheckbox = container.querySelector('input[type="checkbox"][aria-label="Quarterly Invoice"]') as HTMLInputElement;
+      expect(msgCheckbox).not.toBeNull();
+      await act(async () => { msgCheckbox.click(); });
+
+      // Open restore dialog and create preview.
+      const restoreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('Restore selected (2)'))!;
+      expect(restoreBtn).toBeDefined();
+      await act(async () => { restoreBtn.click(); });
+
+      const profileSelect = document.querySelector('dialog select') as HTMLSelectElement;
+      await act(async () => {
+        profileSelect.value = 'mail-prof-1';
+        profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+
+      const previewBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('dialog button')).find((b) => b.textContent?.includes('Create preview'))!;
+      await act(async () => { previewBtn.click(); });
+
+      expect(previewPayload).not.toBeNull();
+      expect(previewPayload!.selected_paths).toEqual(['Sent', 'INBOX/101-1.eml']);
+    });
+  });
 });

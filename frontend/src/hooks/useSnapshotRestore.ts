@@ -8,9 +8,11 @@ import {
   downloadRestoreReport,
   getRestorePreview,
   getRestoreRun,
+  listRestoreMailFolders,
   listRestoreRunItems,
   listRestoreRuns,
 } from '../api/backups';
+import type { MailFolder } from '../api/migrations';
 import { listConnectionProfiles } from '../api/profiles';
 import { isMailProvider } from '../types';
 import { apiResponseError } from '../utils/apiClient';
@@ -64,6 +66,7 @@ const initialForm = {
   directUsername: '',
   directPassword: '',
   directRefreshToken: '',
+  mailRestoreMode: 'dated' as 'dated' | 'original',
   targetRoot: '/',
   strategy: 'RENAME',
   threads: 8,
@@ -113,6 +116,11 @@ export function useSnapshotRestore({ jobID, encrypted, isMailBackup = false, onE
   ));
   const [preview, setPreview] = useState<RestorePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [mailSourceFolders, setMailSourceFolders] = useState<MailFolder[]>([]);
+  const [mailTargetFolders, setMailTargetFolders] = useState<MailFolder[]>([]);
+  const [mailMapping, setMailMapping] = useState<Record<string, string>>({});
+  const [mailFoldersLoading, setMailFoldersLoading] = useState(false);
+  const [mailFoldersError, setMailFoldersError] = useState('');
   const [run, setRun] = useState<RestoreRun | null>(null);
   const [history, setHistory] = useState<RestoreRun[]>([]);
   const [items, setItems] = useState<RestoreItem[]>([]);
@@ -172,27 +180,67 @@ export function useSnapshotRestore({ jobID, encrypted, isMailBackup = false, onE
     ? Boolean(form.targetProfileID)
     : Boolean(form.directPassword) || form.directProvider === 'local';
 
+  const buildTargetPayload = () => (
+    form.targetMode === 'profile'
+      ? { target_profile_id: form.targetProfileID }
+      : {
+          target_provider: form.directProvider,
+          target_url: form.directURL,
+          target_username: form.directUsername,
+          target_password: form.directPassword,
+          target_refresh_token: form.directRefreshToken,
+        }
+  );
+
+  const loadMailFolders = async (snapshotID: string, selectedPaths: string[]) => {
+    if (!isMailBackup || !targetReady) return;
+    setMailFoldersLoading(true);
+    setMailFoldersError('');
+    try {
+      const result = await listRestoreMailFolders({
+        backupId: jobID,
+        snapshotId: snapshotID,
+        payload: {
+          ...buildTargetPayload(),
+          selected_paths: selectedPaths,
+        },
+      });
+      if (result.ok === false) {
+        setMailFoldersError(translateApiError(result.errorCode));
+        return;
+      }
+      if (!result.data?.success) {
+        setMailFoldersError(translateApiError(result.data?.error_code));
+        return;
+      }
+      setMailSourceFolders(result.data.source_folders || []);
+      setMailTargetFolders(result.data.target_folders || []);
+      setMailMapping(result.data.default_mapping || {});
+    } catch {
+      setMailFoldersError(t('backup.restoreFailed'));
+    } finally {
+      setMailFoldersLoading(false);
+    }
+  };
+
+  const updateMailMapping = (sourcePath: string, targetPath: string) => {
+    setMailMapping((current) => ({ ...current, [sourcePath]: targetPath }));
+  };
+
   const createPreview = async (snapshotID: string, selectedPaths: string[]) => {
     if (selectedPaths.length === 0 || !targetReady) return;
     setPreviewLoading(true);
     onError('');
     try {
-      const target = form.targetMode === 'profile'
-        ? { target_profile_id: form.targetProfileID }
-        : {
-            target_provider: form.directProvider,
-            target_url: form.directURL,
-            target_username: form.directUsername,
-            target_password: form.directPassword,
-            target_refresh_token: form.directRefreshToken,
-          };
+      const isOriginalFolders = isMailBackup && form.mailRestoreMode === 'original';
       const result = await createRestorePreview({
         backupId: jobID,
         snapshotId: snapshotID,
         payload: {
-          ...target,
+          ...buildTargetPayload(),
           selected_paths: selectedPaths,
-          target_root: form.targetRoot,
+          target_root: isOriginalFolders ? '/' : form.targetRoot,
+          ...(isOriginalFolders && Object.keys(mailMapping).length > 0 ? { mail_folder_mapping: mailMapping } : {}),
           conflict_strategy: form.strategy,
           threads: form.threads,
           bandwidth_mbps: form.bandwidthMbps,
@@ -279,6 +327,8 @@ export function useSnapshotRestore({ jobID, encrypted, isMailBackup = false, onE
 
   return {
     open, changeOpen, profiles, form, updateForm, targetReady,
+    mailSourceFolders, mailTargetFolders, mailMapping, mailFoldersLoading, mailFoldersError,
+    loadMailFolders, updateMailMapping,
     preview, previewLoading, createPreview, cancelPreview,
     passphraseField, canStart, starting, startError, start,
     run, cancelRun,

@@ -38,16 +38,18 @@ func (r *mailTestRepoSource) StreamDownload(_ context.Context, _, p string) (io.
 }
 
 type mailTestMessageSpec struct {
-	folder       string
-	relPath      string
-	body         []byte
-	receivedAt   time.Time
-	flags        []string
-	keywords     []string
-	messageID    string
-	sender       string
-	subject      string
-	sentDate     string
+	folder     string
+	relPath    string
+	body       []byte
+	receivedAt time.Time
+	flags      []string
+	keywords   []string
+	labels     []string
+	gmailMsgID uint64
+	messageID  string
+	sender     string
+	subject    string
+	sentDate   string
 }
 
 type inMemoryMailRestoreStore struct {
@@ -434,9 +436,11 @@ func buildMailTestSnapshot(
 		recv := m.receivedAt.UTC()
 		metaBytes, err := json.Marshal(db.MailSnapshotMetadata{
 			Folder:     m.folder,
+			GmailMsgID: m.gmailMsgID,
 			ReceivedAt: &recv,
 			Flags:      m.flags,
 			Keywords:   m.keywords,
+			Labels:     m.labels,
 			MessageID:  m.messageID,
 			Subject:    m.subject,
 			Sender:     m.sender,
@@ -799,6 +803,266 @@ func TestMailRestoreRejectedMessageContinuesAndMailboxFullStopsRun(t *testing.T)
 	})
 }
 
+func TestMailRestoreSingleMessageAndFolderTogether(t *testing.T) {
+	t1 := time.Date(2026, 3, 10, 9, 15, 0, 0, time.UTC)
+	t2 := time.Date(2026, 4, 2, 18, 45, 0, 0, time.UTC)
+	singleMsg := []byte("From: bob@example.test\r\nTo: alice@example.test\r\nSubject: Single Invoice\r\nDate: Tue, 10 Mar 2026 09:15:00 +0000\r\nMessage-ID: <single@example.test>\r\n\r\nSingle.\r\n")
+	sentMsg := []byte("From: alice@example.test\r\nTo: carol@example.test\r\nSubject: Sent Note\r\nDate: Thu, 02 Apr 2026 18:45:00 +0000\r\nMessage-ID: <sent@example.test>\r\n\r\nSent.\r\n")
+
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		Users:     map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{{Name: "INBOX", Delimiter: '/', UIDValidity: 1}},
+	})
+
+	// Only "Sent" is selected as a directory; "INBOX/101-1.eml" is selected as a
+	// single message without selecting the "INBOX" folder itself.
+	repo, rStore := buildMailTestSnapshot(t, 1, "/Restored 2027-01-01", "secret", []string{"Sent"}, []mailTestMessageSpec{
+		{
+			folder: "/INBOX", relPath: "INBOX/101-1.eml", body: singleMsg, receivedAt: t1,
+			flags: []string{`\Seen`}, messageID: "<single@example.test>",
+			sender: "bob@example.test", subject: "Single Invoice", sentDate: "Tue, 10 Mar 2026 09:15:00 +0000",
+		},
+		{
+			folder: "/Sent", relPath: "Sent/202-1.eml", body: sentMsg, receivedAt: t2,
+			flags: []string{`\Seen`}, messageID: "<sent@example.test>",
+			sender: "alice@example.test", subject: "Sent Note", sentDate: "Thu, 02 Apr 2026 18:45:00 +0000",
+		},
+	})
+	rStore.preview.SelectedPaths = db.StringArray{"INBOX/101-1.eml", "Sent"}
+	rStore.job.SelectedPaths = db.StringArray{"INBOX/101-1.eml", "Sent"}
+
+	coord := mustNewTestCoordinator(t, Config{
+		Store:         rStore,
+		EncryptionKey: encryptedTestSecret,
+		PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+			return repo, nil
+		},
+		RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+	})
+
+	for i := 0; i < 30; i++ {
+		worked, err := coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("PollOnce #%d: %v", i, err)
+		}
+		if !worked {
+			break
+		}
+	}
+
+	if rStore.previewStats == nil {
+		t.Fatalf("expected preview stats, got err=%q", rStore.previewErr)
+	}
+	if rStore.previewStats.Files != 2 || rStore.previewStats.Directories != 1 {
+		t.Fatalf("preview stats = %d files / %d dirs, want 2 / 1", rStore.previewStats.Files, rStore.previewStats.Directories)
+	}
+	if rStore.runStatus != "COMPLETED" {
+		t.Fatalf("runStatus = %q (err=%q), want COMPLETED", rStore.runStatus, rStore.runErrorCode)
+	}
+
+	inboxMsgs := testMailboxMessages(tgtSrv, "Restored 2027-01-01/INBOX")
+	if len(inboxMsgs) != 1 || !bytes.Equal(inboxMsgs[0].Body, singleMsg) {
+		t.Fatalf("restored single INBOX message mismatch: count=%d", len(inboxMsgs))
+	}
+	sentMsgs := testMailboxMessages(tgtSrv, "Restored 2027-01-01/Sent")
+	if len(sentMsgs) != 1 || !bytes.Equal(sentMsgs[0].Body, sentMsg) {
+		t.Fatalf("restored Sent folder mismatch: count=%d", len(sentMsgs))
+	}
+}
+
+func TestMailRestoreIntoOriginalFoldersWithMappingAndDuplicatePreview(t *testing.T) {
+	t1 := time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 7, 3, 11, 0, 0, 0, time.UTC)
+	t4 := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+	t5 := time.Date(2026, 7, 5, 13, 0, 0, 0, time.UTC)
+
+	bodyExistingA := []byte("From: alice@example.test\r\nSubject: Existing A\r\nDate: Wed, 01 Jul 2026 09:00:00 +0000\r\nMessage-ID: <existing-a@example.test>\r\n\r\nAlready in INBOX\r\n")
+	bodyMissingC := []byte("From: bob@example.test\r\nSubject: Missing C\r\nDate: Thu, 02 Jul 2026 10:00:00 +0000\r\nMessage-ID: <missing-c@example.test>\r\n\r\nGap to fill in INBOX\r\n")
+	bodyExistingBNoID := []byte("From: me@example.test\r\nSubject: Existing Sent Without ID\r\nDate: Fri, 03 Jul 2026 11:00:00 +0000\r\n\r\nAlready in Gesendete Objekte\r\n")
+	bodyMissingD := []byte("From: me@example.test\r\nSubject: Missing Sent D\r\nDate: Sat, 04 Jul 2026 12:00:00 +0000\r\nMessage-ID: <missing-d@example.test>\r\n\r\nGap to fill in Sent\r\n")
+	bodyMissingE := []byte("From: pm@example.test\r\nSubject: Project Update\r\nDate: Sun, 05 Jul 2026 13:00:00 +0000\r\nMessage-ID: <missing-e@example.test>\r\n\r\nCustom mapped folder\r\n")
+	bodyUnrelatedX := []byte("From: other@example.test\r\nSubject: Unrelated Existing\r\nDate: Mon, 06 Jul 2026 14:00:00 +0000\r\nMessage-ID: <unrelated-x@example.test>\r\n\r\nMust not be deleted\r\n")
+
+	tgtSrv := imaptest.New(t, imaptest.Options{
+		Users: map[string]string{"alice@example.test": "secret"},
+		Mailboxes: []imaptest.Mailbox{
+			{
+				Name:        "INBOX",
+				Delimiter:   '/',
+				UIDValidity: 10,
+				Messages: []imaptest.Message{
+					// Existing A has only \Seen on target, while snapshot has \Flagged+\Answered.
+					// Its state on the target MUST remain unchanged.
+					{UID: 1, InternalDate: t1, Flags: []string{`\Seen`}, Body: bodyExistingA},
+					{UID: 2, InternalDate: t5, Flags: []string{`\Seen`}, Body: bodyUnrelatedX},
+				},
+			},
+			{
+				Name:        "Gesendete Objekte",
+				Delimiter:   '/',
+				Attrs:       []string{`\Sent`},
+				UIDValidity: 20,
+				Messages: []imaptest.Message{
+					// Existing B without Message-ID; matched by Date + From + Subject + Size.
+					{UID: 1, InternalDate: t3, Flags: []string{`\Seen`}, Body: bodyExistingBNoID},
+				},
+			},
+		},
+	})
+
+	specs := []mailTestMessageSpec{
+		{
+			folder: "/INBOX", relPath: "INBOX/10-1.eml", body: bodyExistingA,
+			receivedAt: t1, flags: []string{`\Flagged`, `\Answered`},
+			messageID: "<existing-a@example.test>", sender: "alice@example.test", subject: "Existing A", sentDate: "Wed, 01 Jul 2026 09:00:00 +0000",
+		},
+		{
+			folder: "/INBOX", relPath: "INBOX/10-2.eml", body: bodyMissingC,
+			receivedAt: t2, flags: []string{`\Seen`, `\Flagged`}, keywords: []string{`$Important`},
+			messageID: "<missing-c@example.test>", sender: "bob@example.test", subject: "Missing C", sentDate: "Thu, 02 Jul 2026 10:00:00 +0000",
+		},
+		{
+			folder: "/Sent", relPath: "Sent/20-1.eml", body: bodyExistingBNoID,
+			receivedAt: t3, flags: []string{`\Flagged`},
+			messageID: "", sender: "me@example.test", subject: "Existing Sent Without ID", sentDate: "Fri, 03 Jul 2026 11:00:00 +0000",
+		},
+		{
+			folder: "/Sent", relPath: "Sent/20-2.eml", body: bodyMissingD,
+			receivedAt: t4, flags: []string{`\Seen`},
+			messageID: "<missing-d@example.test>", sender: "me@example.test", subject: "Missing Sent D", sentDate: "Sat, 04 Jul 2026 12:00:00 +0000",
+		},
+		{
+			folder: "/Projects", relPath: "Projects/30-1.eml", body: bodyMissingE,
+			receivedAt: t5, flags: []string{`\Answered`},
+			messageID: "<missing-e@example.test>", sender: "pm@example.test", subject: "Project Update", sentDate: "Sun, 05 Jul 2026 13:00:00 +0000",
+		},
+	}
+
+	mapping := db.StringMap{
+		"/INBOX":    "/INBOX",
+		"/Sent":     "/Gesendete Objekte",
+		"/Projects": "/Archive/Projects",
+	}
+	repo, rStore := buildMailTestSnapshot(t, 1, "/", "secret", []string{"INBOX", "Sent", "Projects"}, specs)
+	rStore.preview.MailFolderMapping = mapping
+	rStore.job.MailFolderMapping = mapping
+
+	coord := mustNewTestCoordinator(t, Config{
+		Store:         rStore,
+		EncryptionKey: encryptedTestSecret,
+		RepositorySourceFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RepositorySource, error) {
+			return repo, nil
+		},
+		PreviewTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (PreviewTargetClient, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+		RestoreTargetFactory: func(context.Context, string, string, string, string, ...storage.ProviderOption) (RestoreTarget, error) {
+			return newTestIMAPTarget(t, tgtSrv, "alice@example.test", "secret"), nil
+		},
+	})
+
+	// Phase 1: Preview
+	worked, err := coord.PollOnce(context.Background())
+	if err != nil || !worked {
+		t.Fatalf("preview PollOnce worked=%v err=%v", worked, err)
+	}
+	if rStore.previewStats == nil {
+		t.Fatal("expected preview stats to be persisted")
+	}
+	if rStore.previewStats.Files != 5 {
+		t.Fatalf("preview Files = %d, want 5", rStore.previewStats.Files)
+	}
+	if rStore.previewStats.ExistingFiles != 2 || rStore.previewStats.ExpectedSkips != 2 {
+		t.Fatalf("preview ExistingFiles=%d ExpectedSkips=%d, want 2 and 2", rStore.previewStats.ExistingFiles, rStore.previewStats.ExpectedSkips)
+	}
+	if added := rStore.previewStats.Files - rStore.previewStats.ExpectedSkips - rStore.previewStats.UnavailableItems; added != 3 {
+		t.Fatalf("preview added messages = %d, want 3", added)
+	}
+	if rStore.previewStats.MergeableDirectories != 2 {
+		t.Fatalf("preview MergeableDirectories = %d, want 2 (/INBOX and /Gesendete Objekte)", rStore.previewStats.MergeableDirectories)
+	}
+
+	// Phase 2: Execute restore
+	for i := 0; i < 40; i++ {
+		worked, err = coord.PollOnce(context.Background())
+		if err != nil {
+			t.Fatalf("PollOnce #%d: %v", i, err)
+		}
+		if !worked {
+			break
+		}
+	}
+
+	// INBOX: existing A (flags unchanged!), unrelated X (not deleted!), and missing C (added).
+	inboxMsgs := testMailboxMessages(tgtSrv, "INBOX")
+	if len(inboxMsgs) != 3 {
+		t.Fatalf("INBOX message count = %d, want 3 (existing A, unrelated X, added C)", len(inboxMsgs))
+	}
+	if !bytes.Equal(inboxMsgs[0].Body, bodyExistingA) {
+		t.Fatalf("INBOX[0] should remain existing A")
+	}
+	if slices.Contains(inboxMsgs[0].Flags, `\Flagged`) || slices.Contains(inboxMsgs[0].Flags, `\Answered`) || !slices.Contains(inboxMsgs[0].Flags, `\Seen`) {
+		t.Fatalf("existing A flags were modified: got %v, want only \\Seen", inboxMsgs[0].Flags)
+	}
+	if !bytes.Equal(inboxMsgs[1].Body, bodyUnrelatedX) {
+		t.Fatalf("unrelated message X must not be deleted or overwritten")
+	}
+	if !bytes.Equal(inboxMsgs[2].Body, bodyMissingC) || !inboxMsgs[2].InternalDate.UTC().Equal(t2) {
+		t.Fatalf("missing C was not restored properly: date=%v", inboxMsgs[2].InternalDate.UTC())
+	}
+	if !slices.Contains(inboxMsgs[2].Flags, `\Seen`) || !slices.Contains(inboxMsgs[2].Flags, `\Flagged`) || !slices.Contains(inboxMsgs[2].Flags, `$Important`) {
+		t.Fatalf("missing C flags/keywords = %v, want \\Seen, \\Flagged, $Important", inboxMsgs[2].Flags)
+	}
+
+	// Gesendete Objekte: existing B (flags unchanged!) and missing D (added).
+	sentMsgs := testMailboxMessages(tgtSrv, "Gesendete Objekte")
+	if len(sentMsgs) != 2 {
+		t.Fatalf("Gesendete Objekte count = %d, want 2", len(sentMsgs))
+	}
+	if slices.Contains(sentMsgs[0].Flags, `\Flagged`) || !slices.Contains(sentMsgs[0].Flags, `\Seen`) {
+		t.Fatalf("existing B flags were modified: got %v, want only \\Seen", sentMsgs[0].Flags)
+	}
+	if !bytes.Equal(sentMsgs[1].Body, bodyMissingD) || !sentMsgs[1].InternalDate.UTC().Equal(t4) {
+		t.Fatalf("missing D was not restored into Gesendete Objekte")
+	}
+
+	// Custom mapped folder /Projects -> /Archive/Projects
+	projMsgs := testMailboxMessages(tgtSrv, "Archive/Projects")
+	if len(projMsgs) != 1 || !bytes.Equal(projMsgs[0].Body, bodyMissingE) || !projMsgs[0].InternalDate.UTC().Equal(t5) {
+		t.Fatalf("Archive/Projects messages = %d, want 1 (missing E)", len(projMsgs))
+	}
+	// Unmapped source folders must NOT have been created on the target.
+	if unmappedSent := testMailboxMessages(tgtSrv, "Sent"); len(unmappedSent) != 0 {
+		t.Fatalf("unmapped Sent folder should not receive messages, got %d", len(unmappedSent))
+	}
+	if unmappedProj := testMailboxMessages(tgtSrv, "Projects"); len(unmappedProj) != 0 {
+		t.Fatalf("unmapped Projects folder should not receive messages, got %d", len(unmappedProj))
+	}
+
+	// Verify skipped restore items recorded RESTORE_TARGET_EXISTS.
+	var skipped, completed int
+	for _, it := range rStore.items {
+		if it.IsDir {
+			continue
+		}
+		if it.Status == "SKIPPED" && it.ErrorCode.String == "RESTORE_TARGET_EXISTS" {
+			skipped++
+		}
+		if it.Status == "COMPLETED" {
+			completed++
+		}
+	}
+	if skipped != 2 || completed != 3 {
+		t.Fatalf("restore items skipped=%d completed=%d, want 2 and 3", skipped, completed)
+	}
+}
+
 type rateLimitAfterFirstAppendTarget struct {
 	*storage.IMAPProvider
 	srv        *imaptest.Server
@@ -877,7 +1141,6 @@ func TestMailRestorePausesAtProviderLimitAndResumesWithoutLosingProgress(t *test
 	})
 
 	beforePause := time.Now().UTC()
-	// Poll through planning, directory creation, first message (succeeds), second message (rate limited).
 	for i := 0; i < 10; i++ {
 		worked, err := coord.PollOnce(context.Background())
 		if err != nil {
@@ -914,12 +1177,10 @@ func TestMailRestorePausesAtProviderLimitAndResumesWithoutLosingProgress(t *test
 		t.Fatalf("after pause: completed=%d pending=%d, want 1 and 1", completedCount, pendingCount)
 	}
 
-	// Polling again while resume_after is in the future does no work (worker capacity released).
 	if worked, err := coord.PollOnce(context.Background()); err != nil || worked {
 		t.Fatalf("PollOnce before resume_after = (%v, %v), want (false, nil)", worked, err)
 	}
 
-	// Reset provider limit and advance resume_after to the past.
 	limitArmed = false
 	tgtSrv.SetRateLimit(false, "")
 	rStore.run.ResumeAfter = sql.NullTime{Time: time.Now().UTC().Add(-time.Minute), Valid: true}
