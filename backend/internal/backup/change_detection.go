@@ -23,40 +23,63 @@ type changeDetector interface {
 func changeDetectorFor(resourceType string) changeDetector {
 	switch resourceType {
 	case "mails":
-		return mailChangeDetector{}
+		return &mailChangeDetector{}
 	default:
 		return fileChangeDetector{}
 	}
 }
 
-type mailChangeDetector struct{}
+type mailChangeDetector struct {
+	gmailIndexBuilt bool
+	gmailIndex      map[uint64]db.BackupSnapshotCatalogItem
+}
 
 // Reusable recognises an unchanged mail message solely by (folder, UIDVALIDITY,
-// UID) from the previous snapshot catalog without issuing any per-message
+// UID) — or by Gmail's immutable X-GM-MSGID when labels move a message between
+// folders — from the previous snapshot catalog without issuing any per-message
 // request to the IMAP server. Because message content is immutable under a
-// given UID identity, flags/keywords updates from the current folder scan are
-// recorded on the new snapshot item while reusing the stored content blocks.
-func (mailChangeDetector) Reusable(_ context.Context, _ sourceInspector, _ string, item scannedFile, previous map[string]db.BackupSnapshotCatalogItem) (db.BackupSnapshotCatalogItem, bool) {
+// given UID or GmailMsgID identity, flags/keywords/labels updates from the
+// current folder scan are recorded on the new snapshot item while reusing the
+// stored content blocks.
+func (d *mailChangeDetector) Reusable(_ context.Context, _ sourceInspector, _ string, item scannedFile, previous map[string]db.BackupSnapshotCatalogItem) (db.BackupSnapshotCatalogItem, bool) {
 	if item.mail == nil || len(previous) == 0 {
 		return db.BackupSnapshotCatalogItem{}, false
 	}
-	prev, ok := previous[item.relativePath]
-	if !ok || prev.FileSHA256 == [sha256.Size]byte{} || (prev.SizeBytes > 0 && len(prev.BlockIDs) == 0) {
-		return db.BackupSnapshotCatalogItem{}, false
+	if prev, ok := previous[item.relativePath]; ok && catalogItemReusable(prev) {
+		var prevMeta db.MailSnapshotMetadata
+		if err := json.Unmarshal(prev.Metadata, &prevMeta); err == nil {
+			if prevMeta.Folder == item.mail.folder &&
+				prevMeta.UIDValidity == item.mail.uidValidity &&
+				prevMeta.UID == item.mail.uid {
+				return prev, true
+			}
+		}
 	}
-	if len(prev.Metadata) == 0 {
-		return db.BackupSnapshotCatalogItem{}, false
+	if item.mail.gmailMsgID != 0 {
+		if !d.gmailIndexBuilt {
+			d.gmailIndexBuilt = true
+			d.gmailIndex = make(map[uint64]db.BackupSnapshotCatalogItem)
+			for _, prev := range previous {
+				if !catalogItemReusable(prev) {
+					continue
+				}
+				var prevMeta db.MailSnapshotMetadata
+				if err := json.Unmarshal(prev.Metadata, &prevMeta); err == nil && prevMeta.GmailMsgID != 0 {
+					d.gmailIndex[prevMeta.GmailMsgID] = prev
+				}
+			}
+		}
+		if prev, ok := d.gmailIndex[item.mail.gmailMsgID]; ok {
+			return prev, true
+		}
 	}
-	var prevMeta db.MailSnapshotMetadata
-	if err := json.Unmarshal(prev.Metadata, &prevMeta); err != nil {
-		return db.BackupSnapshotCatalogItem{}, false
-	}
-	if prevMeta.Folder != item.mail.folder ||
-		prevMeta.UIDValidity != item.mail.uidValidity ||
-		prevMeta.UID != item.mail.uid {
-		return db.BackupSnapshotCatalogItem{}, false
-	}
-	return prev, true
+	return db.BackupSnapshotCatalogItem{}, false
+}
+
+func catalogItemReusable(prev db.BackupSnapshotCatalogItem) bool {
+	return prev.FileSHA256 != [sha256.Size]byte{} &&
+		(prev.SizeBytes == 0 || len(prev.BlockIDs) > 0) &&
+		len(prev.Metadata) > 0
 }
 
 type fileChangeDetector struct{}

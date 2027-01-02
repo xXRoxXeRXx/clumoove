@@ -329,3 +329,73 @@ func parseGmailLabelList(raw string) ([]string, error) {
 	}
 	return out, nil
 }
+
+// SetGmailLabels replaces the Gmail labels on every copy of gmailMsgID,
+// removing the message from label mailboxes it no longer carries and adding
+// it to newly assigned label mailboxes (while keeping All Mail intact).
+func (s *Server) SetGmailLabels(gmailMsgID uint64, labels []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var template *Message
+	for i := range s.mailboxes {
+		for j := range s.mailboxes[i].Messages {
+			if s.mailboxes[i].Messages[j].GmailMsgID == gmailMsgID {
+				cp := s.mailboxes[i].Messages[j]
+				cp.Flags = append([]string(nil), cp.Flags...)
+				cp.Labels = append([]string(nil), labels...)
+				template = &cp
+				break
+			}
+		}
+		if template != nil {
+			break
+		}
+	}
+	if template == nil {
+		return false
+	}
+
+	// Ensure target label mailboxes exist.
+	for _, lbl := range labels {
+		s.findMailboxForGmailLabelLocked(lbl, true)
+	}
+
+	// Update or remove copies in existing mailboxes.
+	for i := range s.mailboxes {
+		mb := &s.mailboxes[i]
+		if gmailMailboxHasAttr(*mb, `\All`) {
+			for j := range mb.Messages {
+				if mb.Messages[j].GmailMsgID == gmailMsgID {
+					mb.Messages[j].Labels = append([]string(nil), labels...)
+				}
+			}
+			continue
+		}
+		mbLabel := gmailLabelForMailbox(*mb)
+		shouldHave := mbLabel != "" && containsGmailLabel(labels, mbLabel)
+		kept := mb.Messages[:0]
+		found := false
+		for _, m := range mb.Messages {
+			if m.GmailMsgID != gmailMsgID {
+				kept = append(kept, m)
+				continue
+			}
+			if shouldHave {
+				m.Labels = append([]string(nil), labels...)
+				kept = append(kept, m)
+				found = true
+			}
+		}
+		mb.Messages = kept
+		if shouldHave && !found {
+			cp := *template
+			cp.UID = mb.NextUID
+			mb.NextUID++
+			cp.Flags = append([]string(nil), template.Flags...)
+			cp.Labels = append([]string(nil), labels...)
+			mb.Messages = append(mb.Messages, cp)
+		}
+	}
+	return true
+}

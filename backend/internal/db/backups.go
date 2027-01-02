@@ -207,6 +207,7 @@ type MailSnapshotMetadata struct {
 	Mailbox     string     `json:"mailbox,omitempty"`
 	UIDValidity uint32     `json:"uid_validity"`
 	UID         uint32     `json:"uid"`
+	GmailMsgID  uint64     `json:"gmail_msg_id,omitempty"`
 	ReceivedAt  *time.Time `json:"received_at,omitempty"`
 	Flags       []string   `json:"flags,omitempty"`
 	Keywords    []string   `json:"keywords,omitempty"`

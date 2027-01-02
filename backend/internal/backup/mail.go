@@ -21,6 +21,46 @@ type scannedMail struct {
 	mailbox     string
 	uidValidity uint32
 	uid         uint32
+	gmailMsgID  uint64
+}
+
+type gmailBackupEntry struct {
+	msg        storage.MailMessage
+	folderPath string
+	normDir    string
+	priority   int
+	labels     map[string]string
+}
+
+func gmailBackupFolderPriority(role string) int {
+	switch role {
+	case storage.MailRoleSent, storage.MailRoleDrafts:
+		return 5
+	case storage.MailRoleInbox:
+		return 4
+	case "":
+		return 3
+	case storage.MailRoleAll:
+		return 2
+	case storage.MailRoleJunk, storage.MailRoleTrash:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func addNormalizedGmailLabel(dst map[string]string, raw string) {
+	lbl := strings.TrimSpace(raw)
+	if lbl == "" || strings.EqualFold(lbl, `\All`) {
+		return
+	}
+	key := lbl
+	if strings.HasPrefix(lbl, `\`) {
+		key = strings.ToLower(lbl)
+	}
+	if _, exists := dst[key]; !exists {
+		dst[key] = lbl
+	}
 }
 
 type countingReader struct {
@@ -97,6 +137,24 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 	wholeMailbox := isWholeMailboxSelection(selected)
 	visited := make(map[string]struct{})
 	noSelect := make(map[string]bool)
+	folderRoles := make(map[string]string)
+	if lister, ok := source.(storage.MailFolderLister); ok {
+		if allFolders, listErr := lister.ListMailFolders(ctx); listErr == nil {
+			for _, f := range allFolders {
+				norm := storage.NormalizeMailFolderPath(f.Path)
+				role := f.Role
+				if role == "" {
+					role = storage.DetectMailFolderRole(norm, f.SpecialUse)
+				}
+				if role != "" {
+					folderRoles[norm] = role
+				}
+				if f.NoSelect {
+					noSelect[norm] = true
+				}
+			}
+		}
+	}
 	var queue []string
 
 	if wholeMailbox {
@@ -108,12 +166,21 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 			if item.Path == "" || isExcludedDefaultMailFolder(item) {
 				continue
 			}
+			normItem := storage.NormalizeMailFolderPath(item.Path)
+			if role := folderRoles[normItem]; role == storage.MailRoleJunk || role == storage.MailRoleTrash {
+				continue
+			}
 			if _, seen := visited[item.Path]; seen {
 				continue
 			}
 			visited[item.Path] = struct{}{}
-			if item.Metadata.CustomProps != nil && item.Metadata.CustomProps["imap_noselect"] == "true" {
-				noSelect[item.Path] = true
+			if item.Metadata.CustomProps != nil {
+				if item.Metadata.CustomProps["imap_noselect"] == "true" {
+					noSelect[normItem] = true
+				}
+				if role := item.Metadata.CustomProps["imap_role"]; role != "" {
+					folderRoles[normItem] = role
+				}
 			}
 			queue = append(queue, item.Path)
 		}
@@ -135,6 +202,8 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 	directories := make([]scannedDirectory, 0)
 	seenFiles := make(map[string]struct{})
 	seenDirs := make(map[string]struct{})
+	gmailCoalesced := make(map[uint64]*gmailBackupEntry)
+	var gmailOrder []uint64
 
 	for len(queue) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -142,6 +211,12 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 		}
 		folderPath := queue[0]
 		queue = queue[1:]
+
+		normFolder := storage.NormalizeMailFolderPath(folderPath)
+		folderRole := folderRoles[normFolder]
+		if folderRole == "" {
+			folderRole = storage.DetectMailFolderRole(normFolder, "")
+		}
 
 		normDir, err := backuprepo.NormalizeRelativePath(strings.TrimPrefix(folderPath, "/"))
 		if err != nil {
@@ -158,21 +233,27 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 				if child.Path == "" {
 					continue
 				}
-				if wholeMailbox && isExcludedDefaultMailFolder(child) {
+				childNorm := storage.NormalizeMailFolderPath(child.Path)
+				if wholeMailbox && (isExcludedDefaultMailFolder(child) || folderRoles[childNorm] == storage.MailRoleJunk || folderRoles[childNorm] == storage.MailRoleTrash) {
 					continue
 				}
 				if _, seen := visited[child.Path]; seen {
 					continue
 				}
 				visited[child.Path] = struct{}{}
-				if child.Metadata.CustomProps != nil && child.Metadata.CustomProps["imap_noselect"] == "true" {
-					noSelect[child.Path] = true
+				if child.Metadata.CustomProps != nil {
+					if child.Metadata.CustomProps["imap_noselect"] == "true" {
+						noSelect[childNorm] = true
+					}
+					if role := child.Metadata.CustomProps["imap_role"]; role != "" {
+						folderRoles[childNorm] = role
+					}
 				}
 				queue = append(queue, child.Path)
 			}
 		}
 
-		if noSelect[folderPath] {
+		if noSelect[normFolder] {
 			continue
 		}
 
@@ -181,7 +262,37 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 			return nil, nil, runStats{}, err
 		}
 
+		folderPriority := gmailBackupFolderPriority(folderRole)
+		folderLabel := storage.GmailLabelForFolder(normFolder, folderRole)
+
 		for _, msg := range msgs {
+			if msg.GmailMsgID != 0 {
+				entry, exists := gmailCoalesced[msg.GmailMsgID]
+				if !exists {
+					entry = &gmailBackupEntry{
+						msg:        msg,
+						folderPath: folderPath,
+						normDir:    normDir,
+						priority:   folderPriority,
+						labels:     make(map[string]string),
+					}
+					gmailCoalesced[msg.GmailMsgID] = entry
+					gmailOrder = append(gmailOrder, msg.GmailMsgID)
+				} else if folderPriority > entry.priority {
+					entry.msg = msg
+					entry.folderPath = folderPath
+					entry.normDir = normDir
+					entry.priority = folderPriority
+				}
+				for _, rawLbl := range msg.Labels {
+					addNormalizedGmailLabel(entry.labels, rawLbl)
+				}
+				if folderLabel != "" {
+					addNormalizedGmailLabel(entry.labels, folderLabel)
+				}
+				continue
+			}
+
 			relPath, err := backuprepo.NormalizeRelativePath(fmt.Sprintf("%s/%d-%d.eml", normDir, msg.UIDValidity, msg.UID))
 			if err != nil {
 				return nil, nil, runStats{}, err
@@ -191,50 +302,38 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 			}
 			seenFiles[relPath] = struct{}{}
 
-			flags := append([]string(nil), msg.Flags...)
-			slices.Sort(flags)
-			keywords := append([]string(nil), msg.Keywords...)
-			slices.Sort(keywords)
-
-			var receivedAt *time.Time
-			if !msg.InternalDate.IsZero() {
-				utc := msg.InternalDate.UTC()
-				receivedAt = &utc
-			}
-
-			meta := db.MailSnapshotMetadata{
-				Folder:      folderPath,
-				Mailbox:     msg.Mailbox,
-				UIDValidity: msg.UIDValidity,
-				UID:         msg.UID,
-				ReceivedAt:  receivedAt,
-				Flags:       flags,
-				Keywords:    keywords,
-				MessageID:   msg.MessageID,
-				Subject:     msg.Subject,
-				Sender:      msg.From,
-				SentDate:    msg.Date,
-				SentAt:      parseMailSentTime(msg.Date),
-			}
-			metaJSON, err := json.Marshal(meta)
+			file, err := buildScannedMailFile(folderPath, relPath, msg, nil)
 			if err != nil {
-				return nil, nil, runStats{}, fmt.Errorf("marshal mail snapshot metadata: %w", err)
+				return nil, nil, runStats{}, err
 			}
-
-			files = append(files, scannedFile{
-				sourcePath:   folderPath,
-				relativePath: relPath,
-				size:         msg.Size,
-				mtime:        msg.InternalDate,
-				metadata:     metaJSON,
-				mail: &scannedMail{
-					folder:      folderPath,
-					mailbox:     msg.Mailbox,
-					uidValidity: msg.UIDValidity,
-					uid:         msg.UID,
-				},
-			})
+			files = append(files, file)
 		}
+	}
+
+	for _, gmID := range gmailOrder {
+		entry := gmailCoalesced[gmID]
+		relPath, err := backuprepo.NormalizeRelativePath(fmt.Sprintf("%s/%d-%d.eml", entry.normDir, entry.msg.UIDValidity, entry.msg.UID))
+		if err != nil {
+			return nil, nil, runStats{}, err
+		}
+		if _, dup := seenFiles[relPath]; dup {
+			continue
+		}
+		seenFiles[relPath] = struct{}{}
+
+		var labels []string
+		if len(entry.labels) > 0 {
+			labels = make([]string, 0, len(entry.labels))
+			for _, lbl := range entry.labels {
+				labels = append(labels, lbl)
+			}
+			slices.Sort(labels)
+		}
+		file, err := buildScannedMailFile(entry.folderPath, relPath, entry.msg, labels)
+		if err != nil {
+			return nil, nil, runStats{}, err
+		}
+		files = append(files, file)
 	}
 
 	stats := runStats{totalFiles: len(files), totalDirs: len(directories)}
@@ -242,6 +341,55 @@ func scanMail(ctx context.Context, source SourceProvider, selected []string) ([]
 		stats.totalBytes += f.size
 	}
 	return files, directories, stats, nil
+}
+
+func buildScannedMailFile(folderPath, relPath string, msg storage.MailMessage, labels []string) (scannedFile, error) {
+	flags := append([]string(nil), msg.Flags...)
+	slices.Sort(flags)
+	keywords := append([]string(nil), msg.Keywords...)
+	slices.Sort(keywords)
+
+	var receivedAt *time.Time
+	if !msg.InternalDate.IsZero() {
+		utc := msg.InternalDate.UTC()
+		receivedAt = &utc
+	}
+
+	meta := db.MailSnapshotMetadata{
+		Folder:      folderPath,
+		Mailbox:     msg.Mailbox,
+		UIDValidity: msg.UIDValidity,
+		UID:         msg.UID,
+		GmailMsgID:  msg.GmailMsgID,
+		ReceivedAt:  receivedAt,
+		Flags:       flags,
+		Keywords:    keywords,
+		Labels:      labels,
+		MessageID:   msg.MessageID,
+		Subject:     msg.Subject,
+		Sender:      msg.From,
+		SentDate:    msg.Date,
+		SentAt:      parseMailSentTime(msg.Date),
+	}
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		return scannedFile{}, fmt.Errorf("marshal mail snapshot metadata: %w", err)
+	}
+
+	return scannedFile{
+		sourcePath:   folderPath,
+		relativePath: relPath,
+		size:         msg.Size,
+		mtime:        msg.InternalDate,
+		metadata:     metaJSON,
+		mail: &scannedMail{
+			folder:      folderPath,
+			mailbox:     msg.Mailbox,
+			uidValidity: msg.UIDValidity,
+			uid:         msg.UID,
+			gmailMsgID:  msg.GmailMsgID,
+		},
+	}, nil
 }
 
 func (c *Coordinator) backupMailMessage(ctx context.Context, job *db.BackupJob, mailSrc storage.MailSource, file scannedFile, stats *runStats, builder *packBuilder) (pendingFile, error) {
