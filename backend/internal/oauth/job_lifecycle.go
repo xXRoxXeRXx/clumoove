@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"backend/internal/crypto"
 	"backend/internal/db"
 )
 
@@ -33,6 +34,29 @@ func (r *Refresher) EnsureFreshMigrationToken(ctx context.Context, mig *db.Migra
 // the current migration access token.
 func (r *Refresher) ForceRefreshMigrationToken(ctx context.Context, mig *db.Migration, role string) (string, error) {
 	return r.freshMigrationToken(ctx, mig, role, "", true)
+}
+
+// PlainAccessToken returns the plaintext access token from fresh, decrypting
+// fresh.Stored.Access when the token was unchanged.
+func (r *Refresher) PlainAccessToken(fresh FreshToken) (string, error) {
+	if fresh.AccessToken != "" {
+		return fresh.AccessToken, nil
+	}
+	return crypto.DecryptWithDomain(fresh.Stored.Access, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken)
+}
+
+// SessionMigrationToken returns a usable plaintext access token for one side of
+// a migration, forcing a refresh when force is true and decrypting the stored
+// token when no refresh was required.
+func (r *Refresher) SessionMigrationToken(ctx context.Context, mig *db.Migration, role string, force bool) (string, error) {
+	tok, err := r.freshMigrationToken(ctx, mig, role, "", force)
+	if err != nil {
+		return "", err
+	}
+	if tok != "" {
+		return tok, nil
+	}
+	return crypto.DecryptWithDomain(MigrationToken(mig, role).Access, r.cfg.EncryptionKey, crypto.DomainOAuthAccessToken)
 }
 
 // EnsureFreshSyncToken returns a usable access token for one side of a sync job

@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -40,6 +41,10 @@ func gmailAppendTargetPriority(role string) int {
 	}
 }
 
+func isFatalMailIndexingError(err error) bool {
+	return errors.Is(err, storage.ErrIMAPRateLimit) || errors.Is(err, storage.ErrIMAPAuth)
+}
+
 // indexMailFolders walks each selected mail folder and its nested subfolders
 // read-only, creating directory tasks for folder structure and message tasks
 // for each email. It never logs subjects, sender addresses, or message bodies.
@@ -71,7 +76,12 @@ func indexMailFoldersClaim(
 	folderRoles := make(map[string]string)
 	noSelect := make(map[string]bool)
 	if lister, ok := client.(storage.MailFolderLister); ok {
-		if allFolders, err := lister.ListMailFolders(ctx); err == nil {
+		allFolders, err := lister.ListMailFolders(ctx)
+		if err != nil {
+			if isFatalMailIndexingError(err) {
+				return err
+			}
+		} else {
 			for _, f := range allFolders {
 				norm := storage.NormalizeMailFolderPath(f.Path)
 				role := f.Role
@@ -112,6 +122,9 @@ func indexMailFoldersClaim(
 			// Root "/" means all top-level folders.
 			top, err := client.GetDirectoryListing(ctx, "mails", "/")
 			if err != nil {
+				if isFatalMailIndexingError(err) {
+					return err
+				}
 				*indexErrors = append(*indexErrors, db.IndexingErrorInput{
 					Path:         "/",
 					ResourceType: "mails",
@@ -197,7 +210,11 @@ func indexMailFoldersClaim(
 
 		// Discover child folders before listing messages so nested structures are preserved.
 		children, listErr := client.GetDirectoryListing(ctx, "mails", folderPath)
-		if listErr == nil {
+		if listErr != nil {
+			if isFatalMailIndexingError(listErr) {
+				return listErr
+			}
+		} else {
 			for _, child := range children {
 				if child.Path == "" || visited[child.Path] {
 					continue
@@ -228,6 +245,9 @@ func indexMailFoldersClaim(
 
 		msgs, err := mailSrc.ListMailMessages(ctx, folderPath)
 		if err != nil {
+			if isFatalMailIndexingError(err) {
+				return err
+			}
 			*indexErrors = append(*indexErrors, db.IndexingErrorInput{
 				Path:         folderPath,
 				ResourceType: "mails",

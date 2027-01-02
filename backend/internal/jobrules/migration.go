@@ -63,15 +63,9 @@ func NewMigration(m Migration, now time.Time) (Migration, time.Time, error) {
 		return fail(ErrInvalidResourceType)
 	}
 	if len(m.MailFolderMapping) > 0 {
-		normalized := make(map[string]string, len(m.MailFolderMapping))
-		for src, tgt := range m.MailFolderMapping {
-			if err := storage.ValidateMailFolderPath(src); err != nil {
-				return fail(ErrMailFolderMappingInvalid)
-			}
-			if err := storage.ValidateMailFolderPath(tgt); err != nil {
-				return fail(ErrMailFolderMappingInvalid)
-			}
-			normalized[storage.NormalizeMailFolderPath(src)] = storage.NormalizeMailFolderPath(tgt)
+		normalized, err := storage.NormalizeMailFolderMapping(m.MailFolderMapping)
+		if err != nil {
+			return fail(ErrMailFolderMappingInvalid)
 		}
 		m.MailFolderMapping = normalized
 	}

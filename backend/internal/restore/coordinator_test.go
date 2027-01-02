@@ -429,7 +429,7 @@ func TestRestoreDefaultFactoryRejectsUnsupportedInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 	type unsupported interface{ UnsupportedRestoreOperation() }
-	_, err = openWithDecryptedCredentials[unsupported](mustNewTestCoordinator(t, Config{EncryptionKey: key}), context.Background(), "nextcloud", "https://1.1.1.1", "user", secret, encryptedMegaSession{}, nil)
+	_, err = openWithDecryptedCredentials[unsupported](mustNewTestCoordinator(t, Config{EncryptionKey: key}), context.Background(), "nextcloud", "https://1.1.1.1", "user", secret, encryptedMegaSession{}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not support the requested restore operations") {
 		t.Fatalf("error = %v, want unsupported restore operations", err)
 	}

@@ -192,6 +192,25 @@ func ValidateMailFolderPath(raw string) error {
 	return nil
 }
 
+// NormalizeMailFolderMapping validates and normalizes every source and target
+// folder path in mapping. It returns nil, nil when mapping is empty.
+func NormalizeMailFolderMapping(mapping map[string]string) (map[string]string, error) {
+	if len(mapping) == 0 {
+		return nil, nil
+	}
+	normalized := make(map[string]string, len(mapping))
+	for src, tgt := range mapping {
+		if err := ValidateMailFolderPath(src); err != nil {
+			return nil, err
+		}
+		if err := ValidateMailFolderPath(tgt); err != nil {
+			return nil, err
+		}
+		normalized[NormalizeMailFolderPath(src)] = NormalizeMailFolderPath(tgt)
+	}
+	return normalized, nil
+}
+
 // BuildDefaultMailFolderMapping computes the default source->target folder
 // mapping and default-selected source folders (excluding spam, trash, and
 // non-selectable container folders).

@@ -42,32 +42,43 @@ type createBackupRequest struct {
 	backupEncryptionChoice
 }
 
+type restoreTargetRequest struct {
+	TargetProfileID      string `json:"target_profile_id"`
+	TargetProvider       string `json:"target_provider"`
+	TargetURL            string `json:"target_url"`
+	TargetUsername       string `json:"target_username"`
+	TargetPassword       string `json:"target_password"`
+	TargetRefreshToken   string `json:"target_refresh_token"`
+	TargetTokenExpiresIn int    `json:"target_token_expires_in"`
+}
+
+func (r restoreTargetRequest) toConnectionInput() requestConnectionInput {
+	return requestConnectionInput{
+		ProfileID:      r.TargetProfileID,
+		NormalizeURL:   true,
+		Provider:       r.TargetProvider,
+		URL:            r.TargetURL,
+		Username:       r.TargetUsername,
+		Password:       r.TargetPassword,
+		RefreshToken:   r.TargetRefreshToken,
+		TokenExpiresIn: r.TargetTokenExpiresIn,
+	}
+}
+
 type createRestorePreviewRequest struct {
-	RetryRestoreJobID    string            `json:"retry_restore_job_id"`
-	TargetProfileID      string            `json:"target_profile_id"`
-	TargetProvider       string            `json:"target_provider"`
-	TargetURL            string            `json:"target_url"`
-	TargetUsername       string            `json:"target_username"`
-	TargetPassword       string            `json:"target_password"`
-	TargetRefreshToken   string            `json:"target_refresh_token"`
-	TargetTokenExpiresIn int               `json:"target_token_expires_in"`
-	SelectedPaths        []string          `json:"selected_paths"`
-	TargetRoot           string            `json:"target_root"`
-	MailFolderMapping    map[string]string `json:"mail_folder_mapping"`
-	ConflictStrategy     string            `json:"conflict_strategy"`
-	Threads              int               `json:"threads"`
-	BandwidthMbps        int               `json:"bandwidth_mbps"`
+	restoreTargetRequest
+	RetryRestoreJobID string            `json:"retry_restore_job_id"`
+	SelectedPaths     []string          `json:"selected_paths"`
+	TargetRoot        string            `json:"target_root"`
+	MailFolderMapping map[string]string `json:"mail_folder_mapping"`
+	ConflictStrategy  string            `json:"conflict_strategy"`
+	Threads           int               `json:"threads"`
+	BandwidthMbps     int               `json:"bandwidth_mbps"`
 }
 
 type restoreMailFoldersRequest struct {
-	TargetProfileID      string   `json:"target_profile_id"`
-	TargetProvider       string   `json:"target_provider"`
-	TargetURL            string   `json:"target_url"`
-	TargetUsername       string   `json:"target_username"`
-	TargetPassword       string   `json:"target_password"`
-	TargetRefreshToken   string   `json:"target_refresh_token"`
-	TargetTokenExpiresIn int      `json:"target_token_expires_in"`
-	SelectedPaths        []string `json:"selected_paths"`
+	restoreTargetRequest
+	SelectedPaths []string `json:"selected_paths"`
 }
 
 type startRestoreRequest struct {
@@ -283,16 +294,7 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 	if !decodeJSONBody(w, r, &req, normalJSONBodyLimit) {
 		return
 	}
-	targetSnap, err := api.profiles.SnapshotRequest(r.Context(), userID, requestConnectionInput{
-		ProfileID:      req.TargetProfileID,
-		NormalizeURL:   true,
-		Provider:       req.TargetProvider,
-		URL:            req.TargetURL,
-		Username:       req.TargetUsername,
-		Password:       req.TargetPassword,
-		RefreshToken:   req.TargetRefreshToken,
-		TokenExpiresIn: req.TargetTokenExpiresIn,
-	})
+	targetSnap, err := api.profiles.SnapshotRequest(r.Context(), userID, req.toConnectionInput())
 	if err != nil {
 		writeRequestSnapshotErrorWith(w, r, api.logf, "resolve restore target connection", err)
 		return
@@ -352,18 +354,12 @@ func (api *backupAPI) handleCreateRestorePreview(w http.ResponseWriter, r *http.
 			writeValidationError(w, ErrInvalidResourceType)
 			return
 		}
-		normalizedMailMapping = make(db.StringMap, len(req.MailFolderMapping))
-		for src, tgt := range req.MailFolderMapping {
-			if err := storage.ValidateMailFolderPath(src); err != nil {
-				writeValidationError(w, ErrMailFolderMappingInvalid)
-				return
-			}
-			if err := storage.ValidateMailFolderPath(tgt); err != nil {
-				writeValidationError(w, ErrMailFolderMappingInvalid)
-				return
-			}
-			normalizedMailMapping[storage.NormalizeMailFolderPath(src)] = storage.NormalizeMailFolderPath(tgt)
+		normalized, err := storage.NormalizeMailFolderMapping(req.MailFolderMapping)
+		if err != nil {
+			writeValidationError(w, ErrMailFolderMappingInvalid)
+			return
 		}
+		normalizedMailMapping = db.StringMap(normalized)
 	}
 	// The paths are compared first, because comparing OAuth accounts can need a
 	// request to the provider.
@@ -521,16 +517,7 @@ func (api *backupAPI) handleRestoreMailFolders(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	targetConn, err := openRequestProviderWith[profileProvider](api.profiles, r, requestConnectionInput{
-		ProfileID:      req.TargetProfileID,
-		NormalizeURL:   true,
-		Provider:       req.TargetProvider,
-		URL:            req.TargetURL,
-		Username:       req.TargetUsername,
-		Password:       req.TargetPassword,
-		RefreshToken:   req.TargetRefreshToken,
-		TokenExpiresIn: req.TargetTokenExpiresIn,
-	})
+	targetConn, err := openRequestProviderWith[profileProvider](api.profiles, r, req.toConnectionInput())
 	if err != nil {
 		writeRequestProviderBrowseErrorWith(w, r, api.logf, "handleRestoreMailFolders: failed to load target connection", ErrTargetUrlInvalid, err)
 		return

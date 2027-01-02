@@ -114,12 +114,7 @@ func (t *taskFailures) decide(f taskFailure) failureDecision {
 		return failureDecision{Action: actionRetryTask, RetryAfter: retryBackoff(taskLosses), ConnectionLost: true}
 	}
 	if !fromDatabase && errors.Is(f.Err, storage.ErrIMAPRateLimit) {
-		wait := storage.DefaultIMAPRateLimitDelay
-		var retryAfterErr *storage.RetryAfterError
-		if errors.As(f.Err, &retryAfterErr) && retryAfterErr.After > 0 {
-			wait = retryAfterErr.After
-		}
-		return failureDecision{Action: actionWaitRateLimit, RetryAfter: wait}
+		return failureDecision{Action: actionWaitRateLimit, RetryAfter: storage.IMAPRateLimitDelay(f.Err)}
 	}
 	if !fromDatabase && errors.Is(f.Err, storage.ErrIMAPMailboxFull) {
 		return failureDecision{Action: actionFailJob, FailJobErrorCode: "IMAP_MAILBOX_FULL"}

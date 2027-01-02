@@ -990,4 +990,183 @@ describe("FileBrowser provider daily limit estimate", () => {
     });
     expect(onStartSuccess).toHaveBeenCalledWith("mig-exp-1", false);
   });
+
+  it("allows switching to backup mode for a mail source and submits ['/'] when default selection is unchanged", async () => {
+    await i18n.changeLanguage("en");
+    const mailBackupCreds: MigrationConfig = {
+      ...credentials,
+      source_provider: "imap",
+      source_url: "imaps://mail.example.test:993",
+      source_profile_id: "p-mail",
+      target_provider: "nextcloud",
+      target_url: "https://nc.example.test",
+      target_profile_id: "p-nc",
+    };
+    const mailFolders: CloudFile[] = [
+      { path: "/INBOX", name: "INBOX", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "inbox" } } },
+      { path: "/Work", name: "Work", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z" },
+      { path: "/Spam", name: "Spam", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "junk" } } },
+      { path: "/Trash", name: "Trash", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "trash" } } },
+    ];
+    const created: Array<Record<string, unknown>> = [];
+    vi.mocked(apiFetch).mockImplementation((url, init) => {
+      if (String(url).endsWith("/api/backup")) {
+        created.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return Promise.resolve(jsonResponse({ id: "backup-mail-1" }));
+      }
+      return Promise.resolve(jsonResponse({ success: true, items: [] }));
+    });
+    const onStartSuccess = vi.fn();
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={mailFolders}
+          credentials={mailBackupCreds}
+          onBack={vi.fn()}
+          onStartSuccess={onStartSuccess}
+        />,
+      );
+      await flush();
+    });
+
+    // Sync mode is not offered for mail endpoints, but Scheduled Backup is.
+    const buttons = Array.from(container.querySelectorAll("button"));
+    expect(buttons.find((b) => b.textContent?.includes("Synchronization"))).toBeUndefined();
+    const backupTab = buttons.find((b) => b.textContent?.includes("Scheduled Backup")) as HTMLButtonElement;
+    expect(backupTab).toBeDefined();
+
+    await act(async () => {
+      backupTab.click();
+      await flush();
+    });
+
+    // BackupOptionsForm + BackupEncryptionFields with mail privacy notice are rendered.
+    expect(container.textContent).toContain(i18n.t("backup.visibilityTargetMail"));
+    expect(container.textContent).toContain(i18n.t("backup.visibilityOperatorMail"));
+    const field = (label: string) =>
+      Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
+        .find((el) => el.textContent?.trim() === label)?.control as HTMLInputElement | null;
+    expect(field("Passphrase")).not.toBeNull();
+
+    // Fill encryption fields and submit with default folder selection unchanged.
+    const passphrase = "correct-horse-battery-staple";
+    const enter = async (label: string, value: string) => {
+      await act(async () => {
+        const input = field(label)!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await enter("Passphrase", passphrase);
+    await enter("Repeat passphrase", passphrase);
+    const ack = field(i18n.t("backup.acknowledgeLoss"))!;
+    await act(async () => { ack.click(); await flush(); });
+
+    const createButton = Array.from(container.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Create backup")) as HTMLButtonElement;
+    expect(createButton).toBeDefined();
+    await act(async () => {
+      createButton.click();
+      await flush();
+    });
+
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({
+      source_profile_id: "p-mail",
+      target_profile_id: "p-nc",
+      selected_paths: ["/"],
+    });
+    expect(onStartSuccess).toHaveBeenCalledWith("backup-mail-1", false, true);
+  });
+
+  it("submits explicit folder paths for a mail backup when the user customizes selection", async () => {
+    await i18n.changeLanguage("en");
+    const mailBackupCreds: MigrationConfig = {
+      ...credentials,
+      source_provider: "imap",
+      source_url: "imaps://mail.example.test:993",
+      source_profile_id: "p-mail",
+      target_provider: "nextcloud",
+      target_url: "https://nc.example.test",
+      target_profile_id: "p-nc",
+    };
+    const mailFolders: CloudFile[] = [
+      { path: "/INBOX", name: "INBOX", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "inbox" } } },
+      { path: "/Work", name: "Work", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z" },
+      { path: "/Spam", name: "Spam", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "junk" } } },
+      { path: "/Trash", name: "Trash", size: 0, is_dir: true, hash: "", last_modified: "2026-01-01T00:00:00Z", metadata: { custom_props: { imap_role: "trash" } } },
+    ];
+    const created: Array<Record<string, unknown>> = [];
+    vi.mocked(apiFetch).mockImplementation((url, init) => {
+      if (String(url).endsWith("/api/backup")) {
+        created.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return Promise.resolve(jsonResponse({ id: "backup-mail-2" }));
+      }
+      return Promise.resolve(jsonResponse({ success: true, items: [] }));
+    });
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <FileBrowser
+          initialFiles={mailFolders}
+          credentials={mailBackupCreds}
+          onBack={vi.fn()}
+          onStartSuccess={vi.fn()}
+        />,
+      );
+      await flush();
+    });
+
+    // Switch to Scheduled Backup mode.
+    const backupTab = Array.from(container.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Scheduled Backup")) as HTMLButtonElement;
+    await act(async () => {
+      backupTab.click();
+      await flush();
+    });
+
+    // Uncheck /Work to customize selection.
+    const selectWorkBtn = container.querySelector('button[aria-label="Select Work"]') as HTMLButtonElement | null;
+    expect(selectWorkBtn).toBeTruthy();
+    await act(async () => {
+      selectWorkBtn!.click();
+      await flush();
+    });
+
+    // Fill encryption fields and submit.
+    const field = (label: string) =>
+      Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
+        .find((el) => el.textContent?.trim() === label)?.control as HTMLInputElement | null;
+    const passphrase = "correct-horse-battery-staple";
+    const enter = async (label: string, value: string) => {
+      await act(async () => {
+        const input = field(label)!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await enter("Passphrase", passphrase);
+    await enter("Repeat passphrase", passphrase);
+    const ack = field(i18n.t("backup.acknowledgeLoss"))!;
+    await act(async () => { ack.click(); await flush(); });
+
+    const createButton = Array.from(container.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Create backup")) as HTMLButtonElement;
+    await act(async () => {
+      createButton.click();
+      await flush();
+    });
+
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({
+      selected_paths: ["/INBOX"],
+    });
+  });
 });

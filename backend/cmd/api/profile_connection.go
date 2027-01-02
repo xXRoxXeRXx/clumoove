@@ -285,8 +285,8 @@ func (a *ownedProfileAccess) openOwnedWithPolicy(ctx context.Context, userID, pr
 	}
 	providerCtx := storage.WithLocalUserScope(ctx, userID)
 	spec := creds.toSpec()
-	if profile != nil && creds.Provider == "outlook" && profile.RefreshTokenEncrypted != "" {
-		spec.Options = append(spec.Options, storage.WithOAuthTokenRefresher(a.profileTokenRefresher(userID, profile)))
+	if profile != nil && oauth.UsesOAuth(creds.Provider, creds.URL) && profile.RefreshTokenEncrypted != "" {
+		spec.SessionTokenRefresher = a.profileTokenRefresher(userID, profile)
 	}
 	provider, err := a.openProvider(providerCtx, spec)
 	if err != nil {

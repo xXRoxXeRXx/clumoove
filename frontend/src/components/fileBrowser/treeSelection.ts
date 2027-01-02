@@ -195,3 +195,21 @@ export function deriveSyncSelectedPaths(
 ): string[] {
   return areAllRootItemsSelected(rootItems, selectedPaths) ? [] : pathsToMigrate;
 }
+
+export function deriveMailBackupSelectedPaths(
+  rootItems: CloudFile[],
+  pathsToMigrate: string[],
+): string[] {
+  const defaultSelection = createInitialSelectedPaths(rootItems, false);
+  const defaultPaths = rootItems
+    .filter((item) => defaultSelection[item.path])
+    .map((item) => item.path);
+  if (
+    defaultPaths.length > 0 &&
+    pathsToMigrate.length === defaultPaths.length &&
+    defaultPaths.every((path) => pathsToMigrate.includes(path))
+  ) {
+    return ['/'];
+  }
+  return pathsToMigrate;
+}

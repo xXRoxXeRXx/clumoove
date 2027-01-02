@@ -70,7 +70,7 @@ type Props = {
 };
 
 export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, onBack }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const translateApiError = useApiError();
   const { formatBytes, formatDateTime } = useFormat();
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
@@ -413,12 +413,12 @@ export function BackupSnapshotBrowser({ jobID, encrypted, isMailBackup = false, 
                 restoreLimitEstimate.estimatedDays !== null
                   ? t('backup.restoreProviderLimitUploadEstimate', {
                       provider: restoreLimitEstimate.limitingProvider,
-                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(),
+                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
                       days: restoreLimitEstimate.estimatedDays,
                     })
                   : t('backup.restoreProviderLimitUploadNotice', {
                       provider: restoreLimitEstimate.limitingProvider,
-                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(),
+                      limitMB: restoreLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
                     })
               }
             />

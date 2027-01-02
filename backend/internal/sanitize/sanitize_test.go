@@ -507,6 +507,9 @@ func TestAllProvidersNameRulesTable(t *testing.T) {
 		{"seafile", slash, 255, false, 4096, false, false, false, true, false},
 		{"mega", slash, 255, false, 4096, false, false, false, false, false},
 		{"box", slashes, 255, false, 4096, false, true, false, false, true},
+		{"imap", slash, 255, false, 4096, false, false, false, false, false},
+		{"gmail", slash, 255, false, 4096, false, false, false, false, false},
+		{"outlook", slash, 255, false, 4096, false, false, false, false, false},
 	}
 
 	if len(tests) != len(storage.ValidProviders) {

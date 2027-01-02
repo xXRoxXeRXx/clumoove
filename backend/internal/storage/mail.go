@@ -38,6 +38,16 @@ var (
 // rate/bandwidth limit without specifying an explicit retry-after window.
 const DefaultIMAPRateLimitDelay = time.Hour
 
+// IMAPRateLimitDelay returns the retry delay embedded in an IMAP rate-limit
+// error, falling back to DefaultIMAPRateLimitDelay when none is specified.
+func IMAPRateLimitDelay(err error) time.Duration {
+	var retryAfter *RetryAfterError
+	if errors.As(err, &retryAfter) && retryAfter.After > 0 {
+		return retryAfter.After
+	}
+	return DefaultIMAPRateLimitDelay
+}
+
 // MailMessage describes one email message indexed from an IMAP folder.
 type MailMessage struct {
 	Folder       string

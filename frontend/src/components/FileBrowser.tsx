@@ -31,7 +31,11 @@ import { connectionDirectorySource, sortEntries } from './fileBrowser/directoryS
 import { MailFolderMappingPanel } from './fileBrowser/MailFolderMappingPanel';
 import { SourceTree } from './fileBrowser/SourceTree';
 import { TargetFolderDialog } from './fileBrowser/TargetFolderDialog';
-import { createInitialSelectedPaths, deriveSyncSelectedPaths } from './fileBrowser/treeSelection';
+import {
+  createInitialSelectedPaths,
+  deriveMailBackupSelectedPaths,
+  deriveSyncSelectedPaths,
+} from './fileBrowser/treeSelection';
 import { useSourceTree } from './fileBrowser/useSourceTree';
 import { useTargetFolderPicker } from './fileBrowser/useTargetFolderPicker';
 import { logger } from "../utils/logger";
@@ -69,7 +73,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   onBack,
   onStartSuccess,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const translateApiError = useApiError();
   const isImmichSource = credentials.source_provider === "immich";
   const isImmichTarget = credentials.target_provider === "immich";
@@ -213,10 +217,17 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const [direction, setDirection] = useState<"one_way" | "two_way">("one_way");
   const [intervalMinutes, setIntervalMinutes] = useState<number>(15);
   const [deletePropagation, setDeletePropagation] = useState<boolean>(false);
-  // A profile change can introduce Immich after sync was selected. Deriving the
-  // active mode keeps the UI and request path migration-only without a stateful
-  // effect that would cause an unnecessary render.
-  const effectiveJobType = (hasImmichEndpoint || hasMailEndpoint) ? "migration" : jobType;
+  // A profile change can introduce Immich or mail after another mode was
+  // selected. Deriving the active mode keeps Immich migration-only, blocks sync
+  // for mail endpoints, and allows scheduled backup whenever backupAvailable is
+  // true (including mail sources backed up to file storage).
+  const effectiveJobType: "migration" | "sync" | "backup" = hasImmichEndpoint
+    ? "migration"
+    : jobType === "sync" && hasMailEndpoint
+      ? "migration"
+      : jobType === "backup" && !backupAvailable
+        ? "migration"
+        : jobType;
   // Calendar and contact transfers are implemented by the one-off migration
   // endpoint. Sync jobs only persist file paths, so never expose resource
   // selections while creating a sync.
@@ -259,7 +270,11 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     bandwidthLimit,
   ]);
 
-  const backupSelectedPaths = pathsToMigrate;
+  const backupSelectedPaths = useMemo(() => {
+    if (!isMailSource) return pathsToMigrate;
+    const rootItems = directoryContents["/"] || sortEntries(initialFiles);
+    return deriveMailBackupSelectedPaths(rootItems, pathsToMigrate);
+  }, [directoryContents, initialFiles, isMailSource, pathsToMigrate]);
 
   // Minimum selectable start time: now + 1 minute, formatted in the user's
   // local timezone (datetime-local inputs expect local time, not UTC).
@@ -760,7 +775,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                         : "fileBrowser.providerLimitDownloadEstimate",
                       {
                         provider: providerLimitEstimate.limitingProvider,
-                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
                         days: providerLimitEstimate.estimatedDays,
                       },
                     )
@@ -770,7 +785,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                         : "fileBrowser.providerLimitDownloadNotice",
                       {
                         provider: providerLimitEstimate.limitingProvider,
-                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                        limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
                       },
                     )
               }
@@ -784,12 +799,12 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 providerLimitEstimate.estimatedDays !== null
                   ? t("fileBrowser.backupProviderLimitDownloadEstimate", {
                       provider: providerLimitEstimate.limitingProvider,
-                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
                       days: providerLimitEstimate.estimatedDays,
                     })
                   : t("fileBrowser.backupProviderLimitDownloadNotice", {
                       provider: providerLimitEstimate.limitingProvider,
-                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(),
+                      limitMB: providerLimitEstimate.limitMBPerDay.toLocaleString(i18n.language),
                     })
               }
             />
