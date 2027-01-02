@@ -647,6 +647,9 @@ CREATE TABLE IF NOT EXISTS backup_snapshot_items (
     CHECK ((is_dir AND size_bytes = 0 AND file_sha256 IS NULL) OR (NOT is_dir AND file_sha256 IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_snapshot ON backup_snapshot_items(backup_snapshot_id, relative_path);
+CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_snapshot_mail_mtime ON backup_snapshot_items(backup_snapshot_id, mtime DESC, relative_path) WHERE NOT is_dir;
+CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_mail_subject ON backup_snapshot_items(backup_snapshot_id, lower(metadata->>'subject')) WHERE NOT is_dir AND metadata IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_backup_snapshot_items_mail_sender ON backup_snapshot_items(backup_snapshot_id, lower(metadata->>'sender')) WHERE NOT is_dir AND metadata IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS backup_snapshot_item_blocks (
     backup_snapshot_item_id UUID NOT NULL REFERENCES backup_snapshot_items(id) ON DELETE CASCADE,

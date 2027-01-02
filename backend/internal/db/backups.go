@@ -1164,7 +1164,7 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 	}
 	likePrefix := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix) + "%"
 	rows, err := database.QueryContext(ctx, `
-		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.state, i.error_code
+		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.metadata, i.state, i.error_code
 		FROM backup_snapshot_items i
 		JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
 		WHERE s.id = $1 AND s.backup_job_id = $2 AND s.state IN ('READY', 'PARTIAL', 'DAMAGED')
@@ -1178,7 +1178,8 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 	children := make([]BackupSnapshotItem, 0)
 	for rows.Next() {
 		var item BackupSnapshotItem
-		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &item.State, &item.ErrorCode); err != nil {
+		var rawMeta []byte
+		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &rawMeta, &item.State, &item.ErrorCode); err != nil {
 			return nil, err
 		}
 		remainder := strings.TrimPrefix(item.RelativePath, prefix)
@@ -1186,9 +1187,118 @@ func listBackupSnapshotChildrenContext(ctx context.Context, database *sql.DB, jo
 			continue
 		}
 		item.Name = remainder
+		if len(rawMeta) > 0 {
+			item.Metadata = json.RawMessage(rawMeta)
+		}
 		children = append(children, item)
 	}
 	return children, rows.Err()
+}
+
+const (
+	DefaultSnapshotSearchLimit = 50
+	MaxSnapshotSearchLimit     = 200
+)
+
+// BackupSnapshotSearchFilter constrains a paginated search over mail messages
+// in a single backup snapshot. All fields are optional and combine with AND.
+type BackupSnapshotSearchFilter struct {
+	Subject string
+	Sender  string
+	From    *time.Time
+	To      *time.Time
+	Limit   int
+	Offset  int
+}
+
+// BackupSnapshotSearchPage is one page of snapshot search results.
+type BackupSnapshotSearchPage struct {
+	Items   []BackupSnapshotItem `json:"items"`
+	Limit   int                  `json:"limit"`
+	Offset  int                  `json:"offset"`
+	HasMore bool                 `json:"has_more"`
+}
+
+var sqlLikeReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func normalizeBackupSnapshotSearchFilter(f BackupSnapshotSearchFilter) BackupSnapshotSearchFilter {
+	out := BackupSnapshotSearchFilter{
+		From:   f.From,
+		To:     f.To,
+		Limit:  f.Limit,
+		Offset: f.Offset,
+	}
+	if s := strings.TrimSpace(f.Subject); s != "" {
+		out.Subject = "%" + sqlLikeReplacer.Replace(strings.ToLower(s)) + "%"
+	}
+	if s := strings.TrimSpace(f.Sender); s != "" {
+		out.Sender = "%" + sqlLikeReplacer.Replace(strings.ToLower(s)) + "%"
+	}
+	if out.Limit <= 0 {
+		out.Limit = DefaultSnapshotSearchLimit
+	} else if out.Limit > MaxSnapshotSearchLimit {
+		out.Limit = MaxSnapshotSearchLimit
+	}
+	if out.Offset < 0 {
+		out.Offset = 0
+	}
+	return out
+}
+
+// searchBackupSnapshotItemsContext searches non-directory items in a visible
+// snapshot owned by jobID by subject, sender, and date range using
+// parameterized SQL and limit+1 pagination.
+func searchBackupSnapshotItemsContext(ctx context.Context, database *sql.DB, jobID, snapshotID string, filter BackupSnapshotSearchFilter) (BackupSnapshotSearchPage, error) {
+	norm := normalizeBackupSnapshotSearchFilter(filter)
+	rows, err := database.QueryContext(ctx, `
+		SELECT i.relative_path, i.is_dir, i.size_bytes, i.mtime, i.metadata, i.state, i.error_code
+		FROM backup_snapshot_items i
+		JOIN backup_snapshots s ON s.id = i.backup_snapshot_id
+		WHERE s.id = $1 AND s.backup_job_id = $2 AND s.state IN ('READY', 'PARTIAL', 'DAMAGED')
+			AND NOT i.is_dir
+			AND ($3 = '' OR lower(COALESCE(i.metadata->>'subject', '')) LIKE $3 ESCAPE '\')
+			AND ($4 = '' OR lower(COALESCE(i.metadata->>'sender', '')) LIKE $4 ESCAPE '\')
+			AND ($5::timestamptz IS NULL OR i.mtime >= $5)
+			AND ($6::timestamptz IS NULL OR i.mtime < $6)
+		ORDER BY i.mtime DESC NULLS LAST, i.relative_path ASC
+		LIMIT $7 OFFSET $8`,
+		snapshotID, jobID, norm.Subject, norm.Sender, norm.From, norm.To, norm.Limit+1, norm.Offset)
+	if err != nil {
+		return BackupSnapshotSearchPage{}, err
+	}
+	defer rows.Close()
+
+	items := make([]BackupSnapshotItem, 0, norm.Limit)
+	for rows.Next() {
+		var item BackupSnapshotItem
+		var rawMeta []byte
+		if err := rows.Scan(&item.RelativePath, &item.IsDir, &item.SizeBytes, &item.Mtime, &rawMeta, &item.State, &item.ErrorCode); err != nil {
+			return BackupSnapshotSearchPage{}, err
+		}
+		if idx := strings.LastIndex(item.RelativePath, "/"); idx >= 0 {
+			item.Name = item.RelativePath[idx+1:]
+		} else {
+			item.Name = item.RelativePath
+		}
+		if len(rawMeta) > 0 {
+			item.Metadata = json.RawMessage(rawMeta)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return BackupSnapshotSearchPage{}, err
+	}
+	hasMore := false
+	if len(items) > norm.Limit {
+		hasMore = true
+		items = items[:norm.Limit]
+	}
+	return BackupSnapshotSearchPage{
+		Items:   items,
+		Limit:   norm.Limit,
+		Offset:  norm.Offset,
+		HasMore: hasMore,
+	}, nil
 }
 
 // listBackupSnapshotPacksContext returns every immutable object referenced by a
